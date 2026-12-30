@@ -96,8 +96,9 @@ import tempfile
 import time
 import traceback
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 tests_dir = Path(__file__).resolve().parent
@@ -107,7 +108,6 @@ for p in (str(tests_dir), str(adapter_dir), str(adapter_dir.parent)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from book_basis import cash_change  # noqa: E402
 from cli import main as adapter_main  # noqa: E402
 from config import is_paper_account  # noqa: E402
 from connection import StopRequested  # noqa: E402
@@ -118,7 +118,7 @@ from masking import mask_accounts  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
 from marketdata import engine_log, nyse_calendar, tidata  # noqa: E402
 from relay import HANDING_OVER, OUTBOX_SUFFIX, RELEASED, SENT, Outbox, PendingInput  # noqa: E402
-from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE  # noqa: E402
+from reports import FILL_TYPE, LIFECYCLE_TYPE  # noqa: E402
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, MARK_TYPE, RECONCILIATION_TYPE  # noqa: E402
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -138,7 +138,6 @@ WARM_SESSIONS = 6
 # The paper account's synthetic holding before the first day, its net
 # liquidation, and IBKR's synthetic last price for SPY (the price band's comparison).
 HELD = 10
-BEFORE_APPROVAL = 1  # shares of the order struck before the approval
 # The inputs the engine records before the adapter's first: its
 # configuration, then a first run's approval.
 HEAD = 2
@@ -219,6 +218,41 @@ def check(ok, what):
     if not ok:
         raise RehearsalFailed(what)
     print("PASS: " + what)
+
+
+class Execution(NamedTuple):
+    """One synthetic buy callback for the paper order (docs/manual/paper-trading.md, "The rehearsal")."""
+
+    fill_id: str
+    quantity: int
+    price: float
+    commission: str
+    at: datetime
+
+
+def buy_cost(executions):
+    """The whole buy order's cost from callback inputs alone (ADR 0019, amended 2026-12-02)."""
+    def cents(amount):
+        return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    values = sum(cents(e.quantity * Decimal(str(e.price))) for e in executions)
+    return values + cents(sum(Decimal(e.commission) for e in executions))
+
+
+def fills_match(fills, expected, release):
+    """Check the released order's journalled fills against its callbacks (ADR 0019 and ADR 0027)."""
+    order = release["payload"]
+    released_at = max(datetime.fromisoformat(release[key]) for key in ("event_time", "recorded_at"))
+    if len(fills) != len(expected):
+        return False
+    for fill, execution in zip(fills, expected):
+        p = fill["payload"]
+        if (execution.at < released_at or p.get("filled_at") != stamp(execution.at)
+                or p.get("client_order_id") != order["client_order_id"] or p.get("fill_id") != execution.fill_id
+                or p.get("quantity") != execution.quantity or p.get("price") != execution.price
+                or p.get("commission") != float(execution.commission)):
+            return False
+    return sum(f["payload"]["quantity"] for f in fills) == order["quantity"]
 
 
 def resumed_release_problem(committed, replies):
@@ -492,6 +526,7 @@ def rehearse(work, account):
         version, archive_sha or sha, "archive" if arm64 else "installer", protobuf, protobuf_sha))
 
     gateway = FakeTWS()
+    first_order_id = gateway.next_order_id
     gateway.managed_accounts = (account,)
     gateway.summary = [(account, "NetLiquidation", NET_LIQUIDATION, "USD"),
                        (account, "TotalCashValue", NET_LIQUIDATION, "USD"),
@@ -690,16 +725,16 @@ def rehearse(work, account):
               "it, its cash that of the starting book: no drift, none unexplained), its bar, its mark from the "
               "bar's official close, then its close")
         decided = decisions(run_log, day_close)
-        releases = [d["payload"] for d in decided if d["type"] == RELEASED]
+        releases = [d for d in decided if d["type"] == RELEASED]
         targets = [d["payload"] for d in decided if d["type"] == DECIDED]
-        released = releases[0] if releases else {}
+        released = releases[0]["payload"] if releases else {}
         check(targets and targets[0]["outcome"] == "decided" and len(releases) == 1 and released["send"] is True
               and released["side"] == "buy" and released["account_id"] == account and released["mode"] == "paper",
               "the engine decided the day and its durable log shows one buy released to be sent")
-        _, contract, order = gateway.placed[0] if gateway.placed else (None, None, None)
+        order_id, contract, order = gateway.placed[0] if gateway.placed else (None, None, None)
         # The one order this rehearsal ever places: the fake gateway's first
         # order ID, and the release as released.
-        sent_once = [(7, released.get("client_order_id"), "BUY", str(released.get("quantity")),
+        sent_once = [(first_order_id, released.get("client_order_id"), "BUY", str(released.get("quantity")),
                       released.get("limit_price"))]
         check(written["placed_before"] == [] and placed() == sent_once and guard.judged == 1,
               "the order went out once, only after the day's close released it, as released, the release committed in "
@@ -747,7 +782,7 @@ def rehearse(work, account):
             matched["marked"] = list(marked)
             matched["early"] = of(run_log, LIFECYCLE_TYPE) + [
                 e for e in Outbox(str(pending) + OUTBOX_SUFFIX).load() if e.get("event_type") == LIFECYCLE_TYPE]
-            gateway.accept(7, contract, order)
+            gateway.accept(order_id, contract, order)
 
         def drop():
             matched["reconciliations"] = len(of(run_log, RECONCILIATION_TYPE))
@@ -801,26 +836,8 @@ def rehearse(work, account):
         # -- 6. the next day: a fill after the close ------------------------
         quantity = released["quantity"]
         fill_price = official_close(session)
-        stamp_day = second.strftime("%Y%m%d")
         second_close = "marketdata:session-closed:{}".format(second)
 
-        # The approval's historical share was already checked and journalled
-        # before this start. Seed that durable outbox state, as a stopped
-        # adapter leaves it; Gateway cannot replay it after its day's midnight.
-        # This preserves the approval cutoff through crash resume without
-        # inventing a live callback several days older than its receipt.
-        historical_at = stamp(datetime.combine(eve, dt.time(10), NEW_YORK))
-        Outbox(str(pending) + OUTBOX_SUFFIX).append({
-            "id": "rehearsal-approval-fill", "event_type": FILL_TYPE, "schema_version": FILL_VERSION,
-            "event_time": historical_at, "payload": {
-                "account_id": account, "client_order_id": released["client_order_id"],
-                "fill_id": "0001f4e8.rehearsal.00.01", "instrument_id": "SPY", "side": "buy",
-                "quantity": BEFORE_APPROVAL, "price": fill_price, "commission": 0.50,
-                "filled_at": historical_at}})
-        gateway.fill(7, shares=str(BEFORE_APPROVAL), price=fill_price, exec_id="0001f4e8.rehearsal.00.01",
-                     cum_qty=str(BEFORE_APPROVAL), commission="0.50",
-                     time="{} 10:00:00 US/Eastern".format(eve.strftime("%Y%m%d")))
-        gateway.executions = []
         calendar["day"] = second
         # The late fills arrive half an hour after the second session's own
         # close: 4 p.m. New York, 1 p.m. on an early close (ADR 0026, amended
@@ -829,15 +846,21 @@ def rehearse(work, account):
         late_at = nyse_calendar.session_close(second).astimezone(NEW_YORK) + dt.timedelta(minutes=30)
         gateway.server_time = int((late_at + dt.timedelta(seconds=4)).timestamp())
 
+        first = quantity // 2
+        executions = (
+            Execution("0001f4e8.rehearsal.01.01", first, fill_price, "1.002", late_at + dt.timedelta(seconds=1)),
+            Execution("0001f4e8.rehearsal.02.01", quantity - first, fill_price - 0.005, "0.353",
+                      late_at + dt.timedelta(seconds=4)),
+        )
+
         def late_fills():
-            first = (quantity - BEFORE_APPROVAL) // 2
-            gateway.fill(7, shares=str(first), price=fill_price, exec_id="0001f4e8.rehearsal.01.01",
-                         cum_qty=str(BEFORE_APPROVAL + first), commission="1.00",
-                         time="{} {}:01 US/Eastern".format(stamp_day, late_at.strftime("%H:%M")))
-            gateway.fill(7, shares=str(quantity - BEFORE_APPROVAL - first), price=fill_price,
-                         exec_id="0001f4e8.rehearsal.02.01", cum_qty=str(quantity), commission="0.35",
-                         time="{} {}:04 US/Eastern".format(stamp_day, late_at.strftime("%H:%M")))
-            gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL), 395.0)]
+            cumulative = 0
+            for execution in executions:
+                cumulative += execution.quantity
+                gateway.fill(order_id, shares=str(execution.quantity), price=execution.price, exec_id=execution.fill_id,
+                             cum_qty=str(cumulative), commission=execution.commission,
+                             time=execution.at.strftime("%Y%m%d %H:%M:%S US/Eastern"))
+            gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity), 395.0)]
             evening(second)
             written["second"] = data_job(work, config, run_log, settled(second))
 
@@ -846,16 +869,15 @@ def rehearse(work, account):
             (lambda: second_close in [i["id"] for i in inputs(run_log)], None, "the next day's close"),
         ]), run_log)
         fills = of(run_log, FILL_TYPE)
-        check([f["payload"]["fill_id"] for f in fills] == ["0001f4e8.rehearsal.00.01", "0001f4e8.rehearsal.01.01",
-                                                         "0001f4e8.rehearsal.02.01"]
-              and sum(f["payload"]["quantity"] for f in fills) == quantity,
-              "all three fills reached the engine with their commissions, the whole order in all")
+        check(fills_match(fills, executions, releases[0]),
+              "both fills followed the release and reached the engine with their execution IDs, times, quantities, "
+              "prices and commissions, the whole order in all")
         late = of(run_log, BROKER_SNAPSHOT_TYPE)[-1]["payload"]
         late_account = of(run_log, ACCOUNT_SNAPSHOT_TYPE)[-1]["payload"]
         withheld = [d["payload"] for d in decisions(run_log, second_close) if d["type"] == DECIDED]
         ids = [i["id"] for i in inputs(run_log)]
         check(late["as_of_close"] is False and late["as_of"] == late["read_at"] == late_account["as_of"]
-              and "0001f4e8.rehearsal.01.01" in late["not_as_of_close"]
+              and executions[0].fill_id in late["not_as_of_close"]
               and "execution(s) in the account since the close" in late["not_as_of_close"]
               and max(ids.index(f["id"]) for f in fills) < ids.index(second_close)
               and withheld and withheld[0]["outcome"] == "withheld"
@@ -876,14 +898,8 @@ def rehearse(work, account):
         run(Phase([(lambda: third_close in [i["id"] for i in inputs(resumed_log)], None,
                     "the next day's stream to reach the resumed run")]), resumed_log)
         new = inputs(resumed_log)[copied:]
-        # The fake gateway's cash never moves, so the order's fills after
-        # the approval's cutoff (not the one struck before it, which the
-        # book already counts) are cash the book cannot explain: their
-        # value and commissions, added up since the starting book, the
-        # struck fill the base of its order's commission (ADR 0019, amended
-        # 2026-12-02; book_basis.cash_change).
-        cost = -cash_change([f["payload"] for f in fills if f["payload"]["fill_id"] != "0001f4e8.rehearsal.00.01"],
-                            [f["payload"] for f in fills])
+        # The fake gateway's cash never moves, so the full buy cost is unexplained (ADR 0019).
+        cost = buy_cost(executions)
         resumed_broker = new[3]["payload"] if len(new) > 3 else {}
         resumed_decided = [d["payload"] for d in decisions(resumed_log, third_close) if d["type"] == DECIDED]
         check(nxt == streams / RUN / "boost-{}.jsonl".format(third) and sorted(os.listdir(streams)) == [RUN]
@@ -899,7 +915,7 @@ def rehearse(work, account):
               "cash unexplained, and the resumed engine decided it; nothing earlier was sent again")
 
         # -- 8. a holding no order explains --------------------------------
-        gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity - BEFORE_APPROVAL + 5), 395.0)]
+        gateway.positions = [(account, fake_contract(), Decimal(HELD + quantity + 5), 395.0)]
         reconciled = len(of(resumed_log, RECONCILIATION_TYPE))
         # Twenty steps past the reconciliation, so that an order sent after
         # it would be seen.
@@ -926,6 +942,16 @@ def rehearse(work, account):
         log.close()
 
 
+def _excerpt(text, account):
+    """Mask whole account tokens before clipping a diagnostic to 4096 characters (ADR 0028)."""
+    masked = mask_accounts(text, account)
+    limit, marker = 4096, "\n...\n"
+    if len(masked) <= limit:
+        return masked
+    half = (limit - len(marker)) // 2
+    return masked[:half] + marker + masked[-half:]
+
+
 def _print_failure(work, account, text):
     """Print a failed rehearsal's text, the adapter's log and every captured engine .out file, each masked.
 
@@ -936,14 +962,21 @@ def _print_failure(work, account, text):
     A log byte that is not UTF-8 is replaced, not raised on, so a damaged
     log cannot turn the report into a crash.
     """
-    print("FAIL: {}".format(mask_accounts(text, account)))
+    def show(path, label):
+        try:
+            contents = path.read_text(errors="replace")
+        except OSError as error:
+            contents = "cannot read log: {}".format(error)
+        print("{}:\n{}".format(_excerpt(label, account), _excerpt(contents, account)))
+
+    print("FAIL: {}".format(_excerpt(text, account)))
     adapter_log = work / "adapter.log"
     if adapter_log.exists():
-        print("adapter log:\n" + mask_accounts(adapter_log.read_text(errors="replace"), account))
+        show(adapter_log, "adapter log")
     else:
         print("adapter.log does not exist yet")
     for out in sorted(work.glob("*.out")):
-        print("{}:\n{}".format(out.name, mask_accounts(out.read_text(errors="replace"), account)))
+        show(out, out.name)
 
 
 def main(argv=None):
@@ -963,8 +996,10 @@ def main(argv=None):
         # a failure naming the account, unmasked. It still fails, with 130
         # for Ctrl-C.
         failure, status = None, 1
+        out, err = io.StringIO(), io.StringIO()
         try:
-            rehearse(Path(work), account)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rehearse(Path(work), account)
         except RehearsalFailed as failed:
             failure = str(failed)
         except Exception as error:  # noqa: BLE001 - any other error is a failure, shown masked
@@ -974,6 +1009,9 @@ def main(argv=None):
             failure = "interrupted ({})\n{}".format(
                 type(error).__name__, "".join(traceback.format_exception(error)).rstrip("\n"))
             status = 130 if isinstance(error, KeyboardInterrupt) else 1
+        render = _excerpt if failure is not None else mask_accounts
+        print(render(out.getvalue(), account), end="")
+        print(render(err.getvalue(), account), end="", file=sys.stderr)
         if failure is not None:
             _print_failure(Path(work), account, failure)
             return status

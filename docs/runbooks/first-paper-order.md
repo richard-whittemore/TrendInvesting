@@ -329,8 +329,11 @@ It must end "rehearsal passed: nothing was sent to IBKR", with a `PASS`
 line for each step ([paper trading](../manual/paper-trading.md), "The
 rehearsal"): the warm-up, the day's reading as of the close, the engine's
 decision and its one order sent once, the reconnect and restart reconciled,
-a day withheld because a fill came after the close, a crash resume, and a
-holding no order explains found at the next start.
+and two fills after the close that cause the engine to withhold the day.
+The rehearsal checks each fill's time, quantity, price and commission against
+the fake gateway's callbacks. After a crash resume it checks the cash
+difference independently, then finds a holding no order explains at the
+next start.
 
 ### B4. Start the engine and the adapter in paper mode [AFTER SECOND HALF]
 
