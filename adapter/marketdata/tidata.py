@@ -1133,7 +1133,8 @@ def _sector_dates(data):
 def _record_sectors(data, session, sectors_get, now, settle, warn):
     """The session's sector labels, before any request to Massive, so a morning whose Massive requests fail
     still records the labels a later catch-up's universe needs (the sources serve only the latest session's
-    files). A recording another job writes first is taken as recorded and the other source fetched."""
+    files). Check any existing recording before fetching a missing source. A refused recording stops
+    publication (docs/manual/market-data.md, "A job for the IRAs")."""
     for _ in range(3):
         try:
             sectors.record_sectors(data, session, get=sectors_get, now=now, settle=settle)
@@ -1142,6 +1143,10 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             continue
         except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
+        except record.Corrupt as e:
+            raise Refused("cannot use the sector recording ({}). This stops the job for a person before "
+                          "publication. Please {}".format(e, _owner_stop("keep the recording unchanged")),
+                          owner_stop=True) from e
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return
@@ -1288,7 +1293,7 @@ CRASH = "A crash resume"
 
 
 def _owner_stop(keep, then="", section="A job for the IRAs"):
-    """The remedy for a published file, manifest or engine log the job cannot trust: the job stops for the owner. The
+    """The remedy for a file the job cannot trust: the job stops for the owner. The
     only backup is a whole-server snapshot, which rolls back both accounts (docs/manual/server.md, "Backups"), so it
     is never the remedy; ``keep`` says what is kept as it is, ``then`` what the owner does next, ``section`` the
     chapter section that describes the case (docs/manual/market-data.md)."""

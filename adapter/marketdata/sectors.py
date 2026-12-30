@@ -250,13 +250,20 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
         if os.path.exists(path):
-            # Raises Corrupt rather than trusting a damaged file. The screener recording is checked a row at a
-            # time; the iShares one is a single text, held whole either way (docs/manual/market-data.md,
-            # "Memory the data job needs").
-            if kind == "sectors-nasdaq":
-                record.verify(path, key="rows")
-            else:
-                record.read(path)
+            # Check the screener a row at a time and the iShares text whole ("Memory the data job needs").
+            # Keep read failures separate from fetch failures (docs/manual/market-data.md, "A job for the IRAs").
+            try:
+                if kind == "sectors-nasdaq":
+                    record.verify(path, key="rows")
+                else:
+                    record.read(path)
+            except (record.Corrupt, OSError) as e:
+                reason = str(e) or type(e).__name__
+                if isinstance(e, record.Corrupt) and reason == path:   # read gives only the path for a bad digest
+                    reason = "SHA-256 digest mismatch"
+                if path not in reason:
+                    reason = "{}: {}".format(path, reason)
+                raise record.Corrupt(reason) from e
         else:
             missing.append(fetch)
     fetched = [fetch(get, day, now) for fetch in missing]

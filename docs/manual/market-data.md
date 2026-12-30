@@ -675,6 +675,13 @@ latest session"). A rerun fetches only the source not yet recorded for the sessi
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
 
+Before fetching either source, `sectors` checks the session's existing
+`sectors-iwv_<date>.json` and `sectors-nasdaq_<date>.json` files. If it
+cannot read or verify one, it names the file and the reason. The IRA data
+job stops that firing and publishes nothing, even if older labels are
+available. Stop every data timer and keep the file unchanged for the owner
+([A job for the IRAs](#a-job-for-the-iras)).
+
 #### A recorded retraction with a bad fetch time
 
 Both jobs refuse every firing while a `retraction_<date>.json` with a bad
@@ -1472,7 +1479,8 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
 5. Records first, before asking Massive anything, the latest session's
    sector labels (the sources serve only that session's files, so a morning
    when Massive fails still keeps them; a source that is down is named in a
-   warning line). Then the ECB's exchange rates for dividends paid in
+   warning line). A refused sector recording stops the firing before
+   publication. Then the ECB's exchange rates for dividends paid in
    another currency ("Dividend currencies", below): a failed download is a
    warning line and the job goes on, but a revised or broken rate history
    stops it. Then each session since the run's last file: the
@@ -1615,9 +1623,18 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
   labels and fetches only the sector sources still missing for that
   session, possibly none.
+- "cannot use the sector recording" names an existing file and the reason
+  the job refused it, such as malformed JSON, a digest mismatch or a read
+  error. That firing writes neither a stream file nor a manifest. Stop
+  every data timer (`ti-data.timer` and each `ti-data@*.timer`). Leave the
+  recording in place unchanged and bring the message to the owner. The
+  owner checks for a disk or permissions problem. If the original file
+  still fails verification, keep the timers stopped. Never replace the
+  file with today's download or restore a server snapshot for it
+  ([Backups](server.md#backups)).
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
-  so they have been failing for about a week. (A single bad morning shows
+  so they have been failing for about a week. (A single failed fetch shows
   only the warning "the sector labels of ... were not recorded", and the
   universe is written with the last labels of that week.) Before 08:00 nothing
   is written and the next firing (or `sudo systemctl start ti-data@trad-ira`)
@@ -3185,7 +3202,9 @@ including a file whose directory sync failed after the hard link.
   file in the run's chain; a listed file moved out, which stops the job, and
   an unlisted one, which is written again; the ranker reading the checked configuration;
   exclusions named; a holiday month-end decided by the real Go ranker; the instance
-  unit and its timer against Boost's), `test_memory.py`
+  unit and its timer against Boost's), `test_sector_refusal.py` (a refused
+  recording stops publication, a failed fetch warns and recent labels
+  still serve), `test_memory.py`
   (`test_the_iras_data_job_warm_up_stays_inside_the_budget` and
   `test_the_iras_data_job_daily_firing_stays_inside_the_budget`: the job
   itself, with the real ranker, on the two-year fixture, its daily firing
