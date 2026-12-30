@@ -876,3 +876,29 @@ func TestThePushoverUnrecordedWarningSurvivesALongPage(t *testing.T) {
 		}
 	}
 }
+
+// A page sent with the unit-failure record carries no unrecorded warning on
+// Pushover: only a page that could not be recorded may say it can repeat and
+// must be acknowledged by hand (alerts-and-dashboard.md, "Pushover
+// details").
+func TestARecordedPushoverPageCarriesNoUnrecordedWarning(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	senders, _, err := buildSenders("pushover", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := report.UnitFailedAlert("host", lockUnit, firstRun, "a reason", lockSaturday)
+	if err := senders[0].send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	messages := pushoverMessages(t, r)
+	got := messages[len(messages)-1]
+	for _, warning := range []string{pushoverUnrecordedWarning, pushoverUnreadableWarning, "Not recorded"} {
+		if strings.Contains(got, warning) {
+			t.Errorf("a recorded Pushover page says %q:\n%s", warning, got)
+		}
+	}
+	if pushoverUnrecorded(a) != "" {
+		t.Errorf("a recorded page gains a Pushover warning: %q", pushoverUnrecorded(a))
+	}
+}
