@@ -24,7 +24,8 @@ type AccountStateWriter interface {
 	WritesAccountState()
 }
 
-// missingAccountState rejects nil failures for every recorder and checks
+// missingAccountState rejects nil processing failures and nil journal error
+// wrappers for every recorder, and checks
 // an opted-in handler's state and marks before append (ADR 0030 §§1, 3).
 // Pass the input followed by the decisions that survived stamping and
 // both original errors. The input and Apply error

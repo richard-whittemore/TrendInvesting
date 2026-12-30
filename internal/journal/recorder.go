@@ -349,8 +349,10 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// Check the original Apply error before either call to record. A
 	// stamp failure would otherwise replace it for a partial append.
 	// An AccountStateWriter must stamp even exempt groups in full (ADR 0030 §1).
+	// A recorder without account-state checks keeps a stamp failure's
+	// valid prefix below even when the Apply error is also invalid (ADR 0027).
 	invalid := r.missingAccountState(group, applyErr, stampErr)
-	if invalid != nil || r.writesAccountState && stampErr != nil {
+	if invalid != nil && (r.writesAccountState || stampErr == nil) || r.writesAccountState && stampErr != nil {
 		r.failed = errors.Join(applyErr, stampErr, invalid)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
 		// On resume a matching omission still stops recording, but only a
@@ -369,7 +371,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// Preserve the live log's input and valid prefix (ADR 0027).
 		// A candidate or resume must never match that prefix as a
 		// complete group. Leaving expected set makes Resume diverge.
-		r.failed = errors.Join(applyErr, stampErr)
+		r.failed = errors.Join(applyErr, stampErr, invalid)
 		if r.log != nil && r.expected == nil {
 			if err := r.record(input, group, stampErr); err != nil {
 				r.failed = errors.Join(r.failed, err)

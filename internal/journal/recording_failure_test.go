@@ -47,8 +47,19 @@ func TestRecorderRejectsNilProcessingFailure(t *testing.T) {
 				before := len(d.calls)
 				for _, in := range testInputs(2) {
 					out, err := r.Apply(t.Context(), in)
-					_, committed := r.Committed(in.ID)
-					if out != nil || !r.Failed() || calls != 1 || committed || r.Len() != 0 || len(d.calls) != before ||
+					c, committed := r.Committed(in.ID)
+					// A plain durable recorder keeps a stamp failure's input and
+					// valid prefix as evidence, as for any stamp failure (ADR 0027).
+					if keep := mode == "durable" && tc.badStamp && in.ID == "evt-1"; keep {
+						if out != nil || !r.Failed() || !committed || len(c.Decisions) != 1 || len(d.calls) == before ||
+							!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "nil processing failure") {
+							t.Fatalf("stamp-failure evidence: released=%d failed=%t commit=%+v,%t log calls=%d err=%v",
+								len(out), r.Failed(), c, committed, len(d.calls)-before, err)
+						}
+						before = len(d.calls)
+						continue
+					}
+					if out != nil || !r.Failed() || calls != 1 || committed || (r.Len() != 0 && !tc.badStamp) || len(d.calls) != before ||
 						!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "nil processing failure") ||
 						strings.Contains(err.Error(), "cannot be journalled") != tc.badStamp {
 						t.Fatalf("released=%d failed=%t calls=%d committed=%t records=%d log calls=%d err=%v",
