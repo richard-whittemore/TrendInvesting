@@ -844,9 +844,11 @@ any other; a failure hook that pages drops the unit's holds the same way. A
 hook with no working channel keeps them for the next check. A drop the hook
 cannot save never stops its page: the page says the unit-failure record could
 not be saved, and the hook then fails. Neither does the record's lock. The
-Pushover title of a page sent after a failed save of the record starts "Reporter state not saved." (with the
-unit's instruction kept), and a reminder sent later in the same firing says
-so too. The hook and the periodic check each wait at most 10 seconds for the lock of
+Pushover title of a page or reminder started after a failed save of the record
+in the same firing starts "Reporter state not saved." (with the unit's
+instruction kept). This is decided once, before its first channel, so if a
+save fails while it is going out, the copies its later channels get are not
+marked. The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
 the page's own delivery (a journal read of up to 15 seconds, then up to 30
 seconds on each channel in turn) still fits both units' start timeouts. A
@@ -1358,9 +1360,9 @@ The delivery rules:
   the record by ID, and the firing fails. The read-only dashboard refuses
   such a log too: its page and `/api/summary.json` show no figure or alert
   from it, only "journal unavailable" (on that account's own card for an
-  `-engine-dir`, or for the whole page for a `-journal` file). Its
-  `/api/journal-slice` does not make this check yet: it still serves that
-  log's tables. Otherwise each open alert
+  `-engine-dir`, or for the whole page for a `-journal` file).
+  `/api/journal-slice` also refuses the log, showing only
+  "journal unavailable" for it. Otherwise each open alert
   (a Degraded, Halted or reconciliation alert you have not acknowledged)
   is then sent to it, its title beginning "state at reporter
   start:", and repeats every `-repeat-interval` until you acknowledge it, as
@@ -1639,9 +1641,11 @@ cannot cancel it when the unit recovers:
 
 - A page sent unrecorded. Its instruction ends with "acknowledge it by hand"
   or adds a troubleshooting reference after those words.
-- A page whose own save to the record failed. It carries no mark of its own;
-  only the pages sent after that failed save in the same firing do. Their
-  Pushover title starts "Reporter state not saved." (the instruction carries
+- A page whose own save to the record failed. It carries no mark of its own,
+  not even on the channels it reaches after the failure; only the pages and
+  reminders started after that failed save in the same firing do (if none
+  follows, nothing on the phone is marked, though the hook or the check still
+  fails with `reporter: write state`). Their Pushover title starts "Reporter state not saved." (the instruction carries
   no extra ending) and their full notice ends "acknowledge it by hand." Such a
   later page may itself still be recorded, and is then cancelled as usual.
 

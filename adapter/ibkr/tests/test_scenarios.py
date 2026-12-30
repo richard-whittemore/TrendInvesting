@@ -20,7 +20,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from scenario_harness import (ACCOUNT, BROKER_SNAPSHOT, DECIDED, FILL, LIFECYCLE, RECONCILIATION, RESULT,  # noqa: E402
-                              RETIRED, SPY_CON_ID, AdapterCrashed, Scenario, close_id, ny, stamp)
+                              RETIRED, SPY_CON_ID, AdapterCrashed, Clock, Scenario, close_id, ny, stamp)
 import relay  # noqa: E402
 import reports  # noqa: E402
 from delivery import nyse_calendar  # noqa: E402
@@ -34,6 +34,27 @@ WEDNESDAY = date(2027, 1, 13)
 HOLIDAY_FRIDAY = date(2027, 1, 15)
 HOLIDAY = date(2027, 1, 18)
 AFTER_HOLIDAY = date(2027, 1, 19)
+
+
+class ClockTests(unittest.TestCase):
+    def test_clock_allows_forward_and_equal_times_but_refuses_to_go_back(self):
+        clock = Clock(ny(TUESDAY, 5, 30))
+        earlier = clock.now()
+        clock.set(ny(TUESDAY, 10))
+        clock.set(ny(TUESDAY, 10))
+        self.assertEqual(clock.now(), ny(TUESDAY, 10))
+        current = clock.now()
+        with self.assertRaises(AssertionError) as caught:
+            clock.set(earlier)
+        self.assertIn(current.isoformat(), str(caught.exception))
+        self.assertIn(earlier.isoformat(), str(caught.exception))
+        self.assertEqual(clock.now(), current)
+
+    def test_negative_advance_cannot_move_the_clock_back(self):
+        clock = Clock(ny(TUESDAY, 10))
+        with self.assertRaises(AssertionError):
+            clock.advance(-1)
+        self.assertEqual(clock.now(), ny(TUESDAY, 10))
 
 
 class ScenarioTest(unittest.TestCase):

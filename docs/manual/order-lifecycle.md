@@ -381,15 +381,18 @@ orders and in the trades, before you do anything else.
 - **A report at a version the program reads** (for example a fill for too
   many shares; the stop names the order): stop the engine, cancel at IBKR
   anything still working, and reconcile. Start a fresh run with the book you
-  read in IBKR, settle the held report with `relay.py resolve --run-ended`,
-  and start the adapter ([operator](operator.md), "A report on a cleared
-  order", has the steps).
-- **A report at an unknown version** (the first stop says "schema version ...
+  read in IBKR. Settle the held report with `relay.py resolve --run-ended`.
+  Take the whole input ID from the `id` field in the pending file because
+  the stop message can mask part of it. Then start the adapter
+  ([operator](operator.md), "A report on a cleared order", has the steps).
+- **A report at an unknown version.** The first stop says "schema version ...
   is not the version ... this build reads", or for the Traditional IRA "is not
-  one of the versions ... this build reads"; each later start's says "cannot be
-  read at line ..."): the programs installed cannot read the ended run's log,
-  so a fresh run's adapter stops at every start, and `resolve --run-ended`
-  refuses for the same reason. The way out is a build that can read it:
+  one of the versions ... this build reads". On a fresh run, the adapter
+  stops at every start. For a queued fill, it stops before reading the ended
+  run's log and says "pending.json.outbox cannot be read: ...". For a pending
+  status report, it says "the engine's durable log ... cannot be read at
+  line ...". In both cases, `resolve --run-ended` refuses because it cannot
+  read the ended run's log. The way out is a build that can read it:
 
   1. Leave the adapter stopped, and stop the engine. Treat the order as sent:
      cancel at IBKR anything still working, and manage the position there by
@@ -401,9 +404,10 @@ orders and in the trades, before you do anything else.
   3. Start a fresh run and state the book you read in IBKR, after the order.
      Always state it here: a fresh run that takes the old run's last close
      does not count what the refused report says.
-  4. Settle the held report with `relay.py resolve --run-ended`, then start
-     the adapter ([operator](operator.md), "A report on a cleared order", has
-     the commands).
+  4. Settle the held report with `relay.py resolve --run-ended`. Take the
+     whole input ID from the `id` field in the pending file because the stop
+     message can mask part of it. Then start the adapter ([operator](operator.md),
+     "A report on a cleared order", has the commands).
 
   If no build reads that version, the adapter wrote it by mistake. Then there
   is no restart until a reviewed fix that reads it is installed: stay

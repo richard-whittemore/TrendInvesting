@@ -1,0 +1,1 @@
+| [Adapter check before sending](momentum.md#the-hard-limits-in-plain-words) | The adapter mirrors the engine's check | Independent hard limits, decided in the ADR 0026 amendment of 2026-12-24. The record of each send verdict is written and tested (`adapter/ibkr/verdict_record.py`, [IBKR adapter](ibkr-adapter.md#the-send-verdict-record)), but nothing calls it yet |

@@ -289,6 +289,18 @@ class AppendTest(Base):
             entry(run="a\x9bb"),
             entry(input_id="in\u202e1"),
             entry(client_order_id="co\u2066"),
+            entry(input_id="in-1\u200b"),
+            entry(client_order_id="co-\ufeff1"),
+            entry(instrument_id="S\u00adYN"),
+            entry(run="run-\u2060a", client_order_id="co-2"),
+            entry(reservations={"mirror": ["co-\u200b1"], "mirror_applied": True}, client_order_id="co-3"),
+            entry(input_id="in-1\u034f", client_order_id="co-4"),
+            entry(client_order_id="co-5\ufe0f"),
+            entry(instrument_id="S\u2800YN", client_order_id="co-6"),
+            entry(run="run-\u3164a", client_order_id="co-7"),
+            entry(reservations={"mirror": ["co\u00a01"], "mirror_applied": True}, client_order_id="co-8"),
+            entry(input_id="in 1", client_order_id="co-9"),
+            entry(input_id="in-\u00e91", client_order_id="co-10"),
             entry(reservations={"mirror": [" "], "mirror_applied": True}),
             entry(read_time=None, read_time_fresh=False, read_time_source="none"),
             entry(read_time_fresh=False),
@@ -605,6 +617,26 @@ class ReaderTest(Base):
                 err = self.assertInvalid()
                 self.assertNotIn("1234567", str(err))
                 os.unlink(self.path)
+
+    def test_spaces_invisible_and_look_alike_characters_in_identifiers_are_refused(self):
+        good = self.good_line()
+        for over in (
+            {"input_id": "in-1\u200b"},
+            {"client_order_id": "co-\ufeff1"},
+            {"instrument_id": "S\u00adYN"},
+            {"run": "run-\u2060a"},
+            {"reservations": dict(good["reservations"], mirror=["co-\u200b1"])},
+            {"input_id": "in-1\u034f"},
+            {"client_order_id": "co-5\ufe0f"},
+            {"instrument_id": "S\u2800YN"},
+            {"run": "run-\u3164a"},
+            {"reservations": dict(good["reservations"], mirror=["co\u00a01"])},
+            {"input_id": "in 1"},
+            {"input_id": "in-\u00e91"},
+        ):
+            with self.subTest(over=over):
+                self.write_obj(dict(good, **over))
+                self.assertInvalid()
 
     def test_bad_times_sides_quantities_and_reading_fields(self):
         for over in (
