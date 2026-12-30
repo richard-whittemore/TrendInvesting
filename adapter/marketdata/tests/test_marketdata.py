@@ -970,20 +970,6 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(record.Corrupt):
                 list(record.iter_rows(path, {}))
 
-    def test_refused_write_creates_no_directories_and_retry_syncs_all_parents(self):
-        rec = self.action_rec(1)
-        with tempfile.TemporaryDirectory() as d:
-            parent = os.path.join(d, "a")
-            target = os.path.join(parent, "b")
-            with self.assertRaisesRegex(record.Corrupt, "expected a list of rows"):
-                record.write(target, dict(rec, rows=None))
-            self.assertEqual(os.listdir(d), [])
-
-            with mock.patch.object(record, "_sync_dir") as sync:
-                path = record.write(target, rec)
-            self.assertEqual(record.read(path), rec)
-            self.assertEqual(sync.call_args_list, [mock.call(target), mock.call(parent), mock.call(d)])
-
     def test_the_directory_and_parents_of_created_directories_are_synced_after_the_link(self):
         with tempfile.TemporaryDirectory() as d:
             target = os.path.join(d, "a", "b")

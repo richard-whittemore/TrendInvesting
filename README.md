@@ -53,10 +53,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   (`adapter/marketdata/`) checks every page of Massive's bars, ticker listings,
   splits and dividends before recording them. A malformed page or a request
   for more than 300 pages or 256 MiB of pages leaves the session or action
-  window open for retry. Before creating missing destination folders or
-  installing a recording, the job checks the entire serialized file against
-  the 256 MiB and 64-level nesting limits. Grouped bar replay, backfill
-  and the pre-upgrade check use the same
+  window open for retry. Before installing a recording, the job checks the
+  serialized file against the 256 MiB and 64-level nesting limits. Grouped
+  bar replay, backfill and the pre-upgrade check use the same
   [streaming checks](docs/manual/market-data.md#recording) and never retry
   by reading the whole file.
   Request diagnostics identify the endpoint without printing URLs or query

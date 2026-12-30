@@ -114,9 +114,8 @@ Whole-market recordings keep the original symbols. See [Encoding](#encoding)
 for how diagnostics display them.
 
 **When a file is installed.** The job checks each temporary recording before
-creating any missing destination folders or linking the file under its final
-name. The entire file must fit in 256 MiB and nest at most 64 objects
-and arrays deep, counting the outer document and the
+it can acquire its final name. The entire file must fit in 256 MiB and nest
+at most 64 objects and arrays deep, counting the outer document and the
 `record` object. JSON escapes, spaces and the digest can put a recording
 over the byte limit even when the downloaded pages fit. Grouped bars,
 splits, dividends and Nasdaq screener rows also pass the streaming checks
@@ -162,10 +161,8 @@ fault. A second write to that name will be refused. A Momentum stream left
 this way is not in the run's manifest yet; the next firing takes it in and
 lists it before it links another stream ("A job for the IRAs", step 4).
 
-If all syncs succeed but the temporary file (`<random>.part`) cannot be
-removed, the command reports `NotCleanedUp` and exits 1. The temporary file
-is in the destination folder or, if that folder was missing when the
-recording started, in its nearest existing ancestor.
+If all syncs succeed but the temporary file (`<random>.part` in the same
+folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
 The message names the installed file first and the temporary file after it.
 The installed recording or stream is durable by then. Keep it in place
 and do not record or re-fetch it again. Fix the fault (a full disk or
