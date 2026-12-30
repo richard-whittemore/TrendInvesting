@@ -87,12 +87,17 @@ class BuiltTableTest(unittest.TestCase):
 
     def test_header_or_divider_in_a_row_file_is_refused(self):
         heading, divider = HEADER.splitlines(keepends=True)
-        for row in (heading, divider, b"| :---|---:|  :-: |\n"):
+        message = (f"{self.first.name}: expected one three-cell data row starting with '| ' "
+                   "and ending with ' |' (not the table header or a divider)")
+        for row in (heading, divider, b"| :---|---:|  :-: |\n",
+                    b"| **Piece** | Built today | Not built yet |\n",
+                    b"| ~~Piece~~ | <b>Built today</b> | [Not built yet](#x) |\n",
+                    b"| [Piece][p] | Built<br>today | [Not built yet](a_(b).md) |\n"):
             self.first.write_bytes(row)
             for args in ((), ("--check",)):
                 with self.subTest(row=row, args=args):
                     self.readme.write_bytes(CURRENT)
-                    self.assert_refused(self.first.name, *args)
+                    self.assert_refused(message, *args)
 
     def test_check_current(self):
         result = self.generate("--check")
@@ -138,6 +143,15 @@ class BuiltTableTest(unittest.TestCase):
     def test_a_second_status_table_outside_the_markers_is_refused(self):
         heading, divider = HEADER.split(b"\n", 1)
         for line in (heading, heading + b" ", b"|Piece|Built today|Not built yet|",
+                     b"| **Piece** | Built today | Not built yet |",
+                     b"| _Piece_ | `Built today` | Not built yet |",
+                     b"| ~~Piece~~ | Built today | Not built yet |",
+                     b"| <b>Piece</b> | Built today | Not built yet |",
+                     b"| [Piece](#x) | Built today | Not built yet |",
+                     b"| [Piece](guide_(v2).md) | Built today | Not built yet |",
+                     b"| [Piece][p] | Built<br>today | Not built<br/>yet |",
+                     b"| [Piece] | Built today | Not built yet |",
+                     b"| \\*\\*Piece\\*\\* | Built today | Not built yet |",
                      b"  |  Piece   |  Built today  |  Not built yet   |  ",
                      b"PIECE | Built\t today | NOT   BUILT yet"):
             table = line + b"\n" + divider + LAST
@@ -145,7 +159,27 @@ class BuiltTableTest(unittest.TestCase):
                 for args in ((), ("--check",)):
                     with self.subTest(line=line, before=data.startswith(table), args=args):
                         self.readme.write_bytes(data)
-                        self.assert_refused("header", *args)
+                        self.assert_refused("a status table header stands outside the built-table markers", *args)
+
+    def test_an_emphasised_header_between_the_markers_is_refused(self):
+        bold = b"| **Piece** | Built today | Not built yet |\n"
+        for args in ((), ("--check",)):
+            with self.subTest(args=args):
+                self.readme.write_bytes(CURRENT.replace(HEADER, HEADER + bold))
+                self.assert_refused("only the generated table may stand between the built-table markers", *args)
+
+    def test_a_whole_line_code_example_of_the_header_is_kept(self):
+        example = b"Write it as `| Piece | Built today | Not built yet |` in prose.\n"
+        for code in (b"`| Piece | Built today | Not built yet |`\n",
+                     b"`Piece | Built today | Not built yet`\n",
+                     b"``Piece | Built today | Not built yet``\n", example):
+            for data in (code + b"\n" + CURRENT, CURRENT + b"\n\n" + code):
+                for args in ((), ("--check",)):
+                    with self.subTest(code=code, before=data.startswith(code), args=args):
+                        self.readme.write_bytes(data)
+                        result = self.generate(*args)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(self.readme.read_bytes(), data)
 
     def test_a_marker_line_altered_in_any_way_is_refused(self):
         for data in (CURRENT.replace(END, END + b" ") + b"\n" + END,

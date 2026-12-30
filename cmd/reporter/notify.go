@@ -494,7 +494,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 		repeat := 0
 		if seen[key] {
-			repeat = repeats[key] + 1
+			repeat = nextCount(repeats[key])
 		}
 		page := a
 		if note != nil {
