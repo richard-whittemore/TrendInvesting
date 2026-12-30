@@ -95,11 +95,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
-  Once the test engine is listening, a rejected group gets one error
-  reply and no decisions. The engine stops before applying the next
-  request. The log ends at the previous commit, with no clean stop
-  marker. The shutdown journal keeps the input and every decision up
-  to the first one that fails its envelope check; a decision rejected
+  Once the test engine is listening, a rejected group gets no decisions
+  and one error reply if it fits. The engine stops before applying the
+  next request. The log ends at the previous commit, with no clean stop
+  marker. When the journal fits, it keeps the input and every decision
+  up to the first one that fails its envelope check. A decision rejected
   for its content is kept.
   Strategy tests send ambiguous payloads (a repeated key or a key outside
   ASCII) for all six marked input types. Each is refused before counting
@@ -107,7 +107,7 @@ each piece does, which decision backs it, and what can go wrong. Its table
   readers refuse the line. Engine tests repeat every case through the
   engine's own composition, with the writer off and on, and check that both
   `-resume` and a fresh `-approval` refuse the log for a person. Over the
-  socket, a refused fill or snapshot gets one error reply and the run stops
+  socket, a refusal that fits gets one error reply and the run stops
   with no clean stop marker. After the refusal, the still-open guard answers
   every request, even the earlier one that released an order, with the stop.
   Over the socket, a clearance under the adapter's name is refused by
@@ -212,8 +212,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   only the error and stop without writing a new account state. If the
   log write or flush fails, the engine releases no decisions from that
   input, even when the commit reads back. The shutdown journal keeps
-  the full group. These tests use synthetic accounts. The installed
-  engine is unchanged.
+  the full group when it fits. Paper Momentum tests also check the
+  [encoding limits](docs/manual/engine.md#encoding-limits-in-paper-momentum-tests).
+  A refusal can fit the journal alone, fit neither recording, or reach
+  both recordings even when the reply is too large to send. These tests
+  use synthetic accounts. The installed engine is unchanged.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
   happened; an **operator** command records the owner's approvals and
