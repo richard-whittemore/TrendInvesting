@@ -316,19 +316,78 @@ func flexKeys(alerts []report.Alert) []string {
 	return keys
 }
 
-// A missing date keeps the stage of a saved weekly warning moving: the
-// saved date still brings its page within seven days of expiry.
-func TestFlexTokenMissingDateEscalatesSavedWarning(t *testing.T) {
-	path := t.TempDir() + "/state.json"
-	note, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
-	flexStep(t, path, "2026-10-29", time.Date(2026, 10, 5, 14, 0, 0, 0, time.UTC), note, phone)
-	if got := flexKeys(note.alerts); len(got) != 1 || got[0] != "flex-token-expiry:boost:routine:2026-10-29" || len(phone.alerts) != 0 {
-		t.Fatalf("expected one weekly warning, got %v and %v", got, flexKeys(phone.alerts))
+// A missing or invalid date keeps the stage of a saved weekly warning
+// moving: the saved date still brings its page within seven days of expiry,
+// and the escalation closes that date's weekly warning as it does with a
+// valid date (reconciliation.md, "Flex token expiry").
+func TestFlexTokenConfigurationFaultEscalatesSavedWarning(t *testing.T) {
+	const date = "2026-10-29"
+	const routine = "flex-token-expiry:boost:routine:" + date
+	const urgent = "flex-token-expiry:boost:urgent:" + date
+	at := time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ problem, bad string }{{"missing", ""}, {"invalid", "bad-input"}} {
+		t.Run(tc.problem, func(t *testing.T) {
+			path := t.TempDir() + "/state.json"
+			tr := &fakeTracker{}
+			note, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+			flexStep(t, path, date, at.AddDate(0, 0, -3), note, phone, newIssues(tr))
+			if got := flexKeys(note.alerts); !slices.Equal(got, []string{routine}) || len(phone.alerts) != 0 || len(tr.issues) != 1 {
+				t.Fatalf("expected one weekly warning, got %v and %v", got, flexKeys(phone.alerts))
+			}
+			warning := tr.issues[0]
+			flexStep(t, path, tc.bad, at.AddDate(0, 0, -2), note, phone, newIssues(tr))
+			if !warning.open || len(warning.comments) != 0 || len(phone.alerts) != 0 {
+				t.Fatal("eight days before expiry the warning should stay open without a page")
+			}
+
+			flexStep(t, path, tc.bad, at, note, phone, newIssues(tr))
+			if got := flexKeys(phone.alerts); !slices.Equal(got, []string{urgent}) {
+				t.Errorf("the saved date should still page, got %v (ntfy %v)", got, flexKeys(note.alerts))
+			}
+			if warning.open || len(warning.comments) != 1 {
+				t.Errorf("escalation left the weekly warning open=%t with %d closing comments", warning.open, len(warning.comments))
+			}
+			seen, sent, repeats, _, err := loadState(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, channel := range []string{"observed", "escalation", "ntfy", issuesChannel} {
+				key := channelKey(channel, routine)
+				if seen[key] || !sent[key].IsZero() || repeats[key] != 0 {
+					t.Errorf("stale warning record %q", key)
+				}
+			}
+			comments := len(warning.comments)
+			flexStep(t, path, date, at.Add(time.Minute), note, phone, newIssues(tr))
+			if len(warning.comments) != comments {
+				t.Error("restoring the same date sent a late cleared notice for the weekly warning")
+			}
+		})
 	}
-	// Friday 10:00 in New York, six days before the saved expiry.
-	flexStep(t, path, "", time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC), note, phone)
-	if got := flexKeys(phone.alerts); len(got) != 1 || got[0] != "flex-token-expiry:boost:urgent:2026-10-29" {
-		t.Errorf("the saved date should still page, got %v (ntfy %v)", got, flexKeys(note.alerts))
+}
+
+// A failed close of the weekly warning never withholds the page, and the
+// close is retried at the next firing (alerts-and-dashboard.md, "Paging
+// invariant").
+func TestFlexTokenMissingDatePagesDespiteWarningCloseFailure(t *testing.T) {
+	path := t.TempDir() + "/state.json"
+	tr := &fakeTracker{}
+	note, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+	at := time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
+	flexStep(t, path, "2026-10-29", at.AddDate(0, 0, -3), note, phone, newIssues(tr))
+	tr.closeFailing = errors.New("synthetic close failure")
+	errs := flexFaultyStep(t, path, "", at, note, phone, newIssues(tr))
+	if !errors.Is(errors.Join(errs...), tr.closeFailing) {
+		t.Errorf("expected the failed close to be reported, got %v", errs)
+	}
+	if got := flexKeys(phone.alerts); !slices.Equal(got, []string{"flex-token-expiry:boost:urgent:2026-10-29"}) ||
+		!slices.Contains(flexKeys(note.alerts), "flex-token-expiry:boost:missing") {
+		t.Errorf("expected the page and missing date notice, got %v and %v", got, flexKeys(note.alerts))
+	}
+	tr.closeFailing = nil
+	flexStep(t, path, "", at.Add(time.Minute), note, phone, newIssues(tr))
+	if tr.issues[0].open || len(phone.alerts) != 1 {
+		t.Error("expected the warning close to retry without a second page")
 	}
 }
 
