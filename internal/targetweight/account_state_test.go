@@ -194,10 +194,10 @@ func (h *countingStateHandler) Apply(ctx context.Context, in event.Envelope) ([]
 	return h.Handler.Apply(ctx, in)
 }
 
-// Without a usable starting state the writer refuses every later input
-// before the handler applies it, even an approval the handler would accept
-// (ADR 0030 §§2–3). A successful dry start allows the run to continue.
-func TestStateWriterRefusesAfterUnacceptedStart(t *testing.T) {
+// If input 2 leaves no usable starting state, the writer refuses every
+// later input before it reaches the handler, even an approval the handler
+// would accept (ADR 0030 §§2–3). A successful dry start lets the run continue.
+func TestStateWriterRefusesAfterNoUsableStart(t *testing.T) {
 	for _, tc := range []string{
 		"armed bar then approval", "refused approval then bar", "dry then mark",
 		"build failure then approval", "stamp failure then approval",
