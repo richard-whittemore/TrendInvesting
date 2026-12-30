@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -595,8 +597,14 @@ func (p *redeliveryPlan) checkResume(t *testing.T) {
 		r.opts.operatorDir = o.operatorDir
 		p.second = p.secondClearance(t)
 	}
+	firstInbox := inboxFiles(t, r.opts.operatorDir)
 	r.withGuard(t, &recovery, func(t *testing.T) {
 		startCheck(t, resumeRun(t.Context(), r.engine, r.rec, recovery))
+		// Resume delivers nothing again (ADR 0027 §4): the first
+		// clearance's record and notes are as the first run left them.
+		if !maps.Equal(firstInbox, inboxFiles(t, r.opts.operatorDir)) {
+			t.Fatal("resume changed the first run's operator inbox")
+		}
 		r.queueSecond(t)
 		before := r.evidence(t)
 		if !bytes.Equal(before.raw, source) || before.groups[len(before.groups)-1].Sent != 0 {
@@ -701,4 +709,23 @@ func TestStateRepeatedExecution(t *testing.T) {
 			}
 		})
 	}
+}
+
+// inboxFiles reads every file in an operator inbox and its notes folder;
+// an empty path (no operator inbox) reads nothing.
+func inboxFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	if dir == "" {
+		return files
+	}
+	for _, d := range []string{dir, operatorNotesDir(dir)} {
+		entries, err := os.ReadDir(d)
+		startCheck(t, err)
+		for _, e := range entries {
+			path := filepath.Join(d, e.Name())
+			files[path] = string(readFile(t, path))
+		}
+	}
+	return files
 }
