@@ -869,7 +869,8 @@ open either way.
    each; allow two or three times as long on the Lightsail server. Encoding
    every file separately instead would have cost about 8 seconds per file,
    over half an hour a run after a year, against the unit's one-hour
-   timeout.
+   timeout. For the cost of streaming large action recordings, see
+   "Memory the data job needs" below.
 5. Writes the engine's input for the new sessions: SPY's bar, then the
    session close, for each session, to
    `/var/lib/trend-investing/data/streams/boost/<TI_RUN>/boost-<YYYY-MM-DD>.jsonl`,
@@ -931,7 +932,7 @@ dividend recordings need the same care: each holds the whole market's
 actions over its window (funds' monthly distributions included), but a
 stream reads only its own instruments' actions. On the server the two-year
 recording `dividends_2025-01-03_2026-10-23.json` is 96,151,003 bytes. The
-job reads those recordings a row at a time and keeps only the actions of
+job normally reads those recordings a row at a time and keeps only the actions of
 the instruments it reads (with every copy of them, to check that two copies
 of one action agree), so its memory no longer depends on a recording's
 size: streaming a synthetic 97.8 MB recording of 390,000 rows peaks at
@@ -945,14 +946,40 @@ synthetic rows, the Boost rerun now peaks at about 53 MB and the momentum
 stream at about 93 MB at the real market's size (the same as without them),
 and a test holds the extra memory that 40,000 other listings' action rows
 may add under 2 MiB on Boost's daily firing, its rerun and the momentum
-stream. The price is time: each firing reads every action recording a row
-at a time three times (once for its windows, and twice for each kind's
-actions: the ids it needs, then their rows), so a firing takes longer than
-before, about 1.5 times as long to read the actions. Writing a recording
-holds no whole copy of its text either: the job takes the digest and writes
-the file as the record is encoded, so writing a synthetic 22.9 MB recording
-peaks at about 0.2 MB beyond the record itself (holding three whole copies,
-as before 2026-12-26, it peaked at about 76 MB). The price is time again:
+stream.
+
+**Time spent reading actions.** Each stream encoding makes two passes over
+each action recording, one to find the ids it needs and one to read their
+rows. Each pass counts the nesting once before streaming (below). On a
+separate synthetic 71 MB recording of 390,000 narrower rows, one pass took
+about 3.9 seconds, including 2.4 seconds counting the nesting. Reading it
+whole took about 0.8 seconds. Scaling by size gives about 5.3 seconds per
+pass over the server's 96 MB recording, or about 11 seconds per encoding.
+These are estimates for that one recording, not timings on the server.
+
+- **Boost warm-up** makes three passes over an existing recording. It
+  checks which dates the windows cover, then encodes the first stream.
+- **Boost daily publication** makes five passes over an existing recording
+  (about 26 seconds for 96 MB). It checks the windows once, encodes all
+  published history once to verify it, then encodes the new stream.
+- **Boost reruns** of an already published session only verify the history,
+  so they take two passes.
+- **Momentum** makes three passes over an existing recording when publishing
+  (window check and new file) or two on a rerun (requested file), plus two
+  more for each other published file it must re-encode because action
+  recordings changed. These counts exclude the manifest's separate file
+  hashes.
+
+The job fetches new recordings after the window check, so each new recording
+takes two passes on a Boost warm-up and four on a Boost daily publication.
+If the exact window the job sets out to record is already on disk,
+verifying its digest adds one pass over that recording.
+
+Writing a recording holds no whole copy of its text either. The job takes
+the digest and writes the file as the record is encoded, so writing a
+synthetic 22.9 MB recording peaks at about 0.2 MB beyond the record itself
+(holding three whole copies, as before 2026-12-26, it peaked at about
+76 MB). The price is time again:
 the file is encoded twice by Python's slower step-by-step encoder, so that
 write takes about 4 s instead of 0.7 s; a 10,000-instrument day's
 recording, about 1 MB, takes about 0.2 s. A window's split and dividend
@@ -965,18 +992,26 @@ recording is one text with no list of rows, so it is always read whole). A
 backfill that finds a session's grouped bars already recorded, on disk or
 written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
-148 MB). Before checking a row at a time, the job counts the nesting of
-objects and arrays in the recording's text, a chunk at a time. If any part
-nests more than 64 levels deep (a row or bar, another field, or a value that
-a repeated field name later replaces), the recording is not checked a row at
-a time at all: it is read whole once, so it is accepted or refused exactly
-as the whole read decides. Otherwise, only a recording that fails the row check is
-read whole, so it is accepted or refused exactly as before, with the same
-message. A valid recording not laid out as the job
-writes it is read whole once and accepted; it is read whole a second time
-only when that first read refuses it, it holds no list of rows, or its
-record is not an object. The second read starts once the first is freed,
-so a refused recording peaks at about one whole read; one in the job's
+148 MB).
+
+Before streaming any rows, the job counts the nesting of objects and arrays
+in the recording's text, a chunk at a time. This applies both when checking
+existing files and when replaying actions, including the pass that finds
+which dates the recordings cover. If any part nests more than 64 levels
+deep (a row or bar, another field, or a value that a repeated field name
+later replaces), the job reads the whole file once for that pass. Memory
+then grows with the file's size. A nesting scan that finds invalid UTF-8
+also defers to the whole reader. If the decoder refuses the recording, the
+job names the corrupt file before using any row or counting the window as
+covered.
+
+For recordings at most 64 levels deep, verification reads the file whole
+only if the row check fails. The whole read decides whether to accept the
+file and gives the same message as before on refusal. For a different file
+layout, verification reads the file whole a second time only if the first
+read refuses it, it holds no list of rows, or its record is not an object.
+The second read starts once the first is freed, so a refused recording
+peaks at about one whole read. A recording in the job's
 layout with no list of rows peaks higher, as its other fields are held
 while it is read whole. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
