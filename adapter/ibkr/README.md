@@ -39,7 +39,8 @@ execution awaits its commission, before any stream entry, and stops for a
 person after three reads in a row without positions or cash.
 At startup, with or without streams, the adapter checks the outbox first,
 then validates any [pending fill](../../docs/manual/ibkr-adapter.md#the-book-basis)
-on its own before resuming delivery or replaying it.
+on its own. A repeated field in the fill's payload stops the adapter
+before delivery resumes or the fill is replayed, leaving the file intact.
 The durable log is read by the one reader the data job shares,
 `adapter/marketdata/engine_log.py`, loaded by path (`wire.marketdata_module`).
 The whole paper day is rehearsed with the real engine

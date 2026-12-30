@@ -1,0 +1,1 @@
+| The engine's checks for repeated top-level field names and for the source, type, configuration hash and full strategy version of each socket request | Yes, in dry-run, paper and live ([engine](engine.md), "What can go wrong"). The new checks take effect on the server after [shadow replay](shadow-replay.md) and manual installation of the engine. | — |
