@@ -643,5 +643,22 @@ class RecordedGroupedCheckMemoryTest(unittest.TestCase):
         self.assertLess(peak, CHECK_ALLOWANCE, "collision grouped check peak {:.1f} MB".format(peak / 1e6))
 
 
+# The nesting count that runs before every streamed check skips a string's characters without saving
+# state per character, so a string many CHUNKs long, plain or all escapes, costs no more than the chunks
+# of text it holds (a backtracking match over one chunk of a string peaked at several megabytes).
+DEPTH_CHECK_ALLOWANCE = 1024 * 1024
+
+
+class NestingCountMemoryTest(unittest.TestCase):
+    def test_a_long_string_is_counted_inside_the_chunk_bound(self):
+        for name, text in (("plain", "x" * (4 * record.CHUNK)), ("escapes", '"\\' * (2 * record.CHUNK))):
+            with self.subTest(string=name), tempfile.TemporaryDirectory() as d:
+                path = action_window(d, "dividends", [{"id": "D", "ticker": text}])
+                got = []
+                peak = traced(lambda: got.append(record.nested_deeper_than_stream_depth(path)))
+                self.assertEqual(got, [False])
+                print("nesting count over a {} string: {:.2f} MB".format(name, peak / 1e6))
+                self.assertLess(peak, DEPTH_CHECK_ALLOWANCE, "nesting count peak {:.1f} MB".format(peak / 1e6))
+
 if __name__ == "__main__":
     unittest.main()

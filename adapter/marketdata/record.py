@@ -329,7 +329,7 @@ def iter_rows(path, header, key="rows"):
 # a check reads the recording whole (docs/manual/market-data.md, "Memory the data job needs").
 STREAM_DEPTH = 64
 _BRACKET = re.compile(r'[\[\]{}"]')
-_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*(")?', re.S)
+_STRING_STOP = re.compile(r'["\\]')   # a plain class, so skipping a string saves no state per character
 
 
 def nested_deeper_than_stream_depth(path):
@@ -346,12 +346,15 @@ def nested_deeper_than_stream_depth(path):
             text += chunk
             pos = 0
             while True:
-                if in_string:
-                    match = _STRING_REST.match(text, pos)
-                    pos = match.end()
-                    if match.group(1) is None:   # the string, or an escape in it, goes on in the next chunk
+                while in_string:
+                    match = _STRING_STOP.search(text, pos)
+                    if match is None or match.group() == "\\" and match.end() == len(text):
                         break
-                    in_string = False
+                    pos = match.end() + (match.group() == "\\")   # a backslash and the character it escapes
+                    in_string = match.group() != '"'
+                if in_string:   # the string, or an escape in it, goes on in the next chunk
+                    pos = len(text) if match is None else match.start()
+                    break
                 match = _BRACKET.search(text, pos)
                 if match is None:
                     pos = len(text)
