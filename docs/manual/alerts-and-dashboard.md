@@ -1356,9 +1356,11 @@ The delivery rules:
   reporter refuses the journal: in place of the journal's alerts, the
   standing and the summary, it sends one urgent journal-refused page naming
   the record by ID, and the firing fails. The read-only dashboard refuses
-  such a log too: it shows no figure or alert from it, only "journal
-  unavailable" (on that account's own card for an `-engine-dir`, or for the
-  whole page for a `-journal` file). Otherwise each open alert
+  such a log too: its page and `/api/summary.json` show no figure or alert
+  from it, only "journal unavailable" (on that account's own card for an
+  `-engine-dir`, or for the whole page for a `-journal` file). Its
+  `/api/journal-slice` does not make this check yet: it still serves that
+  log's tables. Otherwise each open alert
   (a Degraded, Halted or reconciliation alert you have not acknowledged)
   is then sent to it, its title beginning "state at reporter
   start:", and repeats every `-repeat-interval` until you acknowledge it, as
