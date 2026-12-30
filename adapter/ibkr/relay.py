@@ -779,6 +779,14 @@ def _settlement_float(text):
     return value
 
 
+def _settlement_int(text):
+    """Keep integers exact but require the same finite range as floats (AGENTS.md rule 5)."""
+    value = int(text)
+    if not _is_number(value):
+        raise ValueError("non-finite number in settlement")
+    return value
+
+
 def _envelope_fault(entry):
     """Why a stream entry's envelope names could be read as other fields by the engine, else None.
 
@@ -1058,7 +1066,7 @@ class PendingInput:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
     def _read_input_strict(self, f):
-        """The owner commands' read: also refuses a field stated twice at any depth.
+        """Owner commands also refuse repeated fields and integers outside the finite float range at any depth.
 
         An owner command settles only an input it can read one way
         (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
@@ -1066,11 +1074,13 @@ class PendingInput:
         (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
         try:
-            return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float)
+            return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float, parse_int=_settlement_int)
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except _ReadsAsZero as err:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
+        except (ValueError, RecursionError) as err:
+            raise OutboxInvalid("cannot decode the pending file {}: {}".format(self.path, err)) from err
 
     def save(self, envelope):
         # No fallback encoder: the input is asked for again exactly as it was
@@ -1310,7 +1320,8 @@ class PendingInput:
         entries = []
         for n, line in lines:
             entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n),
-                                   parse_float=_settlement_float, parse_constant=_settlement_float)
+                                   parse_float=_settlement_float, parse_constant=_settlement_float,
+                                   parse_int=_settlement_int)
             if (not isinstance(entry, dict) or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))
@@ -1634,8 +1645,9 @@ class Relay:
     name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another, and also, with the lock's
-    descriptor closed, if the lock is a link, is not a regular file or no
-    longer names the locked file after the lock is taken: AGENTS.md rule 5);
+    descriptor closed, if the path is a symbolic link, the file is not a
+    regular file with exactly one hard link or the path no longer names
+    the locked file after acquisition: AGENTS.md rule 5);
     once closed it raises
     PendingInUse rather than connect to the engine, ask it, edit the record
     or send (a sender's own HandoverUnconfirmed still reaches the caller). close_timeout (a finite
@@ -2013,7 +2025,8 @@ def _lock(path, *, owner=None, inspected=None):
 
     Raises ResolveRefused, with the descriptor closed, when the lock cannot
     be opened as a regular file without following a link, or when the path
-    no longer names the locked file once the lock is taken (AGENTS.md
+    is not its only hard link before or after acquisition. Sharing the
+    outbox lock's inode would block the holder on its own lock (AGENTS.md
     rule 5). Owner commands also require the owner and any lock they
     inspected before opening it (docs/manual/redelivery.md, "Who runs the
     commands").
@@ -2030,13 +2043,16 @@ def _lock(path, *, owner=None, inspected=None):
         if owner is not None and opened.st_uid != owner:
             raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
                                  "check the adapter's folder".format(path))
+        if opened.st_nlink != 1:
+            raise ResolveRefused("the lock {} does not have exactly one hard link; check the adapter's "
+                                 "folder".format(path))
         if inspected is not None and not os.path.samestat(inspected, opened):
             raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # flock protects only the opened inode. The other side could
         # already hold a replacement at the path (AGENTS.md rule 5).
         current = _owner_stat(path)
-        if current is None or not os.path.samestat(current, opened):
+        if current is None or current.st_nlink != 1 or not os.path.samestat(current, opened):
             raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
     except BlockingIOError:
         os.close(fd)
@@ -3116,11 +3132,12 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "session_date": (today or _session_today()).isoformat()}
             if unnamed:
                 settlement["set_aside"] = unnamed
-            # Encoded before anything is set aside, recorded or struck, so a
-            # pending file holding NaN or an infinity refuses the settlement
-            # with nothing changed (fail closed, AGENTS.md).
+            # Encoding refuses NaN and infinities but accepts unbounded
+            # integers. Check the reports entering the settlement, leaving
+            # set-aside texts verbatim (docs/manual/redelivery.md, AGENTS.md rule 5).
             for report in behind:
-                _encoded(report, outbox.path, report["id"])
+                text = _encoded(report, outbox.path, report["id"])
+                _handover_json(text, outbox.path, parse_int=_settlement_int)
             _encoded(waiting, pending.path, input_id)
             _encoded(settlement, pending.run_ended_path)
         # Set aside first, then recorded, then struck: a stop after any step

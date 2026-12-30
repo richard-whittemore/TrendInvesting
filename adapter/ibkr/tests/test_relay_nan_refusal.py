@@ -93,6 +93,26 @@ class WriteRefusalTests(unittest.TestCase):
         self.assert_refusal_names(caught, pending.run_ended_path, "session:1")
         self.assertEqual(snapshot(self.dir.name), {})
 
+    def test_saved_settlement_refuses_integer_overflow_at_any_depth(self):
+        pending = PendingInput(self.pending)
+        path = Path(pending.run_ended_path)
+        for field in ("input", "outbox"):
+            for sign in (1, -1):
+                with self.subTest(field=field, sign=sign):
+                    entry = dict(ENTRY, payload={"rows": [{"amount": sign * 10 ** 400}]})
+                    record = dict(input={"id": "session:1"}, outbox=[], unsent=[], refused=relay.RUN_ENDED,
+                                  run="earlier", reason="fresh run", at=ENTRY["event_time"], session_date="2027-01-14")
+                    if field == "input":
+                        record["input"]["payload"] = entry["payload"]
+                    else:
+                        record["outbox"] = [entry]
+                    path.write_text("\n" + json.dumps(record) + "\n")
+                    before = snapshot(self.dir.name)
+                    with self.assertRaisesRegex(relay.HandoverRecordInvalid, "non-finite") as caught:
+                        pending.settled_orders()
+                    self.assertIn(f"{path} line 2", str(caught.exception))
+                    self.assertEqual(snapshot(self.dir.name), before)
+
     def test_the_never_sent_file_names_itself(self):
         pending = PendingInput(self.pending)
         with self.assertRaises(ValueError) as caught:
@@ -115,6 +135,42 @@ class ResolveRefusalTests(unittest.TestCase):
         text = path.read_text()
         self.assertTrue(text.endswith("}"))
         path.write_text(text[:-1] + ',"pad":NaN}')
+
+    def check_integer_overflow_refused(self, location, sign):
+        second = self.loops.left_waiting_by_the_first_run("session:1", commits=True)
+        path = Path(self.loops.pending)
+        nested = [{"amount": sign * 10 ** 400}]
+        if location == "pending":
+            path.write_text(json.dumps(dict(json.loads(path.read_text()), pad=nested)))
+        else:
+            path = Path(self.loops.pending + relay.OUTBOX_SUFFIX)
+            path.write_text(json.dumps([dict(ENTRY, id="fill:tw-paper-1:1", event_type=relay.FILL_TYPE,
+                                             schema_version=relay.FILL_VERSION,
+                                             payload={"client_order_id": "tw-paper-1", "pad": nested})]))
+        before = snapshot(path.parent)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = relay.main(["resolve", "--run-ended", self.loops.pending, "session:1",
+                               "--journal", str(second.path), "--reason", "fresh run"])
+        self.assertEqual(code, 1)
+        self.assertIn(str(path), err.getvalue())
+        self.assertIn("non-finite", err.getvalue())
+        self.assertEqual(snapshot(path.parent), before)
+
+    def test_integer_overflow_in_pending_refuses_settlement(self):
+        self.check_integer_overflow_refused("pending", 1)
+
+    def test_integer_overflow_in_outbox_report_refuses_settlement(self):
+        self.check_integer_overflow_refused("outbox", -1)
+
+    def test_finite_integer_keeps_its_type_and_value_through_settlement(self):
+        second = self.loops.left_waiting_by_the_first_run("session:1", commits=True)
+        pending = PendingInput(self.loops.pending)
+        value = 2 ** 53 + 1
+        pending.save(dict(pending.load(), pad=value))
+        relay.resolve_run_ended(pending, "session:1", "fresh run", str(second.path))
+        stored = pending.run_ended()[0]["input"]["pad"]
+        self.assertIs(type(stored), int)
+        self.assertEqual(stored, value)
 
     def test_resolve_run_ended_refuses_a_pending_file_holding_nan_in_one_line_and_changes_nothing(self):
         second = self.loops.left_waiting_by_the_first_run("session:1", commits=True)

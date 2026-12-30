@@ -229,8 +229,10 @@ refuses if someone replaces an existing lock or the required decisions
 file between the owner check and opening it.
 
 The adapter at startup and the commands open `PENDING_FILE.lock` without
-following a symbolic link. Both require a regular file. Immediately after
-taking the lock, each checks that the path still names the file it locked.
+following a symbolic link. Both require a regular file with exactly one
+hard link before and immediately after taking the lock. If the outbox lock
+named the same file, the program could block waiting for its own lock.
+Each checks that the path still names the file it locked.
 If the file disappeared or was replaced, even by a link back to the same
 file, the program releases the lock and stops. This check cannot detect a
 later replacement. Keep the adapter stopped and check the adapter's folder.
@@ -238,7 +240,10 @@ Never remove the lock file.
 
 Each owner command that reads the pending input refuses it if any
 object repeats a field, even inside the payload or with identical
-values. The adapter's own start read keeps its rules ([IBKR
+values. It also refuses integers outside the finite float range. If an
+integer exceeds the decoder's digit limit or the nesting exceeds its
+depth limit, the command names the pending file and exits with status 1.
+The adapter's own start read keeps its rules ([IBKR
 adapter](ibkr-adapter.md), "What can go wrong").
 `resolve --run-ended` repeats a previous settlement's set-aside notices
 without settling anything only when the pending file is absent. If the
@@ -247,7 +252,9 @@ names the file and refuses without changing the evidence. Leave the adapter
 stopped and keep the file for the developer.
 
 `resolve --run-ended` checks the pending input again before recording
-the settlement. A replacement or a change to the input at this check
+the settlement. It checks the outbox reports entering the settlement
+for overflowing integers too, including nested fields. A replacement
+or a change to the pending input at this check
 stops the command without changing anything.
 
 If the final check just before removal finds a change or cannot read the

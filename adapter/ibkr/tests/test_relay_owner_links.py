@@ -58,6 +58,10 @@ class RelayLockTests(unittest.TestCase):
 
         self.check_change_before_flock(link)
 
+    def test_relay_start_refuses_a_hard_link_added_during_acquisition(self):
+        outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
+        self.check_change_before_flock(lambda path: os.link(path, outbox.lock_path))
+
     def test_relay_start_never_follows_a_lock_link(self):
         target = Path(self.dir.name) / "elsewhere"
         Path(self.pending.lock_path).symlink_to(target)
@@ -274,6 +278,64 @@ class OwnerLinkTests(unittest.TestCase):
         [entry] = outbox.load()
         return original, journal, outbox, entry
 
+    def test_run_ended_refuses_hard_link_to_outbox_lock_before_flock(self):
+        original, journal, outbox, _ = self.queued_retirement()
+        os.link(outbox.lock_path, self.pending.lock_path)
+        before = self.files()
+        opened = []
+        real_open = os.open
+
+        def track_open(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if path == self.pending.lock_path:
+                opened.append(fd)
+            return fd
+
+        def timed_out(signum, frame):
+            self.fail("blocked trying to acquire the same lock twice")
+
+        previous = signal.signal(signal.SIGALRM, timed_out)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        signal.alarm(5)
+        self.addCleanup(signal.alarm, 0)
+        with mock.patch.object(os, "open", track_open), \
+                mock.patch.object(relay.fcntl, "flock", wraps=relay.fcntl.flock) as flock:
+            with self.assertRaises(relay.ResolveRefused) as caught:
+                relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+            flock.assert_not_called()
+        self.assertIn(self.pending.lock_path, str(caught.exception))
+        self.assertEqual(len(opened), 1)
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
+        self.assertEqual(self.files(), before)
+
+    def check_pending_decode_refused(self, text):
+        original, journal, _, _ = self.queued_retirement()
+        Path(self.pending.lock_path).touch()
+        Path(self.pending.path).write_text(text)
+        before = self.files()
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = relay.main(["resolve", "--run-ended", self.pending.path, original["id"],
+                               "--journal", journal, "--reason", "run ended"], today=self.today)
+        self.assertEqual(code, 1)
+        self.assertTrue(err.getvalue().startswith("refused: "), err.getvalue())
+        self.assertIn(self.pending.path, err.getvalue())
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertEqual(self.files(), before)
+
+    def test_run_ended_refuses_pending_integer_beyond_decoder_limit(self):
+        limit = sys.get_int_max_str_digits()
+        if not limit:
+            self.skipTest("integer conversion limit disabled")
+        self.check_pending_decode_refused("1" + "0" * limit)
+
+    def test_run_ended_refuses_pending_nesting_beyond_decoder_limit(self):
+        depth = sys.getrecursionlimit() + 1
+        # Exercise the recursive decoder even on Python versions whose C
+        # scanner can read this depth (AGENTS.md rule 5).
+        with mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner):
+            self.check_pending_decode_refused("[" * depth + "]" * depth)
+
     def stop_before_strike(self):
         original, journal, outbox, entry = self.queued_retirement()
         with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
@@ -345,7 +407,12 @@ class OwnerLinkTests(unittest.TestCase):
                 with replace, self.assertRaises(relay.SettledNotCleared) as caught:
                     relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today,
                                             set_aside_malformed=True)
-                self.assertIsInstance(caught.exception.__cause__, failure)
+                cause = caught.exception.__cause__
+                if case in ("torn", "encoding", "nested"):
+                    self.assertIsInstance(cause, relay.OutboxInvalid)
+                    self.assertIn(self.pending.path, str(cause))
+                    cause = cause.__cause__
+                self.assertIsInstance(cause, failure)
                 self.assertEqual(caught.exception.set_aside, [text])
                 self.assertEqual(self.pending.run_ended()[0]["set_aside"], [text])
                 self.assertEqual(relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX).load(), [])
