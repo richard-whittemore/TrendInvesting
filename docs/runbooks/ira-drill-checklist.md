@@ -31,7 +31,7 @@ with identifiers. Mask `DU` plus **letters and digits** (lesson L12).
 | Step | Owner action and expected result | Date | Outcome | Evidence / observation |
 | --- | --- | --- | --- | --- |
 | paper-free | Confirm the IRA has its own paper login and paper account, separate from Boost's (2026-11-03 owner decision; the 2026-10-29 sequencing on one paper account is superseded). | | | |
-| no-borrow | Confirm in Client Portal that the real IRA cannot borrow: No Borrow Margin for a margin IRA, or account type Cash (as recorded for the Traditional IRA, 2026-11-29). Record the type: a Cash-type IRA's budget source is `cash-account` (ADR 0026, amendment of 2026-12-25). | | | |
+| no-borrow | Confirm in Client Portal that the real IRA cannot borrow: No Borrow Margin for a margin IRA, or account type Cash (as recorded for the Traditional IRA, 2026-11-29). Record the type. For a Cash-type IRA, `cash-account` is the decided budget source (ADR 0026, amendment of 2026-12-25), but no configuration uses it yet: keep `total-cash` on paper until its later slices land (live with `cash-account` is refused, and the adapter refuses every buy under it). | | | |
 | fractional | Confirm fractional trading enabled on the real IRA; confirm M6b adapter/reporting readiness before paper. | | | |
 | market-data | Confirm the username's IBKR market-data subscriptions and permissions cover every IRA stock, SPY, IEF and SHY; fresh recorded marks arrive. | | | |
 | same-day | Run the installed IRA's same-day probe before leaving the server; record its PASS (lesson L10). | | | |

@@ -1695,7 +1695,8 @@ it sells again, sized from the 14 shares held.
   `cash-account` budget source before it goes live: covering sales the run
   cannot see, the recorded settlement calendar and the adapter's cash
   limit, then switching its configuration to it (ADR 0026, amendment of
-  2026-12-25).
+  2026-12-25), or else the account switched to IRA Margin, the owner's
+  pending step under plan decision D5.
 
 Re-delivery of released orders after a restart is built: see
 [re-delivery](redelivery.md). The README's
