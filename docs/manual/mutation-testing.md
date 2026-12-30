@@ -247,14 +247,14 @@ each survivor:
    fails against the mutated code and passes against the real code (AGENTS.md
    rule 1). Run `make mutation` again and check that the survivor is gone.
    For a single Go package, you can rerun just that package from the
-   repository root. This example checks Momentum. Choose a fresh output
-   filename if `rerun.json` already exists.
+   repository root. This example checks Momentum. Make sure `TMPDIR`
+   points to a writable directory outside the checkout.
 
    ```sh
    go tool gremlins unleash --silent --invert-logical \
      --invert-assignments=false --invert-bwassign=false \
      --remove-self-assignments=false --test-selection=false \
-     --workers 4 --timeout-coefficient 50 --output rerun.json \
+     --workers 4 --timeout-coefficient 50 --output "$TMPDIR/rerun.json" \
      --exclude-files 'backtest\.go$' --exclude-files 'history\.go$' \
      ./internal/targetweight/momentum
    ```
