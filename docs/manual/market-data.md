@@ -2390,7 +2390,9 @@ Choose between them only with help.
   exactly alike, written with an escape such as `\u0063lose`, or matched
   only by the engine's case-insensitive match; no broken escape; no
   character too new for its Python). It reads every field each input
-  states, so an exact repeat is refused too, and it reads the input's type
+  states. An exact repeat anywhere in the pending input stops the adapter
+  at the earlier file read with “states the field ... twice in one object”
+  ([IBKR adapter](ibkr-adapter.md)). The stream check reads the input's type
   as the engine does, whatever its case (`TYPE` is the type; a pending
   input that states its type only in another case is stopped first by the
   margin check, as one that cannot be classified: [the IBKR

@@ -1965,8 +1965,7 @@ class DeliveryTests(unittest.TestCase):
         return damage
 
     def test_a_saved_bar_stating_a_field_twice_exactly_stops_the_restart_before_anything_is_resumed(self):
-        # The pending input and staged lines are decoded with every pair kept,
-        # so a repeat a plain JSON reader would collapse is still refused
+        # Both readers refuse a repeat before the stream field-name check
         # (docs/manual/market-data.md, "What happens to the file").
         for where in ("pending", "staged"):
             for spelling in ("close", "\\u0063lose"):
@@ -1978,9 +1977,11 @@ class DeliveryTests(unittest.TestCase):
                         self.assert_restart_refused(where, 'line [0-9]+ states the field "close" twice',
                                                     self.repeat_close(spelling), delivery.DeliveryRecordInvalid)
                         continue
-                    self.assert_restart_refused(where, '{} [^\n]*states "close" more than once under the engine\'s '
-                                                       'case-insensitive match'.format(where),
-                                                self.repeat_close(spelling))
+                    err = self.assert_restart_refused(where, r'pending\.json states the field "close" twice',
+                                                      self.repeat_close(spelling))
+                    self.assertIn("pending input could not be read to check released orders", str(err))
+                    self.assertRegex(self.saved_keys_refusal(), 'pending [^\n]*states "close" more than once under '
+                                                               'the engine\'s case-insensitive match')
 
     def test_a_saved_bar_whose_type_field_is_spelled_in_another_case_is_still_judged_at_the_restart(self):
         # The engine matches the envelope's type field case-insensitively, so
