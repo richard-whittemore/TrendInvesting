@@ -460,7 +460,8 @@ func (r *redeliveryRun) checkRun(t *testing.T, stopped bool) {
 		compareStartEntries(t, history.Entries, r.want)
 		p.fill.checkMark(t, history.Entries, p.fill.diagnostic)
 		if r.enabled {
-			p.fill.checkStates(t, history.Entries[:len(history.Entries)-2])
+			marks := len(p.inputs) - len(p.fill.inputs)
+			p.fill.checkStates(t, history.Entries[:len(history.Entries)-2*marks])
 			last := history.Entries[len(history.Entries)-1].Envelope
 			state, err := event.DecodeAccountState(last.Payload, last.SchemaVersion)
 			startCheck(t, err)

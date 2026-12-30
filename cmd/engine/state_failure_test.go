@@ -402,6 +402,13 @@ func (c *fsCase) expected(t *testing.T, control []fsResult, enabled bool) []jour
 				!reflect.DeepEqual(a.RebalanceInProgress, c.approval.Momentum.RebalanceInProgress) {
 				t.Fatal("wrong accepted rebalance")
 			}
+		case in.ID == "fill:rest" && c.cfg.StrategyID == "momentum" && fsOrder(t, c.releases[0], c.cfg.AccountID).Side == event.OrderSideSell:
+			// The last sell releases buys in the same group (ADR 0030 §1).
+			if !slices.ContainsFunc(ds, func(d event.Envelope) bool {
+				return d.Type == event.OrderReleasedEventType && fsOrder(t, d, c.cfg.AccountID).Side == event.OrderSideBuy
+			}) {
+				t.Fatal("expected a buy release on the completing sale")
+			}
 		case i <= 1 || in.Type == event.FillEventType:
 			if len(ds) != 0 {
 				t.Fatalf("unexpected control decision on %s", in.ID)

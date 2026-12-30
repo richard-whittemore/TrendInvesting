@@ -1106,9 +1106,10 @@ fresh request at that number delivers the waiting clearance and transfer.
 
 In paper tests for both Boost and Momentum, the engine accepts one
 share, refuses a fill for an unknown order and accepts the remainder.
-The tests repeat or change the first two requests immediately and
-after later inputs. The recorded states still credit the first share
-and the remainder exactly once each. These are synthetic requests.
+The tests repeat and alter all three requests for buys and the final
+fill for sales, both immediately and after a later input. The recorded
+states still credit the first share and the remainder exactly once each.
+These are synthetic requests.
 On conflicting content in a running account,
 [stop both programs and investigate](restart.md#the-stop-sentence).
 

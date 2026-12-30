@@ -65,12 +65,20 @@ func TestStateRedelivery(t *testing.T) {
 	}
 	for _, strategy := range []string{"boost", "momentum"} {
 		for _, when := range []string{"after_newer", "immediate"} {
-			for _, fill := range []struct{ outcome, id string }{
-				{"accepted", "fill:part"},
-				{"refused", "fill:unknown"},
+			for _, fill := range []struct {
+				name, id string
+				sell     bool
+			}{
+				{"accepted", "fill:part", false},
+				{"refused", "fill:unknown", false},
+				{"buy_rest", "fill:rest", false},
+				{"sell_rest", "fill:rest", true},
 			} {
-				t.Run(fill.outcome+"/fill_"+strategy+"/"+when, func(t *testing.T) {
-					p := redeliveryFills(t, strategy, fill.id)
+				t.Run(fill.name+"/fill_"+strategy+"/"+when, func(t *testing.T) {
+					p := redeliveryFills(t, strategy, fill.id, fill.sell)
+					if when == "after_newer" && fill.id == "fill:rest" {
+						p.extend(t, "newer", false)
+					}
 					p.continueAt(t, when)
 					p.exerciseRedelivery(t)
 				})
@@ -386,14 +394,14 @@ func (p *redeliveryPlan) continueAt(t *testing.T, when string) {
 	p.extend(t, "fresh", p.clearance.ID != "")
 }
 
-// Probe either the counted share or the refusal. The middle fill remains
+// Probe either accepted fill or the refusal. The middle fill remains
 // the sole refusal and the accepted remainder must complete the order
 // exactly once (ADR 0030 §§1–3).
-func redeliveryFills(t *testing.T, strategy, targetID string) *redeliveryPlan {
-	c, order := fsReleased(t, strategy, false)
+func redeliveryFills(t *testing.T, strategy, targetID string, sell bool) *redeliveryPlan {
+	c, order := fsReleased(t, strategy, sell)
 	one := event.QuantityUnits(order.QuantityScale)
-	if order.Side != event.OrderSideBuy || order.Quantity <= one {
-		t.Fatal("expected a buy of more than one share")
+	if order.Quantity <= one {
+		t.Fatal("expected an order of more than one share")
 	}
 	at := c.last().EventTime.Add(time.Minute)
 	c.fill(t, order, "part", one, at)
@@ -445,10 +453,12 @@ func (p *redeliveryPlan) predicted(t *testing.T, enabled bool) []journal.Entry {
 		return p.entries(t, enabled)
 	}
 	want := p.fill.expected(t, p.control, enabled)
-	mark := p.inputs[len(p.inputs)-1]
 	seq := uint64(len(want) - len(p.fill.inputs))
-	want = append(want, journal.Entry{Kind: journal.KindInput, Envelope: mark})
-	if enabled {
+	for _, mark := range p.inputs[len(p.fill.inputs):] {
+		want = append(want, journal.Entry{Kind: journal.KindInput, Envelope: mark})
+		if !enabled {
+			continue
+		}
 		state, err := p.fill.state(mark, false)
 		startCheck(t, err)
 		d := conclusionEnvelope(t, mark, fmt.Sprintf("account-state:%d", mark.Sequence), event.AccountStateEventType, 1, state)
