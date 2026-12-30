@@ -2740,6 +2740,27 @@ test ! -e "$TI_PREFIX/releases/installing" || fail "swap left installing"
 expect "swap: lock" removed "$(lockd)"
 expect "swap: closed" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
 
+# After reader loss the operator still needs the close ALERT on success and
+# the names of retained copies on failure (server.md, "If a release fails part way").
+fresh_server
+expect "reader lost before failed close" 0 "$(FAKE_MAINT_FAIL=end stream_run swap-nopipe --engine v1.0.0)"
+streamed swap-nopipe "reader lost before failed close"
+grep -Fq "ALERT: the maintenance window could not be closed; it ends" "$work/out.2" || fail "reader lost: no close ALERT on stderr"
+if grep -Fq "reporter installed" "$work/out.2"; then fail "reader lost: progress went to stderr"; fi
+expect "reader lost before failed close: lock" removed "$(lockd)"
+
+fresh_server
+cp -R "$work/baseline/." "$TI_PREFIX/"
+expect "prepare kept copies" 0 "$(run --auto-only v1.1.0)"
+kept=$TI_PREFIX/releases/v1.1.0/.starter-installed
+expect "reader lost before unfinished recovery" 1 "$(TI_RELEASE_WAIT=1 FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$kept?(.sha256))" stream_run put-back-nopipe v1.2.0)"
+streamed put-back-nopipe "reader lost before unfinished recovery"
+test -f "$kept" && test -f "$kept.sha256" && test -f "$TI_PREFIX/releases/installing" || fail "reader lost: missing retained copy, checksum or mark"
+grep -Fq "WARNING: could not remove $TI_PREFIX/releases/installing" "$work/out.2" || fail "reader lost: no mark WARNING on stderr"
+grep -Fq "ALERT: these copies kept with v1.1.0 could not be removed, nor their checksums: $kept;" "$work/out.2" || fail "reader lost: no retained copy ALERT on stderr"
+tail -1 "$work/out.2" | grep -Fq "recovery is unfinished" || fail "reader lost: missing final recovery outcome"
+expect "reader lost before unfinished recovery: lock" removed "$(lockd)"
+
 fresh_server
 expect "closed stdout: cleanup still runs and the outcome names the close" 1 "$(FAKE_MAINT_FAIL=end stream_run stdout-closed --engine v1.2.0)"
 streamed stdout-closed "closed stdout"
@@ -2810,10 +2831,18 @@ finally:
 # Bash cannot set a trap for a signal ignored on entry.
 trap : "$1"
 [[ $(trap -p "$1") == *:* ]] || { echo "$1 ignored on entry"; exit 2; }
-shift
-exec "$@"
+trap - "$1"
+# Bash can defer INT while waiting for timeout. Record the release shell's
+# disposition at the close (server.md, "If a release fails part way").
+sig=$1
+timeout() {
+  trap -p "$sig" >>"$FAKE_CTL_LOG"
+  command timeout "$@"
+}
+source "$2" "${@:3}"
 WRAP
   test -e "$work/ctl.log.hang" || fail "$sig during a stalled close: the close never stalled"
+  grep -Fxq "trap -- '' SIG$sig" "$work/ctl.log" || fail "$sig is not ignored at the start of the close"
   expect "$sig during a stalled close: exit 1" 1 "$s"
   last_is "$sig during a stalled close" "$out_line$w_alert" "$work/out"
   expect "$sig during a stalled close: the lock" removed "$(lockd)"

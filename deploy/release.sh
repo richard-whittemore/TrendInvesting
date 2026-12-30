@@ -1059,7 +1059,12 @@ fi
 # because bash 3.2 can flush a failed printf into the next command substitution.
 trap '' PIPE
 (write_line "checking ${tag:-rollback}") 2>/dev/null || die "could not write to stdout; nothing replaced"
-log() { (write_line "$@") 2>/dev/null || :; }
+log() {
+  (write_line "$@") 2>/dev/null && return 0
+  case "$*" in
+    ALERT:*|WARNING:*) (write_line "$@") >&2 2>/dev/null || : ;;
+  esac
+}
 
 # refuse_if_engine_busy: refuses while an engine unit is mid-restart, since a
 # release then could land between its stop and its start; a systemctl that

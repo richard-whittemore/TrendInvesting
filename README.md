@@ -457,7 +457,9 @@ the install lock, marking an engine install or opening a maintenance window,
 `ti-release` writes a line to standard output. If the write fails, the install
 or rollback exits 1 with `nothing replaced`. If the reader goes away later,
 failed progress messages do not interrupt the swap, recovery or recording
-the result. Check `sudo ti-release --status` if you lose the output.
+the result. If an `ALERT` or `WARNING` cannot be written to standard output,
+`ti-release` tries standard error for that line. Check `sudo ti-release --status`
+if you lose the output.
 
 After a put-back attempt, `ti-release` tries to close its window (within
 `TI_RELEASE_CLOSE_WAIT` seconds, default 25, or 5 seconds more if the close
