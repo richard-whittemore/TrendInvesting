@@ -84,3 +84,19 @@ class BuiltTableTest(unittest.TestCase):
                 self.readme.write_bytes(data)
                 self.assert_refused("marker", "--check")
                 self.assert_refused("marker")
+
+    def test_a_file_not_named_as_a_row_is_refused(self):
+        for name in ("30-x.MD", "30-x.markdown", "30-x.md.txt", "100-x.md", "x.md", "3-x.md", "30-X.md", "30_x.md"):
+            with self.subTest(name=name):
+                stray = self.rows / name
+                stray.write_bytes(LAST)
+                self.assert_refused(name, "--check")
+                self.assert_refused(name)
+                stray.unlink()
+
+    def test_no_rows_is_refused(self):
+        for path in self.rows.iterdir():
+            path.unlink()
+        (self.rows / "README.md").write_text("Instructions\n")
+        self.assert_refused("no row files", "--check")
+        self.assert_refused("no row files")
