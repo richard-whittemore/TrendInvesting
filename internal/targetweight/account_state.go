@@ -39,8 +39,9 @@ type stateWriter struct {
 	inner   StateHandler
 	build   func(StateResult) (event.AccountStatePayload, error)
 	opening event.Envelope
-	// unaccepted records an unusable start even if the writer cannot
-	// build or stamp its state (ADR 0030 §2).
+	// unaccepted stays set after an unaccepted start, a processing
+	// failure or run-stopping refusal at input 2, or a failure to build
+	// or stamp the first state (ADR 0030 §§2–3).
 	unaccepted bool
 }
 
@@ -62,13 +63,14 @@ func (w *stateWriter) AwaitApproval() {
 // Apply concludes a completed group after the handler has classified it
 // (ADR 0030 §§1, 3). Leave the original prefix and both causes for the
 // recorder if construction fails. Only the recorder can commit the group.
-// An unaccepted start, a processing failure at input 2 or a refusal that
-// stops the run at input 2 leaves no usable starting state (ADR 0030 §2).
+// At input 2, an unaccepted start, a processing failure, a refusal
+// that stops the run or a failure to build or stamp the first state
+// leaves the run without a usable starting state (ADR 0030 §§2–3).
 // The writer refuses every later input before the handler applies it and
 // emits no state, which stops the recorder before commit (ADR 0030 §1).
 func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	if w.unaccepted {
-		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start marked required-approval-not-accepted, so this run has no usable starting state and decides nothing (ADR 0030 §2)", in.ID, in.Sequence)
+		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start that left this run with no usable starting state, so it decides nothing (ADR 0030 §§2–3)", in.ID, in.Sequence)
 	}
 	out, applyErr := w.inner.Apply(ctx, in)
 	if in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
@@ -100,6 +102,9 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	}
 	p, err := w.build(result)
 	if err != nil {
+		if in.Sequence == 2 {
+			w.unaccepted = true
+		}
 		return out, stateConstructionError(applyErr, fmt.Errorf("targetweight: build account state for %s: %w", in.ID, err))
 	}
 	p.Start = start
@@ -108,6 +113,9 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	}
 	state, err := w.inner.stamp(fmt.Sprintf("account-state:%d", in.Sequence), event.AccountStateEventType, event.AccountStateSchemaVersion, in.EventTime, in, p)
 	if err != nil {
+		if in.Sequence == 2 {
+			w.unaccepted = true
+		}
 		return out, stateConstructionError(applyErr, err)
 	}
 	return append(out, state), applyErr

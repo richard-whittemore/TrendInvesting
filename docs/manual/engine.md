@@ -1057,9 +1057,12 @@ The same checks apply on replay.
   contains one, the writer preserves the text of the failure and its
   wrappers, but drops their types and identities. `errors.Is` and
   `errors.As` can still find causes off those paths.
-- **A processing failure or a refusal that stops the run at input 2**
-  leaves the run without a first account state. The writer refuses
-  every later input before the strategy sees it, even a valid approval.
+- **Input 2 is the first input after configuration.** If processing it
+  fails or a refusal stops the run, there is no first account state.
+  The same is true if the writer cannot build or record that state,
+  even on a dry run or after the strategy accepts approval. In all
+  these cases the writer refuses every later input before the strategy
+  sees it, even a valid approval.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
