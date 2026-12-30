@@ -180,11 +180,18 @@ func (w *shutdownOutput) Write(b []byte) (int, error) {
 
 func (r *shutdownRun) install(t *testing.T, done <-chan struct{}) func() {
 	original, oldSink := liveStrategies, durableLogSink
-	restore := sync.OnceFunc(func() {
-		if !joinConclusion(done, r.bound, func() { liveStrategies, durableLogSink = original, oldSink }) {
+	stillRunning := false
+	join := sync.OnceFunc(func() {
+		stillRunning = !joinConclusion(done, r.bound, func() { liveStrategies, durableLogSink = original, oldSink })
+	})
+	// Fail outside the OnceFunc, which would turn t.Fatal into a panic.
+	restore := func() {
+		t.Helper()
+		join()
+		if stillRunning {
 			t.Fatal("engine still running, shared globals left installed")
 		}
-	})
+	}
 	t.Cleanup(restore)
 	liveStrategies = slices.Clone(original)
 	for i, s := range original {
@@ -224,9 +231,6 @@ func (r *shutdownRun) pending(t *testing.T) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.abandoned && len(r.events) == 0 {
-		t.Fatal("missing observation of run parked in wireGuard.close")
-	}
 	if (!r.abandoned && len(r.events) != 0) || (r.abandoned && !slices.Equal(r.events, []string{"parked"})) {
 		t.Fatalf("early shutdown with Sync held: %v", r.events)
 	}
