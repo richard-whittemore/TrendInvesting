@@ -1472,7 +1472,8 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
 5. Records first, before asking Massive anything, the latest session's
    sector labels (the sources serve only that session's files, so a morning
    when Massive fails still keeps them; a source that is down is named in a
-   warning line). Then the ECB's exchange rates for dividends paid in
+   warning line, but a sector recording already on disk that cannot be read
+   or fails its checks stops the job, below). Then the ECB's exchange rates for dividends paid in
    another currency ("Dividend currencies", below): a failed download is a
    warning line and the job goes on, but a revised or broken rate history
    stops it. Then each session since the run's last file: the
@@ -1615,6 +1616,16 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
   labels and fetches only the sector sources still missing for that
   session, possibly none.
+- "the sector recording of ... is refused: ...; this stops the job for a
+  person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
+  session's file is already on disk, but it cannot be read, or its text is
+  not a complete recording, or its digest does not match. Waiting does not
+  clear it, so the job publishes nothing at this firing, nor at any later one
+  until the file is settled. Stop the IRA's job, keep the file as it is (do not
+  edit or delete it), check the named file and its reason, and stop for a
+  person. As for other recordings, it may be restored only from a separate,
+  unchanged copy of the recording files, with the data timers stopped; never
+  roll the server back to a snapshot for it.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows

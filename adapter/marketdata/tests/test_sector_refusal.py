@@ -1,0 +1,109 @@
+"""Tests for the data job's sector step refusing a sector recording already on disk: a recording the reader
+refuses stops the firing for a person and nothing is published, while a source that is down while a missing
+recording is fetched is only a warning (docs/manual/market-data.md, "A job for the IRAs"). Synthetic data only;
+no network."""
+import datetime as dt
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from marketdata import massive, record, sectors
+from marketdata.tests.test_compact import FakeRanker
+from marketdata.tests.test_encode import bars_for, build
+from marketdata.tests.test_sectors import screener
+from marketdata.tests.test_tidata import after_settle
+from marketdata.tests.test_tidata_momentum import FakeMassive, MomentumJob, sector_pages
+
+D = dt.date
+DAY = D(2026, 11, 27)
+
+
+class SectorRefusalTest(unittest.TestCase):
+    """The firing for the latest session, 2026-11-27, with that session's sector recordings on disk or not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "data"
+        self.data.mkdir()
+        build(str(self.data))
+        os.remove(self.data / "grouped_2026-11-27.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def job(self, sectors_get=sector_pages):
+        return MomentumJob(self.tmp.name, data=self.data, client=FakeMassive({DAY: bars_for(DAY)}),
+                           ranker=FakeRanker(), sectors_get=sectors_get)
+
+    def nasdaq_recording(self):
+        """A good screener recording of the session, as the job writes it."""
+        rows = json.loads(screener(("CCC", "Energy"), ("AAA", "Finance")))["data"]["rows"]
+        return record.write(str(self.data), {"kind": "sectors-nasdaq", "source": sectors.NASDAQ_SOURCE,
+                                             "session": DAY.isoformat(),
+                                             "fetched_at": "2026-11-27T22:05:00Z", "url": sectors.NASDAQ_URL,
+                                             "rows": rows})
+
+    def assert_refused(self, path):
+        job = self.job()
+        before = Path(path).read_bytes()
+        status, out, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("ti-data refused:", err)
+        self.assertIn(str(path), err)
+        self.assertIn("this stops the job for a person", err)
+        self.assertNotIn("were not recorded", err)
+        self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
+        self.assertEqual(Path(path).read_bytes(), before)   # the refused file is kept as it is
+
+    def test_a_garbled_existing_recording_refuses_the_firing(self):
+        path = self.data / "sectors-iwv_2026-11-27.json"
+        path.write_text('{"record": {"kind": "sectors-iwv", "body": "trunc')
+        self.assert_refused(path)
+
+    def test_an_existing_recording_with_a_malformed_token_refuses_the_firing(self):
+        path = self.data / "sectors-iwv_2026-11-27.json"
+        path.write_text('{"record": NaNa, "sha256": "00"}')
+        self.assert_refused(path)
+
+    def test_an_existing_screener_recording_with_a_wrong_digest_refuses_the_firing(self):
+        path = Path(self.nasdaq_recording())
+        doc = json.loads(path.read_text())
+        doc["sha256"] = "0" * 64
+        path.write_text(json.dumps(doc))
+        self.assert_refused(path)
+
+    def test_an_existing_recording_that_cannot_be_read_refuses_the_firing(self):
+        path = self.data / "sectors-iwv_2026-11-27.json"
+        path.mkdir()   # on disk, but open() refuses it (IsADirectoryError)
+        job = self.job()
+        status, out, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("ti-data refused:", err)
+        self.assertIn(str(path), err)
+        self.assertIn("this stops the job for a person", err)
+        self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
+
+    def test_a_good_existing_recording_publishes_as_before(self):
+        self.nasdaq_recording()
+        job = self.job()
+        status, _, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 0, err)
+        self.assertTrue(job.path(DAY).exists())
+        self.assertNotIn("were not recorded", err)
+
+    def test_a_source_down_while_fetching_still_only_warns(self):
+        def down(url):
+            raise massive.MarketDataError("HTTP 503 from a sector source")
+        job = self.job(sectors_get=down)
+        status, _, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 0, err)
+        self.assertIn("the sector labels of 2026-11-27 were not recorded (MarketDataError: HTTP 503", err)
+        self.assertNotIn("refused", err)
+        # As before: with no labels within the week, the firing before the last morning one waits for them.
+        self.assertIn("the sector labels of 2026-11-27 are not recorded yet", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
