@@ -108,9 +108,10 @@ class WriteRefusalTests(unittest.TestCase):
                         record["outbox"] = [entry]
                     path.write_text("\n" + json.dumps(record) + "\n")
                     before = snapshot(self.dir.name)
-                    with self.assertRaisesRegex(relay.HandoverRecordInvalid, "non-finite") as caught:
+                    with self.assertRaisesRegex(relay.HandoverRecordInvalid, "integer outside the finite float range") as caught:
                         pending.settled_orders()
                     self.assertIn(f"{path} line 2", str(caught.exception))
+                    self.assertNotIn("is not JSON", str(caught.exception))
                     self.assertEqual(snapshot(self.dir.name), before)
 
     def test_the_never_sent_file_names_itself(self):
@@ -148,12 +149,19 @@ class ResolveRefusalTests(unittest.TestCase):
                                              schema_version=relay.FILL_VERSION,
                                              payload={"client_order_id": "tw-paper-1", "pad": nested})]))
         before = snapshot(path.parent)
+        if location == "outbox":
+            with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                relay.resolve_run_ended(PendingInput(self.loops.pending), "session:1", "fresh run", str(second.path))
+            self.assertIn(str(path), str(caught.exception))
+            self.assertIn("fill:tw-paper-1:1", str(caught.exception))
+            self.assertNotIn("is not JSON", str(caught.exception))
         with contextlib.redirect_stderr(io.StringIO()) as err:
             code = relay.main(["resolve", "--run-ended", self.loops.pending, "session:1",
                                "--journal", str(second.path), "--reason", "fresh run"])
         self.assertEqual(code, 1)
         self.assertIn(str(path), err.getvalue())
-        self.assertIn("non-finite", err.getvalue())
+        self.assertIn("an integer outside the finite float range", err.getvalue())
+        self.assertNotIn("in settlement", err.getvalue())
         self.assertEqual(snapshot(path.parent), before)
 
     def test_integer_overflow_in_pending_refuses_settlement(self):

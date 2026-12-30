@@ -16,6 +16,16 @@ import relay
 import test_relay
 
 
+def guard_against_self_lock(case):
+    def timed_out(signum, frame):
+        case.fail("blocked trying to acquire the same lock twice")
+
+    previous = signal.signal(signal.SIGALRM, timed_out)
+    case.addCleanup(signal.signal, signal.SIGALRM, previous)
+    signal.alarm(5)
+    case.addCleanup(signal.alarm, 0)
+
+
 class RelayLockTests(unittest.TestCase):
     setUp = test_relay.RelayTests.setUp
     relay = test_relay.RelayTests.relay
@@ -61,6 +71,31 @@ class RelayLockTests(unittest.TestCase):
     def test_relay_start_refuses_a_hard_link_added_during_acquisition(self):
         outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
         self.check_change_before_flock(lambda path: os.link(path, outbox.lock_path))
+
+    def test_relay_refuses_its_own_lock_renamed_to_the_outbox_lock(self):
+        self.relay(test_relay.Restarts({}, {}))
+        outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
+        os.replace(self.pending.lock_path, outbox.lock_path)
+        order = json.loads((test_relay.TESTDATA / "paper_released.json").read_text())
+        guard_against_self_lock(self)
+        with self.assertRaises(relay.ResolveRefused) as caught:
+            relay.retire_order(self.pending, order, "session over", "its session is over", "adapter",
+                               test_relay.RETIRED_AT, test_relay.RETIRED_AT.date(), "session:0")
+        self.assertIn(outbox.lock_path, str(caught.exception))
+        self.assertEqual(outbox.load(), [])
+        self.assertEqual(self.pending.decisions(), [])
+
+    def test_outbox_refuses_a_hard_link_added_during_acquisition(self):
+        outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
+        flock = relay.fcntl.flock
+
+        def link_then_lock(fd, flags):
+            os.link(outbox.lock_path, self.pending.lock_path)
+            flock(fd, flags)
+
+        with mock.patch.object(relay.fcntl, "flock", link_then_lock), self.assertRaises(relay.ResolveRefused) as caught:
+            outbox.strike("session:0")
+        self.assertIn(outbox.lock_path, str(caught.exception))
 
     def test_relay_start_never_follows_a_lock_link(self):
         target = Path(self.dir.name) / "elsewhere"
@@ -278,6 +313,64 @@ class OwnerLinkTests(unittest.TestCase):
         [entry] = outbox.load()
         return original, journal, outbox, entry
 
+    def test_run_ended_refuses_outbox_lock_symlink_to_pending_lock(self):
+        original, journal, outbox, _ = self.queued_retirement()
+        Path(self.pending.lock_path).touch()
+        lock = Path(outbox.lock_path)
+        lock.unlink()
+        lock.symlink_to(self.pending.lock_path)
+        before = self.files()
+        guard_against_self_lock(self)
+        with self.assertRaises(relay.ResolveRefused) as caught:
+            relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+        self.assertIn(outbox.lock_path, str(caught.exception))
+        self.assertEqual(self.files(), before)
+
+    def test_run_ended_refuses_held_pending_lock_renamed_to_outbox_lock(self):
+        original, journal, outbox, entry = self.queued_retirement()
+        load_texts = relay.Outbox.load_texts
+
+        def move_lock(box):
+            # One link remains, so only the held descriptor identifies the
+            # lock the command already owns (docs/manual/redelivery.md).
+            os.replace(self.pending.lock_path, outbox.lock_path)
+            return load_texts(box)
+
+        guard_against_self_lock(self)
+        with mock.patch.object(relay.Outbox, "load_texts", move_lock), self.assertRaises(relay.ResolveRefused) as caught:
+            relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+        self.assertIn(outbox.lock_path, str(caught.exception))
+        self.assertEqual(self.pending.run_ended(), [])
+        self.assertEqual(self.pending.load(), original)
+        self.assertEqual(outbox.load(), [entry])
+
+    def test_outbox_refuses_a_second_hard_link_before_striking(self):
+        _, _, outbox, entry = self.queued_retirement()
+        os.link(outbox.lock_path, self.folder / "another-name")
+        before = self.files()
+        with self.assertRaisesRegex(relay.ResolveRefused, "exactly one hard link") as caught:
+            outbox.strike(entry["id"])
+        self.assertIn(outbox.lock_path, str(caught.exception))
+        self.assertEqual(self.files(), before)
+
+    def test_outbox_refuses_a_fifo_before_flock(self):
+        _, _, outbox, entry = self.queued_retirement()
+        os.unlink(outbox.lock_path)
+        os.mkfifo(outbox.lock_path)
+        with mock.patch.object(relay.fcntl, "flock") as flock:
+            with self.assertRaises(relay.ResolveRefused) as caught:
+                outbox.strike(entry["id"])
+            flock.assert_not_called()
+        self.assertIn(outbox.lock_path, str(caught.exception))
+        self.assertEqual(outbox.load(), [entry])
+
+    def test_run_ended_strikes_the_retirement_with_distinct_locks(self):
+        original, journal, outbox, entry = self.queued_retirement()
+        relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+        self.assertEqual(self.pending.run_ended()[0]["outbox"], [entry])
+        self.assertEqual(outbox.load(), [])
+        self.assertIsNone(self.pending.load())
+
     def test_run_ended_refuses_hard_link_to_outbox_lock_before_flock(self):
         original, journal, outbox, _ = self.queued_retirement()
         os.link(outbox.lock_path, self.pending.lock_path)
@@ -291,13 +384,7 @@ class OwnerLinkTests(unittest.TestCase):
                 opened.append(fd)
             return fd
 
-        def timed_out(signum, frame):
-            self.fail("blocked trying to acquire the same lock twice")
-
-        previous = signal.signal(signal.SIGALRM, timed_out)
-        self.addCleanup(signal.signal, signal.SIGALRM, previous)
-        signal.alarm(5)
-        self.addCleanup(signal.alarm, 0)
+        guard_against_self_lock(self)
         with mock.patch.object(os, "open", track_open), \
                 mock.patch.object(relay.fcntl, "flock", wraps=relay.fcntl.flock) as flock:
             with self.assertRaises(relay.ResolveRefused) as caught:

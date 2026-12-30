@@ -319,11 +319,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   then verifies its version, fields, account and execution ID before
   resuming delivery or replaying the fill
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
-- **The adapter and relay commands share the pending file's lock.** Both
-  refuse a symbolic link or a non-regular lock file and check that the path
-  still names the file they locked. Before resuming delivery, the adapter
-  checks `.run-ended` settlements for non-finite numbers and nonzero values
-  that read as zero. Either stops the adapter. A
+- **The adapter and relay commands use separate locks for the pending file
+  and the outbox.** Each lock must be a regular file with exactly one hard
+  link. Both programs refuse symbolic links and check that each path still
+  names the file they locked. Before waiting for the outbox lock, they
+  check that it differs from the pending lock they hold.
+  Before resuming delivery, the adapter checks `.run-ended` settlements for
+  non-finite numbers and nonzero values that read as zero. Either stops
+  the adapter. A
   [`resolve --run-ended` retry](docs/manual/redelivery.md#who-runs-the-commands)
   can reprint notices without settling an input only if the pending file is
   absent. A file holding `null` or any other non-object stops the command.

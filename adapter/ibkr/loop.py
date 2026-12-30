@@ -207,7 +207,8 @@ from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import WhileRunningRefused, check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
-                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
+                   OUTBOX_SUFFIX as OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable,
+                   Outbox as Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
                    _stated_twice, released_orders, released_quantity, run_logs)
@@ -727,8 +728,8 @@ class AdapterLoop:
         self.relay = None
         self.reports = None
         self.tracker = None
-        self.outbox = Outbox(pending_path + OUTBOX_SUFFIX)
         self.pending = PendingInput(pending_path)
+        self.outbox = self.pending.outbox
         # The order reports recorded by this adapter: how many, and the last
         # one's input ID (a broker snapshot's cutoff).
         self._reports_recorded = 0

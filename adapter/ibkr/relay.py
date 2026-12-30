@@ -779,11 +779,15 @@ def _settlement_float(text):
     return value
 
 
+class _IntegerOutOfRange(ValueError):
+    """The token is a JSON integer but cannot be read as a finite float (AGENTS.md rule 5)."""
+
+
 def _settlement_int(text):
     """Keep integers exact but require the same finite range as floats (AGENTS.md rule 5)."""
     value = int(text)
     if not _is_number(value):
-        raise ValueError("non-finite number in settlement")
+        raise _IntegerOutOfRange("an integer outside the finite float range")
     return value
 
 
@@ -817,6 +821,8 @@ def _handover_json(text, location, **options):
         raise HandoverRecordInvalid(_stated_twice(location, err)) from None
     except _ReadsAsZero as err:
         raise HandoverRecordInvalid(_reads_as_zero(location, err)) from None
+    except _IntegerOutOfRange as err:
+        raise HandoverRecordInvalid("{} holds {}".format(location, err)) from None
     except ValueError as err:
         raise HandoverRecordInvalid("{} is not JSON: {}".format(location, err)) from None
 
@@ -836,6 +842,7 @@ class Outbox:
         self.path = path
         self.lock_path = path + ".lock"
         self.set_aside_path = path + SET_ASIDE_SUFFIX
+        self._pending_fd = None
 
     def load(self):
         return self._read()[0]
@@ -982,10 +989,8 @@ class Outbox:
 
     @contextlib.contextmanager
     def _locked(self):
-        # Never removed: the lock lives on the file's inode.
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = _lock(self.lock_path, wait=True, pending_fd=self._pending_fd)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
             yield
         finally:
             os.close(fd)
@@ -1030,6 +1035,18 @@ class PendingInput:
         # Never removed: a lock lives on the file's inode, so deleting it
         # under a live holder would let a second writer lock a new file.
         self.lock_path = path + ".lock"
+        self.outbox = Outbox(path + OUTBOX_SUFFIX)
+
+    def take_lock(self, *, owner=None, inspected=None):
+        """Let every outbox write check the held lock (docs/manual/redelivery.md, "Who runs the commands")."""
+        fd = _lock(self.lock_path, owner=owner, inspected=inspected)
+        if fd is not None:
+            self.outbox._pending_fd = fd
+        return fd
+
+    def release_lock(self, fd):
+        self.outbox._pending_fd = None
+        os.close(fd)
 
     def load(self):
         try:
@@ -1666,7 +1683,7 @@ class Relay:
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
         try:
-            self._held = _lock(pending.lock_path)
+            self._held = pending.take_lock()
         except ResolveRefused as err:
             raise PendingInUse(str(err)) from err
         if self._held is None:
@@ -1711,7 +1728,7 @@ class Relay:
                                         wait, self._pending.path))
         try:
             if self._held is not None:
-                os.close(self._held)
+                self._pending.release_lock(self._held)
                 self._held = None
             engine, self._engine = self._engine, None
             if engine is not None and hasattr(engine, "close"):
@@ -2020,8 +2037,8 @@ def _session_today():
     return datetime.now(SESSION_ZONE).date()
 
 
-def _lock(path, *, owner=None, inspected=None):
-    """Take the pending lock without waiting, returning None on contention.
+def _lock(path, *, owner=None, inspected=None, wait=False, pending_fd=None):
+    """Return None on pending lock contention. Outbox writers wait for each other.
 
     Raises ResolveRefused, with the descriptor closed, when the lock cannot
     be opened as a regular file without following a link, or when the path
@@ -2048,7 +2065,11 @@ def _lock(path, *, owner=None, inspected=None):
                                  "folder".format(path))
         if inspected is not None and not os.path.samestat(inspected, opened):
             raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A rename can leave a single link to the lock we already hold
+        # (docs/manual/redelivery.md, "Who runs the commands").
+        if pending_fd is not None and os.path.samestat(opened, os.fstat(pending_fd)):
+            raise ResolveRefused("the lock {} is the held pending lock; check the adapter's folder".format(path))
+        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         # flock protects only the opened inode. The other side could
         # already hold a replacement at the path (AGENTS.md rule 5).
         current = _owner_stat(path)
@@ -2056,6 +2077,8 @@ def _lock(path, *, owner=None, inspected=None):
             raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
     except BlockingIOError:
         os.close(fd)
+        if wait:
+            raise
         return None
     except BaseException:
         os.close(fd)
@@ -2206,7 +2229,7 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     try:
         _resolve(pending, inspected, client_order_id, decision, reason, today or _session_today(), engine_log_path)
     finally:
-        os.close(held)
+        pending.release_lock(held)
 
 
 def _resolve(pending, inspected, client_order_id, decision, reason, today, engine_log_path=None):
@@ -2357,7 +2380,7 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
         raise ValueError("invalid retirement quantity scale {!r}".format(scale))
     if scale:
         payload["quantity_scale"] = scale
-    Outbox(pending.path + OUTBOX_SUFFIX).append_once({
+    pending.outbox.append_once({
         "id": entry_id or RETIRED_ID + cid, "event_type": RETIRED_TYPE, "schema_version": RETIRED_FRACTIONAL_VERSION if scale else RETIRED_VERSION,
         "event_time": stamp, "payload": payload})
     pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "reason": detail,
@@ -2406,7 +2429,7 @@ def _finish_retirement(pending, order, input_id, now, today, at_broker):
     own = any(d.get("input_id") == input_id for d in retired)
     unknown = not own and bool(retired) and not retired[-1].get("input_id")
     begun = own or unknown
-    outbox = Outbox(pending.path + OUTBOX_SUFFIX)
+    outbox = pending.outbox
     entries = {e["id"]: e for e in outbox.load()}
     this_input = entries.get(RETIRED_ID + cid + ":" + input_id) if unknown else None
     entry = this_input or entries.get(RETIRED_ID + cid)
@@ -2545,7 +2568,7 @@ def _last_decided(pending, cid, decision, input_id):
 
 def _strike_retirements(pending, cid):
     """Strike off every retirement of cid still in the outbox, in either ID form, in one write (_retirements_of)."""
-    outbox = Outbox(pending.path + OUTBOX_SUFFIX)
+    outbox = pending.outbox
     outbox.strike_all([e["id"] for e in _retirements_of(outbox.load(), cid)])
 
 
@@ -2740,7 +2763,7 @@ def _lock_for_owner(pending, what, *, inspected=_NOT_INSPECTED):
         raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
     owner = first.st_uid
     _refuse_unless_owner(_effective_user(), owner, what)
-    held = _lock(pending.lock_path, owner=owner, inspected=lock)
+    held = pending.take_lock(owner=owner, inspected=lock)
     if held is None:
         raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
     return held, inspected
@@ -2798,7 +2821,7 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
         retire_order(pending, refusal["order"], RETIRED_BY_OWNER, reason, by, (now or _utc_now)(),
                      today or _session_today(), waiting.get("id"))
     finally:
-        os.close(held)
+        pending.release_lock(held)
 
 
 def run_identity(path):
@@ -3039,7 +3062,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "input {} has no record of the run it was sent to ({} is missing or names another input): the "
                 "adapter records it before it saves the input, so the pending file is not as the adapter writes "
                 "it; check it against the engine's logs and IBKR before starting".format(input_id, pending.run_path))
-        outbox = Outbox(pending.path + OUTBOX_SUFFIX)
+        outbox = pending.outbox
         settled = pending.run_ended()
         recorded = {e["input"]["id"] for e in settled} | {o["id"] for e in settled for o in e["outbox"]}
         previous = [e for e in settled if e["input"]["id"] == input_id]
@@ -3137,7 +3160,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             # set-aside texts verbatim (docs/manual/redelivery.md, AGENTS.md rule 5).
             for report in behind:
                 text = _encoded(report, outbox.path, report["id"])
-                _handover_json(text, outbox.path, parse_int=_settlement_int)
+                location = "{} entry {}".format(outbox.path, _shown_id(report["id"]))
+                _handover_json(text, location, parse_int=_settlement_int)
             _encoded(waiting, pending.path, input_id)
             _encoded(settlement, pending.run_ended_path)
         # Set aside first, then recorded, then struck: a stop after any step
@@ -3147,7 +3171,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if malformed:
             outbox.set_aside(malformed_texts)
         if settlement is not None:
-            pending.record_run_ended(settlement)
+            # Refuse an unsafe outbox lock before recording the settlement.
+            # The strike takes and checks it again (AGENTS.md rule 5).
+            with outbox._locked():
+                unchanged()
+                pending.record_run_ended(settlement)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
@@ -3169,7 +3197,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # stop past the strike still tells the owner of each.
         return named + unnamed
     finally:
-        os.close(held)
+        pending.release_lock(held)
 
 
 def settle_ended_run(pending, engine_log_path, by, reason, now=None):
@@ -3261,7 +3289,7 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
         finally:
             os.close(ended)
     finally:
-        os.close(held)
+        pending.release_lock(held)
 
 
 def _ended_instance(engine_log_path):
@@ -3353,7 +3381,7 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
             if (kind == LOG_INPUT and isinstance(payload, dict) and _is_text(payload.get("client_order_id"))
                     and envelope["type"] in (RETIRED_TYPE, LIFECYCLE_TYPE, FILL_TYPE)):
                 (retired if envelope["type"] == RETIRED_TYPE else reported).add(payload["client_order_id"])
-    outbox = Outbox(pending.path + OUTBOX_SUFFIX)
+    outbox = pending.outbox
     queued = outbox.load()
     reported |= {e["payload"].get("client_order_id") for e in queued
                  if e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)}
@@ -4354,7 +4382,7 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
         pending.record_correction({"exec_id": exec_id, "corrects": corrects, "reason": reason,
                                    "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     finally:
-        os.close(held)
+        pending.release_lock(held)
 
 
 def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused=None, records_refusals=False):
@@ -4424,7 +4452,7 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
         pending.record_late_fill({"exec_id": exec_id, "after": after, "reason": reason,
                                   "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
     finally:
-        os.close(held)
+        pending.release_lock(held)
 
 
 def _ends(envelope, client_order_id):
