@@ -80,7 +80,8 @@ type divergenceProbe struct {
 	applied, built []string
 }
 
-// install opts the writer in through the test composition alone and
+// install opts the writer in through the test composition alone, since
+// the writer stays off the installed path (ADR 0030 §6, slice 1), and
 // records the probe's Apply and builder traces. The caller restores the
 // package seams only after the run is joined, so no running engine sees
 // another run's probe.
@@ -349,6 +350,9 @@ func (d *divergenceCase) resume(t *testing.T, source []byte, flip, socket bool) 
 	o.logPath, o.cashLedger = instanceDirs(t, d.cfg.AccountID)
 	o.operatorDir = filepath.Join(t.TempDir(), "operator")
 	startCheck(t, os.Mkdir(o.operatorDir, 0o750))
+	// Mkdir's mode is masked by the umask; the inbox check needs group
+	// read and search, as provision.sh sets it (0750).
+	startCheck(t, os.Chmod(o.operatorDir, 0o750))
 	writeFile(t, o.cashLedger, "")
 	o.resumePath = filepath.Join(filepath.Dir(o.logPath), "source.log")
 	startCheck(t, os.WriteFile(o.resumePath, source, 0o600))
