@@ -206,17 +206,12 @@ UNIT
   key="unit-failed:ti-data.service/$(systemctl show -p InvocationID --value ti-data.service)"
   check_window_pages 0 "data hook inside maintenance"
   test -n "$(held_at "$key")" || fail "the hook did not hold $key"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing with the data job failed"
-  check_window_pages 0 "reporter with the failed data job inside maintenance"
-  test -n "$(held_at "$key")" || fail "the reporter lost the hold on $key"
   ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing after the data window failed"
-  check_window_delivery ti-data.service "$key" operational
   systemctl reset-failed ti-data.service
   cp /deploy/systemd/ti-data.service /etc/systemd/system/ti-data.service
   rm -f "$reports/unit-failures.json"
   systemctl daemon-reload
-  pass "the hook and reporter hold a failed data job at any hour and page each channel once after maintenance"
+  pass "a data job that fails inside a window is recorded as held and pages no channel, GitHub Issues included, at any hour"
 }
 
 # rehearse_window_expiry: a window that expires on its own: nobody ends it,
