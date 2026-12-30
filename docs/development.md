@@ -262,14 +262,15 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 CI splits `make check` across parallel amd64 runners.
 
-A ready pull request starts 19 jobs and a push to `main` starts 18.
-To stay within the free plan's 20 concurrent jobs, a draft runs only the
+A ready pull request starts 24 jobs and a push to `main` starts 23.
+At most 20 can run at once on a ready pull request. Three summaries wait
+for their matrices and `go` waits for the summaries. A draft runs only the
 **light set**. The **full set** runs once the pull request is ready for review.
 
 | Set | Jobs | Runs on |
 |---|---|---|
 | light | `go-amd64` (including lint and the race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
-| full | the four `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
+| full | the four `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, the four `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
 
 A draft's push starts four jobs. Marking the pull request ready for review
 (`ready_for_review`) starts a full run on the same head, and so does every later
@@ -300,12 +301,14 @@ nothing there.
 | `go-amd64-coverage` | Requires `go-amd64` and all four engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
-| `go-arm64` | the race-enabled Go tests, with `cmd/engine` run in four shards as `make test` runs it (`scripts/go-test-shards/run.py`, inside this one job, so the `go-arm64` result stays a single pass or fail), and `make adapter-test` |
+| `go-arm64` | Runs the race-enabled Go tests outside `cmd/engine` with `--select rest`, then `make adapter-test`. |
+| `go-arm64-engine-shard` | Four arm64 runners each run one race-enabled `cmd/engine` shard with `--select K`. |
+| `go-arm64-engine` | Requires all four arm64 engine shards to succeed. |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-Both the deploy and coverage summaries check the matrix result and the jobs
-GitHub lists for this run attempt. Each expected shard must appear exactly
+The deploy, amd64 coverage and arm64 engine summaries check the matrix
+result and the jobs GitHub lists for this run attempt. Each expected shard must appear exactly
 once with a completed success. This catches a cancelled shard even if the
 matrix reports success. Re-run all jobs after a failure. A partial rerun
 that omits a shard cannot pass the summary.
@@ -332,7 +335,7 @@ that could hide recipes, and rules with multiple targets. It also rejects
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
-needs all eight jobs listed above and checks their results for the event. A
+needs nine jobs directly and checks their results for the event. A
 full-set job's one condition, that the run is a push or a pull request that is
 not a draft, is the only job condition under which its checks count as run;
 `go` fails wherever it skipped them on a run that can merge. `make ci-jobs-test` (part of `make check`) reads
@@ -340,8 +343,9 @@ the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs directly or through the deploy summary, when a check in
 the test's own list is gone from `check-run`, when a step that runs one has
 a condition or may fail unnoticed, when a full-set job's condition is not the
-full set's, when the engine matrix, its attempt check, artifact uploads,
-download, module prefetch or merge is missing, when a deploy shard's job has any key or its
+full set's, when either engine matrix or its attempt check is missing, when
+the amd64 artifact uploads, download, module prefetch or merge is missing,
+when a deploy shard's job has any key or its
 test step any line the test does not expect, when `adapter-test` no longer runs both
 adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new shared check is added to `check-common` and to
@@ -356,14 +360,15 @@ cancels a job on `main`. It also checks that every action is pinned to a
 40-character commit SHA.
 
 The gating check compares the parsed job IDs with `go.needs`. The only
-exceptions are `go` itself and `deploy-amd64-shard`, which gates the deploy
-summary. An underscore in an ID or a comment after its colon makes no
+exceptions are `go` itself and two matrices that feed required summaries.
+`deploy-amd64-shard` feeds `deploy-amd64` and `go-arm64-engine-shard` feeds
+`go-arm64-engine`. An underscore in an ID or a comment after its colon makes no
 difference. The check reads conditions, settings and commands from each
 job and its own `steps` sequence. A multiline name cannot supply a job,
 and a dash inside an environment value cannot separate a command from
 its `if`. Use lowercase letters and hyphens for workflow, job and step
 keys, starting with a letter. This spelling rule does not apply to job IDs.
-The entire parsed `go` job and deploy summary must match their
+The entire parsed `go` job, deploy summary and arm64 engine summary must match their
 expected definitions, including the shell commands. Make reads its flags
 and extra makefiles from environment variables (`MAKEFLAGS`,
 `GNUMAKEFLAGS`, `MFLAGS`, `MAKEFILES` and others), so any name starting
@@ -413,8 +418,8 @@ a sentence such as "GitHub. Environment" or "on GitHub, a job", or a comment nam
 `printenv` or a `format(` call, fails the check; reword it.
 
 Separate layout checks use the parser's boundaries to compare the required
-job, deploy summary and deploy test step line by line, ignoring blank lines
-and whole-line comments. Keep six spaces before each step dash in
+job, the deploy and arm64 engine summaries and the deploy test step line by
+line, ignoring blank lines and whole-line comments. Keep six spaces before each step dash in
 `go-amd64`. Write `if:` with no whitespace before the colon. The download
 checks below also refuse whitespace before a key's colon.
 
@@ -657,10 +662,9 @@ until then. `make parallel-tests-test` runs its tests.
 Local `make test` and both CI architectures use `scripts/go-test-shards/run.py`
 with four `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
-count locally. Local and amd64 tests pass `-covermode=atomic`. The arm64 job
-writes the coverage profile to `/dev/null`.
+count locally. Local and amd64 tests pass `-covermode=atomic`.
 
-Local and arm64 runs use the default `--select all`. On amd64, `--select rest`
+Local runs use the default `--select all`. On both CI architectures, `--select rest`
 runs the other packages without building the engine test listing. Each
 engine runner uses `--select K` to compute the full partition and run only
 its own group, numbered from 1. This gives each shard its own processors
@@ -668,8 +672,12 @@ so contention with other tests cannot consume its timeout. A single-shard
 run fails if the partition has fewer groups than requested. After a successful
 run, the runner writes the shard count (`shards`), K (`selected`) and all
 groups as ordered lists of test names (`partition`) beside the profile in
-`engine-K.json`. Before summing counters, the merge checks that every
-manifest reports the configured count, selects the shard named by its
+`engine-K.json`. On arm64, each shard uses a temporary directory and discards
+both files when the step ends. The arm64 `--select rest` job writes its
+profile to `/dev/null` because it produces no manifest.
+
+On amd64, before summing counters, the merge checks that every manifest
+reports the configured count, selects the shard named by its
 folder and has the same partition as every other runner. This catches
 different listings that would otherwise leave tests out of the combined run.
 
@@ -729,8 +737,8 @@ package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
 whether that ranking holds under `-race`.
 
-Each shard runs in its own `go test -run '^(...)$'` process. Local and
-arm64 runs start one `go test` of every other package alongside the shards.
+Each shard runs in its own `go test -run '^(...)$'` process. Local runs
+start one `go test` of every other package alongside the shards.
 A test that swaps a package-level hook shares it with no test of another
 shard. Within a shard the tests run one at a time as before.
 
@@ -740,9 +748,9 @@ go's default of one package per processor: with the shards beside it, that
 default would run about twice as many race-built test binaries as there are
 processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to
 2 s) that such contention can break. `-p` bounds go's build actions as well
-as its test binaries, so the floor is 2, not 1: at 1, as on CI's 4
-processors with 4 shards, every other package would compile and test one at
-a time.
+as its test binaries. The floor of 2 keeps a local run with four processors
+and four shards from compiling and testing every other package one at a
+time. On CI, `--select rest` has all the runner's processors available.
 
 The run fails closed: it stops before any test starts unless every line
 `go test -list` printed is a test, example, fuzz or benchmark name or the

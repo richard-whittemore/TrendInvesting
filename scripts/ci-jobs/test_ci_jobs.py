@@ -78,10 +78,11 @@ def unsafe_make_scope(scope):
 # skipped on a draft, which cannot merge. `go` fails unless such a job succeeded wherever it ran, so its checks
 # count as run; any other job condition counts as none (docs/development.md, "What CI runs").
 FULL_SET = "${{ github.event_name == 'push' || github.event.pull_request.draft != true }}"
-# Both matrix summaries still run when a shard failed or was cancelled.
+# Matrix summaries still run when a shard failed or was cancelled.
 FULL_SET_SUMMARY = "${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}"
 # The jobs a draft skips, and the jobs it runs (docs/development.md, "What CI runs").
-FULL_SET_JOBS = {"go-arm64": FULL_SET, "marketdata-amd64": FULL_SET, "deploy-amd64-shard": FULL_SET,
+FULL_SET_JOBS = {"go-arm64": FULL_SET, "go-arm64-engine-shard": FULL_SET, "go-arm64-engine": FULL_SET_SUMMARY,
+                 "marketdata-amd64": FULL_SET, "deploy-amd64-shard": FULL_SET,
                  "deploy-amd64": FULL_SET_SUMMARY, "go-amd64-engine-shard": FULL_SET,
                  "go-amd64-coverage": FULL_SET_SUMMARY}
 LIGHT_SET_JOBS = {"go-amd64": None, "workflow-and-shell-lint": None,
@@ -329,9 +330,12 @@ def unrun(makefile, workflow):
 
 # Each job the required check needs, and the variable its result is tested in.
 RESULTS = {"go-amd64": "AMD64_RESULT", "go-amd64-engine-shard": "ENGINE_RESULT",
-           "go-amd64-coverage": "COVERAGE_RESULT", "go-arm64": "ARM64_RESULT", "marketdata-amd64": "MARKETDATA_RESULT",
+           "go-amd64-coverage": "COVERAGE_RESULT", "go-arm64": "ARM64_RESULT",
+           "go-arm64-engine": "ARM64_ENGINE_RESULT", "marketdata-amd64": "MARKETDATA_RESULT",
            "deploy-amd64": "DEPLOY_RESULT", "workflow-and-shell-lint": "LINT_RESULT",
            "rule-surface-append-only": "RULE_SURFACE_RESULT"}
+# These matrices feed go through their required summaries (docs/development.md, "What CI runs").
+INDIRECT = {"deploy-amd64-shard": "deploy-amd64", "go-arm64-engine-shard": "go-arm64-engine"}
 # The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
 # On a draft the check is named `go (draft)`, so no draft's run can supply the `go` the main-branch ruleset
@@ -577,7 +581,22 @@ class CIJobsTest(unittest.TestCase):
         step = next(step for step in gate["steps"] if step["name"] == "Require every engine shard")
         self.assertEqual(step["env"], {"REST_RESULT": "${{ needs.go-amd64.result }}",
                                        "SHARDS_RESULT": "${{ needs.go-amd64-engine-shard.result }}"})
-        shards = [{"name": f"go-amd64-engine-shard ({n})", "status": "completed", "conclusion": "success"}
+        self.check_engine_summary(step, "go-amd64-engine-shard")
+
+    def test_arm64_summary_checks_this_attempt_and_requires_every_engine_shard(self):
+        found = jobs(self.workflow)
+        self.assertIn("go-arm64-engine", dependencies(found))
+        gate = found["go-arm64-engine"]
+        expected = (DEPLOY_GATE.replace("deploy-amd64", "go-arm64-engine")
+                    .replace("deploy-jobs.json", "engine-jobs.json")
+                    .replace("Require every deploy shard", "Require every engine shard")
+                    .replace("check_shards.py deploy", "check_shards.py arm64-engine"))
+        self.assertEqual(gate.lines, expected.splitlines())
+        self.assertEqual(gate, jobs("jobs:\n  go-arm64-engine:\n" + expected)["go-arm64-engine"])
+        self.check_engine_summary(gate["steps"][-1], "go-arm64-engine-shard")
+
+    def check_engine_summary(self, step, prefix):
+        shards = [{"name": f"{prefix} ({n})", "status": "completed", "conclusion": "success"}
                   for n in range(1, 5)]
         with tempfile.TemporaryDirectory() as folder:
             def passes(entries, rest="success", matrix="success"):
@@ -589,12 +608,13 @@ class CIJobsTest(unittest.TestCase):
             self.assertTrue(passes(shards))
             for result in ("cancelled", "skipped", "failure"):
                 with self.subTest(result=result):
-                    self.assertFalse(passes(shards, rest=result))
+                    if "REST_RESULT" in step["env"]:
+                        self.assertFalse(passes(shards, rest=result))
                     self.assertFalse(passes(shards, matrix=result))
                     self.assertFalse(passes([*shards[:-1], dict(shards[-1], conclusion=result)]))
             self.assertFalse(passes(shards[:-1]))
             self.assertFalse(passes([*shards, shards[-1]]))
-            self.assertFalse(passes([*shards, dict(shards[-1], name="go-amd64-engine-shard (5)")]))
+            self.assertFalse(passes([*shards, dict(shards[-1], name=f"{prefix} (5)")]))
 
     def test_ci_splits_only_the_go_tests_and_floor(self):
         local = checks(self.makefile, "check-main") - {"check-main", "coverage", "test"}
@@ -622,19 +642,37 @@ class CIJobsTest(unittest.TestCase):
                                                   "--merge", "$RUNNER_TEMP/profiles", "--attempt", "$GITHUB_RUN_ATTEMPT",
                                                   "--profile", "coverage.out"])
 
-    def test_go_arm64_runs_the_engine_tests_in_shards(self):
-        # One unsplit run of cmd/engine under one 20-minute timeout is the risk the shard runner removes
-        # (docs/development.md, "Sharded Go tests").
-        commands = [step.get("run", "") for step in jobs(self.workflow)["go-arm64"]["steps"]]
-        sharded = [c for c in commands if "scripts/go-test-shards/run.py" in c]
-        self.assertEqual(len(sharded), 1, commands)
-        self.assertIn("--shard-package ./cmd/engine", sharded[0])
-        self.assertIn("-race", sharded[0])
-        self.assertIn("-timeout 20m", sharded[0])
+    def arm64_command(self, select, profile):
         makefile_shards = re.search(r"^ENGINE_TEST_SHARDS \?= (\d+)$", self.makefile, re.M)
         self.assertIsNotNone(makefile_shards)
-        self.assertIn(f"--shards {makefile_shards.group(1)} ", sharded[0])
-        self.assertFalse([c for c in commands if re.search(r"go test\b.*\./\.\.\.", c)], commands)
+        return (f"python3 scripts/go-test-shards/run.py --shards {makefile_shards[1]} --select {select} "
+                "--shard-package ./cmd/engine --times scripts/go-test-shards/engine-times.json "
+                f"--profile {profile} -- -race -timeout 20m")
+
+    def test_go_arm64_runs_only_the_other_packages_and_adapters(self):
+        rest = jobs(self.workflow)["go-arm64"]
+        self.assertEqual(rest["runs-on"], "ubuntu-24.04-arm")
+        commands = [step for step in rest["steps"] if "run" in step]
+        self.assertEqual(commands, make_steps(rest))
+        self.assertEqual([step["run"] for step in commands],
+                         [self.arm64_command("rest", "/dev/null"), "make adapter-test"])
+
+    def test_go_arm64_runs_each_engine_shard_on_its_own_runner(self):
+        found = jobs(self.workflow)
+        self.assertIn("go-arm64-engine-shard", found)
+        shard = found["go-arm64-engine-shard"]
+        self.assertEqual(list(shard), SHARD_JOB_KEYS)
+        self.assertEqual(shard["name"], "go-arm64-engine-shard (${{ matrix.shard }})")
+        self.assertEqual(shard["strategy"], {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4"]}})
+        self.assertEqual(shard["runs-on"], "ubuntu-24.04-arm")
+        checkout, setup, test = shard["steps"]
+        self.assertEqual(checkout, expected_deploy_gate()["steps"][0])
+        self.assertRegex(setup["uses"], r"^actions/setup-go@[0-9a-f]{40}$")
+        self.assertEqual(setup["with"]["go-version-file"], "go.mod")
+        # A selected shard writes its partition beside the profile (docs/development.md, "Sharded Go tests").
+        command = self.arm64_command("${{ matrix.shard }}", '"$profiles/engine.out"')
+        self.assertEqual(make_steps(shard), [test])
+        self.assertEqual(test["run"], 'profiles=$(mktemp -d)\ntrap \'rm -rf "$profiles"\' EXIT\n' + command + "\n")
 
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
@@ -669,7 +707,10 @@ class CIJobsTest(unittest.TestCase):
 
     def test_every_job_is_needed_by_the_required_check(self):
         found = jobs(self.workflow)
-        self.assertEqual(set(found) - {"go", "deploy-amd64-shard"}, set(dependencies(found)))
+        self.assertEqual(set(found) - {"go", *INDIRECT}, set(dependencies(found)))
+        for matrix, summary in INDIRECT.items():
+            self.assertIn(summary, dependencies(found))
+            self.assertEqual(found[summary]["needs"], matrix)
 
     def test_new_jobs_cannot_escape_go_needs(self):
         for heading in ("extra_check:", "extra-check: # also required"):
@@ -677,7 +718,7 @@ class CIJobsTest(unittest.TestCase):
                 job = f"  {heading}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
                 workflow = self.changed(self.workflow, "  go:\n", job + "  go:\n")
                 found = jobs(workflow)
-                self.assertEqual(set(found) - {"go", "deploy-amd64-shard"} - set(dependencies(found)),
+                self.assertEqual(set(found) - {"go", *INDIRECT} - set(dependencies(found)),
                                  {heading.split(":")[0]})
 
     def test_a_multiline_env_value_cannot_hide_a_step_condition(self):
@@ -954,7 +995,7 @@ class CIJobsTest(unittest.TestCase):
     def test_a_draft_starts_at_most_five_jobs_and_a_ready_one_starts_them_all(self):
         found = jobs(self.workflow)
         everything = started(found, pull_request_event("synchronize", False))
-        self.assertEqual(len(everything), 19)
+        self.assertEqual(len(everything), 24)
         self.assertEqual(started(found, push_event()), [job for job in everything if job != ON_PULL_REQUESTS])
         for action in ("opened", "synchronize", "reopened"):
             with self.subTest(action=action):
@@ -2505,7 +2546,7 @@ jobs:
     def test_the_gating_needs_list_reads_past_blank_lines(self):
         workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
         expected = needed(workflow)
-        self.assertEqual(set(expected), set(jobs(workflow)) - {"go", "deploy-amd64-shard"})
+        self.assertEqual(set(expected), set(jobs(workflow)) - {"go", *INDIRECT})
         first = re.search(r"(?m)^      - [a-z0-9-]+\n", workflow[workflow.index("\n    needs:\n"):])
         start = workflow.index("\n    needs:\n") + first.end()
         for gap in ("\n", "      \n", "      # the rest\n"):
