@@ -139,11 +139,35 @@ func stateReplacementKey(item any) ([2]string, bool) {
 	return [2]string{}, false
 }
 
+// stateFillInputs tracks the first use of each input ID and sequence in
+// one list. Each input counts only one execution in its run (ADR 0030 §2).
+type stateFillInputs struct {
+	byID       map[string]int
+	bySequence map[uint64]int
+}
+
+func newStateFillInputs(n int) stateFillInputs {
+	return stateFillInputs{byID: make(map[string]int, n), bySequence: make(map[uint64]int, n)}
+}
+
+func (seen stateFillInputs) add(path string, i int, id string, sequence uint64) error {
+	if j, ok := seen.byID[id]; ok {
+		return fmt.Errorf("%s[%d].input_id repeats %s[%d].input_id", path, i, path, j)
+	}
+	if j, ok := seen.bySequence[sequence]; ok {
+		return fmt.Errorf("%s[%d].input_sequence repeats %s[%d].input_sequence", path, i, path, j)
+	}
+	seen.byID[id] = i
+	seen.bySequence[sequence] = i
+	return nil
+}
+
 // checkStateFillHistory checks one ordered list of counted executions
 // (ADR 0030 §§2, 4). Each reference already matches the account. The same
 // fill ID in another run or in another history is independent.
 func checkStateFillHistory(refs []StateFillReference, path string) error {
 	seen := make(map[[2]string]bool, len(refs))
+	inputs := newStateFillInputs(len(refs))
 	for i, ref := range refs {
 		var logID string
 		if ref.FollowApproval != nil {
@@ -154,6 +178,11 @@ func checkStateFillHistory(refs []StateFillReference, path string) error {
 			return fmt.Errorf("%s[%d]: repeated execution reference", path, i)
 		}
 		seen[key] = true
+		if ref.FollowApproval == nil {
+			if err := inputs.add(path, i, ref.InputID, ref.InputSequence); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -200,12 +229,17 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 		// earlier booked cents under their original identities (ADR 0030 §§2–3).
 		applied := s.InputType == FillEventType && s.Report.Outcome == "applied"
 		counted := false
+		inputs := newStateFillInputs(len(s.Fills))
+		fillsPath := path + ".fills"
 		for i, f := range s.Fills {
+			if err := inputs.add(fillsPath, i, f.InputID, f.InputSequence); err != nil {
+				return err
+			}
 			if f.InputID != s.InputID {
 				continue
 			}
-			if !applied || counted {
-				return fmt.Errorf("%s.fills[%d].input_id may name this input only once for an applied fill", path, i)
+			if !applied {
+				return fmt.Errorf("%s.fills[%d].input_id may name this input only for an applied fill", path, i)
 			}
 			if s.Report.ExecutionID != nil && f.FillID != *s.Report.ExecutionID {
 				return fmt.Errorf("%s.fills[%d].fill_id must match report.execution_id", path, i)

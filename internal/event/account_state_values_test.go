@@ -106,7 +106,10 @@ func stateOrderingTests(t *testing.T, boost, momentum string) {
 		})
 	}
 	t.Run("values/orderedFacts", func(t *testing.T) {
-		raw := stateReplace(boost, stateFill, stateFill+","+stateReplace(stateFill, `"z"`, `"zz"`))
+		next := stateAt(stateFill, "fill_id", `"zz"`)
+		next = stateAt(next, "input_id", `"other"`)
+		next = stateAt(next, "input_sequence", "8")
+		raw := stateReplace(boost, stateFill, stateFill+","+next)
 		raw = stateReplace(raw, stateBook, stateReplace(stateBook, "daily", "cumulative")+","+stateBook)
 		stateRoundTrip(t, raw)
 		stateRoundTrip(t, momentum)
@@ -499,6 +502,21 @@ func stateAppliedFill(boost string) string {
 	return stateReplace(stateWithReport(boost, "applied"), stateFill, stateCurrentFill())
 }
 
+// stateReusedInputTests checks that one input cannot count two executions
+// (ADR 0030 §2). Start with distinct fill IDs sharing both input fields.
+func stateReusedInputTests(t *testing.T, raw, path string) {
+	second := path + "[1]."
+	for _, tc := range []struct{ name, raw, field string }{
+		{"sameInput", raw, "input_id"},
+		{"sameSequence", stateAt(raw, second+"input_id", `"other"`), "input_sequence"},
+		{"sameID", stateAt(raw, second+"input_sequence", "5"), "input_id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refuseBoth(t, tc.raw, second+tc.field)
+		})
+	}
+}
+
 func stateFillInputTests(t *testing.T, boost string) {
 	applied := stateWithReport(boost, "applied")
 	current := stateAppliedFill(boost)
@@ -521,6 +539,12 @@ func stateFillInputTests(t *testing.T, boost string) {
 		raw := stateAt(current, "report.execution_id", "null")
 		first := stateAt(stateCurrentFill(), "fill_id", `"b"`)
 		refuseBoth(t, stateAt(raw, "fills", "["+first+","+stateCurrentFill()+"]"), "fills[1].input_id")
+	})
+	t.Run("values/fillInput/twoEarlier", func(t *testing.T) {
+		raw := strings.ReplaceAll(boost, stateHistory, "[]")
+		first := stateLocalFill()
+		second := stateAt(first, "fill_id", `"b"`)
+		stateReusedInputTests(t, stateAt(raw, "fills", "["+first+","+second+"]"), "fills")
 	})
 	for _, tc := range []struct{ name, raw, path string }{
 		{"future", stateAt(applied, "fills[0].input_sequence", "10"), "input_sequence"},
@@ -547,6 +571,15 @@ func stateHistoryTests(t *testing.T, boost string) {
 			return stateAt(boost, path, "["+first+","+second+"]")
 		}
 		prior, local := statePriorFillRef, stateLocalFillRef
+		other := stateAt(local, "fill_id", `"q"`)
+		t.Run("values/fillReference/"+path+"/local/twoUnlisted", func(t *testing.T) {
+			stateReusedInputTests(t, history(local, other), path)
+			distinct := stateAt(stateAt(other, "input_id", `"other"`), "input_sequence", "5")
+			stateRoundTrip(t, history(local, distinct))
+		})
+		t.Run("values/fillReference/"+path+"/prior/unlistedSameInput", func(t *testing.T) {
+			stateRoundTrip(t, history(local, stateAt(other, "follow_approval", stateOrigin)))
+		})
 		current := stateAt(stateAt(local, "input_sequence", "9"), "input_id", `"input"`)
 		matching := stateAt(current, "fill_id", `"z"`)
 		t.Run("values/fillReference/"+path+"/local/current", func(t *testing.T) {

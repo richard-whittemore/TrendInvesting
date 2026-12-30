@@ -119,7 +119,8 @@ Position
   order has zero remaining units. An applied fill records exactly one
   execution from this input. Its fill ID matches the report's execution ID
   when stated. No other report credits this input. Earlier fills retain
-  their input ID and sequence.
+  their input ID and sequence. The codec refuses two entries in the
+  same record's `fills` list that share an `input_id` or `input_sequence`.
 - After the start, empty replacement lists change nothing. Keys increase
   strictly by client order ID for orders and releases, instrument for working sells
   and positions, (account, fill ID) for fills, account for standing and
@@ -144,7 +145,10 @@ Position
   names a fill ID in this record's `fills`, its `input_id` and
   `input_sequence` must match that fill. A reference may name an
   unchanged fill omitted from `fills`. The codec refuses such a same-run
-  reference if it reuses any recorded fill's `input_id` or `input_sequence`.
+  reference if it reuses the `input_id` or `input_sequence` of a fill
+  listed in this record. Within each history, the codec also refuses
+  two same-run references that share either field, even when both fills
+  are absent from `fills`.
   Within one log, a sequence identifies one input and that input counts
   only one execution (ADR 0030 §2).
   A cross-run reference names both the approval link and the earlier

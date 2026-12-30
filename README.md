@@ -178,9 +178,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records.
-  The test-only v1 codec rejects a cash history reference that reuses
-  a recorded fill's input ID or sequence for a different fill in the
-  same run.
+  The test-only v1 codec compares same-run cash history references with
+  the fills listed in the same state record. It rejects reuse of an input
+  ID or sequence for different fills within that list, within either
+  history or between a history and the list.
   The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
