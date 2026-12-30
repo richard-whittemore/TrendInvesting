@@ -1346,8 +1346,10 @@ refusals).
   mirrored check's limit and detail are masked, and any other field that
   holds the configured account, or anything shaped like an account number,
   is refused and nothing is written. Every text is kept to one line, with
-  no control or text-direction character. Identifiers (the run, input,
-  order and instrument) must not be blank or carry surrounding spaces.
+  no control or text-direction character. Run, input, order and instrument
+  IDs, including order IDs in the list of reservations, must not be blank
+  or have surrounding spaces. They cannot contain Unicode format characters
+  such as a zero-width space, which can make two IDs look the same.
 - **Created once, never replaced.** No step creates the file yet. The
   upgrade step, when it is built, will create an empty file and refuse if
   anything is already there, a link included. A refused creation is not an
