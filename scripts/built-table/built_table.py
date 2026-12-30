@@ -13,8 +13,8 @@ ROW_NAME = re.compile(r"[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.md")
 HEADER = b"| Piece | Built today | Not built yet |\n| --- | --- | --- |\n"
 LINK = re.compile(r"\[([^\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])")
 TAG = re.compile(r"<[^>]*>")
-FORMATTING = re.compile(r"[*_`~\\]")
-CODE_LINE = re.compile(rb"\s*`[^`]+`\s*")
+FORMATTING = re.compile(r"[*_`~\\\[\]]")
+CODE_LINE = re.compile(rb"\s*(`+)[^`]+\1\s*")
 
 
 def mentions_marker(line):
@@ -74,8 +74,8 @@ def header_cells(line):
 def bare_cells(line):
     """Header cells with inline formatting removed inside each cell (AGENTS.md rule 8).
 
-    Links (inline or reference) keep their text; an HTML tag counts as a space; emphasis,
-    strikethrough, code and escapes are dropped. Formatting is removed only after the row is
+    Links (inline, reference or shortcut) keep their text; an HTML tag counts as a space;
+    emphasis, strikethrough, code, brackets and escapes are dropped. Formatting is removed only after the row is
     split, and a line that is one code span is an example, not a header.
     """
     if CODE_LINE.fullmatch(line):
