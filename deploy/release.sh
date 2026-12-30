@@ -163,7 +163,7 @@ lacks_five="ti-gateway-start ti-gateway-heal universe-rank"
 lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
-log() { printf 'ti-release: %s\n' "$*"; }
+write_line() { printf 'ti-release: %s\n' "$*"; }
 usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs [DIR] | --install" >&2; exit 1; }
 
 sha() {
@@ -395,7 +395,7 @@ check_state() {
   if test -L "$releases"; then
     problem="$releases is a symbolic link"
     case $mode in
-      status) log "$problem"; exit 0 ;;
+      status) write_line "$problem"; exit 0 ;;
       installed) printf 'ti-release: %s\n' "$problem" >&2; state_current='' state_previous=''; return ;;
       *) die "$problem. Nothing installed. Check the release directory" ;;
     esac
@@ -531,7 +531,7 @@ with entries:
   fi
   if test -n "$problem"; then
     case $mode in
-      status) log "$problem" ;;
+      status) write_line "$problem" ;;
       installed) printf 'ti-release: %s\n' "$problem" >&2; state_current='' state_previous='' ;;
       *) die "$problem; nothing changed. Check the disk, file permissions, installed programs and saved builds before restoring the records" ;;
     esac
@@ -1044,15 +1044,22 @@ fi
 if test "$mode" = install; then
   install -d -m 0755 /usr/local/sbin
   install -m 0755 "$here/release.sh" /usr/local/sbin/ti-release
-  log "installed /usr/local/sbin/ti-release"
+  write_line "installed /usr/local/sbin/ti-release"
   install -m 0755 "$here/maintenance.sh" /usr/local/sbin/ti-maintenance
-  log "installed /usr/local/sbin/ti-maintenance"
+  write_line "installed /usr/local/sbin/ti-maintenance"
   exit 0
 fi
 
 if test "${TI_RELEASE_ANY_ARCH:-0}" != 1 && test "$(uname -s)-$(uname -m)" != Linux-x86_64; then
   die "this server is $(uname -s)-$(uname -m); the release programs are linux/amd64"
 fi
+
+# Test a real write before the lock (server.md, "If a release fails part way").
+# Later progress output must never change a step's result. Isolate each write
+# because bash 3.2 can flush a failed printf into the next command substitution.
+trap '' PIPE
+(write_line "checking ${tag:-rollback}") 2>/dev/null || die "could not write to stdout; nothing replaced"
+log() { (write_line "$@") 2>/dev/null || :; }
 
 # refuse_if_engine_busy: refuses while an engine unit is mid-restart, since a
 # release then could land between its stop and its start; a systemctl that
@@ -1109,7 +1116,7 @@ start_window() {
   out=$("$maint" start "$1s") || rc=$?
   if test "$rc" -eq 3; then return 3; fi
   test "$rc" -eq 0 || die "could not open a maintenance window; nothing installed"
-  printf '%s\n' "$out" | grep -v '^id '
+  printf '%s\n' "$out" | grep -v '^id ' || :
   window_id=$(printf '%s\n' "$out" | sed -n 's/^id \([0-9a-f]\{16\}\)$/\1/p' | head -n 1)
   test -n "$window_id" || die "ti-maintenance did not say which window it opened; nothing installed"
 }
@@ -2244,12 +2251,12 @@ die_after_put_back() {
   # The window is closed and the lock removed before the final line, which
   # names what failed. After the two traps, every command up to die is an
   # assignment or the left side of ||, so a log that fails to write on a
-  # closed or readerless stdout or stderr cannot stop the cleanup. SIGPIPE is
-  # ignored from here to the exit, in what it runs too. HUP, INT and TERM are
+  # closed or readerless stdout or stderr cannot stop the cleanup. SIGPIPE
+  # remains ignored, including in child processes. HUP, INT and TERM are
   # ignored here for the close (bounded by close_wait; timeout gives the close
   # it runs them back) and the cleanup, so a signal cannot leave the lock
   # behind or lose the final line.
-  trap '' PIPE HUP INT TERM
+  trap '' HUP INT TERM
   trap - EXIT
   close_window || message+="; ALERT: the maintenance window could not be closed"
   cleanup_release full || message+="; ALERT: the release lock could not be removed"

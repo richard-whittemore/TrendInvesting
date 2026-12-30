@@ -452,11 +452,17 @@ window" and fail, so `ti-release` says the window could not be closed instead
 of reporting success. No marker, or no marker folder, still means nothing to
 close ([server](docs/manual/server.md), "Installing a release").
 
-**A failed release prints its final line last (built, not yet installed on
-the server).** When a release fails and the build is put back, `ti-release`
-first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25,
-or 5 seconds more if the close ignores the stop) and removes its lock, then prints one final line that names a close that
-failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
+**Release output (built, not yet installed on the server).** Before taking
+the install lock, marking an engine install or opening a maintenance window,
+`ti-release` writes a line to standard output. If the write fails, the install
+or rollback exits 1 with `nothing replaced`. If the reader goes away later,
+failed progress messages do not interrupt the swap, recovery or recording
+the result. Check `sudo ti-release --status` if you lose the output.
+
+After a put-back attempt, `ti-release` tries to close its window (within
+`TI_RELEASE_CLOSE_WAIT` seconds, default 25, or 5 seconds more if the close
+ignores the stop) and remove its lock. Its final line on standard error
+names a close that failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
 (`ALERT: the release lock could not be removed`). Output that is closed or
 has no reader during that close and removal does not cut them short, and a
 hang-up or stop signal during the close does not cut the cleanup or the final

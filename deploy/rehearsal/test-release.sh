@@ -2624,15 +2624,31 @@ no_owner_alert "$work/out" "a lock folder that cannot be removed"
 expect "a lock folder left behind refuses the next run" 1 "$(run --engine v1.0.0)"
 says "a lock folder left behind refuses the next run" "another ti-release is running"
 expect "a lock folder left behind: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
-# Broken streams after the put-back: a wrapper breaks stdout or stderr when
-# the exit trap is cleared, and logs STREAM; no signal is sent by the test.
+# Break output on entry, after the first application rename, or when the exit
+# trap is cleared (docs/manual/server.md, "If a release fails part way").
 # A pipe with no reader is fd 7 of a launcher that first checks SIGPIPE is not
 # ignored (a canary), so the case cannot pass vacuously.
 cat >"$work/stream-release" <<'WRAP'
 #!/bin/bash
-/bin/bash -c '
+exec /bin/bash -c '
+  case $FAKE_STREAM in
+    start-closed) exec 1>&- ;;
+    start-readonly) exec 1</dev/null ;;
+    start-nopipe) exec 1>&7 ;;
+    swap-nopipe|put-back-nopipe)
+      mv() {
+        command mv "$@" || return 1
+        if test "${*: -1}" = "$TI_PREFIX/bin/ti-reporter"; then
+          unset -f mv
+          echo "STREAM $FAKE_STREAM" >>"$FAKE_CTL_LOG"
+          exec 1>&7
+          # A log as the last command must leave the rename successful.
+          if test "$FAKE_STREAM" = swap-nopipe; then log "reporter installed"; fi
+        fi
+      } ;;
+  esac
   trap() {
-    if test "$#" = 2 && test "$1" = - && test "$2" = EXIT; then
+    if test "$#" = 2 && test "$1" = - && test "$2" = EXIT && [[ $FAKE_STREAM == std* ]]; then
       echo "STREAM $FAKE_STREAM" >>"$FAKE_CTL_LOG"
       case $FAKE_STREAM in
         stdout-closed) exec 1>&- ;;
@@ -2651,7 +2667,7 @@ stream_run() { # MODE ARGS...: the status; stdout in out.1, stderr in out.2
   local mode=$1 s=0
   shift
   case $mode in
-    *nopipe) FAKE_STREAM=$mode python3 -I -c '
+    *nopipe) FAKE_STREAM=$mode timeout --foreground -k 5 60 python3 -I -c '
 import os, signal, subprocess, sys
 r, w = os.pipe()
 os.close(r)
@@ -2663,12 +2679,67 @@ if c.returncode != -13:
     sys.exit("SIGPIPE is ignored here; the case would pass vacuously")
 os.execv(sys.argv[1], sys.argv[1:])
 ' "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
-    *) FAKE_STREAM=$mode "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
+    *) FAKE_STREAM=$mode timeout --foreground -k 5 60 "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
   esac
   if grep -Fq "SIGPIPE is ignored here" "$work/out.2"; then fail "SIGPIPE is ignored here; the case would pass vacuously"; fi
   echo "$s"
 }
 streamed() { grep -Fxq "STREAM $1" "$work/ctl.log" || fail "$2: the case did not break the stream"; }
+# A real rollback target, even at a quiet mark when there is no wait to log.
+# Each copy starts without the persistent flock file so even a lock taken
+# and released before the refusal is visible.
+fresh_server
+expect "stdout setup" 0 "$(run --engine v1.0.0)"
+mv "$TI_PREFIX" "$work/baseline"
+rm "$work/baseline/releases/.install.flock"
+stdout_refused() {
+  local stream=$1 s what="$1 at ${TI_RELEASE_NOW}s: ${*:2}"
+  shift
+  fresh_server
+  cp -R "$work/baseline/." "$TI_PREFIX/"
+  s=$(stream_run "$stream" "$@")
+  expect "$what" 1 "$s"
+  grep -Fq "nothing replaced" "$work/out.2" || fail "$what: missing refusal: $(cat "$work/out.2")"
+  diff -r "$work/baseline/releases" "$TI_PREFIX/releases" || fail "$what: changed locks, marks or records"
+  diff -r "$work/baseline/bin" "$TI_PREFIX/bin" || fail "$what: replaced programs"
+  if grep -q '^MAINT' "$work/ctl.log"; then fail "$what: reached maintenance"; fi
+}
+for past in 0 120; do
+  for stream in start-closed start-nopipe; do
+    TI_RELEASE_NOW=$past stdout_refused "$stream" v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --engine v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --auto-only v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --confirm "$work/stub/sleep" v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --auto-only --confirm "$work/stub/sleep" v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --rollback
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --engine --rollback
+  done
+done
+stdout_refused start-readonly --engine v1.1.0
+
+fresh_server
+expect "reader lost before put-back" 1 "$(TI_RELEASE_WAIT=1 stream_run put-back-nopipe --engine v1.2.0)"
+streamed put-back-nopipe "reader lost before put-back"
+last_is "reader lost before put-back" "$out_line" "$work/out.2"
+all_are "reader lost before put-back" hand
+test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail "put-back left pending"
+test ! -e "$TI_PREFIX/releases/installing" || fail "put-back left installing"
+expect "put-back: lock" removed "$(lockd)"
+expect "put-back: closed" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+
+fresh_server
+cp -R "$work/baseline/." "$TI_PREFIX/"
+fake_program "$TI_PREFIX/bin/operator" "echo wrong"
+expect "reader lost before match_operator" 0 "$(stream_run swap-nopipe v1.1.0)"
+streamed swap-nopipe "reader lost before match_operator"
+expect "operator repaired" "echo operator v1.0.0" "$(installed operator)"
+expect "reporter installed" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+expect "swap: current" v1.1.0 "$(state current)"
+expect "swap: previous" v1.0.0 "$(state previous)"
+test ! -e "$TI_PREFIX/releases/installing" || fail "swap left installing"
+expect "swap: lock" removed "$(lockd)"
+expect "swap: closed" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+
 fresh_server
 expect "closed stdout: cleanup still runs and the outcome names the close" 1 "$(FAKE_MAINT_FAIL=end stream_run stdout-closed --engine v1.2.0)"
 streamed stdout-closed "closed stdout"
@@ -2710,19 +2781,39 @@ fresh_server
 expect "a close that honours TERM is stopped at the wait" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=term run --engine v1.2.0)"
 if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 4; then fail "a close that honours TERM ran past TI_RELEASE_CLOSE_WAIT=1 to the KILL"; fi
 last_is "a close that honours TERM" "$out_line$w_alert" "$work/out"
-# A TERM or HUP during a stalled close does not cut the cleanup or the final
-# line; the test signals only the pid of the run it started. INT is not sent:
-# a background job of a non-interactive shell starts with INT ignored, so the
-# case would pass whatever release.sh does.
-for sig in TERM HUP; do
+# Start in a separate session with the signal enabled, including INT, which
+# a background shell job can inherit ignored. Signal only the child we hold.
+for sig in TERM HUP INT; do
   fresh_server
-  TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 "$script" --engine v1.2.0 >"$work/out" 2>&1 &
-  pid=$!
-  for _ in $(seq 200); do test -e "$work/ctl.log.hang" && break; sleep 0.1; done
-  test -e "$work/ctl.log.hang" || fail "$sig during a stalled close: the close never stalled"
-  kill -"$sig" "$pid" 2>/dev/null || true
   s=0
-  wait "$pid" || s=$?
+  TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 python3 -I -c '
+import os, signal, subprocess, sys, time
+sig = getattr(signal, "SIG" + sys.argv[1])
+signal.signal(sig, signal.SIG_DFL)
+run = subprocess.Popen(sys.argv[3:], start_new_session=True)
+try:
+    for _ in range(200):
+        if os.path.exists(sys.argv[2]):
+            run.send_signal(sig)
+            break
+        if run.poll() is not None:
+            break
+        time.sleep(0.1)
+    else:
+        sys.exit("the close never stalled")
+    sys.exit(run.wait(timeout=20))
+finally:
+    if run.poll() is None:
+        run.kill()
+        run.wait()
+' "$sig" "$work/ctl.log.hang" /bin/bash -s "$sig" "$script" --engine v1.2.0 >"$work/out" 2>&1 <<'WRAP' || s=$?
+# Bash cannot set a trap for a signal ignored on entry.
+trap : "$1"
+[[ $(trap -p "$1") == *:* ]] || { echo "$1 ignored on entry"; exit 2; }
+shift
+exec "$@"
+WRAP
+  test -e "$work/ctl.log.hang" || fail "$sig during a stalled close: the close never stalled"
   expect "$sig during a stalled close: exit 1" 1 "$s"
   last_is "$sig during a stalled close" "$out_line$w_alert" "$work/out"
   expect "$sig during a stalled close: the lock" removed "$(lockd)"
