@@ -211,6 +211,10 @@ func sliceOf(b *strings.Builder, name, path string, logs *logCache, filter journ
 		fmt.Fprintf(b, "## %s: %s\n\n", shown, r.Text(reason(err)))
 		return
 	}
+	if err := report.RefuseInputReconciliation(loaded.Records); err != nil {
+		fmt.Fprintf(b, "## %s: journal unavailable\n\n", shown)
+		return
+	}
 	if n := len(loaded.Records); n > 0 {
 		raised := ""
 		if logs.raises(path, info, loaded, alert) {
