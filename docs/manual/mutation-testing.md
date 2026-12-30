@@ -111,9 +111,9 @@ It doesn't notice when only some of a file's or class's functions are skipped:
   run would grow by about 67 minutes, to about 3 hours, so nothing had to be
   left out for time. That total is an estimate, not a full run.
 
-It is not part of `make check`. `make mutation-test`, which is, tests only
-the program that reads the testers' results and compares them with the
-baseline, and that what the run lists still exists.
+`make check` skips the mutation run itself. It runs `make mutation-test`
+to test the driver, check that the listed targets still exist and compare
+the one-package command below with the driver's command.
 
 ## Reading the report
 
@@ -245,11 +245,25 @@ each survivor:
    mutated way, would an order, a refusal, a date or a quantity be wrong?
 2. **If yes, it is an untested check.** Write the test first: a test that
    fails against the mutated code and passes against the real code (AGENTS.md
-   rule 1). Run `make mutation` again (or the one package:
-   `go tool gremlins unleash --invert-logical --invert-assignments=false --invert-bwassign=false --remove-self-assignments=false --test-selection=false --timeout-coefficient 50 ./internal/<package>`,
-   the same kinds as the run; for momentum add
-   `--exclude-files 'backtest\.go$' --exclude-files 'history\.go$'`, the files the run skips) and see the survivor gone. No production code changes for a survivor: if the test shows the
-   real code is wrong, that is a bug, with its own issue.
+   rule 1). Run `make mutation` again and check that the survivor is gone.
+   For a single Go package, you can rerun just that package from the
+   repository root. This example checks Momentum. Choose a fresh output
+   filename if `rerun.json` already exists.
+
+   ```sh
+   go tool gremlins unleash --silent --invert-logical \
+     --invert-assignments=false --invert-bwassign=false \
+     --remove-self-assignments=false --test-selection=false \
+     --workers 4 --timeout-coefficient 50 --output rerun.json \
+     --exclude-files 'backtest\.go$' --exclude-files 'history\.go$' \
+     ./internal/targetweight/momentum
+   ```
+
+   For any other Go package in the table above, replace the package path
+   and remove the line with both `--exclude-files` flags. Check the JSON
+   report for a `KILLED` result for the mutant. Leave production code
+   unchanged. If the test shows the real code is wrong, open a separate
+   issue for the bug.
 3. **If no input can tell the two apart, it is equivalent.** Add its line
    to the baseline with `equivalent:` and the one-line reason (for example:
    "only reached for unequal scores, so `>` and `>=` agree").

@@ -9,6 +9,7 @@ import ast
 import fnmatch
 import json
 import re
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,6 +97,19 @@ class Go(unittest.TestCase):
 
 
 class GoRun(unittest.TestCase):
+    def test_manual_package_rerun_matches_the_driver(self):
+        manual = (run.ROOT / "docs/manual/mutation-testing.md").read_text()
+        section = manual.split("## What to do with a survivor\n", 1)[1].split("\n## ", 1)[0]
+        commands = re.findall(r"`(?:``\w*\n)?\s*(go tool gremlins unleash\b[^`]+)`", section)
+        self.assertEqual(len(commands), 1, "expected one gremlins rerun in 'What to do with a survivor'")
+        command = shlex.split(commands[0].replace("\\\n", " "))
+
+        # Step 2 of "What to do with a survivor" omits the exclusions for every other package.
+        package = "internal/targetweight/momentum"
+        self.assertEqual([name for name, files in run.GO_TARGETS if files], [package])
+        expected = run.go_command(package, dict(run.GO_TARGETS)[package], 4, Path("rerun.json"))
+        self.assertEqual(command, expected)
+
     def test_the_kinds_the_baseline_was_not_recorded_with_are_off(self):
         cmd = run.go_command("internal/orderplan", [], 4, Path("out.json"))
         for flag in ("--invert-assignments=false", "--invert-bwassign=false", "--remove-self-assignments=false",
