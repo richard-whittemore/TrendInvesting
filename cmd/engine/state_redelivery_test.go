@@ -590,8 +590,9 @@ func (p *redeliveryPlan) checkResume(t *testing.T) {
 		r.opts.resumePath = o.logPath
 		r.opts.logPath = filepath.Join(filepath.Dir(o.logPath), "run-2.log")
 		r.opts.cashLedger = o.cashLedger
-		r.opts.operatorDir = filepath.Join(t.TempDir(), "operator")
-		makeOperatorInbox(t, r.opts.operatorDir)
+		// A restarted engine is pointed at the same operator inbox, so the
+		// first clearance's record and its notes stay beside the second.
+		r.opts.operatorDir = o.operatorDir
 		p.second = p.secondClearance(t)
 	}
 	r.withGuard(t, &recovery, func(t *testing.T) {
