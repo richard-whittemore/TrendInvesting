@@ -188,8 +188,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   (ADR 0030 §§1, 3). A failure after counting a report blocks
   resume. A refused broker snapshot or reconciliation blocks both resume
   and a fresh start. In each case the engine must flush the mark, return
-  only the error and stop without writing a new account state. These
-  tests use synthetic accounts. The installed engine is unchanged.
+  only the error and stop without writing a new account state. If the
+  log write or flush fails, the engine releases no decisions from that
+  input, even when the commit reads back. The shutdown journal keeps
+  the full group. These tests use synthetic accounts. The installed
+  engine is unchanged.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
   happened; an **operator** command records the owner's approvals and
@@ -633,9 +636,11 @@ the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
 The runner warns about unmeasured tests and gives each the weight of
 the slowest measured test in the listing.
-A draft runs `make check-main` on amd64, workflow and shell
-lint and the rule-surface check. Marking it ready for
-review runs the rest (`docs/development.md`, "What CI runs").
+On amd64 each shard has its own runner. CI merges their coverage with
+the other packages before checking the floor. A draft runs `make check-main-ci`
+on amd64, workflow and shell lint and the rule-surface check. The engine
+shards and coverage floor wait until the pull request is ready for
+review, along with the rest of the full set (`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
