@@ -747,8 +747,10 @@ say_proved() {
 # (docs/manual/server.md, "Installing a release").
 operator_state() {
   local eng=unknown cur src name d hand see="(docs/manual/server.md, Installing a release)"
-  if test ! -L "$releases/.engine-before" && test -f "$releases/.engine-before/pending" &&
-    { test -L "$releases/.engine-before/initial" || engine_set_changed; }; then
+  # A linked .engine-before is never read through, and its mark is taken as
+  # there, never as absent (docs/manual/server.md, "Release state").
+  if test -L "$releases/.engine-before" || { test -f "$releases/.engine-before/pending" &&
+    { test -L "$releases/.engine-before/initial" || engine_set_changed; }; }; then
     echo "WARNING: an --engine install did not finish (or is running now), so ti-engine, operator and BUILD may be from different builds; do not approve a fresh run until sudo ti-release --engine <tag> completes $see"
     return 0
   fi
@@ -953,7 +955,7 @@ if test "$mode" = status; then
   else
     echo "engine before last --engine: none"
   fi
-  if test ! -L "$releases/.engine-before" && test -f "$releases/.engine-before/pending"; then
+  if test -L "$releases/.engine-before" || test -f "$releases/.engine-before/pending"; then
     echo "engine install: UNFINISHED (or running now, if the lock below is held by a live run); run sudo ti-release --engine <tag> again at the approved fresh run (docs/manual/server.md, If a release fails part way)"
   fi
   if test -n "$state_installing"; then
@@ -2329,6 +2331,15 @@ keep_engine() {
   require_publish releases/.engine-before
   local snap=$releases/.engine-before/initial
   local d=$snap.new
+  local keep_failed="could not keep a copy of the installed engine; nothing installed"
+  # The installed engine, operator and BUILD must each be a regular file or
+  # absent, on a retry too, so an entry that is neither stops the run with the
+  # pending snapshot and its mark as they were (AGENTS.md rule 5).
+  local f v present=''
+  for f in ti-engine operator BUILD; do
+    v=$(state_entry "$bin/$f" file) || die "$keep_failed"
+    if test -n "$v"; then present+=" $f "; fi
+  done
   if test -f "$releases/.engine-before/pending"; then
     log "keeping the pending engine snapshot from the unfinished install"
     return 0
@@ -2339,20 +2350,20 @@ keep_engine() {
   # swapped in only once it is whole and on disk, so a failed copy leaves the
   # snapshot from before as it was; a leftover initial.new from a failed run is
   # never trusted and is removed first (server.md, "If a release fails part way").
-  local keep_failed="could not keep a copy of the installed engine; nothing installed"
   if ! rm -rf "$d" || ! mkdir -p "$releases/.engine-before" || ! mkdir "$d"; then die "$keep_failed"; fi
   # The record of what was kept, last: a snapshot without it is never whole,
   # and put_back trusts only what it records (server.md, "If a release fails
   # part way"). absent means not kept.
-  local f v source_file record='' sums='' problem
+  local record='' sums='' problem kept_engine=0
   for f in ti-engine operator BUILD; do
-    source_file=$(state_entry "$bin/$f" file) || die "$keep_failed"
     v=absent
-    # Keep an operator only beside an engine: with none to put back, the new pair stays.
-    if test -n "$source_file" && { test "$f" != operator || test -f "$d/ti-engine"; }; then
+    # Keep an operator only beside an engine this loop copied and hashed: with
+    # none to put back, the new pair stays.
+    if [[ $present == *" $f "* ]] && { test "$f" != operator || test "$kept_engine" = 1; }; then
       if ! cp "$bin/$f" "$d/$f" || ! cmp -s "$bin/$f" "$d/$f"; then die "$keep_failed"; fi
       v=$(sha "$d/$f") || die "$keep_failed"
       test -n "$v" || die "$keep_failed"
+      if test "$f" = ti-engine; then kept_engine=1; fi
       if test "$f" != BUILD; then sums+="$v  $f"$'\n'; fi
     fi
     record+="$f $v"$'\n'

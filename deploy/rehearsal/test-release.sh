@@ -755,7 +755,17 @@ if test "$1" = "$d/ti-engine"; then
     exit 1
   fi
   if test "$FAULT" = list && test -f "$d/engine-set"; then : >"$d/checksums.txt"; fi
+  # Hash the staged engine once, then hide it until BUILD is hashed: a lookup
+  # of the staged engine in between then fails.
+  if test "$FAULT" = hide && test ! -e "$FAKE_CTL_LOG.hide"; then
+    : >"$FAKE_CTL_LOG.hide"
+    out=$(PATH=${PATH#*:} sha256sum "$1" 2>/dev/null || PATH=${PATH#*:} shasum -a 256 "$1") || exit 1
+    mv "$d/ti-engine" "$d/.hidden-engine" || exit 1
+    printf '%s\n' "$out"
+    exit 0
+  fi
 fi
+if test "$FAULT" = hide && test "$1" = "$d/BUILD" && test -e "$d/.hidden-engine"; then mv "$d/.hidden-engine" "$d/ti-engine"; fi
 PATH=${PATH#*:}
 if command -v sha256sum >/dev/null 2>&1; then exec sha256sum "$@"; else exec shasum -a 256 "$@"; fi
 STUB
@@ -787,6 +797,34 @@ for fault in digest list removal build-directory; do
   test ! -e "$before_dir/pending" || fail "$what left pending"
   test ! -e "$before_dir/initial/initial.new" || fail "$what nested the new copy in the old snapshot"
 done
+# The operator is kept whenever its engine was copied and hashed, never
+# decided by a second lookup of the staged engine (docs/manual/server.md,
+# "If a release fails part way").
+fresh_server
+before_dir=$TI_PREFIX/releases/.engine-before
+run --engine v1.0.0 >/dev/null
+operator_was=$(sha "$TI_PREFIX/bin/operator")
+expect "a staged engine lookup that fails" 0 "$(PATH=$work/digest:$PATH FAULT=hide run --engine v1.1.0)"
+grep -qx "operator $operator_was" "$before_dir/initial/engine-set" || fail "a failed staged engine lookup dropped the operator: $(cat "$before_dir/initial/engine-set")"
+expect "the operator kept after a failed staged engine lookup" "$operator_was" "$(sha "$before_dir/initial/operator")"
+# On a retry of an unfinished install the installed engine, operator and
+# BUILD are still checked as regular files: a BUILD directory stops the run
+# and the pending snapshot and its mark stay as they were (AGENTS.md rule 5).
+fresh_server
+before_dir=$TI_PREFIX/releases/.engine-before
+run --engine v1.0.0 >/dev/null
+: >"$before_dir/pending"
+snap_sums=$(tree_sums "$before_dir/initial")
+rm "$TI_PREFIX/bin/BUILD"
+mkdir "$TI_PREFIX/bin/BUILD"
+bin_was=$(tree_sums "$TI_PREFIX/bin")
+what="a retry beside a BUILD directory"
+expect "$what" 1 "$(run --engine v1.1.0)"
+says "$what" 'could not keep a copy of the installed engine; nothing installed'
+test -d "$TI_PREFIX/bin/BUILD" || fail "$what removed the BUILD directory"
+expect "$what keeps the pending snapshot" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+test -e "$before_dir/pending" || fail "$what removed pending"
 # A failure between the removal of the old snapshot and the rename of the new
 # one leaves no pending, so nothing trusts either name, and bin unchanged; the
 # next run rebuilds the snapshot from bin.
@@ -3819,6 +3857,9 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
   if test "$bad" = engine-snapshot-link || test "$bad" = engine-before-link; then
     expect "$what: saved engine" 'engine before last --engine: invalid' "$(grep '^engine before last --engine:' "$work/out")"
     if grep -Fq foreign-build "$work/out"; then fail "$what: --status showed the linked engine identity"; fi
+    # A mark that cannot be inspected is never read as a finished install.
+    grep -q '^engine install: UNFINISHED' "$work/out" || fail "$what: --status did not report the engine install as unfinished: $(cat "$work/out")"
+    grep -q '^operator: WARNING: an --engine install did not finish' "$work/out" || fail "$what: --status did not warn on the operator line: $(cat "$work/out")"
   fi
   if [[ $bad == *-previous ]] && grep -q 'operator: held back, not .*installed by hand' "$work/out"; then
     fail "$what: --status used the rejected initial folder"
