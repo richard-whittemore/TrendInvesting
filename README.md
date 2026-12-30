@@ -195,8 +195,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   (ADR 0030 §§1, 3). A failure after counting a report blocks
   resume. A refused broker snapshot or reconciliation blocks both resume
   and a fresh start. In each case the engine must flush the mark, return
-  only the error and stop without writing a new account state. These
-  tests use synthetic accounts. The installed engine is unchanged.
+  only the error and stop without writing a new account state. If the
+  log write or flush fails, the engine releases no decisions from that
+  input, even when the commit reads back. The shutdown journal keeps
+  the full group. These tests use synthetic accounts. The installed
+  engine is unchanged.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
   happened; an **operator** command records the owner's approvals and
