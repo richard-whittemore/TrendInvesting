@@ -701,7 +701,10 @@ detector, as the full refresh below measures.
 ```
 
 After a successful run, merge the printed entries into `engine-times.json`
-in name order, keeping the other entries and two decimal places.
+in name order, keeping the other entries and two decimal places. Entries
+recorded before these commands set `GOMAXPROCS=3 GOFLAGS=-p=2` were
+measured without those limits, so a gap-filled file mixes two setups until
+the next full refresh below puts every entry on the same one.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
