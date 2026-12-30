@@ -588,10 +588,11 @@ engine. So:
    book the fresh run's first reading can differ from what the log gives and
    halt the account.
 4. Start the fresh run, then settle the report the adapter still holds with
-   `resolve --run-ended` ([re-delivery](redelivery.md)), and start the
-   adapter. Nothing is counted twice: that command never sends the report to
-   the fresh run, and a fill made before your approval's time is taken as
-   already in the book you stated.
+   `resolve --run-ended` ([re-delivery](redelivery.md)). Take the whole input
+   ID from the `id` field in the pending file because the stop message can
+   mask part of it. Then start the adapter. Nothing is counted twice.
+   The command never sends the report to the fresh run, and a fill made
+   before your approval's time is taken as already in the book you stated.
 
 You no longer need a clearance for an order whose day ended before the
 adapter could send it, or for one IBKR can never accept: those are

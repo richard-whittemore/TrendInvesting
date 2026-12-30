@@ -533,15 +533,16 @@ the key while the bytes state another, so nothing in it is trusted.
 
 - The engine counts nothing from it: no book, gate, budget, commission or
   order changes.
-- It commits the input with one `strategy.input.refused` mark whose reason
+- When the input and its mark each fit a durable log line, the engine
+  commits them together. The one `strategy.input.refused` mark's reason
   reads `the engine refused <type> <id>, so its state needs investigation:
   <type> payload: key "<key>" is stated more than once, at <path>` (a key
   that is not a plain lower-case name reads `a key`), or, for a key outside
   ASCII, `... a key outside ASCII, which encoding/json can match to another
   key, at <path>`. It never shows a value.
-- The run stops: it applies no later input, and the adapter stops. The next
-  start, resume or fresh run, refuses the log for a person
-  ([restart](restart.md#the-stop-sentence)).
+- The engine applies no later input. Both programs stop. If the durable
+  log contains the ambiguous input, both resume and a fresh start refuse
+  that log for a person ([restart](restart.md#the-stop-sentence)).
 - An `operator.rebalance.cleared` you record through the operator inbox
   never reaches this check: the inbox refuses a file that repeats a field,
   or is not the record the operator tool writes, before anything is
@@ -553,6 +554,14 @@ the key while the bytes state another, so nothing in it is trusted.
 - A fill or order status so refused may be about any order released before
   it, even when it states one order's ID clearly, so every such order is
   named and none is retired as never sent. A dry-run names none.
+- An unusually long input ID can make the error reply exceed 1 MiB.
+  The connection then closes without a reply even if the engine already
+  flushed the refusal. If the mark itself exceeds the 8 MiB line limit
+  in both recordings, the durable log ends at the previous commit and
+  no journal is installed. The readable prefix contains no evidence of
+  this refusal to block a restart automatically. It cannot establish that
+  restarting is safe. Keep the stop error and pending input and follow
+  [the stop sentence](restart.md#the-stop-sentence).
 - 9997 is the deepest payload whose log line, three objects deeper, a later
   start can read back. A deeper payload that the engine's socket admits
   cannot be written to the durable log at all, so its mark is never
@@ -1369,8 +1378,9 @@ log and the journal and recompute both hash chains. A resume and a fresh
 run with an approval naming that log's final hash both refuse it for a
 person, leave it in place, and create nothing. Over the socket, a refused
 fill (with `account_id` repeated in other case and with an escape) and a
-nested repeat in a Momentum broker snapshot each get one error reply after
-the mark is on disk. The connection then ends, the next input gets no
+nested repeat in a Momentum broker snapshot each get one error reply.
+In these cases the mark is flushed within the decision deadline and the
+reply fits the frame. The connection then ends, the next input gets no
 answer, and the run stops by itself with no clean stop marker. Before the
 guard closes, it answers the earlier session close that released an order,
 the same fill sent again, and the next snapshot with the stop alone. None of
@@ -1555,6 +1565,36 @@ recorded strategy version does not establish that a restart reader
 supports it. The first restart reader still needs the full version
 allowlist for marks, other decisions, decoded inputs, strategy, recording
 and envelope ([ADR 0030 §§5–6](../adr/0030-engine-written-state.md#5-who-reads-the-state)).
+
+### Encoding limits in paper Momentum tests
+
+The same synthetic inputs run with the account state writer off and on.
+For each refusal that reaches the strategy, the tests compare its books
+with a separate run stopped just before the input. The broker reading
+stays unchanged. A fill can name every earlier release without crediting
+a single share. The recorder holds the input and its refusal mark, with
+no new account state.
+
+| What the test peer sends | Durable log | Shutdown journal | What the peer receives |
+| --- | --- | --- | --- |
+| Snapshot or fill nested 9998 levels | Ends at the previous commit | Keeps the input and mark | Recording error, then closure |
+| Snapshot nested 9999 levels | Ends at the previous commit | No file. The stop reports both failures | Recording error, then closure |
+| Snapshot nested 10000 levels | No new group | No entry for the bad frame | `invalid_frame`. The engine keeps serving |
+| Snapshot repeating `quantity` with 600,000 letters `a` after `broker:` in its ID | Commits the input and mark | Keeps both | No bytes before closure |
+| Same repeat with 600,000 literal `<` characters instead | Ends at the previous commit | No file. The escaped mark exceeds both line limits | No bytes before closure |
+
+Both readers reject the repeated key wherever it was recorded. Both
+starts refuse the log that contains it. After a failed recording, even
+asking again for the earlier session close that released the buys returns
+only the stop. A journal alone cannot establish a durable commit.
+
+Only the synthetic peer continues after `invalid_frame`. A valid reading
+at the same sequence gets one success reply. The peer ends its writes
+and checks for EOF with no further reply bytes before requesting a stop.
+The engine then writes the journal and marks the log. The adapter still
+stops on the error. Follow
+[the stop sentence](restart.md#the-stop-sentence) even if the log reads
+cleanly or there was no reply.
 
 ## Try it
 

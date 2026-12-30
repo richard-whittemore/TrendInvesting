@@ -1,0 +1,1 @@
+| Flex Account Capabilities | The reader records IBKR's report beside the cash ledger for [observation only](reconciliation.md#deposits-and-withdrawals-read-from-ibkr), pending installation | Refusing an order before sending it if the account type disagrees with IBKR |

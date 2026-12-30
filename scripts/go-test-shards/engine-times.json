@@ -377,6 +377,7 @@
   "TestStateBeforeRefusesANamedLogNoLongerInItsDirectory": 0.03,
   "TestStateCleanStop": 3.83,
   "TestStateClearanceBoundary": 0.54,
+  "TestStateEncodingLimits": 72.33,
   "TestStateFatalLogIO": 1.12,
   "TestStateLogIOHelpers": 0.00,
   "TestStatePreludeLogIO": 1.48,

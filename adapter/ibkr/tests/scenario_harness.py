@@ -97,7 +97,10 @@ def official_close(day):
 
 
 class Clock:
-    """The one clock of a scenario: an aware UTC time every component reads, moved only by the scenario."""
+    """The one clock of a scenario: an aware UTC time every component reads, moved only by the scenario.
+
+    It only moves forwards: set and advance refuse an earlier time (AssertionError) and leave the clock where it
+    was, so a scenario's steps run in time order (docs/manual/scenario-tests.md)."""
 
     def __init__(self, at):
         self.at = at.astimezone(timezone.utc)
@@ -110,10 +113,13 @@ class Clock:
         return self.at.astimezone(NEW_YORK).date()
 
     def set(self, at):
-        self.at = at.astimezone(timezone.utc)
+        at = at.astimezone(timezone.utc)
+        if at < self.at:
+            raise AssertionError(f"scenario clock cannot move backwards from {self.at.isoformat()} to {at.isoformat()}")
+        self.at = at
 
     def advance(self, seconds):
-        self.at += timedelta(seconds=seconds)
+        self.set(self.at + timedelta(seconds=seconds))
 
 
 class ClockedGateway(FakeTWS):
