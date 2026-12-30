@@ -14,7 +14,7 @@ HEADER = b"| Piece | Built today | Not built yet |\n| --- | --- | --- |\n"
 LINK = re.compile(r"\[([^\]]*)\](?:\((?:[^()]|\([^()]*\))*\)|\[[^\]]*\])")
 TAG = re.compile(r"<[^>]*>")
 FORMATTING = re.compile(r"[*_`~\\\[\]]")
-CODE_LINE = re.compile(rb"\s*(`+)[^`]+\1\s*")
+BACKTICKS = re.compile(rb"`+")
 
 
 def mentions_marker(line):
@@ -71,6 +71,19 @@ def header_cells(line):
     return cells
 
 
+def is_code_line(line):
+    """A single code span ends at the first matching backtick run (CommonMark §6.1)."""
+    line = line.strip()
+    opening = BACKTICKS.match(line)
+    if not opening:
+        return False
+    delimiter = opening.group()
+    for run in BACKTICKS.finditer(line, opening.end()):
+        if run.group() == delimiter:
+            return run.end() == len(line)
+    return False
+
+
 def bare_cells(line):
     """Header cells with inline formatting removed inside each cell (AGENTS.md rule 8).
 
@@ -78,7 +91,7 @@ def bare_cells(line):
     emphasis, strikethrough, code, brackets and escapes are dropped. Formatting is removed only after the row is
     split, and a line that is one code span is an example, not a header.
     """
-    if CODE_LINE.fullmatch(line):
+    if is_code_line(line):
         return []
     return [" ".join(FORMATTING.sub("", TAG.sub(" ", LINK.sub(r"\1", cell))).split())
             for cell in header_cells(line)]

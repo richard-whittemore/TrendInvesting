@@ -145,6 +145,10 @@ class BuiltTableTest(unittest.TestCase):
         for line in (heading, heading + b" ", b"|Piece|Built today|Not built yet|",
                      b"| **Piece** | Built today | Not built yet |",
                      b"| _Piece_ | `Built today` | Not built yet |",
+                     b"Piece | `Built today` | Not built yet",
+                     b"``Piece | Built today | Not built yet`",
+                     b"`Piece | Built today | Not built yet``",
+                     b"``Piece`` | Built today | ``Not built yet``",
                      b"| ~~Piece~~ | Built today | Not built yet |",
                      b"| <b>Piece</b> | Built today | Not built yet |",
                      b"| [Piece](#x) | Built today | Not built yet |",
@@ -172,7 +176,10 @@ class BuiltTableTest(unittest.TestCase):
         example = b"Write it as `| Piece | Built today | Not built yet |` in prose.\n"
         for code in (b"`| Piece | Built today | Not built yet |`\n",
                      b"`Piece | Built today | Not built yet`\n",
-                     b"``Piece | Built today | Not built yet``\n", example):
+                     b"``Piece | Built today | Not built yet``\n",
+                     b"``Piece | `Built today` | Not built yet``\n",
+                     b"``[Piece] | `Built today` | Not built yet``\n",
+                     b"  `Piece | ``Built today`` | Not built yet` \t\r\n", example):
             for data in (code + b"\n" + CURRENT, CURRENT + b"\n\n" + code):
                 for args in ((), ("--check",)):
                     with self.subTest(code=code, before=data.startswith(code), args=args):
