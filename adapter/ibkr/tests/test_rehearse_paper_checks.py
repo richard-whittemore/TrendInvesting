@@ -5,7 +5,7 @@ import os
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -24,7 +24,27 @@ class FailureOutputTests(unittest.TestCase):
         self.assertNotIn("DF", excerpt)
         self.assertNotIn("0002", excerpt)
 
-    def test_every_channel_masks_before_abbreviating(self):
+    def test_masked_lines_reach_both_streams_before_rehearse_returns(self):
+        out, err = io.BytesIO(), io.BytesIO()
+        seen = []
+
+        def progress(work, account):
+            paper.check(True, account)
+            sys.stderr.write("DF000")
+            sys.stderr.flush()
+            seen.append((out.getvalue(), err.getvalue()))
+            sys.stderr.write("0002\ntrailing DU")
+            seen.append((out.getvalue(), err.getvalue()))
+            sys.stderr.write("test")
+
+        with io.TextIOWrapper(out, encoding="utf-8") as stdout, io.TextIOWrapper(err, encoding="utf-8") as stderr, \
+                mock.patch.dict(os.environ, TI_REHEARSAL_ACCOUNT="DUtest"), \
+                mock.patch.object(paper, "rehearse", progress), redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(paper.main(), 0)
+            self.assertEqual(seen, [(b"PASS: <account>\n", b""), (b"PASS: <account>\n", b"<account>\n")])
+            self.assertEqual(err.getvalue(), b"<account>\ntrailing <account>")
+
+    def test_every_channel_masks_and_only_failure_diagnostics_are_clipped(self):
         configured, other = "DUtest", "DF0000002"
         message = f"{configured} {other} " + "x" * 20000
 
@@ -43,10 +63,13 @@ class FailureOutputTests(unittest.TestCase):
                     self.assertEqual(paper.main(), status)
                 text = out.getvalue() + err.getvalue()
                 self.assertFalse(configured in text or other in text, "account escaped on stdout or stderr")
-                self.assertLessEqual(len(text), 5 * 4096 + 200)
-                self.assertIn("stderr <account> <account>", err.getvalue())
-                for channel in ("stdout", "adapter", "engine", "exception"):
-                    self.assertIn(channel + " <account> <account>", out.getvalue())
+                masked = "<account> <account> " + "x" * 20000 + "\n"
+                self.assertEqual(err.getvalue(), "stderr " + masked)
+                progress, report = out.getvalue().split("FAIL: ", 1)
+                self.assertEqual(progress, "stdout " + masked)
+                self.assertLessEqual(len(report), 3 * 4096 + 200)
+                for channel in ("adapter", "engine", "exception"):
+                    self.assertIn(channel + " <account> <account>", report)
 
 
 class ExecutionTests(unittest.TestCase):
@@ -80,6 +103,22 @@ class ExecutionTests(unittest.TestCase):
     def test_buy_cost_rounds_fill_values_separately_and_commission_once(self):
         # ADR 0019 (2026-12-02): 100.005 and 300.045 book 100.01 and 300.05, the combined 0.005 books 0.01.
         self.assertEqual(paper.buy_cost(self.expected), Decimal("400.07"))
+
+    def test_rehearsal_fill_and_order_commission_both_round_up_at_even_half_cents(self):
+        for day in range(7):
+            close = paper.official_close(dt.date(2026, 12, 17) + dt.timedelta(days=day))
+            for quantity in (2425, 2430, 2431):
+                with self.subTest(close=close, quantity=quantity):
+                    executions = paper.synthetic_executions(quantity, close, self.expected[0].at)
+                    values = [e.quantity * Decimal(str(e.price)) for e in executions]
+                    commission = sum(Decimal(e.commission) for e in executions)
+                    self.assertEqual(values[1] % 1, Decimal("0.985"))
+                    self.assertEqual(commission, Decimal("1.345"))
+                    even = sum(v.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+                               for v in [*values, commission])
+                    cost = paper.buy_cost(executions)
+                    self.assertEqual(cost, Decimal(quantity * close) - Decimal("0.01") + Decimal("1.35"))
+                    self.assertEqual(cost - even, Decimal("0.02"))
 
 
 if __name__ == "__main__":

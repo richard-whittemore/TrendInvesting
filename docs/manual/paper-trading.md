@@ -355,10 +355,11 @@ through the fake gateway. It prints a `PASS` line for each of:
 - a holding no order explains, found at the next start's reconciliation,
   taking the engine out of Normal (Degraded on SPY).
 
+The rehearsal masks account numbers and prints each line as it completes.
 It ends "rehearsal passed: nothing was sent to IBKR", or exits with `FAIL:`
-and the reason. On failure it masks account numbers before showing up to
-4,096 characters from each diagnostic, output stream and log. Nothing
-reaches Massive or IBKR and your account number is never printed.
+and the reason. The failure report shows up to 4,096 characters from each
+masked diagnostic and log. Nothing reaches Massive or IBKR and your account
+number is never printed.
 
 ### Turning sending on, and off again
 

@@ -230,6 +230,18 @@ class Execution(NamedTuple):
     at: datetime
 
 
+def synthetic_executions(quantity, fill_price, late_at):
+    """Split the released buy into the two late callbacks (ADR 0019, amended 2026-12-02)."""
+    # Three shares half a cent below the whole-dollar close end in .985.
+    # Half-away rounds that value and the order's 1.345 commission up. Half-even rounds both down.
+    second = 3
+    return (
+        Execution("0001f4e8.rehearsal.01.01", quantity - second, fill_price, "1.002", late_at + dt.timedelta(seconds=1)),
+        Execution("0001f4e8.rehearsal.02.01", second, fill_price - 0.005, "0.343",
+                  late_at + dt.timedelta(seconds=4)),
+    )
+
+
 def buy_cost(executions):
     """The whole buy order's cost from callback inputs alone (ADR 0019, amended 2026-12-02)."""
     def cents(amount):
@@ -846,12 +858,7 @@ def rehearse(work, account):
         late_at = nyse_calendar.session_close(second).astimezone(NEW_YORK) + dt.timedelta(minutes=30)
         gateway.server_time = int((late_at + dt.timedelta(seconds=4)).timestamp())
 
-        first = quantity // 2
-        executions = (
-            Execution("0001f4e8.rehearsal.01.01", first, fill_price, "1.002", late_at + dt.timedelta(seconds=1)),
-            Execution("0001f4e8.rehearsal.02.01", quantity - first, fill_price - 0.005, "0.353",
-                      late_at + dt.timedelta(seconds=4)),
-        )
+        executions = synthetic_executions(quantity, fill_price, late_at)
 
         def late_fills():
             cumulative = 0
@@ -942,6 +949,31 @@ def rehearse(work, account):
         log.close()
 
 
+class _MaskedWriter:
+    """Stream masked lines, retaining a partial line so writes cannot split an account token (ADR 0028)."""
+
+    def __init__(self, stream, account):
+        self.stream = stream
+        self.account = account
+        self.pending = ""
+
+    def write(self, text):
+        lines, newline, self.pending = (self.pending + text).rpartition("\n")
+        if newline:
+            self.stream.write(mask_accounts(lines, self.account) + newline)
+            self.flush()
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+
+    def finish(self):
+        if self.pending:
+            self.stream.write(mask_accounts(self.pending, self.account))
+            self.pending = ""
+            self.flush()
+
+
 def _excerpt(text, account):
     """Mask whole account tokens before clipping a diagnostic to 4096 characters (ADR 0028)."""
     masked = mask_accounts(text, account)
@@ -996,7 +1028,7 @@ def main(argv=None):
         # a failure naming the account, unmasked. It still fails, with 130
         # for Ctrl-C.
         failure, status = None, 1
-        out, err = io.StringIO(), io.StringIO()
+        out, err = _MaskedWriter(sys.stdout, account), _MaskedWriter(sys.stderr, account)
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rehearse(Path(work), account)
@@ -1009,9 +1041,8 @@ def main(argv=None):
             failure = "interrupted ({})\n{}".format(
                 type(error).__name__, "".join(traceback.format_exception(error)).rstrip("\n"))
             status = 130 if isinstance(error, KeyboardInterrupt) else 1
-        render = _excerpt if failure is not None else mask_accounts
-        print(render(out.getvalue(), account), end="")
-        print(render(err.getvalue(), account), end="", file=sys.stderr)
+        out.finish()
+        err.finish()
         if failure is not None:
             _print_failure(Path(work), account, failure)
             return status

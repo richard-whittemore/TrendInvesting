@@ -2398,9 +2398,9 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(self.engine.inputs(), [])
 
     def test_queued_fills_preserve_their_times_and_the_next_days_crash_resume(self):
-        # The paper rehearsal's approval already counts one share of the
-        # order IBKR later replays. Clock observations must not move that
-        # fill past approval and change the book inherited by a crash resume.
+        # The approval already counts the first share. Clock observations
+        # must preserve the fill times so only the next eight shares and their
+        # commission change the book a crash resume inherits (ADR 0019, ADR 0027).
         approval = run_approval(ACCOUNT, starting_book=STARTING_BOOK)
         approval["approved_at"] = "2027-01-13T22:00:00Z"
         self.restart_engine(approval)
