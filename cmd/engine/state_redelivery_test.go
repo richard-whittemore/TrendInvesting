@@ -65,11 +65,16 @@ func TestStateRedelivery(t *testing.T) {
 	}
 	for _, strategy := range []string{"boost", "momentum"} {
 		for _, when := range []string{"after_newer", "immediate"} {
-			t.Run("refused/fill_"+strategy+"/"+when, func(t *testing.T) {
-				p := redeliveryFills(t, strategy)
-				p.continueAt(t, when)
-				p.exerciseRedelivery(t)
-			})
+			for _, fill := range []struct{ outcome, id string }{
+				{"accepted", "fill:part"},
+				{"refused", "fill:unknown"},
+			} {
+				t.Run(fill.outcome+"/fill_"+strategy+"/"+when, func(t *testing.T) {
+					p := redeliveryFills(t, strategy, fill.id)
+					p.continueAt(t, when)
+					p.exerciseRedelivery(t)
+				})
+			}
 		}
 	}
 }
@@ -132,6 +137,27 @@ func conflictFrame(t *testing.T, id string) []byte {
 	return append(startJSON(t, transport.Response{Error: &refusal}), '\n')
 }
 
+// Check the raw error independently of ProtocolError's JSON tags (ADR 0027
+// §4). A conflict has no applied input. Only a shifted refusal states progress.
+func checkRedeliveryError(t *testing.T, frame []byte, requested, applied uint64) {
+	t.Helper()
+	var response struct {
+		Error map[string]json.RawMessage `json:"error"`
+	}
+	startCheck(t, json.Unmarshal(frame, &response))
+	if response.Error == nil {
+		t.Fatal("missing error object")
+	}
+	sequence, present := response.Error["sequence"]
+	if applied == 0 || requested == applied {
+		if present {
+			t.Fatalf("expected sequence to be absent, got %s", sequence)
+		}
+	} else if !present || string(sequence) != fmt.Sprint(applied) {
+		t.Fatalf("expected error sequence %d, got %q", applied, string(sequence))
+	}
+}
+
 type redeliverySend func(*testing.T, event.Envelope, []byte, uint64) []byte
 
 // The original input fixes reply bytes. Only progress on a refusal
@@ -143,6 +169,9 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 		in := q.sent
 		in.Sequence = seq
 		frame := send(t, in, expectedFrame(t, r.input, seq, q.wire, r.reason), next)
+		if r.reason != "" {
+			checkRedeliveryError(t, frame, seq, q.at)
+		}
 		if seq == q.sent.Sequence {
 			startCheck(t, frameMismatch(first, frame))
 		}
@@ -157,16 +186,9 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 	}
 	t.Run("repeat", endpoints)
 	conflict := func(t *testing.T, in event.Envelope) {
-		send(t, in, conflictFrame(t, in.ID), next)
+		frame := send(t, in, conflictFrame(t, in.ID), next)
+		checkRedeliveryError(t, frame, in.Sequence, 0)
 		endpoints(t)
-	}
-	if q.sent.Type == event.MarkRecordedEventType || p.dual {
-		change := "schema_only"
-		if p.dual {
-			change = "type_only"
-		}
-		t.Run("conflict/content/sent/"+change, func(t *testing.T) { conflict(t, changedRequest(t, q.sent, change)) })
-		return
 	}
 	sequence := func(name string, n uint64) {
 		t.Run("conflict/sequence/"+name, func(t *testing.T) {
@@ -201,10 +223,17 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 			}
 		}
 	}
-	changes := []string{"payload", "correlation"}
-	release := q.sent.Type == event.SessionClosedEventType
-	if release {
-		changes = append(changes, "causation", "member_order", "recorded_at_1ns", "event_time_1ns")
+	changes := []string{"correlation", "causation", "recorded_at_1ns", "event_time_1ns"}
+	release := q.sent.Type == event.SessionClosedEventType && !p.dual
+	switch {
+	case p.dual:
+		changes = append(changes, "type_only")
+	case q.sent.Type == event.MarkRecordedEventType:
+		changes = append(changes, "schema_only")
+	case release:
+		changes = append(changes, "payload", "member_order")
+	default:
+		changes = append(changes, "payload")
 	}
 	for _, ep := range []string{"sent", "recorded"} {
 		base := q.sent
@@ -357,9 +386,10 @@ func (p *redeliveryPlan) continueAt(t *testing.T, when string) {
 	p.extend(t, "fresh", p.clearance.ID != "")
 }
 
-// Keep the paper plan ending at the accepted remainder so the refusal
-// and its possible naming still refer to the middle fill (ADR 0030 §3).
-func redeliveryFills(t *testing.T, strategy string) *redeliveryPlan {
+// Probe either the counted share or the refusal. The middle fill remains
+// the sole refusal and the accepted remainder must complete the order
+// exactly once (ADR 0030 §§1–3).
+func redeliveryFills(t *testing.T, strategy, targetID string) *redeliveryPlan {
 	c, order := fsReleased(t, strategy, false)
 	one := event.QuantityUnits(order.QuantityScale)
 	if order.Side != event.OrderSideBuy || order.Quantity <= one {
@@ -400,9 +430,12 @@ func redeliveryFills(t *testing.T, strategy string) *redeliveryPlan {
 		}
 		req := replyRequest{sent: in, at: in.Sequence, wire: wire, frame: expectedFrame(t, in, in.Sequence, wire, result.reason)}
 		p.requests = append(p.requests, req)
-		if in.ID == c.target().ID {
+		if in.ID == targetID {
 			p.target = req
 		}
+	}
+	if p.target.sent.ID != targetID {
+		t.Fatalf("missing fill %s", targetID)
 	}
 	return p
 }

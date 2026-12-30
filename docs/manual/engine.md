@@ -1086,23 +1086,42 @@ the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
 
-While the test engine is still running, a request can repeat at the
-number the adapter sent or the number the engine recorded. The close
+While the test engine is serving and has no stop pending, a request
+can repeat at the number sent or the number recorded. The close
 sent at 5 and recorded at 7 returns the same orders and client IDs at
 either number, even after a newer input. At 6 it gets only an ID
 conflict. For a refused order status sent at 3 and recorded at 5,
-asking at 3 repeats the explanation that the status was recorded at 5.
-Asking at 5 returns the refusal without that explanation.
+asking at 3 returns the refusal with `sequence` set to 5 and explains
+the change. Asking at 5 omits both the explanation and the `sequence`
+field. Conflicts also omit that field. A zero would fail the check.
 
-The tests also change one field at a time. A different UTC offset for
-the same instant preserves the original reply. A one-nanosecond change
-or a different order of the JSON payload fields gets only a conflict.
+For each type of request tested, changing the causation ID or moving
+either timestamp by one nanosecond gets only a conflict. For a session
+close, reordering the JSON payload fields also gets a conflict, while
+writing the same instants with a different UTC offset preserves the reply.
 The adapter cannot claim the ID of a recorded operator instruction or
 Flex transfer either. Neither a repeat nor a conflict uses the next
-input number, credits a fill, writes another group or delivers pending
-work. Only a fresh request at that number delivers the waiting clearance
-and transfer. These are synthetic requests. On conflicting content in
-a running account, [stop both programs and investigate](restart.md#the-stop-sentence).
+input number, writes another group or delivers pending work. Only a
+fresh request at that number delivers the waiting clearance and transfer.
+
+In paper tests for both Boost and Momentum, the engine accepts one
+share, refuses a fill for an unknown order and accepts the remainder.
+The tests repeat or change the first two requests immediately and
+after later inputs. The recorded states still credit the first share
+and the remainder exactly once each. These are synthetic requests.
+On conflicting content in a running account,
+[stop both programs and investigate](restart.md#the-stop-sentence).
+
+After a crash, the log has the recorded number but no separate note
+of the number sent. The engine uses the operator and Flex inputs
+immediately before the request to determine the possible range.
+Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
+(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
+both ends of that range and rejects numbers outside it.
+[The Boost resume test](../../cmd/engine/redelivery_test.go)
+(`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
+the same order comes back without another release. Repeating requests
+after a crash with the account state writer enabled is still untested here.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or

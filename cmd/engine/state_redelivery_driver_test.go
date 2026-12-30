@@ -133,7 +133,9 @@ func (r *redeliveryRun) socket(t *testing.T) {
 	defer func() {
 		cancel()
 		if !joinConclusion(done, bound, restore) {
-			t.Fatal("engine did not exit, globals left installed")
+			// Ending just this subtest would let the next mode wrap a
+			// registry and sink the unjoined engine may still be using.
+			panic(fmt.Sprintf("%s: engine did not exit within %s, globals still in use", t.Name(), bound))
 		}
 		if !t.Failed() {
 			startCheck(t, exit)
@@ -206,6 +208,9 @@ func (r *redeliveryRun) drive(t *testing.T) {
 	for _, req := range p.requests[:p.checkpoint] {
 		p.queue(t, o, req)
 		got := send(t, req.sent, req.frame, req.at+1)
+		if p.original[req.at-1].reason != "" {
+			checkRedeliveryError(t, got, req.sent.Sequence, req.at)
+		}
 		if req.at == p.target.at {
 			first = got
 		}
