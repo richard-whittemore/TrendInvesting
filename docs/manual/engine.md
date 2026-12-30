@@ -1125,7 +1125,6 @@ On conflicting content in a running account,
 After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
-Resume tests cover that range only with the account state writer disabled.
 [The operator resume test](../../cmd/engine/operator_test.go)
 (`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
 both ends of that range and rejects numbers outside it.

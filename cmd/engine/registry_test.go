@@ -166,8 +166,8 @@ func TestRunRefusesMissingRecorderBeforeCreatingLog(t *testing.T) {
 	}
 }
 
-// Both recorder choices must flush the approval and its decisions to the
-// run's log before the engine can listen (ADR 0027 §4, ADR 0030 §1).
+// Both recorder choices write the approval and its decisions to the
+// run's log (ADR 0027 §4, ADR 0030 §1).
 func TestRunBindsEachRecorderToItsLog(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("account state %t", enabled), func(t *testing.T) {
