@@ -604,7 +604,7 @@ func gatewayUnitSampler(systemctl string, targets ...gatewayTarget) func() (gate
 		}
 		props, err := report.ParseSystemdShow(string(raw))
 		if err != nil {
-			return gatewayUnitSample{}, fmt.Errorf("reporter: the gateway check could not ask systemd about %s: %w", unit, err)
+			return gatewayUnitSample{}, fmt.Errorf("reporter: the gateway check could not read systemd's answer about %s: %w", unit, err)
 		}
 		var s gatewayUnitSample
 		state, sub, fileState := props["ActiveState"], props["SubState"], props["UnitFileState"]

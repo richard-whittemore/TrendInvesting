@@ -3155,10 +3155,12 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
   whole answer as unreadable if any nonblank line lacks `=`, has an empty
-  key, a key with whitespace, or repeats a key, and fails the check as it
-  does for a `systemctl` that cannot be run. The daily summary and the
-  dashboard's data job card read the data job's answer the same way and
-  then show its last run as unknown. A failed run that the hook
+  key, has a key that is not a systemd property name (letters, digits and
+  underscores, not starting with a digit), or repeats a key, and fails the
+  check as it does for a `systemctl` that cannot be run. The Gateway
+  restart check fails its sample on such an answer in the same way. The
+  daily summary and the dashboard's data job card read the data job's
+  answer the same way and then show its last run as unknown. A failed run that the hook
   did not page (the hook could not reach a channel, the unit failed before the
   hook was installed, or you started a unit that was already failed and
   systemd refused the start, which systemd does not hand to the hook) is paged

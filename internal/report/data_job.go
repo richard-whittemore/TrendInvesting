@@ -144,7 +144,8 @@ func ReadDataJobState(run UnitCommand, systemctl, unit string) string {
 }
 
 // dataJobProperties reads DataJobLine's properties only from a successful
-// systemctl command (AGENTS.md, fail closed).
+// systemctl command (ADR 0019, "Alerting": fail closed; docs/manual/server.md,
+// "A failed unit").
 func dataJobProperties(run UnitCommand, systemctl, unit string) (map[string]string, error) {
 	out, err := run(systemctl, "show", "--timestamp=utc", "-p", "LoadState", "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", "-p", "ExecMainExitTimestamp", unit)
 	if err != nil {

@@ -868,7 +868,8 @@ type unitSample struct {
 
 // sampleUnits asks systemd for the state and invocation of each unit
 // (`systemctl show -p ActiveState -p SubState -p InvocationID`). A systemctl that cannot
-// be run, does not answer, or answers an ActiveState systemd does not define
+// be run, gives an answer that cannot be read (report.ParseSystemdShow),
+// does not answer, or answers an ActiveState systemd does not define
 // (knownActiveStates) is an error, never "none failed": an unchecked unit is
 // not a healthy one. Each such unit is left out of the samples and named in
 // the error with what follows for it: these are trading units, so the caller
@@ -892,7 +893,7 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 		}
 		state, answered := props["ActiveState"]
 		if !answered {
-			failures = append(failures, fmt.Errorf("reporter: systemctl show %s could not be run: %s", unit, consequence))
+			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered no ActiveState: %s", unit, consequence))
 			continue
 		}
 		// An empty or unrecognised ActiveState is unusable evidence, not "not
