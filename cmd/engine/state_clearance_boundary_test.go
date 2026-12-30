@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -25,27 +26,27 @@ import (
 // before lookup or inbox delivery, a clean one exactly as one that repeats
 // a key, so the socket admits no ambiguous clearance under that name. In
 // the operator inbox, a payload field repeated plainly or with an escape,
-// one added in other case or with a key outside ASCII, and an object with a
-// repeated key nested in a field each stop the delivery at that file,
-// before the waiting adapter request is applied.
+// one added with a spelling encoding/json folds, and a repeated key inside
+// client_order_ids each stop delivery before the waiting adapter request
+// is applied.
 // Either way nothing is recorded, nothing pending is delivered or noted,
 // and the log reads clean to its previous commit (ADR 0025 point 3;
 // ADR 0027, "How it is read"; ADR 0030 §§1, 3; docs/manual/operator.md,
 // "The operator inbox").
 func TestStateClearanceBoundary(t *testing.T) {
+	const foldedField = `"deciſion_id":"decision-other"`
 	// Each inbox variant edits the clean clearance's encoded bytes once: the
 	// text it replaces, its replacement and the decoder's cause.
 	type inboxEdit struct {
-		old, new string
-		cause    []string
+		old, new, cause string
 	}
 	inbox := map[string]inboxEdit{
-		"inbox": {`"decision_id":`, `"decision_id":"decision-other","decision_id":`, []string{`duplicate field "decision_id"`}},
+		"inbox": {`"decision_id":`, `"decision_id":"decision-other","decision_id":`, `duplicate field "decision_id"`},
 		"inbox-nested": {`"client_order_ids":[`, `"client_order_ids":[{"client_order_id":"tw-other","client_order_id":"tw-other-2"},`,
-			[]string{"payload: json: cannot unmarshal object into", "client_order_ids"}},
-		"inbox-escaped":   {`"decision_id":`, `"decision\u005fid":"decision-other","decision_id":`, []string{`duplicate field "decision_id"`}},
-		"inbox-cased":     {`"decision_id":`, `"Decision_id":"decision-other","decision_id":`, []string{`unknown field "Decision_id" (field names are case-sensitive)`}},
-		"inbox-non-ascii": {`"decision_id":`, `"decision_ıd":"decision-other","decision_id":`, []string{`unknown field "decision_ıd" (field names are case-sensitive)`}},
+			`key "client_order_id" is stated more than once, at client_order_ids[0].client_order_id`},
+		"inbox-escaped":   {`"decision_id":`, `"decision\u005fid":"decision-other","decision_id":`, `duplicate field "decision_id"`},
+		"inbox-cased":     {`"decision_id":`, `"Decision_id":"decision-other","decision_id":`, `unknown field "Decision_id" (field names are case-sensitive)`},
+		"inbox-non-ascii": {`"decision_id":`, foldedField + `,"decision_id":`, `unknown field "deciſion_id" (field names are case-sensitive)`},
 	}
 	for _, route := range []string{"socket", "socket-clean", "inbox", "inbox-nested", "inbox-escaped", "inbox-cased", "inbox-non-ascii"} {
 		t.Run(route, func(t *testing.T) {
@@ -83,8 +84,20 @@ func TestStateClearanceBoundary(t *testing.T) {
 					t.Fatal("wrong clean clearance")
 				}
 				b.file, b.content = cleared.FileName(), []byte(strings.Replace(raw, edit.old, edit.new, 1))
+				t.Run("decode", func(t *testing.T) {
+					if route == "inbox-non-ascii" {
+						// Decode the alias alone so the canonical field cannot mask a missed match.
+						var folded event.RebalanceClearedPayload
+						startCheck(t, json.Unmarshal([]byte("{"+foldedField+"}"), &folded))
+						if folded.DecisionID != "decision-other" {
+							t.Fatalf("encoding/json did not match %s to decision_id", foldedField)
+						}
+					}
+					_, err := operator.Decode(b.content)
+					requireText(t, err, cleared.ID, edit.cause)
+				})
 				b.request = waiting
-				b.parts = append([]string{"engine: operator record " + cleared.FileName() + " cannot be decoded", cleared.ID}, edit.cause...)
+				b.parts = []string{"engine: operator record " + cleared.FileName() + " cannot be decoded", cleared.ID, edit.cause}
 				b.parts = append(b.parts, "so it is not settled and the run stops for a person to investigate",
 					"(nothing was recorded in this exchange, so the log ends at sequence "+strconv.FormatUint(c.last().Sequence, 10)+")")
 			}

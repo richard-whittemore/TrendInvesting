@@ -107,10 +107,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   Over the socket, a clearance under the adapter's name is refused by
   the identity check whether its payload is clean or repeats a key. In
   the operator inbox, a clearance cannot be decoded if it repeats a
-  field (also in escaped spelling), adds a field in other letter case or
-  with a key outside ASCII, or nests an object with a repeated key in a
-  field. Either way the run stops before it is applied: nothing is
-  recorded or delivered, and the log reads clean.
+  field (even with an escape), adds a spelling such as `Decision_id` or
+  `deciſion_id` that Go matches to `decision_id`, or repeats a key inside
+  an object in `client_order_ids`. The run stops before applying the
+  clearance. Nothing is recorded or delivered, and the log reads clean.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any

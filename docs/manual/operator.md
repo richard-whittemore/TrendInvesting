@@ -215,6 +215,9 @@ say) stops the engine the same way at its turn in name order. Either way
 the files before it are delivered first.
 The engine refuses a record file without recording it if a field name
 appears twice or uses the wrong capitalization, even inside the payload.
+It checks for repeated keys in nested objects before decoding field types.
+For example, if an object in a clearance's `client_order_ids` repeats a
+key, the error names the repeat before checking that order IDs are strings.
 One the engine refuses (for another account, backdated before a later kill
 switch, or a clearance that does not match) is recorded with no effect. The engine prints
 `engine: refused operator record <file>` and the reason on its output

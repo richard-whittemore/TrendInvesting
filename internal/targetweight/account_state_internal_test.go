@@ -12,6 +12,11 @@ type typedCause struct{ code int }
 
 func (e *typedCause) Error() string { return fmt.Sprintf("typed cause %d", e.code) }
 
+type typedWrapper struct{ cause error }
+
+func (w *typedWrapper) Error() string { return "wrapped: " + w.cause.Error() }
+func (w *typedWrapper) Unwrap() error { return w.cause }
+
 // emptyJoin unwraps to no cause at all.
 type emptyJoin struct{}
 
@@ -19,12 +24,13 @@ func (emptyJoin) Error() string   { return "empty join" }
 func (emptyJoin) Unwrap() []error { return nil }
 
 // Only the handler can classify a processing failure, so a builder or stamp
-// error hides that classification and keeps its text and every other cause
-// (ADR 0030 §§1, 3).
+// error keeps the text of wrappers on the path to a failure and preserves
+// the identity of causes off that path (ADR 0030 §§1, 3).
 func TestHideProcessingFailure(t *testing.T) {
 	sentinel := errors.New("synthetic sentinel")
 	inner := errors.New("synthetic failure cause")
 	failure := &event.ProcessingFailedError{InputID: "in", InputType: "t", Err: inner}
+	wrapper := &typedWrapper{cause: failure}
 	var typedNil *event.ProcessingFailedError
 	typed := &typedCause{code: 7}
 	for _, tc := range []struct {
@@ -41,6 +47,7 @@ func TestHideProcessingFailure(t *testing.T) {
 		{name: "typed nil", err: typedNil},
 		{name: "wrapped typed nil", err: fmt.Errorf("building: %w", typedNil)},
 		{name: "wrapped failure", err: fmt.Errorf("building: %w", failure), is: []error{inner}},
+		{name: "typed wrapper", err: wrapper, is: []error{inner}},
 		{name: "joined", err: errors.Join(sentinel, nil, typed, failure), is: []error{sentinel, inner}},
 		{name: "wrapped join", err: fmt.Errorf("stamp: %w", errors.Join(fmt.Errorf("first: %w", sentinel), fmt.Errorf("second: %w", failure))), is: []error{sentinel, inner}},
 		{name: "join of only a typed nil", err: errors.Join(nil, typedNil)},
@@ -62,6 +69,10 @@ func TestHideProcessingFailure(t *testing.T) {
 			var failed *event.ProcessingFailedError
 			if errors.As(got, &failed) {
 				t.Fatal("the processing-failure classification survived")
+			}
+			var wrapped *typedWrapper
+			if errors.Is(got, wrapper) || errors.As(got, &wrapped) {
+				t.Fatal("a wrapper around the processing failure kept its identity or type")
 			}
 			for _, cause := range tc.is {
 				if !errors.Is(got, cause) {

@@ -72,6 +72,58 @@ func TestAccountStateBuilderFailureStopsBeforeCommit(t *testing.T) {
 	}
 }
 
+// The refused start commits its state. A later input has no usable start
+// and stops the durable recorder before release or commit (ADR 0030 §§1–3).
+func TestDurableRecorderStopsAfterUnacceptedStart(t *testing.T) {
+	f := firstFixture(t, "boost", "empty")
+	for _, kind := range []string{event.OperatorRunApprovedEventType, event.CompletedBarEventType, event.BrokerSnapshotEventType} {
+		t.Run(kind, func(t *testing.T) {
+			c := fsOpen(t, f)
+			p, w := f.instrument(t, c.comp, true, true)
+			startCheck(t, armApproval(w, &f.approval))
+			var dest memoryLog
+			log, err := journal.CreateLog(&dest, logHeader(c.comp))
+			startCheck(t, err)
+			rec := journal.NewDurableRecorder(w, log, durableRecordLimit)
+			_, err = rec.Apply(t.Context(), c.comp.configEnvelope)
+			startCheck(t, err)
+			start := c.last()
+			out, err := rec.Apply(t.Context(), start)
+			if _, ok := rec.Committed(start.ID); !ok || rec.Failed() || p.cause == nil || !errors.Is(err, p.cause) ||
+				len(out) != 1 || out[0].Type != event.AccountStateEventType {
+				t.Fatalf("want a committed refused approval and its state, got %d decisions, %v", len(out), err)
+			}
+			state, err := event.DecodeAccountState(out[0].Payload, out[0].SchemaVersion)
+			startCheck(t, err)
+			if state.Start == nil || state.Start.ApprovalDisposition != "required-approval-not-accepted" {
+				t.Fatalf("unexpected start: %+v", state.Start)
+			}
+			before := bytes.Clone(dest.Bytes())
+			p.reject = false
+			var later event.Envelope
+			switch kind {
+			case event.OperatorRunApprovedEventType:
+				later = start
+				later.ID, later.Sequence = "later-approval", start.Sequence+1
+			case event.CompletedBarEventType:
+				c.bar(t)
+				later = c.last()
+			case event.BrokerSnapshotEventType:
+				later = c.broker(t, "later-snapshot", f.cfg.AccountID, start.EventTime.Add(time.Minute))
+			}
+			startCheck(t, later.Validate())
+			out, err = rec.Apply(t.Context(), later)
+			requireText(t, err, later.ID, "no usable starting state", "missing final "+event.AccountStateEventType)
+			if kind == event.BrokerSnapshotEventType {
+				requireText(t, err, "missing final "+event.InputRefusedEventType)
+			}
+			if _, committed := rec.Committed(later.ID); committed || !rec.Failed() || len(out) != 0 || !bytes.Equal(before, dest.Bytes()) {
+				t.Errorf("committed=%t failed=%t released=%d log changed=%t", committed, rec.Failed(), len(out), !bytes.Equal(before, dest.Bytes()))
+			}
+		})
+	}
+}
+
 // On a run that did not require approval, the first state records what the
 // handler did with the approval: one it accepted is never a dry start, and
 // one it refused is never a usable dry start (ADR 0030 §2).

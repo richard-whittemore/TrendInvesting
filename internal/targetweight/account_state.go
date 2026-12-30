@@ -39,7 +39,8 @@ type stateWriter struct {
 	inner   StateHandler
 	build   func(StateResult) (event.AccountStatePayload, error)
 	opening event.Envelope
-	// unaccepted records a first state marked required-approval-not-accepted.
+	// unaccepted is set when the first input after configuration is judged
+	// an unaccepted start, even if building or stamping its state fails.
 	unaccepted bool
 }
 
@@ -66,7 +67,7 @@ func (w *stateWriter) AwaitApproval() {
 // which stops the recorder before commit (ADR 0030 §§1–2).
 func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	if w.unaccepted {
-		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start whose required approval was not accepted, so this run has no usable starting state and decides nothing (ADR 0030 §2)", in.ID, in.Sequence)
+		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start marked required-approval-not-accepted, so this run has no usable starting state and decides nothing (ADR 0030 §2)", in.ID, in.Sequence)
 	}
 	out, applyErr := w.inner.Apply(ctx, in)
 	if in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
@@ -109,17 +110,17 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 }
 
 // Only the handler can report a processing failure that exempts a group
-// from state (ADR 0030 §§1, 3). A builder or stamp error keeps its text and
-// every other cause, but never that classification.
+// from state (ADR 0030 §§1, 3). A builder or stamp error keeps its text
+// without that classification.
 func stateConstructionError(applyErr, cause error) error {
 	return errors.Join(applyErr, hideProcessingFailure(cause))
 }
 
 // hideProcessingFailure returns err unchanged unless its chain holds a
-// ProcessingFailedError, a typed nil included. Then every error on a path to
-// one is replaced by its text, unwrapping to the hidden forms of its causes,
-// so errors.Is and errors.As still reach every other cause and the failure's
-// own cause (ADR 0030 §3).
+// ProcessingFailedError, a typed nil included (ADR 0030 §3). Each failure
+// and each wrapper on a path to it keeps its text but loses its identity
+// and type. errors.Is and errors.As still reach causes off those paths,
+// including the failure's own cause if it wraps no further failure.
 func hideProcessingFailure(err error) error {
 	var failed *event.ProcessingFailedError
 	if err == nil || !errors.As(err, &failed) {
