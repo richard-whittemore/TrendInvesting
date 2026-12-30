@@ -56,7 +56,7 @@ func TestUnflushedJournalAloneRefusesAResume(t *testing.T) {
 }
 
 // requireNoJournalResume requires "never resume this run" and no other
-// mention of a resume: an unflushed journal leaves the log unmarked, and only
+// mention of a resume in any form ("resum" covers resuming, resumable): an unflushed journal leaves the log unmarked, and only
 // a crash is resumed (ADR 0027, amended 2026-12-15).
 func requireNoJournalResume(t *testing.T, err error) {
 	t.Helper()
@@ -66,7 +66,7 @@ func requireNoJournalResume(t *testing.T, err error) {
 	}
 	message := strings.ToLower(err.Error())
 	rest := strings.Replace(message, warning, "", 1)
-	if rest == message || strings.Contains(rest, "resume") {
+	if rest == message || strings.Contains(rest, "resum") {
 		t.Fatalf("want %q as the only mention of resume: %v", warning, err)
 	}
 }

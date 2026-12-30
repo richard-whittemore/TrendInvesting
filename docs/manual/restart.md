@@ -854,7 +854,7 @@ Wait for the warm-up to finish before starting the adapter.
   the stream check at the start of I-7. If the file is missing, keep the
   adapter stopped.
 
-For the IRA dry run, set up the Flex reader with the IRA's own token and
+For the IRA dry run, step I-6 sets up the Flex reader with the IRA's own token and
 query IDs in `accounts/trad-ira.env` ([reconciliation](reconciliation.md),
 "What you set up once"). Boost's credentials belong to a different login.
 Before starting the adapter, run `ti-flex@trad-ira` once, check that it
