@@ -91,7 +91,8 @@ class BuiltTableTest(unittest.TestCase):
                    "and ending with ' |' (not the table header or a divider)")
         for row in (heading, divider, b"| :---|---:|  :-: |\n",
                     b"| **Piece** | Built today | Not built yet |\n",
-                    b"| ~~Piece~~ | <b>Built today</b> | [Not built yet](#x) |\n"):
+                    b"| ~~Piece~~ | <b>Built today</b> | [Not built yet](#x) |\n",
+                    b"| [Piece][p] | Built<br>today | [Not built yet](a_(b).md) |\n"):
             self.first.write_bytes(row)
             for args in ((), ("--check",)):
                 with self.subTest(row=row, args=args):
@@ -147,6 +148,8 @@ class BuiltTableTest(unittest.TestCase):
                      b"| ~~Piece~~ | Built today | Not built yet |",
                      b"| <b>Piece</b> | Built today | Not built yet |",
                      b"| [Piece](#x) | Built today | Not built yet |",
+                     b"| [Piece](guide_(v2).md) | Built today | Not built yet |",
+                     b"| [Piece][p] | Built<br>today | Not built<br/>yet |",
                      b"| \\*\\*Piece\\*\\* | Built today | Not built yet |",
                      b"  |  Piece   |  Built today  |  Not built yet   |  ",
                      b"PIECE | Built\t today | NOT   BUILT yet"):
@@ -166,7 +169,8 @@ class BuiltTableTest(unittest.TestCase):
 
     def test_a_whole_line_code_example_of_the_header_is_kept(self):
         example = b"Write it as `| Piece | Built today | Not built yet |` in prose.\n"
-        for code in (b"`| Piece | Built today | Not built yet |`\n", example):
+        for code in (b"`| Piece | Built today | Not built yet |`\n",
+                     b"`Piece | Built today | Not built yet`\n", example):
             for data in (code + b"\n" + CURRENT, CURRENT + b"\n\n" + code):
                 for args in ((), ("--check",)):
                     with self.subTest(code=code, before=data.startswith(code), args=args):
