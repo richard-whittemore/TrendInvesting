@@ -276,8 +276,22 @@ def iter_rows(path, header, key="rows"):
         yield from _stream_rows(path, header, key)
 
 
+def stream_checked(path, header, key="rows"):
+    """Returns None when the text at ``path`` nests beyond STREAM_DEPTH anywhere, so the caller decides by
+    a whole read; otherwise the iterator _stream_rows gives. The nesting scan runs here, once, so no caller
+    can stream a text it has not checked (docs/manual/market-data.md, "Memory the data job needs").
+    The scan raises UnicodeDecodeError, a ValueError, on text that is not UTF-8."""
+    if nested_deeper_than_stream_depth(path):
+        return None
+    return _stream_rows(path, header, key)
+
+
 def _stream_rows(path, header, key):
-    """Stream only after the caller has checked the entire text against STREAM_DEPTH
+    """Yields each row of the ``key`` list, filling ``header`` with the other fields, normally holding one
+    row and CHUNK characters. The streamed digest is checked after the last row and a mismatch is Corrupt,
+    so callers discard every row on failure. A layout unlike write's falls back to read only before the
+    first row; after that it is Corrupt, since a repeated key could leave rows uncovered by the digest.
+    Only for text already checked against STREAM_DEPTH, as iter_rows and stream_checked do
     (docs/manual/market-data.md, "Memory the data job needs")."""
     yielded = 0
     with open(path) as f:
@@ -397,19 +411,20 @@ def verify(path, key="rows"):
     exception and message. Used where a recording is checked and not used, as when a rerun or another job's
     write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
 
-    read decides any refusal of _stream_rows, including layouts read accepts and text it reports as Corrupt.
+    read decides any refusal of stream_checked, including layouts read accepts and text it reports as Corrupt.
     A text nested more than STREAM_DEPTH levels anywhere is not streamed at all: read decides it, since
     decoding a value alone omits its enclosing containers from the decoder's recursion depth, and a
     repeated key can drop a deep value before anything decoded shows it.
 
-    If _stream_rows has already read a different layout whole, a second read here is needed only if that
+    If stream_checked has already read a different layout whole, a second read here is needed only if that
     read failed or the record is not an object with a rows list. Dropping the exception before reading
     again keeps the peak near one whole read. A record in write's layout with no rows list can peak higher
-    as _stream_rows holds the other fields while reading the file whole."""
+    as stream_checked holds the other fields while reading the file whole."""
     try:
-        refused = nested_deeper_than_stream_depth(path)
+        rows = stream_checked(path, {}, key)
+        refused = rows is None
         if not refused:
-            for _ in _stream_rows(path, {}, key):
+            for _ in rows:
                 pass
     except (Corrupt, ValueError, RecursionError, AttributeError):
         refused = True   # read after the except block, so the exception, and what its frames hold, is freed

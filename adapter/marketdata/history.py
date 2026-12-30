@@ -124,18 +124,19 @@ def verify_grouped(path, day):
     bars (docs/manual/market-data.md, "Memory the data job needs").
 
     A file that fails its digest is Corrupt whatever else is wrong with it, as read_grouped reads before
-    it checks: _stream_rows raises Corrupt after the last bar and gives the other fields only then, so the
+    it checks: record.stream_checked raises Corrupt after the last bar and gives the other fields only then, so the
     first refused bar is remembered and raised only after the stream completes and the record's own
     checks have run, in check_bar_recording's order. Any refusal of
-    _stream_rows (a file not in write's layout that read accepts, a record that is not an object, or one with
+    record.stream_checked (a file not in write's layout that read accepts, a record that is not an object, or one with
     no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A text
     nested more than record.STREAM_DEPTH levels anywhere, in a bar, another field or a value a repeated
     key replaces, is not streamed at all but decided by read_grouped, as record.verify does."""
     header, count, problem = {}, 0, None
     try:
-        refused = record.nested_deeper_than_stream_depth(path)
+        rows = record.stream_checked(path, header, "bars")
+        refused = rows is None
         if not refused:
-            for row in record._stream_rows(path, header, "bars"):
+            for row in rows:
                 if problem is None:
                     problem = raw_bar_problem(row, count, day, path)
                 count += 1
