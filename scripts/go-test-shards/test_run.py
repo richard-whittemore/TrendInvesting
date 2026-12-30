@@ -150,6 +150,12 @@ class PartitionTest(unittest.TestCase):
             self.assertEqual(run.partition(order, 2, times),
                              [["TestSlow"], ["TestA", "TestMiddle", "TestZ", *tied]])
 
+    def test_new_tests_tie_with_rank_eighteen_of_twenty_distinct_times(self):
+        times = {f"TestMeasured{i}": i for i in range(1, 21)}
+        first, second = run.partition([*times, "TestZ", "TestA"], 2, times)
+        self.assertEqual(first[:2], ["TestMeasured20", "TestMeasured18"])
+        self.assertEqual(second[:3], ["TestMeasured19", "TestA", "TestZ"])
+
     def test_new_tests_tie_with_the_only_measured_test(self):
         names = ["TestZ", "TestMiddle", "TestA"]
         self.assertEqual(run.partition(names, 2, {"TestMiddle": Decimal("0.25")}),
@@ -166,6 +172,13 @@ class PartitionTest(unittest.TestCase):
         times["TestMeasured"] = Decimal("0.5")
         self.assertEqual(run.partition([*times, "TestNew"], 2, times),
                          [["TestNew"], ["TestMeasured", *zeros]])
+
+    def test_zero_p90_makes_new_tests_tie_with_a_one_second_measurement(self):
+        zeros = [f"TestZero{i}" for i in range(9)]
+        times = dict.fromkeys(zeros, 0)
+        times["TestMeasured"] = Decimal(1)
+        self.assertEqual(run.partition([*times, "TestZ", "TestA"], 2, times),
+                         [["TestA", "TestZ"], ["TestMeasured", *zeros]])
 
     def test_longest_first_breaks_ties_by_name_then_shard_index(self):
         times = {"TestD": 0.2, "TestB": 0.1, "TestC": 0.15, "TestA": 0.15, "TestE": 0.05}
