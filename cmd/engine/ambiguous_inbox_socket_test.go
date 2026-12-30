@@ -172,7 +172,7 @@ func TestAnAmbiguousBrokerSnapshotUnderAnOversizedIDStopsWithNoReply(t *testing.
 
 			if !c.committed {
 				const recording = "engine: recording failed, so the run stops; recover the log to see where it ends"
-				const unwritten = "engine: the journal was not written; this run's decisions are not on disk"
+				unwritten := "engine: the journal was not written; the durable log " + opts.logPath + " still holds this run's decisions"
 				requireBriefText(t, err, recording, "durable log group", unwritten, "Read scans at most")
 				if _, err := os.Stat(opts.outPath); !errors.Is(err, fs.ErrNotExist) {
 					t.Fatalf("the end-of-run journal: stat = %v, want none installed", err)

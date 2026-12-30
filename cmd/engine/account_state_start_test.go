@@ -208,6 +208,9 @@ func (f startFixture) drive(t *testing.T, enabled, reject bool) startEvidence {
 		if armed {
 			calls = append(calls, "approval")
 			want := fmt.Sprintf("recorded the owner's approval of a fresh run after %s at sequence 2; the adapter's first input carries sequence 3\n", f.approval.PreviousLog)
+			if f.approval.FirstRun() {
+				want = "recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3\n"
+			}
 			if !strings.Contains(runTrace.output.String(), want) {
 				t.Fatalf("missing startup report %q: %s", want, runTrace.output.String())
 			}

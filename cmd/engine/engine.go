@@ -492,8 +492,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return fmt.Errorf("engine: apply the configuration input: %w", err)
 	}
 	if approval != nil {
-		// A fresh run after an earlier one: the owner's approval is its
-		// second input, before the socket opens (approval.go).
+		// The owner's approval is the second input, before the socket
+		// opens, including on the account's first run (ADR 0027).
 		envelope, err := approvalEnvelope(*approval, comp, asOf.UTC())
 		if err != nil {
 			return err
@@ -501,8 +501,12 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		if _, err := wireEngine.Apply(ctx, envelope); err != nil {
 			return fmt.Errorf("engine: apply the approval input: %w", err)
 		}
-		if _, err := fmt.Fprintf(out, "recorded the owner's approval of a fresh run after %s at sequence %d; the adapter's first input carries sequence %d\n",
-			approval.PreviousLog, approvalSequence, approvalSequence+1); err != nil {
+		approvedRun := "the account's first run"
+		if approval.PreviousLog != "" {
+			approvedRun = "a fresh run after " + approval.PreviousLog
+		}
+		if _, err := fmt.Fprintf(out, "recorded the owner's approval of %s at sequence %d; the adapter's first input carries sequence %d\n",
+			approvedRun, approvalSequence, approvalSequence+1); err != nil {
 			return fmt.Errorf("engine: report the approval: %w", err)
 		}
 	}
@@ -605,17 +609,11 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return errors.Join(serveErr, fmt.Errorf("engine: %w", headerErr))
 	}
 	writeRecorded := func(w io.Writer) error { return recorder.WriteJournal(w, header) }
+	// The durable log holds the run's decisions (ADR 0027). Still fail
+	// closed if the journal is missing or its name may not survive a power
+	// loss, preserving any earlier stop reason (docs/manual/engine.md).
 	if installed, writeErr := writeJournal(opts.outPath, writeRecorded); writeErr != nil {
-		// Fail closed (docs/development.md principle 4: "Fail closed on
-		// unknown schemas, missing sequences, stale data, or uncertain
-		// brokerage state"; applied here to a journal write, the same
-		// principle a stale or unrecognised event fails on): a journal that
-		// fails to write is reported as a failure of this command, never
-		// folded into a nil error — this exit code is the only signal an
-		// operator has that the run's decisions are not on disk, or, when
-		// the journal was installed and only the flush of its directory
-		// failed, that its name may not survive a power loss.
-		return errors.Join(serveErr, journalWriteFailure(installed, writeErr))
+		return errors.Join(serveErr, journalWriteFailure(installed, opts.logPath, writeErr))
 	}
 	if _, err := fmt.Fprintf(out, "wrote %s: %d record(s) over %s to %s\n",
 		opts.outPath, recorder.Len(),
@@ -704,11 +702,11 @@ func journalExistsError(path string) error {
 // readable; only its name's durability is in doubt, so it is never reported
 // as not written — a rerun to the same path is refused because it exists
 // (ADR 0018).
-func journalWriteFailure(installed bool, err error) error {
+func journalWriteFailure(installed bool, logPath string, err error) error {
 	if installed {
 		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
 	}
-	return fmt.Errorf("engine: the journal was not written; this run's decisions are not on disk: %w", err)
+	return fmt.Errorf("engine: the journal was not written; the durable log %s still holds this run's decisions. Fix the cause (often a full disk). If nothing else stopped the run, treat it as a crash and resume from the durable log (docs/manual/restart.md): %w", logPath, err)
 }
 
 // writeJournal installs the run's journal
@@ -759,7 +757,7 @@ func writeJournal(path string, write func(io.Writer) error) (installed bool, err
 		return false, fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
 	if err := syncDir(directory); err != nil {
-		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; committing the journal to git is what makes the record durable (ADR 0017): %w", path, directory, err)
+		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; keep the journal, check it reads with journal-query, and copy or commit it: %w", path, directory, err)
 	}
 	return true, nil
 }
