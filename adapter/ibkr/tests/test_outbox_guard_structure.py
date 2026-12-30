@@ -255,7 +255,11 @@ class StructureCases:
                 self.assertNotIn("DU1234567", str(caught.exception))
                 expected = relay._shown_name(value) if isinstance(value, str) else shown(value)
                 self.assertIn(f"(excess_liquidity is {expected})", str(caught.exception))
-        for value in (HIDDEN, [HIDDEN], {"a": HIDDEN}, HIDDEN + "9" * 60):
+        # Lowercase letters survive masking. The 40-character limit includes
+        # the opening quote and the ellipsis (adapter manual, "The margin ratio").
+        for value, expected in ((HIDDEN, '"x<account>"'), ([HIDDEN], '["x<account>"]'),
+                                ({"a": HIDDEN}, '{"a": "x<account>"}'),
+                                (HIDDEN + "x" * 48, '"x<account>' + "x" * 28 + "\u2026")):
             with self.subTest(value=value, where="schema version"):
                 entry = snapshot()
                 entry["schema_version"] = value
@@ -264,8 +268,6 @@ class StructureCases:
                 with self.assertRaises(relay.OutboxInvalid) as caught:
                     self.advance()
                 self.assertNotIn("DU1234567", str(caught.exception))
-                self.assertNotIn("9" * 60, str(caught.exception))
-                expected = relay._shown_name(value) if isinstance(value, str) else shown(value)
                 self.assertIn(f"unknown schema_version {expected} for", str(caught.exception))
 
     def test_unreadable_must_be_a_list_of_strings(self):
