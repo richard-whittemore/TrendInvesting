@@ -566,6 +566,14 @@ def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
 
 
+def _valid_replay_id(ident):
+    """A nonempty ID the engine reads unchanged (docs/manual/redelivery.md, "What can go wrong").
+
+    Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
+    """
+    return _is_text(ident) and not any(0xD800 <= ord(c) <= 0xDFFF for c in ident)
+
+
 class CallbacksUnsettled(EngineUnavailable):
     """The callbacks queued when the engine's reply came could not all be applied in time, so the reply is not acted on.
 
@@ -3101,20 +3109,29 @@ class AdapterLoop:
         run): one an earlier run left stops the adapter for a person
         (EarlierRunInput), and nothing of it is sent. A settlement naming
         this run's pending ID contradicts the replay even if the copies
-        match (docs/manual/redelivery.md, "What can go wrong").
+        match. Check every ID for lone surrogates before comparing them
+        (docs/manual/redelivery.md, "What can go wrong").
         """
+        def stop(reason):
+            raise HandoverRecordInvalid("{}: replay stopped. {} {}, {}".format(
+                reason, _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery), self.pending.run_path))
+
         waiting = self.pending.load()
         if waiting is None:
             return
+        input_id = waiting.get("id")
+        if not _valid_replay_id(input_id):
+            stop("pending input ID must be nonempty UTF-8 text")
         ended = earlier_run(self.pending, self._engine_log_path)
         if ended is not None:
             raise EarlierRunInput(ended, self._pending_path, self._engine_log_path)
-        input_id = waiting.get("id")
         settled = self.pending.run_ended()
-        if input_id in {e["input"]["id"] for e in settled} | {o["id"] for e in settled for o in e["outbox"]}:
-            raise HandoverRecordInvalid("input {} is in .run-ended: replay stopped. {} {}, {}".format(
-                _shown_id(input_id), _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery),
-                self.pending.run_path))
+        settled_ids = [e["input"]["id"] for e in settled]
+        settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
+        if not all(_valid_replay_id(ident) for ident in settled_ids):
+            stop("ID in .run-ended is not valid UTF-8 text")
+        if input_id in settled_ids:
+            stop("input {} is in .run-ended".format(_shown_id(input_id)))
         self._exchange(waiting)
 
     def _exchange(self, envelope):

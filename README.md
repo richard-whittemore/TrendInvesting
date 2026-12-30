@@ -346,6 +346,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   for any orders a pending input may have released even then.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
+  It also stops if the pending ID or any input or outbox ID in
+  `.run-ended` contains a lone surrogate that the engine would replace.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any
