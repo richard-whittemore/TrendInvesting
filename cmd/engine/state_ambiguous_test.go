@@ -544,7 +544,7 @@ func (c *ambCase) driveGuard(t *testing.T, r *fsRun, enabled, refuse bool) {
 	if !ok || committed.Sent != session.Sequence {
 		t.Fatal("the release request was not committed and sent")
 	}
-	release := c.savedRelease(t, saved, committed)
+	release := c.savedRelease(t, saved, committed, rec.Entries(), enabled)
 	if !refuse {
 		// Asked again, the earlier request returns the same release and
 		// records nothing.
@@ -636,7 +636,7 @@ func (c *ambCase) driveGuard(t *testing.T, r *fsRun, enabled, refuse bool) {
 }
 
 // The saved reply bundles the committed release, a paper send (ADR 0027 §4).
-func (c *ambCase) savedRelease(t *testing.T, reply event.Envelope, committed journal.Committed) event.Envelope {
+func (c *ambCase) savedRelease(t *testing.T, reply event.Envelope, committed journal.Committed, entries []journal.Entry, enabled bool) event.Envelope {
 	var bundle decisionsPayload
 	startCheck(t, event.DecodeStrict(reply.Payload, &bundle))
 	var release event.Envelope
@@ -652,10 +652,34 @@ func (c *ambCase) savedRelease(t *testing.T, reply event.Envelope, committed jou
 	if o.ClientOrderID != c.stated {
 		t.Fatalf("release %s, want %s", o.ClientOrderID, c.stated)
 	}
+	// With the writer on, the reply leaves out the trailing account state
+	// and numbers each decision as the writer-off run did (ADR 0030 §1).
+	// The mode and the earlier states are taken from the test and the log,
+	// not from the recorder values the reply itself reads.
+	if committed.WritesAccountState != enabled {
+		t.Fatal("the committed group misstates the writer mode")
+	}
+	want, sent := len(committed.Decisions), release
+	if enabled {
+		if last := committed.Decisions[len(committed.Decisions)-1]; last.Type != event.AccountStateEventType {
+			t.Fatal("the writer-on group does not end with its account state")
+		}
+		var before uint64
+		for _, e := range entries {
+			if e.Kind == journal.KindInput && e.Envelope.ID == committed.Input.ID {
+				break
+			}
+			if e.Kind == journal.KindDecision && e.Envelope.Type == event.AccountStateEventType {
+				before++
+			}
+		}
+		want--
+		sent.Sequence -= before
+	}
 	i := slices.IndexFunc(bundle.Decisions, func(d event.Envelope) bool { return d.ID == release.ID })
-	if i < 0 || len(bundle.Decisions) != len(committed.Decisions) {
+	if i < 0 || len(bundle.Decisions) != want {
 		t.Fatal("the saved reply lacks the release")
 	}
-	compareStartEnvelope(t, bundle.Decisions[i], release)
+	compareStartEnvelope(t, bundle.Decisions[i], sent)
 	return release
 }

@@ -88,6 +88,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
   Only tests enable this writer and the recorder checks below.
+  In dry Boost and paper Momentum tests, turning on the writer keeps
+  the first reply byte for byte the same. The log and journal keep
+  account state. The adapter still sees the original decision numbers,
+  including on orders and changes to engine state.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -182,6 +186,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records.
+  An ordinary refusal still returns just the error. If operator and Flex
+  inputs went first, the reply still tells the adapter where the engine
+  recorded its input.
   The test-only v1 codec compares same-run cash history references with
   the fills listed in the same state record, and with each other across
   both histories of every book basis. It rejects reuse of an input ID or

@@ -234,14 +234,11 @@ func (c conclusionCase) plan(t *testing.T) *conclusionPlan {
 		p.steps = append(p.steps, p.step(t, kind, seq))
 	}
 	p.next = p.request(t, "close", c.seq+1)
+	var wireSequence uint64
 	for i, s := range p.steps {
 		p.prior = p.intact
 		p.intact = p.predict(t, s, s.complete, false)
-		for _, entry := range p.intact[len(p.prior)+1:] {
-			if entry.Envelope.Type != event.AccountStateEventType {
-				p.steps[i].wire = append(p.steps[i].wire, entry.Envelope)
-			}
-		}
+		p.steps[i].wire = stampOriginal(t, s.in, s.prefix, &wireSequence)
 	}
 	s := p.target()
 	p.faulty = p.change(t, s.complete)
