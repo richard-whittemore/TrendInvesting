@@ -28,7 +28,7 @@ if re.findall(r"(?m)^ruamel\.yaml==([\d.]+)\s", requirements) != [ruamel.yaml.__
 ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
 # Makefile's lists fails here, and is removed from this one only on purpose.
-CHECKS = ("deps", "fmt-check", "fmt-check-test", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
+CHECKS = ("deps", "fmt-check", "fmt-check-test", "vet", "staticcheck", "golangci", "comment-refs", "built-table", "shellcheck", "shellcheck-test",
           "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
           "research-test", "deploy-test", "deploy-shards-check", "mutation-test", "release-tag-test",
           "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test",
