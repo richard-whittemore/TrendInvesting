@@ -92,6 +92,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   the first reply byte for byte the same. The log and journal keep
   account state. The adapter still sees the original decision numbers,
   including on orders and changes to engine state.
+  The tests also ask again after newer inputs. A matching request gets
+  its original orders or refusal without another log entry. Reusing a
+  committed ID with different content or at a disallowed sequence gets
+  only a conflict and leaves pending operator and Flex inputs untouched.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.

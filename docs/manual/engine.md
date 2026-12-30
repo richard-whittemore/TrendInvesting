@@ -1086,6 +1086,24 @@ the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
 
+While the test engine is still running, a request can repeat at the
+number the adapter sent or the number the engine recorded. The close
+sent at 5 and recorded at 7 returns the same orders and client IDs at
+either number, even after a newer input. At 6 it gets only an ID
+conflict. For a refused order status sent at 3 and recorded at 5,
+asking at 3 repeats the explanation that the status was recorded at 5.
+Asking at 5 returns the refusal without that explanation.
+
+The tests also change one field at a time. A different UTC offset for
+the same instant preserves the original reply. A one-nanosecond change
+or a different order of the JSON payload fields gets only a conflict.
+The adapter cannot claim the ID of a recorded operator instruction or
+Flex transfer either. Neither a repeat nor a conflict uses the next
+input number, credits a fill, writes another group or delivers pending
+work. Only a fresh request at that number delivers the waiting clearance
+and transfer. These are synthetic requests. On conflicting content in
+a running account, [stop both programs and investigate](restart.md#the-stop-sentence).
+
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
 a changed configuration. An older log with identical records and no marker
