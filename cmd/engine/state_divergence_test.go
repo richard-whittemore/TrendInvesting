@@ -324,8 +324,9 @@ func (d *divergenceCase) mutations(t *testing.T, old, changed event.Envelope, ex
 	// A kinds-only comparer would accept the regenerated group, and the
 	// recorder appends what it regenerates, not what the log records. With
 	// the false-valued stub that is the unchanged log: no error, traces
-	// [1,2,3] and [2,3], all three groups. Only the missing divergence
-	// error can catch it (ADR 0027 §6: kind and canonical envelope bytes).
+	// [1,2,3] and [2,3], all three groups. This control checks only that
+	// the divergence error is missing (ADR 0027 §6: kind and canonical
+	// envelope bytes); it never reaches the trace and destination checks.
 	err = d.refusal(nil, d.ids, d.ids[1:], d.original.raw)
 	if !errors.Is(err, errDivergenceMissing) {
 		t.Fatalf("kinds-only escaped control: %v", err)
