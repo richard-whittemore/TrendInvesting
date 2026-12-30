@@ -442,6 +442,10 @@ esac
 # the mark's identity for --engine or its presence otherwise,
 # state_before_id and state_initial_id to the snapshot directory identities
 # (invalid for an unsafe .replaced, snapshot directory or engine mark),
+# for --engine state_engine_record and state_engine_checksums to the
+# snapshot's engine-set record and checksums.txt digest (empty for absence),
+# stopping at once, before the problem report, when either cannot be
+# inspected, so both are set whenever --engine passes check_state,
 # and state_recovery to the verified build after an interrupted
 # move, if any (docs/manual/server.md, "Release state"). On error --status
 # reports the problem and continues where safe, --installed reports it and
@@ -1979,10 +1983,12 @@ flush_engine() {
 
 # Clear only the checked mark, including on a same-tag retry. Until the
 # directory reaches disk a crash can bring the mark back and make a later
-# run reuse an old snapshot (docs/manual/server.md, "The engine snapshot").
+# run reuse an old snapshot. A changed or uninspectable entry keeps the mark
+# and returns failure with its path in pending_changed, so the caller can
+# say what is installed before it stops (docs/manual/server.md, "The engine
+# snapshot").
 clear_pending() {
-  local changed
-  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Refusing to clear pending."
+  pending_changed=$(recheck_engine_snapshot) || return 1
   require_publish releases/.engine-before/pending
   rm -f "$releases/.engine-before/pending" || die "could not remove $releases/.engine-before/pending, so the engine install counts as unfinished. Stop and check the release state"
   flush "$releases/.engine-before" || die "the removal of $releases/.engine-before/pending could not be forced to disk, so the engine install counts as unfinished. Stop and check the disk and release state before retrying"
@@ -2281,7 +2287,11 @@ put_back() {
     # recovery fails with pending kept and touches nothing it holds, BUILD
     # included (docs/manual/server.md, "Release state").
     if ! engine_problem=$(recheck_engine_snapshot); then
-      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. Check the release state before retrying"
+      # A retry would adopt the changed entry as its own baseline, so this
+      # run names none (ADR 0027 §6; server.md, "The engine snapshot").
+      snapshot_suspect=$engine_problem
+      remedy="sudo ti-release --status only, then stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
       engine_restored=0
     elif ! check_engine_set "$d" checksums; then
       log "ALERT: the engine snapshot $d ${engine_problem:-could not be checked}"
@@ -2390,8 +2400,13 @@ put_back() {
     finish_put_back "$1" "$remedy"
   fi
   # Engine recovery is independent, but a failed clear must not cut short
-  # program recovery or the dashboard check (server.md, "If a release fails part way").
-  if test "$clear_after_restore" = 1; then clear_pending; fi
+  # program recovery or the dashboard check, and a refused one is reported
+  # with the original failure (server.md, "If a release fails part way").
+  if test "$clear_after_restore" = 1 && ! clear_pending; then
+    snapshot_suspect=$pending_changed
+    put_back_unfinished+="${put_back_unfinished:+, }$pending_changed changed or could not be checked, so the pending mark was kept"
+    log "ALERT: $pending_changed changed or could not be checked after the engine was put back, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+  fi
   test "$restored" = 1
 }
 
@@ -2434,13 +2449,26 @@ finish_put_back() {
   fi
 }
 
+# die_pending_kept WHAT [NOTE]: WHAT is installed and recorded, but the
+# snapshot or mark changed before pending could be cleared, so the mark stays
+# and no retry is named: one would adopt the change (docs/manual/server.md,
+# "The engine snapshot").
+die_pending_kept() {
+  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+}
+
 # die_after_put_back NAME REASON ROLE [NOTE]: the requested change failed
 # even if recovery succeeded (docs/manual/server.md, "If a release fails part way").
 die_after_put_back() {
-  local put_back_unfinished='' remedy message="$2; the $3 build ($1)"
+  local put_back_unfinished='' snapshot_suspect='' remedy message="$2; the $3 build ($1)"
   remedy="sudo ti-release$(finish_flag) <a good tag>"
   if ! put_back "$1" "$remedy"; then
-    message+=" could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
+    if test -n "$snapshot_suspect"; then
+      # A retry would adopt the changed entry (server.md, "The engine snapshot").
+      message+=" could NOT be put back; the programs in $bin may be a mix of builds, and $snapshot_suspect changed or could not be checked. See the ALERT above. Do not retry: stop for the owner to check $releases/.engine-before against the installed engine${4:-}"
+    else
+      message+=" could NOT be put back; the programs in $bin may be a mix of builds. See the ALERT above and run $remedy${4:-}"
+    fi
   elif test -n "$put_back_unfinished"; then
     message+=" was not fully put back: recovery is unfinished: $put_back_unfinished; the programs in $bin may not all be the $3 build's. See the WARNING or ALERT above${4:-}"
   else
@@ -2606,7 +2634,7 @@ with open(sys.argv[1], "xb") as mark:
     die "could not create $releases/.engine-before/pending. Stop and check the release state. Nothing installed"
   fi
   if ! flush "$releases/.engine-before" "$releases"; then
-    clear_pending
+    clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending."
     die "could not mark the engine copy; nothing installed"
   fi
 }
@@ -2708,7 +2736,7 @@ if test "$mode" = release; then
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
     if test "$engine" = 1 && test -n "$state_pending"; then
       flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
-      clear_pending
+      clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending."
     fi
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then say_engine_left; fi
@@ -2919,8 +2947,10 @@ if test "$mode" = release; then
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
   # six-program ti-release").
   prune "$tag" "$state_previous"
-  if test "$engine" = 1; then clear_pending; fi
+  pending_kept=0
+  if test "$engine" = 1 && ! clear_pending; then pending_kept=1; fi
   report "$cur" "$tag" "$before"
+  if test "$pending_kept" = 1; then die_pending_kept "release $tag"; fi
   exit 0
 fi
 
@@ -3032,8 +3062,14 @@ finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi
 flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $finish"
 end_moves
-if test "$engine" = 1; then clear_pending; fi
+pending_kept=0
+if test "$engine" = 1 && ! clear_pending; then pending_kept=1; fi
 report "$cur" "$prev" "$before"
+if test "$pending_kept" = 1; then
+  note=''
+  if test "$prev_left" = 1; then note="; a copy kept with $prev could not be removed: see the WARNING or ALERT above, and remove it by hand before the next install"; fi
+  die_pending_kept "the rollback to $prev" "$note"
+fi
 if test "$prev_left" = 1; then
   die "the rollback to $prev is installed and recorded, but a copy kept with $prev could not be removed; see the WARNING or ALERT above, and remove it by hand before the next install"
 fi

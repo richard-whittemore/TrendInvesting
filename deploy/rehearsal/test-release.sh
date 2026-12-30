@@ -1018,7 +1018,13 @@ foreign_snapshot "$TI_PREFIX/foreign"
 cat >"$work/stub/swap-on-restart" <<'STUB'
 #!/bin/bash
 if test "$1" = restart; then
-  if test "$SWAP" = pending; then
+  echo restart >>"$TI_PREFIX/restarts"
+  if test "$SWAP" = pending-recovery; then
+    # The install's restart fails; recovery's restart changes the mark.
+    n=$(wc -l <"$TI_PREFIX/restarts")
+    if test "$((n))" = 1; then echo "dashboard failed" >&2; exit 1; fi
+    echo other >"$TI_PREFIX/releases/.engine-before/pending" || exit 1
+  elif test "$SWAP" = pending; then
     echo other >"$TI_PREFIX/releases/.engine-before/pending" || exit 1
   else
     cp "$TI_PREFIX/foreign/"* "$TI_PREFIX/releases/.engine-before/initial/" || exit 1
@@ -1038,18 +1044,53 @@ for p in $programs; do
   case $p in ti-engine | operator) continue ;; esac
   expect "$what restores $p" "echo $p v1.0.0" "$(installed "$p")"
 done
-expect "$what names the original failure and remedy" \
-  "ti-release: release v1.2.0 not installed; the previous build (v1.0.0) could NOT be put back; the programs in $TI_PREFIX/bin may be a mix of builds. See the ALERT above and run sudo ti-release --engine <a good tag>" \
+expect "$what restarts the dashboard once" 1 "$(wc -l <"$TI_PREFIX/restarts" | tr -d ' ')"
+# The run that saw the change never names a retry that would adopt it.
+if grep -Fq 'ti-release --engine <a good tag>' "$work/out"; then fail "$what names a retry: $(cat "$work/out")"; fi
+expect "$what names the original failure and stops for the owner" \
+  "ti-release: release v1.2.0 not installed; the previous build (v1.0.0) could NOT be put back; the programs in $TI_PREFIX/bin may be a mix of builds, and $snap/engine-set changed or could not be checked. See the ALERT above. Do not retry: stop for the owner to check $before_dir against the installed engine" \
   "$(tail -1 "$work/out")"
 
-# A successful swap cannot clear a changed mark (server.md, "The engine snapshot").
+# A mark changed during recovery's own dashboard restart is kept, and the
+# final line still names the original failure (server.md, "The engine snapshot").
+fresh_server
+expect "pending changed during recovery setup" 0 "$(run --engine v1.0.0)"
+what="pending changed during recovery"
+expect "$what" 1 "$(TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending-recovery run --engine v1.1.0)"
+says "$what" "dashboard failed"
+expect "$what restarts the dashboard twice" 2 "$(wc -l <"$TI_PREFIX/restarts" | tr -d ' ')"
+all_are "$what" v1.0.0
+expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
+if grep -Fq 'ti-release --engine <a good tag>' "$work/out"; then fail "$what names a retry: $(cat "$work/out")"; fi
+expect "$what names the original failure" \
+  "ti-release: release v1.1.0 not installed; the previous build (v1.0.0) was not fully put back: recovery is unfinished: $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept; the programs in $TI_PREFIX/bin may not all be the previous build's. See the WARNING or ALERT above" \
+  "$(tail -1 "$work/out")"
+
+# A successful swap cannot clear a changed mark, and says what is installed
+# (server.md, "The engine snapshot").
 fresh_server
 what="pending changed during a successful install"
 expect "$what" 1 "$(TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine v1.1.0)"
 all_are "$what" v1.1.0
 expect "$what records the build" v1.1.0 "$(state current)"
-says "$what" "Refusing to clear pending"
+says "$what" "the engine build and its operator were installed"
 expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
+expect "$what says the build is installed" \
+  "ti-release: release v1.1.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
+  "$(tail -1 "$work/out")"
+
+fresh_server
+expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.0.0)"
+expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.1.0)"
+what="pending changed during a successful rollback"
+expect "$what" 1 "$(TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine --rollback)"
+all_are "$what" v1.0.0
+expect "$what records the build" v1.0.0 "$(state current)"
+says "$what" "the engine build and its operator were installed"
+expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
+expect "$what says the build is installed" \
+  "ti-release: the rollback to v1.0.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
+  "$(tail -1 "$work/out")"
 
 # The failed flush cannot give the old holder permission to remove the
 # new holder's mark (docs/manual/server.md, "Installing a build").

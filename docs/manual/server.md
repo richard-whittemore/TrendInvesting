@@ -567,8 +567,11 @@ and leaves any `pending` mark in place.
 When the installer takes a new snapshot, it tracks the new copy and the
 mark it creates. For either a new or an inherited snapshot, it repeats
 the checks before removing `pending`, including on a same-tag retry.
-A mismatch or failed check stops the run and leaves the mark in place.
-The engine install is still unfinished.
+A mismatch or failed check leaves the mark in place, and the engine
+install is still unfinished. When it comes after a finished install or
+rollback, the run first prints its usual summary, then ends with a line
+saying the release (or the rollback) `is installed and recorded` but the
+pending mark was kept.
 
 If the install or rollback fails, `ti-release` also repeats the checks
 at the start of recovery. If that check fails, it prints an `ALERT`,
@@ -576,8 +579,16 @@ leaves the engine, `operator` and BUILD as they are and keeps `pending`.
 It still tries to put back the kept build's other programs. The final
 line names the original failure and says the build `could NOT be put back`.
 The dashboard is not restarted during this recovery. Check it as described
-under “If a release fails part way” above. Since `bin/` may hold a mix of
-builds, have the owner check the release state before retrying.
+under “If a release fails part way” above. If the checks pass there but
+fail just before `pending` would be removed at the end of recovery, the
+mark is kept, the `ALERT` names the changed path, and the final line
+names the original failure and says recovery is unfinished.
+
+Whenever a run sees one of these changes, it names no retry, because the
+next run would take the changed entry as its own starting point. Its lines
+say `Do not retry` or `before any retry` instead. Run only
+`sudo ti-release --status`, then have the owner check `.engine-before/`
+against the installed engine before any further `ti-release` run.
 
 Only root can make these substitutions on the server. The checks cover
 one invocation. Each use looks up the path again, so a change between
