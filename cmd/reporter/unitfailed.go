@@ -868,7 +868,8 @@ type unitSample struct {
 
 // sampleUnits asks systemd for the state and invocation of each unit
 // (`systemctl show -p ActiveState -p SubState -p InvocationID`). A systemctl that cannot
-// be run, does not answer, or answers an ActiveState systemd does not define
+// be run, gives an answer that cannot be read (report.ParseSystemdShow),
+// does not answer, or answers an ActiveState systemd does not define
 // (knownActiveStates) is an error, never "none failed": an unchecked unit is
 // not a healthy one. Each such unit is left out of the samples and named in
 // the error with what follows for it: these are trading units, so the caller
@@ -886,9 +887,13 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 	var failures []error
 	for _, unit := range units {
 		props, err := showUnit(systemctl, unit)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("reporter: systemctl show %s failed or its answer was unreadable: %w: %s", unit, err, consequence))
+			continue
+		}
 		state, answered := props["ActiveState"]
-		if err != nil || !answered {
-			failures = append(failures, fmt.Errorf("reporter: systemctl show %s could not be run: %s", unit, consequence))
+		if !answered {
+			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered no ActiveState: %s", unit, consequence))
 			continue
 		}
 		// An empty or unrecognised ActiveState is unusable evidence, not "not
@@ -921,17 +926,14 @@ func guardLoaded(sample unitSample) bool {
 // <unit>`, read into its properties, with no judgement of what they say.
 func showUnit(systemctl, unit string) (map[string]string, error) {
 	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "SubState", "-p", "InvocationID", unit)
-	props := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-			props[k] = v
-		}
+	if err != nil {
+		return nil, err
 	}
-	return props, err
+	return report.ParseSystemdShow(out)
 }
 
 // unitInvocation is the unit's current InvocationID as systemctl answers it,
-// or "" when systemctl could not be run or did not answer its ActiveState.
+// or "" if systemctl failed, its answer was unreadable or ActiveState was missing.
 // An ActiveState that is empty or not systemd's is not judged here: it is
 // unusable as recovery evidence (sampleUnitsFor), but it does not make the
 // invocation systemd named any less the run's identity, so the hook keys its

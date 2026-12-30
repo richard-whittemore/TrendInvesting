@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/gatewayheal"
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // The Gateway's journals say whether it is logged in (ADR 0019, "Alerting").
@@ -601,24 +602,17 @@ func gatewayUnitSampler(systemctl string, targets ...gatewayTarget) func() (gate
 		if err != nil {
 			return gatewayUnitSample{}, fmt.Errorf("reporter: the gateway check could not ask systemd about %s: %w (it said: %s)", unit, err, strings.TrimSpace(stderr.String()))
 		}
+		props, err := report.ParseSystemdShow(string(raw))
+		if err != nil {
+			return gatewayUnitSample{}, fmt.Errorf("reporter: the gateway check could not read systemd's answer about %s: %w", unit, err)
+		}
 		var s gatewayUnitSample
-		state, sub, fileState := "", "", ""
-		haveRestarts := false
-		for _, l := range strings.Split(string(raw), "\n") {
-			k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
-			switch k {
-			case "ActiveState":
-				state = v
-			case "SubState":
-				sub = v
-			case "UnitFileState":
-				fileState = v
-			case "NRestarts":
-				n, err := strconv.Atoi(v)
-				if err != nil || n < 0 {
-					return gatewayUnitSample{}, fmt.Errorf("reporter: the gateway check read NRestarts=%q for %s, which is not a count", v, unit)
-				}
-				s.restarts, haveRestarts = n, true
+		state, sub, fileState := props["ActiveState"], props["SubState"], props["UnitFileState"]
+		count, haveRestarts := props["NRestarts"]
+		if haveRestarts {
+			s.restarts, err = strconv.Atoi(count)
+			if err != nil || s.restarts < 0 {
+				return gatewayUnitSample{}, fmt.Errorf("reporter: the gateway check read NRestarts=%q for %s, which is not a count", count, unit)
 			}
 		}
 		if !haveRestarts || sub == "" || !knownActiveStates[state] {
