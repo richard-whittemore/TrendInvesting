@@ -227,14 +227,12 @@ class RecordTest(unittest.TestCase):
             record.write(d, nasdaq)
             screener_path = os.path.join(d, "sectors-nasdaq_2026-03-27.json")
             get, _ = getter()
-            real_read, real_verify = record.read, record.verify
-            read, verified = [], []
-            with mock.patch.object(record, "read", lambda p, *a, **k: read.append(p) or real_read(p, *a, **k)), \
-                    mock.patch.object(record, "verify", lambda p, *a, **k: verified.append((p, k)) or real_verify(p, *a, **k)):
+            with mock.patch.object(record, "read", wraps=record.read) as read, \
+                    mock.patch.object(record, "iter_rows", wraps=record.iter_rows) as streamed:
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
-            self.assertNotIn(screener_path, read)
+            self.assertNotIn(screener_path, [call.args[0] for call in read.call_args_list])
             header = {k: v for k, v in nasdaq.items() if k != "rows"}
-            self.assertEqual(verified, [(screener_path, {"key": "rows", "header": header})])
+            streamed.assert_called_once_with(screener_path, header)
 
     def test_a_corrupt_recording_found_on_a_rerun_is_refused_with_nothing_fetched_or_written(self):
         for kind in ("sectors-iwv", "sectors-nasdaq"):

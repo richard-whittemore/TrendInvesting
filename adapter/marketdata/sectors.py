@@ -127,6 +127,8 @@ def http_get(url, opener=OPENER.open):
 def parse_iwv(text):
     """(as-of text, {ticker: GICS sector}) from an iShares holdings CSV's
     equity rows."""
+    if not isinstance(text, str):
+        raise Unusable("the iShares file has no CSV body")
     lines = [line.lstrip("﻿") for line in text.splitlines()]
     start = next((i for i, line in enumerate(lines) if line.startswith("Ticker,")), None)
     if start is None:
@@ -150,16 +152,27 @@ def parse_iwv(text):
 def parse_nasdaq(body):
     """{symbol: sector} from the screener's JSON response."""
     rows = (body.get("data") or {}).get("rows") if isinstance(body, dict) else None
-    if not rows or not all(isinstance(r, dict) and r.get("symbol") for r in rows):
+    out = {}
+    for symbol, sector in _nasdaq_labels(rows or ()):
+        _put(out, symbol, sector)
+    return _unambiguous(out)
+
+
+def _nasdaq_labels(rows):
+    """Yield the screener's labels from a download or a streamed recording (manual, "Sector labels")."""
+    seen = has_sector = False
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("symbol"):
+            raise Unusable("the screener response has no rows of symbols")
+        seen = True
+        has_sector = has_sector or "sector" in row
+        yield norm(row["symbol"]), (row.get("sector") or "").strip()
+    if not seen:
         raise Unusable("the screener response has no rows of symbols")
-    if not any("sector" in r for r in rows):
+    if not has_sector:
         # As for the iShares column: a renamed field is refused, not read as
         # no label for every row.
         raise Unusable("the screener response has no 'sector' field")
-    out = {}
-    for r in rows:
-        _put(out, norm(r["symbol"]), (r.get("sector") or "").strip())
-    return _unambiguous(out)
 
 
 _AMBIGUOUS = object()
@@ -249,12 +262,20 @@ def _window(session):
     return nyse_calendar.session_close(session), nyse_calendar.session_close(nyse_calendar.sessions_after(session, 1)[0])
 
 
-def _check_header(header, path, kind, day):
+def _check_header(header, path, kind, session):
     """Only attribute a label to its recorded source and session (ADR 0026 point 8)."""
     source = {"sectors-iwv": IWV_SOURCE, "sectors-nasdaq": NASDAQ_SOURCE}[kind]
-    for field, expected in (("kind", kind), ("session", day), ("source", source)):
+    for field, expected in (("kind", kind), ("session", session.isoformat()), ("source", source)):
         if not isinstance(header, dict) or header.get(field) != expected:
             raise record.Corrupt("{}: expected {} {!r}".format(path, field, expected))
+    try:
+        fetched = dt.datetime.strptime(header.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except (TypeError, ValueError):
+        raise Backdated("{} has fetch time {!r}".format(path, header.get("fetched_at"))) from None
+    start, until = _window(session)
+    if not start <= fetched < until:
+        raise Backdated("{} was fetched at {}, outside {}'s window {} to {}".format(
+            path, header["fetched_at"], session, start.isoformat(), until.isoformat()))
 
 
 def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE, *, verify_only=False):
@@ -289,10 +310,13 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE, *,
             # Check the screener a row at a time and the iShares text whole ("Memory the data job needs").
             if kind == "sectors-nasdaq":
                 header = {}
-                record.verify(path, key="rows", header=header)
+                for _ in _nasdaq_labels(record.iter_rows(path, header)):
+                    pass
             else:
                 header = record.read(path)
-            _check_header(header, path, kind, day)
+            _check_header(header, path, kind, session)
+            if kind == "sectors-iwv":
+                parse_iwv(header.get("body"))
         except Exception as e:
             reason = str(e) or type(e).__name__
             if isinstance(e, record.Corrupt) and reason == path:   # read gives only the path for a bad digest
@@ -313,10 +337,30 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE, *,
     return [record.write(directory, rec) for rec, _ in fetched]
 
 
+def recording_day(path, kind):
+    """Read the session only from its unique recording filename (manual, "Sector labels")."""
+    name = os.path.basename(path)
+    try:
+        day = dt.date.fromisoformat(name[len(kind) + 1:-len(".json")])
+    except ValueError:
+        raise record.Corrupt("{}: invalid date in sector filename".format(path)) from None
+    expected = record.filename({"kind": kind, "session": day.isoformat()})
+    if name != expected:
+        raise record.Corrupt("{}: expected sector filename {}".format(path, expected))
+    return day
+
+
 def recording_paths(directory, kind):
-    """A failed listing must never count as absent labels (manual, "Sector labels")."""
+    """List the recording paths for this kind, checking filenames and propagating listing errors.
+
+    A failed listing must never count as absent labels (manual, "Sector labels")."""
+    paths = []
     with os.scandir(directory) as entries:
-        return [e.path for e in entries if e.name.startswith(kind + "_") and e.name.endswith(".json")]
+        for entry in entries:
+            if entry.name.startswith(kind + "_") and entry.name.endswith(".json"):
+                recording_day(entry.path, kind)
+                paths.append(entry.path)
+    return paths
 
 
 def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
@@ -326,8 +370,12 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     of the folder's own listing, and ``read`` reads the one chosen (a listing
     taken once for a whole encode, and its checked read)."""
     best = None
+    seen = set()
     for path in recording_paths(directory, kind) if paths is None else paths:
-        day = dt.date.fromisoformat(os.path.basename(path)[len(kind) + 1:-len(".json")])
+        day = recording_day(path, kind)
+        if day in seen:
+            raise record.Corrupt("{}: duplicate {} recording for {}".format(path, kind, day))
+        seen.add(day)
         if day <= session and (best is None or day > best[0]):
             best = (day, path)
     if best is None:
@@ -336,13 +384,5 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
         raise MissingData("the latest {} recording, {}, is more than {} days before {}".format(
             kind, best[0], max_age_days, session))
     rec = (read or record.read)(best[1])
-    _check_header(rec, best[1], kind, best[0].isoformat())
-    try:
-        fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    except (TypeError, ValueError):
-        raise Backdated("{} has fetch time {!r}".format(best[1], rec.get("fetched_at"))) from None
-    start, until = _window(best[0])
-    if not start <= fetched < until:
-        raise Backdated("{} was fetched at {}, outside {}'s window {} to {}".format(
-            best[1], rec["fetched_at"], best[0], start.isoformat(), until.isoformat()))
+    _check_header(rec, best[1], kind, best[0])
     return rec

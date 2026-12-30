@@ -1067,8 +1067,20 @@ def _spans(existing, base):
     return out
 
 
+def _recording_exists(path):
+    """Only a missing entry permits omitting a universe or fetching bars (manual, "A job for the IRAs")."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise Refused("cannot look up {} ({}). This stops the job for a person. Please {}".format(
+            path, e, _owner_stop("keep the recordings unchanged")), owner_stop=True) from e
+    return True
+
+
 def _has_bars(data, day):
-    return any(os.path.exists(os.path.join(data, "{}_{}.json".format(kind, day.isoformat())))
+    return any(_recording_exists(os.path.join(data, "{}_{}.json".format(kind, day.isoformat())))
                for kind in ("grouped", "universe"))
 
 
@@ -1125,9 +1137,15 @@ def _labelled(day, kinds_dates):
 def _sector_dates(data):
     out = {}
     for kind in ("sectors-iwv", "sectors-nasdaq"):
-        out[kind] = {dt.date.fromisoformat(os.path.basename(p)[len(kind) + 1:-len(".json")])
-                     for p in sectors.recording_paths(data, kind)}
+        out[kind] = {sectors.recording_day(p, kind) for p in sectors.recording_paths(data, kind)}
     return out
+
+
+def _sector_refusal(error):
+    """Stop publication for the owner on a bad sector recording (manual, "Sector labels")."""
+    return Refused("cannot use the sector recording ({}). This stops the job for a person before "
+                   "publication. Please {}".format(error, _owner_stop("keep the recording unchanged")),
+                   owner_stop=True)
 
 
 def _record_sectors(data, session, sectors_get, now, settle, warn, verify_only=False):
@@ -1142,9 +1160,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn, verify_only=F
         except record.AlreadyRecorded:
             continue
         except record.Corrupt as e:
-            raise Refused("cannot use the sector recording ({}). This stops the job for a person before "
-                          "publication. Please {}".format(e, _owner_stop("keep the recording unchanged")),
-                          owner_stop=True) from e
+            raise _sector_refusal(e) from e
         except sectors.SourceFailure as e:
             warn("the sector labels of {} were not recorded ({})".format(session, e))
             return
@@ -1158,7 +1174,7 @@ def _record_universe(client, data, day, now, settle, warn):
     the bars of its whole-market recording, so the two recordings agree. One another job records first is
     taken as recorded."""
     grouped = os.path.join(data, "grouped_{}.json".format(day.isoformat()))
-    if not os.path.exists(grouped):   # a universe recording alone holds the session's bars already
+    if not _recording_exists(grouped):   # a universe recording alone holds the session's bars already
         return
     recorded = history.read_grouped(grouped, day)
     # A universe is never replaced, so a grouped file the encoder refuses (a
@@ -1700,7 +1716,7 @@ def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
 
 def _without_universe(data, first, last, retracted):
     return [d for d in nyse_calendar.sessions(first, last)
-            if d not in retracted and not os.path.exists(os.path.join(data, "universe_{}.json".format(d.isoformat())))]
+            if d not in retracted and not _recording_exists(os.path.join(data, "universe_{}.json".format(d)))]
 
 
 def _stream_without_universe(path):
@@ -1796,10 +1812,22 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     latest = settled
     while latest in retracted:
         latest = _session_before(latest)
+    on_disk = existing[-1][0] if existing else None
+    checked = [d for d in nyse_calendar.sessions(base if on_disk is None else nyse_calendar.sessions_after(on_disk, 1)[0],
+                                                 session) if d not in retracted]
+    # A catch-up must not publish a day whose recording stopped an earlier firing
+    # (docs/manual/market-data.md, "A job for the IRAs"). Only the latest can be fetched.
+    for day in checked:
+        if day != latest:
+            _record_sectors(data, day, sectors_get, now, settle, warn, verify_only=True)
     if session == latest:
         # After a cancellation the delayed file uses the last real close.
         # Check its recordings without backdating today's labels (manual, "Cancelled sessions, one rule").
         _record_sectors(data, session, sectors_get, now, settle, warn, latest != settled)
+    try:
+        labels = _sector_dates(data)
+    except record.Corrupt as e:
+        raise _sector_refusal(e) from e
     try:
         steps.run_fx(session, data, get=fx_get, now=now, settle=settle)
     except steps.MissingData:
@@ -1811,6 +1839,11 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                  retracted, check_settlement, rebuild=rebuild_manifest, streams=streams)
     previous = spans[-1][1] if spans else None
     after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
+    span = [d for d in nyse_calendar.sessions(after, session) if d not in retracted]
+    # The manifest's spans decide what is published; check any day they add (same rule as above).
+    for day in span:
+        if day != latest and day not in checked:
+            _record_sectors(data, day, sectors_get, now, settle, warn, verify_only=True)
     # The cancelled days this firing steps over: those after the last file, up to the session asked for.
     cancelled = [d for d in sorted(retracted) if after <= d <= requested]
     for first, last, path in spans:
@@ -1835,7 +1868,6 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                      "(missing-universe)".format(path, ", ".join(recent)))
             return path
     first = after
-    span = [d for d in nyse_calendar.sessions(first, session) if d not in retracted]
     if previous is None and len([d for d in nyse_calendar.sessions(base, session) if d not in retracted]) < cfg.trend_closes:
         raise Refused("the history {}..{} holds fewer sessions than the {} closes of the trend".format(
             base, session, cfg.trend_closes))
@@ -1846,9 +1878,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         for day in span:
             if not _has_bars(data, day):
                 history.backfill(client, data, day, 1, now=now, settle=settle)
-        labels = _sector_dates(data)
         for day in span:
-            if (not os.path.exists(os.path.join(data, "universe_{}.json".format(day.isoformat())))
+            if (not _recording_exists(os.path.join(data, "universe_{}.json".format(day)))
                     and _labelled(day, labels)):
                 _record_universe(client, data, day, now, settle, warn)
     except NotAvailableYet as e:

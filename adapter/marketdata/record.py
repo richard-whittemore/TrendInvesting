@@ -179,7 +179,9 @@ def remove_temporary(tmp, failure=None):
 
 
 def open_recording(path):
-    """A sector file can be replaced between lookup and any read, including
+    """Open a recording for reading and, for sectors-* paths only, refuse symlinks and nonregular files without blocking.
+
+    A sector file can be replaced between lookup and any read, including
     the nesting scan (docs/manual/market-data.md, "Sector labels")."""
     if not os.path.basename(path).startswith("sectors-"):
         return open(path)
@@ -374,7 +376,7 @@ def _whole_rows(path, header, key):
     whole = read(path)
     rows = whole.get(key)
     if not isinstance(rows, list):
-        raise Corrupt(path)
+        raise Corrupt("{} has no {} list".format(path, key))
     yield from rows
     header.update({k: v for k, v in whole.items() if k != key})
 

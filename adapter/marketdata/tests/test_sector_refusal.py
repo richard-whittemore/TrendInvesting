@@ -71,7 +71,7 @@ class SectorRefusalTest(unittest.TestCase):
 
     def test_screener_type_error_stops_publication(self):
         self.nasdaq.write_text("{}")
-        with mock.patch.object(record, "verify", side_effect=TypeError("invalid row type")):
+        with mock.patch.object(record, "iter_rows", side_effect=TypeError("invalid row type")):
             self.assert_refused(self.nasdaq, "invalid row type", AFTER_CUTOFF)
 
     def test_lookup_error_is_not_absence(self):
@@ -121,13 +121,68 @@ class SectorRefusalTest(unittest.TestCase):
                         path.unlink()
 
     def test_exhausted_already_recorded_retries_stop_publication(self):
-        with mock.patch.object(sectors, "record_sectors", side_effect=record.AlreadyRecorded(self.iwv)) as attempt:
+        def conflict(data, session, **kwargs):
+            if session == LAST:
+                raise record.AlreadyRecorded(self.iwv)
+
+        with mock.patch.object(sectors, "record_sectors", side_effect=conflict) as attempt:
             self.assert_unpublished(str(LAST), AFTER_CUTOFF)
-        self.assertEqual(attempt.call_count, 3)
+        self.assertEqual(sum(call.args[1] == LAST for call in attempt.call_args_list), 3)
 
     def test_malformed_iwv_between_next_close_and_settlement(self):
         self.iwv.write_text("bad JSON")
         self.assert_refused(self.iwv, "not a complete JSON document", BEFORE_NEXT_SETTLEMENT)
+
+    def test_catch_up_cannot_publish_a_previously_refused_session(self):
+        self.iwv.write_text("bad JSON")
+        self.assert_refused(self.iwv, "not a complete JSON document", AFTER_CUTOFF)
+        following = nyse_calendar.sessions_after(LAST, 1)[0]
+        self.job.client.bars[following] = bars_for(following)
+        self.job.sectors_get.side_effect = sector_pages
+        self.assert_refused(self.iwv, "not a complete JSON document", after_settle(following))
+        self.assertFalse(self.job.path(following).exists())
+
+    def test_explicit_historical_session_checks_existing_labels(self):
+        self.iwv.write_text("bad JSON")
+        following = nyse_calendar.sessions_after(LAST, 1)[0]
+        status, _, err = self.job.main(after_settle(following), "--backfill-from", str(FIRST), "--session", str(LAST))
+        self.assertEqual(status, 1, err)
+        self.assertIn(str(self.iwv), err)
+        assert_stops_for_the_owner(self, err)
+        self.job.sectors_get.assert_not_called()
+        self.assertFalse(self.job.path(LAST).exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_digest_valid_but_unusable_payload_stops_before_fetching_the_other_source(self):
+        iwv, nasdaq = records([("AAA", "Energy", "Equity")], [("CCC", "Energy")], session=str(LAST))
+        for rec, field, value, reason in ((iwv, "body", None, "no CSV body"), (iwv, "body", "bad CSV", "Ticker"),
+                                          (nasdaq, "rows", None, "rows"), (nasdaq, "rows", [], "rows"),
+                                          (nasdaq, "rows", [{"symbol": "AAA"}], "sector"),
+                                          (nasdaq, "rows", nasdaq["rows"] + [{}], "symbols")):
+            with self.subTest(field=field, value=value):
+                bad = dict(rec)
+                if value is None:
+                    del bad[field]
+                else:
+                    bad[field] = value
+                path = Path(record.write(self.job.data, bad))
+                try:
+                    self.assert_refused(path, reason, AFTER_CUTOFF)
+                finally:
+                    path.unlink()
+
+    def test_existing_recording_requires_a_fetch_time_inside_its_window(self):
+        for rec in records([("AAA", "Energy", "Equity")], [("CCC", "Energy")], session=str(LAST)):
+            for stamp, reason in ((None, "fetch time"), ("bad", "fetch time"), ("2026-12-01T21:00:00Z", "outside")):
+                with self.subTest(kind=rec["kind"], stamp=stamp):
+                    bad = dict(rec, fetched_at=stamp)
+                    if stamp is None:
+                        del bad["fetched_at"]
+                    path = Path(record.write(self.job.data, bad))
+                    try:
+                        self.assert_refused(path, reason, AFTER_CUTOFF)
+                    finally:
+                        path.unlink()
 
     def assert_settlement_refused(self, clock):
         with self.assertRaisesRegex(tidata.Refused, "settled session changed"):
@@ -175,7 +230,8 @@ class SectorRefusalTest(unittest.TestCase):
         with mock.patch.object(sectors, "record_sectors", wraps=sectors.record_sectors) as verify, \
                 mock.patch.object(tidata, "_sector_dates", failed_scan):
             status, _, err = self.fire(AFTER_CUTOFF)
-        verify.assert_called_once()
+        self.assertEqual([call.args[1] for call in verify.call_args_list], nyse_calendar.sessions(FIRST, LAST))
+        self.assertEqual([call.kwargs["verify_only"] for call in verify.call_args_list], [True] * 4 + [False])
         self.job.sectors_get.assert_not_called()
         self.assertEqual(status, 1, err)
         self.assertIn("sector scan failed", err)
@@ -188,6 +244,66 @@ class SectorRefusalTest(unittest.TestCase):
             for read in (encode.list_recordings, partial(sectors.latest, kind="sectors-iwv", session=LAST)):
                 with self.subTest(read=read), self.assertRaisesRegex(OSError, "sector scan failed"):
                     read(self.job.data)
+
+    def test_lookup_error_cannot_omit_a_universe_after_sector_verification(self):
+        build(self.job.data)
+        universe = self.job.data / "universe_{}.json".format(LAST)
+        without = tidata._without_universe
+        lookup = os.lstat
+
+        def denied(path, *args, **kwargs):
+            if path == str(universe):
+                raise PermissionError("universe lookup failed")
+            return lookup(path, *args, **kwargs)
+
+        def check(*args):
+            with mock.patch.object(os, "lstat", denied):
+                return without(*args)
+
+        with mock.patch.object(tidata, "_without_universe", check):
+            status, _, err = self.fire(AFTER_CUTOFF)
+        self.assertEqual(status, 1, err)
+        self.assertIn(str(universe), err)
+        self.assertIn("universe lookup failed", err)
+        assert_stops_for_the_owner(self, err)
+        self.assertFalse(self.job.path(LAST).exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_grouped_lookup_error_cannot_skip_recording_a_universe(self):
+        with mock.patch.object(os, "lstat", side_effect=PermissionError("grouped lookup failed")):
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._record_universe(self.job.client, self.job.data, LAST, None, None, None)
+        self.assertIn(str(self.job.data / "grouped_{}.json".format(LAST)), str(caught.exception))
+        self.assertIn("grouped lookup failed", str(caught.exception))
+
+    def test_noncanonical_sector_sibling_refused_in_every_listing(self):
+        build(self.job.data)
+        kind = "sectors-iwv"
+        for date in ("20261130", "2026-11-30.extra"):
+            sibling = self.job.data / "{}_{}.json".format(kind, date)
+            sibling.write_bytes(self.iwv.read_bytes())
+            for read in (partial(sectors.recording_paths, kind=kind), tidata._sector_dates, encode.list_recordings,
+                         partial(sectors.latest, kind=kind, session=LAST),
+                         partial(sectors.latest, kind=kind, session=LAST, paths=[self.iwv, sibling]),
+                         partial(sectors.latest, kind=kind, session=LAST, paths=[sibling, self.iwv])):
+                with self.subTest(date=date, read=read):
+                    with self.assertRaises(record.Corrupt) as caught:
+                        read(self.job.data)
+                    self.assertIn(str(sibling), str(caught.exception))
+            sibling.unlink()
+
+    def test_noncanonical_sector_name_stops_the_job_for_the_owner(self):
+        build(self.job.data)
+        sibling = self.job.data / "sectors-iwv_20261130.json"
+        sibling.write_bytes(self.iwv.read_bytes())
+        self.assert_refused(sibling, "filename")
+
+    def test_supplied_listing_cannot_choose_between_two_paths_for_one_session(self):
+        build(self.job.data)
+        other = self.job.root / self.iwv.name
+        with self.assertRaisesRegex(record.Corrupt, "duplicate") as caught:
+            sectors.latest(self.job.data, "sectors-iwv", LAST, paths=[self.iwv, other])
+        self.assertIn(str(other), str(caught.exception))
 
     def test_malformed_screener_recording(self):
         build(self.job.data)
@@ -274,7 +390,7 @@ class SectorRefusalTest(unittest.TestCase):
 
     def test_read_error_on_an_existing_screener_recording(self):
         build(self.job.data)
-        with mock.patch.object(record, "verify", side_effect=OSError("disk read failed")):
+        with mock.patch.object(record, "iter_rows", side_effect=OSError("disk read failed")):
             self.assert_refused(self.nasdaq, "disk read failed")
 
     def assert_published(self, now=None):

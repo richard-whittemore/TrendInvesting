@@ -60,6 +60,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. For whole-market bars it checks the raw
   adjustment flag and each bar's New York date at fetch and replay.
+  Before publishing, the IRA job checks the [sector recordings](docs/manual/market-data.md#sector-labels)
+  for every session it will add. A bad recording stops the whole catch-up.
   One-day recovery is built and awaits a `ti-data` install. After quarantine,
   with both jobs idle and no retraction in progress,
   [`ti-data --data DATA --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)

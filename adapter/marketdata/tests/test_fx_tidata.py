@@ -200,10 +200,12 @@ class FXJobTest(unittest.TestCase):
             def fail(url):
                 events.append('fx')
                 raise fx.MarketDataError('ECB outage')
-            with mock.patch.object(tidata, '_record_sectors', side_effect=lambda *a: events.append('sectors')):
+            def capture(data, day, *args, **kwargs):
+                events.append(day)
+            with mock.patch.object(tidata, '_record_sectors', side_effect=capture):
                 code, err = self.invoke(job, fail)
             self.assertEqual(code, 0, err)
-            self.assertEqual(events, ['sectors', 'fx'])
+            self.assertEqual(events, tidata.nyse_calendar.sessions(FIRST, LAST) + ['fx'])
             self.assertIn('ECB outage', err)
             self.assertTrue(job.path(LAST).exists())
 

@@ -305,6 +305,8 @@ def list_recordings(directory):
     with os.scandir(directory) as entries:
         for entry in entries:
             if any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in patterns):
+                if entry.name.startswith(("sectors-iwv_", "sectors-nasdaq_")):
+                    sectors.recording_day(entry.path, entry.name.partition("_")[0])
                 st = entry.stat()
                 out[entry.name] = (st.st_ino, st.st_size, st.st_mtime_ns)
     return out

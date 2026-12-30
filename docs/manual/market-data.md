@@ -683,8 +683,18 @@ settled session's existing `sectors-iwv_<date>.json` and
 verify, it finishes without fetching or warning. Each must be a
 regular file. On verification and replay, the recorded kind and session
 must match the filename and the source must be `ishares-iwv-gics` for IWV
-or `nasdaq-screener` for Nasdaq. If the job cannot look up, read or
-verify one, it names the file and the reason. The IRA data job stops
+or `nasdaq-screener` for Nasdaq. The recorded fetch time must fall at or
+after that session's close and before the next close. Even with a good
+digest, the IWV file must still parse as a holdings list with an equity
+and a Sector column. Nasdaq must have rows with a symbol in every row
+and a sector field in at least one. Each file is checked even if the
+other source is missing.
+
+When the job or encoder lists these files, the date in the name must be
+exactly `YYYY-MM-DD`. A second spelling such as `sectors-iwv_20261130.json`
+or an extra suffix before `.json` stops the job so directory order can
+never decide which labels to use. If the job cannot look up, read or
+verify a recording, it names the file and the reason. The IRA data job stops
 that firing and publishes nothing, even if older labels are
 available. Stop every data timer and keep the file unchanged for the owner
 ([A job for the IRAs](#a-job-for-the-iras)).
@@ -1457,9 +1467,14 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    the memory it needs is its longest line (a day's universe snapshot, under
    1 MB) and a few hundred bytes an input, not the log: a test reads a year of
    daily snapshots inside the 64 MiB budget.
-4. For the latest settled session, checks the [sector labels](#sector-labels)
-   and records missing sources before asking Massive anything, so a morning
-   when Massive fails still keeps the labels. If the latest settled session
+4. Checks existing [sector recordings](#sector-labels) for every trading
+   session the new file will cover, from the first unpublished session
+   through the requested close, skipping recorded cancellations. A bad
+   file still stops the next morning's catch-up or a run with `--session`.
+   The job never fetches today's labels for earlier sessions.
+   For the latest settled session it records missing sources before
+   asking Massive anything, so a morning when Massive fails still keeps
+   the labels. If the latest settled session
    was cancelled, the job checks the prior close's files without fetching
    today's labels for that close. Only a failed sector download
    or an unusable response gives a sector warning. If the job cannot list
@@ -1511,9 +1526,13 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    "Cancelled sessions, one rule" below), and the
    universe (the common-stock listing dated that session, written with the
    very bars just recorded, so the two recordings agree) of every such
-   session that has labels from both sources within the week up to it. So
-   when every firing of a month's first morning failed, the next morning's
-   catch-up still writes the month-end universe and histories. A session
+   session that has labels from both sources within the week up to it.
+   If the job cannot tell whether a grouped or universe file exists,
+   it names the path and the error and stops before publication. Stop
+   every data timer and keep the files unchanged for the owner to check.
+   If Massive was unavailable all morning on the first trading day of
+   a month, the next morning's catch-up can still write the month-end
+   universe and histories using the recorded labels. A session
    with no labels within a week gets no universe. For the latest session
    the labels can still be fetched until its next close, so before 08:00 on
    the next trading day (the firings at 06:15 and 07:15) the job writes
