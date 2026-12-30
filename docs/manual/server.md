@@ -555,7 +555,10 @@ engine install. A retry that needs to replace programs keeps the original
 snapshot and says so.
 
 Before replacing programs on an `--engine` install or rollback,
-`ti-release` checks `pending` again after the wait for a maintenance window.
+`ti-release` checks `.engine-before/`, `.engine-before/initial/` and `pending`
+again after the wait for a maintenance window. If either directory appears,
+disappears, becomes a symbolic link, changes identity or cannot be checked,
+the run installs nothing and leaves any `pending` mark in place.
 The run stops if it cannot inspect the mark, if the mark has appeared
 or disappeared, or if its file type is wrong. Even if the mark
 came from an earlier run, the installer forces both `.engine-before/` and

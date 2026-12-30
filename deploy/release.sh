@@ -184,8 +184,9 @@ while read -r -a entry; do
 done <<<"$release_programs"
 test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
-# state_entry PATH TYPE [read|digest|record] prints "present" for the requested file or
-# directory, nothing for absence and fails on links or inspection errors.
+# state_entry PATH TYPE [read|digest|record|identity] prints "present" for
+# the requested file or directory, nothing for absence and fails on links
+# or inspection errors. identity returns device:inode instead of "present".
 # read checks the entire file and digest returns its SHA-256. Both snapshot
 # records fit in 256 bytes (at most three named digests). record rejects NUL
 # and appends a dot to preserve final newlines and distinguish an empty list
@@ -200,6 +201,9 @@ except FileNotFoundError:
 matches = {"file": stat.S_ISREG, "directory": stat.S_ISDIR}
 if not matches[sys.argv[2]](info.st_mode):
     sys.exit(1)
+if sys.argv[3] == "identity":
+    print(f"{info.st_dev}:{info.st_ino}")
+    sys.exit(0)
 if sys.argv[3] in ("read", "digest", "record"):
     digest = None
     if sys.argv[3] == "digest":
@@ -224,6 +228,11 @@ if sys.argv[3] in ("read", "digest", "record"):
 print("present")
 ' "$1" "$2" "${3:-}" 2>/dev/null
 }
+
+# dir_identity PATH prints device:inode for a real directory, nothing for
+# absence and fails on links, other types or inspection errors
+# (docs/manual/server.md, "If a release fails part way").
+dir_identity() { state_entry "$1" directory identity; }
 
 # check_tags DIR [TAG]: DIR/.tags, when there is one, has one well-formed line for
 # each program DIR/checksums.txt lists and no other: a lost line would
@@ -397,8 +406,9 @@ esac
 
 
 # check_state sets state_current and state_previous to the recorded names,
-# state_installing, state_replaced, state_before and state_pending to entry
-# presence (invalid for an unsafe .replaced, .engine-before or engine mark),
+# state_installing, state_replaced and state_pending to entry presence,
+# state_before_id and state_initial_id to the snapshot directory identities
+# (invalid for an unsafe .replaced, snapshot directory or engine mark),
 # and state_recovery to the verified build after an interrupted
 # move, if any (docs/manual/server.md, "Release state"). On error --status
 # reports the problem and continues where safe, --installed reports it and
@@ -472,8 +482,9 @@ sys.stdout.buffer.write(line)
   # never reached through a link, nor taken from a non-directory: a foreign
   # engine set would be installed as the engine from before
   # (docs/manual/server.md, "Release state").
-  if ! state_before=$(state_entry "$releases/.engine-before" directory); then
-    state_before=invalid
+  if ! state_before_id=$(dir_identity "$releases/.engine-before"); then
+    state_before_id=invalid
+    state_initial_id=invalid
     state_pending=invalid
     problem="${problem:+$problem, }malformed $releases/.engine-before"
   else
@@ -483,7 +494,8 @@ sys.stdout.buffer.write(line)
       state_pending=invalid
       problem="${problem:+$problem, }malformed $releases/.engine-before/pending"
     fi
-    if ! state_entry "$releases/.engine-before/initial" directory >/dev/null; then
+    if ! state_initial_id=$(dir_identity "$releases/.engine-before/initial"); then
+      state_initial_id=invalid
       problem="${problem:+$problem, }malformed $releases/.engine-before/initial"
     fi
   fi
@@ -1034,7 +1046,7 @@ if test "$mode" = status; then
     fi
   done
   if installed_build=$(snapshot_identity "$bin/BUILD"); then echo "engine: ${installed_build#* }"; else echo "engine: invalid"; fi
-  if test "$state_before" = invalid || test -L "$releases/.engine-before" || test -L "$releases/.engine-before/initial"; then
+  if test "$state_before_id" = invalid || test -L "$releases/.engine-before" || test -L "$releases/.engine-before/initial"; then
     echo "engine before last --engine: invalid"
   elif test -d "$releases/.engine-before"; then
     # BUILD can survive a partial removal. Only a whole snapshot names the
@@ -2483,8 +2495,14 @@ keep_engine() {
   local snap=$releases/.engine-before/initial
   local d=$snap.new
   local keep_failed="could not keep a copy of the installed engine; nothing installed"
-  local f v engine_present pending
+  local f v engine_present pending before_id initial_id
   check_engine_entries
+  # A different snapshot can have the same pending mark. Check the parent
+  # before looking inside it (docs/manual/server.md, "If a release fails part way").
+  if ! before_id=$(dir_identity "$releases/.engine-before") || test "$before_id" != "$state_before_id" ||
+    ! initial_id=$(dir_identity "$snap") || test "$initial_id" != "$state_initial_id"; then
+    die "the engine snapshot directory $releases/.engine-before or its initial directory changed or could not be checked. Check the release state before retrying. Nothing installed"
+  fi
   # Recheck after the wait. A failed lookup must not turn a torn engine
   # into the recovery copy (server.md, "If a release fails part way").
   if ! pending=$(state_entry "$releases/.engine-before/pending" file) || test "$pending" != "$state_pending"; then

@@ -850,7 +850,8 @@ exec "$(command -v python3)" "\$@"
 STUB
 chmod +x "$work/inspect/python3"
 fresh_server
-expect "prepare engine mark checks" 0 "$(run --engine v1.0.0)"
+expect "prepare engine mark checks after a wait" 0 "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 run --engine v1.0.0)"
+grep -qx 'SLEEP 31' "$work/ctl.log" || fail "the engine install did not wait for the short window to end"
 before_dir=$TI_PREFIX/releases/.engine-before
 for bad in parent-file parent-stat mark-stat directory fifo dangling; do
   entry=$before_dir/pending
@@ -888,6 +889,54 @@ test "$(wc -l <"$work/lookups")" -ge 2 || fail "$what skipped the second lookup"
 says "$what" "$before_dir/pending"
 expect "$what keeps the snapshot and mark" "$snap_sums" "$(tree_sums "$before_dir")"
 expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+
+# A different snapshot directory can have the same pending mark or none.
+# Reject it before keeping or using a recovery copy (docs/manual/server.md,
+# "If a release fails part way").
+cat >"$work/stub/swap-snapshot" <<'STUB'
+#!/bin/bash
+set -eu
+cd "$TI_PREFIX/releases"
+case $SWAP in
+  parent-link) mv .engine-before ../original; ln -s ../foreign .engine-before ;;
+  initial-link) mv .engine-before/initial ../original; ln -s ../../foreign .engine-before/initial ;;
+  parent-dir)
+    mv .engine-before ../original
+    mkdir .engine-before
+    mv ../original/pending ../original/initial .engine-before/
+    ;;
+esac
+echo "swapped $SWAP during the wait"
+STUB
+chmod +x "$work/stub/swap-snapshot"
+for swap in parent-link initial-link parent-dir; do
+  snap_setup
+  what="snapshot swap during the wait ($swap)"
+  foreign=$TI_PREFIX/foreign
+  case $swap in
+    parent-link) rm "$before_dir/pending"; cp -R "$before_dir" "$foreign" ;;
+    initial-link)
+      mkdir "$foreign"
+      cp "$work/rel/v1.3.0/ti-engine" "$work/rel/v1.3.0/operator" "$foreign/"
+      echo v1.3.0 >"$foreign/BUILD"
+      grep -E '  (ti-engine|operator)$' "$work/rel/v1.3.0/checksums.txt" >"$foreign/checksums.txt"
+      engine_set "$foreign"
+      ;;
+    parent-dir) foreign=$before_dir ;;
+  esac
+  snap_sums=$(tree_sums "$foreign")
+  bin_was=$(tree_sums "$TI_PREFIX/bin")
+  expect "$what" 1 "$(TI_RELEASE_SLEEP=$work/stub/swap-snapshot SWAP=$swap FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 run --engine v1.1.0)"
+  says "$what" "swapped $swap during the wait"
+  says "$what" "Nothing installed"
+  test "$snap_sums" = "$(tree_sums "$foreign")" || fail "$what changed the replacement snapshot"
+  test "$bin_was" = "$(tree_sums "$TI_PREFIX/bin")" || fail "$what changed bin"
+  if test "$swap" = parent-link; then
+    test ! -e "$before_dir/pending" || fail "$what created pending"
+  else
+    test -f "$before_dir/pending" || fail "$what removed pending"
+  fi
+done
 
 # The failed flush cannot give the old holder permission to remove the
 # new holder's mark (docs/manual/server.md, "Installing a build").
