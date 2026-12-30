@@ -569,7 +569,19 @@ class HandoverRecordInvalid(ValueError):
 
 
 class ResolveRefused(ValueError):
-    """The resolve command refused a decision and changed nothing."""
+    """The resolve command refused a decision and changed nothing unless it raised SettledNotCleared."""
+
+
+class SettledNotCleared(ResolveRefused):
+    """The settlement was recorded and its outbox entries struck, but the pending file changed before removal.
+
+    The file was left in place. set_aside holds the entry texts to show the owner
+    (docs/manual/redelivery.md, "Who runs the commands").
+    """
+
+    def __init__(self, message, set_aside):
+        super().__init__(message)
+        self.set_aside = set_aside
 
 
 class EarlierRunInput(Exception):
@@ -2883,9 +2895,14 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
-    would name no run, which run_ended refuses). A refusal record that is
-    not as record_refusal writes one (PendingInput.refusal) raises
-    HandoverRecordInvalid with nothing recorded, struck or removed, so the
+    would name no run, which run_ended refuses). If the pending file has
+    changed at the check before recording, the command also refuses
+    without changing anything. A change found just before removal raises
+    SettledNotCleared with the set-aside texts. The settlement stays
+    recorded, its outbox entries struck and the pending file in place.
+    A refusal record that is not as record_refusal writes one
+    (PendingInput.refusal) raises HandoverRecordInvalid with nothing
+    recorded, struck or removed, so the
     settlement never removes a record the adapter cannot read (ADR 0026,
     note of 2026-12-12, item 4). A queued retirement that
     is not as retire_order queues one (_queued_retirements) raises
@@ -2905,10 +2922,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     reads is set aside; the order's sale stays attempted, for the owner to
     sell by hand if needed (ADR 0019, amended 2026-10-17, reading 4).
     Returns the text of every entry this input's settlements set aside,
-    those of a rerun after a stop part way included, so the owner is told
-    of each on every rerun; once the input is cleared, a rerun returns those
-    its settlements name, changing nothing. today defaults to today in New
-    York.
+    including on a rerun after a stop part way. Once the input is cleared,
+    a rerun with no other input waiting returns the texts its settlements
+    name, changing nothing. today defaults to today in New York.
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the settlement")
@@ -3045,7 +3061,14 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
         outbox.strike_all([input_id] + [e["id"] for e in behind + malformed])
-        unchanged()
+        try:
+            unchanged()
+        except ResolveRefused as err:
+            raise SettledNotCleared(
+                "input {} is settled (recorded in {}, its outbox entries struck) but the pending file {} changed "
+                "before it was removed, so it is left in place: check the replacement against the engine's logs "
+                "and the adapter's folder before starting".format(input_id, pending.run_ended_path, pending.path),
+                named + unnamed) from err
         pending.clear()
         # Every entry this input's settlements set aside, so a rerun after a
         # stop past the strike still tells the owner of each.
@@ -4570,10 +4593,18 @@ def main(argv=None, today=None):
             if not args.journal:
                 raise ResolveRefused("--run-ended needs --journal, the durable log of the engine run now running, to "
                                      "tell an earlier run's input from that run's")
-            aside = resolve_run_ended(pending, args.client_order_id, args.reason, args.journal, today=today,
-                                      set_aside_malformed=args.set_aside_malformed)
-            for text in aside:
-                _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX))
+
+            def show_set_aside(texts):
+                for text in texts:
+                    _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX))
+
+            try:
+                aside = resolve_run_ended(pending, args.client_order_id, args.reason, args.journal, today=today,
+                                          set_aside_malformed=args.set_aside_malformed)
+            except SettledNotCleared as err:
+                show_set_aside(err.set_aside)
+                raise
+            show_set_aside(aside)
             _say("input {} settled: refused for {}; nothing of it is sent".format(args.client_order_id, RUN_ENDED))
             return 0
         if args.journal and args.decision != DECIDE_RESEND:

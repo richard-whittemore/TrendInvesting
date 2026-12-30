@@ -1,4 +1,5 @@
 """Owner commands use the files they inspected (docs/manual/redelivery.md, "Who runs the commands")."""
+import io
 import json
 import os
 import signal
@@ -111,41 +112,93 @@ class OwnerLinkTests(unittest.TestCase):
                 self.assertEqual(self.pending.load(), replacement)
                 self.assertEqual(self.pending.run_ended(), [])
 
-    def run_ended_with_input_replaced_during(self, target, attribute):
-        """Run resolve --run-ended with target.attribute replacing the input as it is called; yield each case."""
+    def earlier_input_and_fresh_log(self):
         journal = self.folder / "fresh.log"
         journal.write_text(test_relay.chained([test_relay.log_header()] + test_relay.log_group(1, [
             ("input", "market.session.closed", 1, {"session": "2026-10-16"})])))
         original = dict(test_relay.envelope(0), recorded_at="2026-10-16T20:00:00Z")
+        self.pending.record_run("session:0", "earlier", "earlier.log")
+        self.pending.save(original)
+        return original, str(journal)
+
+    def run_ended_with_input_replaced_during(self, target, attribute, in_place):
+        original, journal = self.earlier_input_and_fresh_log()
+        replacement = dict(original, sequence=2.0) if in_place else dict(original, id="e:1")
         real = getattr(target, attribute)
-        for in_place, replacement in ((False, dict(original, id="e:1")), (True, dict(original, sequence=2.0))):
-            with self.subTest(attribute=attribute, in_place=in_place):
-                self.pending.record_run("session:0", "earlier", "earlier.log")
-                self.pending.save(original)
 
-                def substitute(*args, **kwargs):
-                    if in_place:
-                        Path(self.pending.path).write_text(json.dumps(replacement))
-                    else:
-                        self.pending.save(replacement)
-                    return real(*args, **kwargs)
+        def substitute(*args, **kwargs):
+            if in_place:
+                Path(self.pending.path).write_text(json.dumps(replacement))
+            else:
+                self.pending.save(replacement)
+            return real(*args, **kwargs)
 
-                with mock.patch.object(target, attribute, substitute):
-                    with self.assertRaisesRegex(relay.ResolveRefused,
-                                                "pending file .* changed; check the adapter's folder"):
-                        relay.resolve_run_ended(self.pending, "session:0", "run ended", str(journal), today=self.today)
-                self.assertEqual(self.pending.load(), replacement)
-                yield original
-                Path(self.pending.run_ended_path).unlink(missing_ok=True)
+        with mock.patch.object(target, attribute, substitute), self.assertRaises(relay.ResolveRefused) as caught:
+            relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
+        self.assertEqual(self.pending.load(), replacement)
+        return original, caught.exception
 
     def test_run_ended_refuses_an_input_replaced_before_the_settlement_is_recorded(self):
         for target, attribute in ((relay.Outbox, "load_texts"), (relay, "released_client_order_ids")):
-            for _ in self.run_ended_with_input_replaced_during(target, attribute):
-                self.assertEqual(self.pending.run_ended(), [])
+            for in_place in (False, True):
+                with self.subTest(attribute=attribute, in_place=in_place):
+                    _, err = self.run_ended_with_input_replaced_during(target, attribute, in_place)
+                    self.assertNotIsInstance(err, relay.SettledNotCleared)
+                    self.assertRegex(str(err), "pending file .* changed; check the adapter's folder")
+                    self.assertEqual(self.pending.run_ended(), [])
 
     def test_run_ended_never_clears_an_input_replaced_after_the_settlement_is_recorded(self):
-        for original in self.run_ended_with_input_replaced_during(relay.Outbox, "strike_all"):
-            self.assertEqual([e["input"] for e in self.pending.run_ended()], [original])
+        for in_place in (False, True):
+            with self.subTest(in_place=in_place):
+                self.pending = relay.PendingInput(str(self.folder / ("rewrite" if in_place else "replace")))
+                original, err = self.run_ended_with_input_replaced_during(relay.Outbox, "strike_all", in_place)
+                self.assertEqual([e["input"] for e in self.pending.run_ended()], [original])
+                self.assertIn("input session:0 is settled", str(err))
+                self.assertIn(self.pending.run_ended_path, str(err))
+                self.assertIn("outbox entries struck", str(err))
+                self.assertIn("pending file {} changed".format(self.pending.path), str(err))
+                self.assertIsInstance(err, relay.SettledNotCleared)
+
+    def malformed_retirement_and_replacement(self):
+        original, journal = self.earlier_input_and_fresh_log()
+        order = json.loads((test_relay.TESTDATA / "paper_released.json").read_text())
+        relay.retire_order(self.pending, order, "session over", "its session is over", "adapter",
+                           test_relay.RETIRED_AT, self.today, "session:0")
+        outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
+        [entry] = outbox.load()
+        entry["schema_version"] = True
+        outbox._write([entry])
+        [(_, text)] = outbox.load_texts()
+        strike_all = relay.Outbox.strike_all
+
+        def replace_then_strike(box, ids):
+            self.pending.save(dict(original, id="e:1"))
+            strike_all(box, ids)
+
+        return journal, text, mock.patch.object(relay.Outbox, "strike_all", replace_then_strike)
+
+    def test_settled_not_cleared_carries_the_set_aside_retirement(self):
+        journal, text, replace = self.malformed_retirement_and_replacement()
+        with replace, self.assertRaises(relay.ResolveRefused) as caught:
+            relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today,
+                                    set_aside_malformed=True)
+        self.assertIsInstance(caught.exception, relay.SettledNotCleared)
+        self.assertEqual(caught.exception.set_aside, [text])
+        self.assertEqual(self.pending.run_ended()[0]["set_aside"], [text])
+        self.assertEqual(relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX).load(), [])
+        self.assertEqual(self.pending.load()["id"], "e:1")
+
+    def test_run_ended_prints_the_set_aside_retirement_when_it_leaves_the_replacement(self):
+        journal, text, replace = self.malformed_retirement_and_replacement()
+        with replace, mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = relay.main(["resolve", "--run-ended", self.pending.path, "session:0", "--journal", journal,
+                               "--reason", "run ended", "--set-aside-malformed"], today=self.today)
+        self.assertEqual(code, 1)
+        self.assertIn("set aside outbox entry order-retired:tw-paper-1", out.getvalue())
+        self.assertIn(relay.mask_account_numbers(text), out.getvalue())
+        self.assertIn("sell by hand", out.getvalue())
+        self.assertIn("refused: input session:0 is settled", err.getvalue())
 
     def test_lock_replaced_with_a_link_at_open_is_refused(self):
         self.pending.save(test_relay.envelope(0))

@@ -227,10 +227,15 @@ pending input refuses if the file appeared, disappeared or was replaced
 (even by a link to the same file) since the owner check. A command also
 refuses if someone replaces an existing lock or the required decisions
 file between the owner check and the moment the command opens it.
-`resolve --run-ended` checks the pending input again before it records
-the settlement and before it removes the input, and refuses if the file
-was replaced or rewritten while it read the logs and the outbox.
 Check the adapter's folder.
+
+`resolve --run-ended` checks the pending input again before recording
+the settlement. If the file has been replaced or rewritten, the command
+refuses without changing anything. If the final check just before removal
+finds a change, the command has already recorded the settlement and struck
+its entries from the outbox. It prints any entries it set aside and
+leaves the pending file in place. Before starting the adapter, check the
+replacement against the engine's logs and inspect the adapter's folder.
 
 The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but
