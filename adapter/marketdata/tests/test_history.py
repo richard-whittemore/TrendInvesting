@@ -11,7 +11,7 @@ from unittest import mock
 from marketdata import adjust, history, massive, record, steps
 from marketdata.tests import backward_adjust
 from marketdata.tests.test_marketdata import (LATER, NOW, bar, depth_boundary_document, grouped, make_client,
-                                              nested_document, ny)
+                                              nested_document, ny, write_depth_boundary_dividends)
 
 D = dt.date
 
@@ -247,8 +247,11 @@ class GroupedReuseCheckTest(unittest.TestCase):
                 with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
                     path = raw(d, nested_document(grouped_rec(bars=[bar("A", day=REUSED)]), "bars", levels, where))
                     self.assertIsNotNone(history.read_grouped(path, REUSED))
-                    with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read:
+                    with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read, \
+                            mock.patch.object(record, "nested_deeper_than_stream_depth",
+                                              wraps=record.nested_deeper_than_stream_depth) as scan:
                         self.assertIsNone(history.verify_grouped(path, REUSED))
+                        scan.assert_called_once_with(path)
                         self.assertEqual(read.call_count, whole_reads)
 
     def test_verify_grouped_decides_as_read_grouped(self):
@@ -377,6 +380,14 @@ class ActionsTest(unittest.TestCase):
                 write_window(d, "dividends", str(day), str(day), [row])
                 with self.assertRaisesRegex(history.ConflictingActions, "ticker"):
                     history.load_actions(d, "dividends", day, day, tickers={"AAA"})
+
+    def test_load_actions_refuses_a_repeated_field_at_the_decoder_depth_limit(self):
+        day = D(2026, 3, 2)
+        with tempfile.TemporaryDirectory() as d:
+            write_depth_boundary_dividends(d, day)
+            with self.assertRaises(record.Corrupt) as refused:
+                history.load_actions(d, "dividends", day, day)
+            self.assertIsInstance(refused.exception.__cause__, RecursionError)
 
     def test_load_actions_merges_recordings(self):
         with tempfile.TemporaryDirectory() as d:
