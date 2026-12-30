@@ -190,10 +190,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   among references to that log. The same reference may repeat in several
   histories.
   The installed engine does not opt in. The read-only helper
-  and its Python handoff are also test-only. Through the requested input,
-  the helper requires the configuration to stand alone and each later
-  group to end in one state linked to its input and predecessor. It checks
-  refusal marks and stops on a processing failure or stopping refusal.
+  and its Python handoff are also test-only. The helper checks for gaps
+  in both input and decision sequences across the whole recording.
+  Through the requested input, it requires the configuration to stand
+  alone and each later group to end in one state linked to its input and
+  predecessor. It checks each ordinary refusal mark's stamp against its
+  group and stops on a processing failure or stopping refusal.
   No running reader calls it. The first restart reader still needs the
   full version allowlist (ADR 0030 §6).
 - The account state tests also cover two stops while serving the adapter
