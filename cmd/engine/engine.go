@@ -701,10 +701,10 @@ func journalExistsError(path string) error {
 }
 
 // journalWriteFailure is how run reports a failed journal write. A journal
-// that was installed and whose directory then failed to flush is written and
-// readable; only its name's durability is in doubt, so it is never reported
-// as not written — a rerun to the same path is refused because it exists
-// (ADR 0018). Both a failed install and an installed journal whose directory
+// that was installed before the directory flush failed occupies its path
+// even if verification fails, so a rerun to that path is refused (ADR 0018).
+// An earlier error still takes precedence (docs/manual/restart.md, "The
+// stop sentence"). Both a failed install and an installed journal whose directory
 // did not flush return before MarkStopped, so the durable log carries no
 // stopped mark (ADR 0027, amended 2026-12-15) and an unmarked log alone
 // cannot justify a resume (ADR 0027, amended 2026-10-17). run reaches this
@@ -713,13 +713,16 @@ func journalExistsError(path string) error {
 // offers no resume.
 func journalWriteFailure(installed bool, logPath string, err error) error {
 	if installed {
-		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
+		return fmt.Errorf("engine: the journal was written, but its name is not yet durable. "+
+			"Follow the stop sentence (docs/manual/restart.md) first. "+
+			"If any earlier error was reported, stop for a person and do not approve a fresh run until it is resolved. "+
+			"Recover the durable log %s to see where it ends: %w", logPath, err)
 	}
 	return fmt.Errorf("engine: the journal was not written; the durable log %s holds the decisions committed before the failure. "+
-		"Read the stop sentence (docs/manual/restart.md) first. Fix the cause (often a full disk) and recover the log to see where it ends. "+
+		"Follow the stop sentence (docs/manual/restart.md) first. Whatever error came before, never resume this run. "+
 		"The engine reports this only after it stops serving, never after a crash. "+
-		"If no earlier stop reason precedes this message, the run was asked to stop: the next start is a fresh run with the owner's approval (ADR 0027, amended 2026-10-17 and 2026-12-15). "+
-		"If an earlier stop reason precedes it, follow docs/manual/engine.md for that reason: %w", logPath, err)
+		"Fix the cause (often a full disk) and recover the log to see where it ends. "+
+		"Once all stop conditions are resolved, the next start is a fresh run with the owner's approval (ADR 0027, amended 2026-10-17 and 2026-12-15): %w", logPath, err)
 }
 
 // writeJournal installs the run's journal
@@ -770,7 +773,9 @@ func writeJournal(path string, write func(io.Writer) error) (installed bool, err
 		return false, fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
 	if err := syncDir(directory); err != nil {
-		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; keep a copy of the journal in private server storage, never committed, and check the copy reads with journal-query (an IRA journal holds private data, docs/manual/glide-path.md): %w", path, directory, err)
+		return true, fmt.Errorf("engine: the journal is installed at %s, but flushing the directory %s to disk failed, so its name may not survive a power loss. "+
+			"Keep a copy in private server storage, never committed, even if journal-query verification fails "+
+			"(an IRA journal holds private data, docs/manual/glide-path.md): %w", path, directory, err)
 	}
 	return true, nil
 }

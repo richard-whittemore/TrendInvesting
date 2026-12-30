@@ -1135,10 +1135,11 @@ but these leave none either:
 - a run stopped by a build older than the mark;
 - a stop whose journal write failed before the engine could mark the log
   (`the journal was not written; ...`): the engine prints this only after
-  it stops serving, never after a crash, so on its own it means the run was
-  asked to stop and the next start is a fresh run (ADR 0027, amended
-  2026-10-17 and 2026-12-15); after an earlier stop reason, follow the
-  [engine manual](engine.md#while-it-runs) for that reason;
+  it stops serving, never after a crash. Never resume this run. Once all
+  stop conditions are resolved, the next start is a fresh run with the
+  owner's approval (ADR 0027, amended 2026-10-17 and 2026-12-15). Use an
+  earlier error's [manual row](engine.md#while-it-runs) only to investigate
+  and preserve evidence;
 - a stop whose mark could not be written (`the journal was written, but the
   durable log ... may not be marked as stopped cleanly`), or that overran
   systemd's stop timeout and was killed;

@@ -180,10 +180,9 @@ engine stopped. Every start is this owner step. First decide which case it is
   upgrade, a cleared rebalance): a **fresh run**, which starts only after your
   recorded approval, even if the journal write failed. The engine prints `the
   journal was not written; ...` only after it stops serving, never after a
-  crash: when that message stands alone in the service journal, the run was
-  asked to stop, so the next start is a fresh run (ADR 0027, amended
-  2026-10-17 and 2026-12-15). When an earlier stop reason precedes it, follow
-  the [engine manual](../manual/engine.md#while-it-runs) for that reason.
+  crash. Never resume this run (ADR 0027, amended 2026-10-17 and 2026-12-15).
+  Use an earlier error's [manual row](../manual/engine.md#while-it-runs)
+  only to investigate and preserve evidence.
 - **You cannot tell**: it is not a crash. Keep both programs stopped until
   you can, or start a fresh run.
 
@@ -515,12 +514,12 @@ whether it is the crashed run. The message says which case it is.
    ```sh
    sudo journalctl -u ti-engine@<instance> \
      --since "$(date -r /var/lib/trend-investing/engines/<instance>/<name>.log '+%F %T')" \
-     | grep -E "resumed [0-9]+ record\(s\) from|recorded the owner's approval of (a fresh run after|the account's first run)"
+     | grep -E "resumed [0-9]+ record\(s\) from|recorded the owner's approval of a fresh run after"
    ```
 
    A line here comes from a start that completed its copy (`resumed`) or
-   began a fresh run or the account's first run (`recorded the owner's
-   approval`) after the log was last written, so a later run supersedes it. With such a line, follow "An
+   began a fresh run (`recorded the owner's approval`) after the log was last
+   written, so a later run supersedes it. With such a line, follow "An
    unrecoverable log" step 2 to move it, unchanged, into the quarantine
    folder (a move needs no read), then on to an evidence folder outside the
    state directory, since a Boost start and a later `-resume`, Boost or IRA,
