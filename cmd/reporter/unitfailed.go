@@ -267,6 +267,33 @@ const unrecordedNote = "\nThe unit-failure record's lock could not be got, so th
 // not be read.
 const unreadableNote = "\nThe unit-failure record could not be read, so this page could not be recorded: it may repeat and no all-clear may follow; acknowledge it by hand. If the record is damaged or not the record's format, move it aside; if it cannot be read for access or I/O reasons, fix the access and leave it in place (docs/manual/alerts-and-dashboard.md, troubleshooting)."
 
+// pushoverUnrecordedWarning and pushoverUnreadableWarning are the short form
+// of unrecordedNote and unreadableNote that Pushover carries in what to do,
+// since it sends no body and what to do is never cut
+// (alerts-and-dashboard.md, "Pushover details").
+const (
+	pushoverUnrecordedWarning = "Not recorded (the unit-failure record's lock could not be got): it may repeat and no all-clear may follow; acknowledge it by hand."
+	pushoverUnreadableWarning = "Not recorded (the unit-failure record could not be read): it may repeat and no all-clear may follow; acknowledge it by hand, and see alerts-and-dashboard.md, troubleshooting."
+)
+
+// pushoverUnrecorded is what Pushover's page adds to what to do
+// (pushoverPage) for a page sent without the unit-failure record (its body
+// carries unrecordedNote or unreadableNote): a space and the short warning,
+// so a Pushover-only delivery still says to acknowledge it by hand. What to
+// do is never cut, so neither is the warning (alerts-and-dashboard.md,
+// "Pushover details"). Any other alert adds nothing. The warning names no
+// account, so it needs no masking (alerts-and-dashboard.md, "Account numbers
+// on the phone").
+func pushoverUnrecorded(a report.Alert) string {
+	switch {
+	case strings.Contains(a.Body, unreadableNote):
+		return " " + pushoverUnreadableWarning
+	case strings.Contains(a.Body, unrecordedNote):
+		return " " + pushoverUnrecordedWarning
+	}
+	return ""
+}
+
 // pageUnrecorded pages run, a failed run of unit, when the unit-failure
 // record's lock could not be opened or got in time, or the record could not
 // be read; note says which: a page is never withheld

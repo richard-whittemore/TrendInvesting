@@ -862,7 +862,11 @@ try, so a holder that lets go later is not waited for): on every channel,
 routed as
 if a session were near, never held (with no record there is nowhere to keep a
 hold), and its full text says the page could not be recorded, so it may repeat
-and no all-clear may follow. The record file is left as it was, and nothing
+and no all-clear may follow. Pushover, which sends no body, says it too: its
+page's what to do ends "Not recorded (the unit-failure record's lock could not
+be got): it may repeat and no all-clear may follow; acknowledge it by hand.",
+and what to do is never cut, so a page delivered only through Pushover still
+tells you to acknowledge it by hand. The record file is left as it was, and nothing
 else is written. The hook or the periodic check then fails with the lock's
 error. systemd never runs that hook invocation again. The reporter's next
 periodic firing, if it gets the lock, handles failed units normally through the
@@ -877,7 +881,10 @@ not the record's format, or not a regular file: a FIFO or device in its
 place is opened without blocking and refused, so it cannot hold the page) is
 treated the same way: the hook and the
 periodic check page the failed unit unrecorded, the page says the record
-could not be read, the file is left as it is (moved aside by you if it is
+could not be read (on Pushover, its what to do ends "Not recorded (the
+unit-failure record could not be read): it may repeat and no all-clear may
+follow; acknowledge it by hand, and see alerts-and-dashboard.md,
+troubleshooting."), the file is left as it is (moved aside by you if it is
 damaged, or left in place while you fix access; see the troubleshooting row "the state file is unreadable"), and the hook or the
 check then fails with the read's error. While the record cannot be read,
 every reporter firing (each account's reporter, about every five minutes)
@@ -1534,7 +1541,11 @@ page has four parts, each separated by a blank line:
    (`ti-gateway@trad-ira`), login-failures file and healer journal
    (`ti-gateway-heal@ti-adapter@trad-ira.service.service`). An open alert sent again
    at the reporter's start, its title beginning `state at reporter start:`,
-   gets its own alert's sentence;
+   gets its own alert's sentence. A failed-unit page sent without the
+   unit-failure record (its lock could not be got, or the record could not
+   be read; "Maintenance windows", above) ends this part with a short
+   "Not recorded" warning to acknowledge it by hand, since Pushover carries
+   no body and this part is never cut;
 3. where the full text is: `Full text: the reporter's other channels and the
    dashboard` for most alerts the dashboard lists, and `Full text: the
    reporter's other channels` for one the reporter raises from the host (a

@@ -1218,14 +1218,15 @@ func cutRunes(text string, limit int) string {
 // pushoverMessage is Pushover's short page for an alert
 // (docs/manual/alerts-and-dashboard.md, "Pushover details"), in order: the
 // title (the account and its state), what to do now (report.WhatToDo, the
-// alert's manual row's instruction), where the full text is
+// alert's manual row's instruction, and on a page sent without the
+// unit-failure record, pushoverUnrecorded's warning), where the full text is
 // (pushoverFullTextLine), and the alert key with its account. The body is
 // not sent: cut at Pushover's 1024 characters, a long page lost the
 // sentences that say what to do, and the reporter's other channels carry it. What to do
 // and the full-text line are never cut; the title gives way first, down to
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
-	return pushoverPage(a, report.WhatToDoAbout(a))
+	return pushoverPage(a, report.WhatToDoAbout(a)+pushoverUnrecorded(a))
 }
 
 // pushoverPage formats the short page with the supplied instruction
@@ -1248,7 +1249,7 @@ func (p *pushoverSender) send(a report.Alert, repeat int) error {
 	// What to do and the priority come from the alert as raised; only the
 	// text the phone shows is masked (docs/manual/alerts-and-dashboard.md,
 	// "Account numbers on the phone").
-	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Title
+	do := phoneCopy(report.Alert{Title: report.WhatToDoAbout(a), AccountID: a.AccountID}, p.account).Title + pushoverUnrecorded(a)
 	emergency := a.Severity == report.Urgent && a.Attention() != report.ForInformation
 	a = phoneCopy(a, p.account)
 	form := url.Values{
