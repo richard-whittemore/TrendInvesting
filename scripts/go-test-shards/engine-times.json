@@ -385,6 +385,7 @@
   "TestStateRecordingCleanup": 0.00,
   "TestStateRecordingFaultNeedsIntactEmission": 0.00,
   "TestStateRecordingFlushBeforeReply": 0.19,
+  "TestStateRedelivery": 16.66,
   "TestStateReleaseLogIO": 1.43,
   "TestStatusID": 0.19,
   "TestStoppingRefusalCommitsItsMarkBeforeExit": 37.43,
