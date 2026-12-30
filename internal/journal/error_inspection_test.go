@@ -86,7 +86,16 @@ func (panicMatcher) Is(error) bool { panic("unexpected Is") }
 
 func TestResumeErrorKeepsRecorderFailureOnce(t *testing.T) {
 	failure := errors.New("recording stopped")
-	wrapped := fmt.Errorf("apply: %w", errors.Join(panicMatcher{errors.New("other")}, fmt.Errorf("record: %w", failure)))
+	wrapped := fmt.Errorf("apply: %w", failure)
+	t.Run("panicking_matcher", func(t *testing.T) {
+		r := Recorder{failed: failure}
+		unsafe := errors.Join(panicMatcher{errors.New("other")}, wrapped)
+		got := r.resumeError("evt-1", unsafe)
+		if any(got) == any(unsafe) || !errors.Is(got, failure) || errors.As(got, new(*DurabilityError)) ||
+			strings.Count(got.Error(), failure.Error()) != 1 || !strings.Contains(got.Error(), "cannot be inspected") {
+			t.Fatalf("want recorder failure once and an inspection diagnostic, got %v", got)
+		}
+	})
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -138,28 +147,44 @@ func TestResumeErrorIdentityBudget(t *testing.T) {
 	}
 }
 
-func TestContainsErrorIdentity(t *testing.T) {
+func TestInspectApplyErrorIdentity(t *testing.T) {
 	target := errors.New("failure")
 	cycle := make(errorList, 1)
 	cycle[0] = cycle
 	for _, tc := range []struct {
-		name      string
-		err       error
-		found     bool
-		exhausted bool
+		name    string
+		err     error
+		found   bool
+		problem string
 	}{
-		{"nil", nil, false, false},
-		{"typed_nil", (*DurabilityError)(nil), false, false},
-		{"empty", errorList{}, false, false},
-		{"same_text", errors.New("failure"), false, false},
-		{"wrapped", errorList{nil, panicMatcher{target}, fmt.Errorf("apply: %w", target)}, true, false},
-		{"cycle", cycle, false, true},
+		{"nil", nil, false, ""},
+		{"typed_nil", (*DurabilityError)(nil), false, "nil *journal.DurabilityError"},
+		{"empty", errorList{}, false, ""},
+		{"same_text", errors.New("failure"), false, ""},
+		{"wrapped", errorList{nil, panicMatcher{target}, fmt.Errorf("apply: %w", target)}, true, "cannot be inspected"},
+		{"cycle", cycle, false, "inspection depth"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			found, exhausted := containsErrorIdentity(tc.err, target)
-			if found != tc.found || exhausted != tc.exhausted {
-				t.Errorf("found=%t exhausted=%t, want %t, %t", found, exhausted, tc.found, tc.exhausted)
+			walk := errorWalk{target: target}
+			_, _, problem := walk.inspectApplyError(event.Envelope{}, tc.err)
+			if walk.found != tc.found || (problem == nil) != (tc.problem == "") ||
+				problem != nil && !strings.Contains(problem.Error(), tc.problem) {
+				t.Errorf("found=%t problem=%v, want %t, %q", walk.found, problem, tc.found, tc.problem)
 			}
 		})
+	}
+}
+
+type resumeMatch struct{ error }
+
+func (m resumeMatch) As(target any) bool { return errors.As(m.error, target) }
+
+func TestResumeErrorHonorsCustomMatches(t *testing.T) {
+	for _, cause := range []error{&ResumeDivergenceError{Input: "evt-1"}, &DurabilityError{Input: "evt-1", Err: errors.New("failed")}} {
+		var r Recorder
+		handler := resumeMatch{cause}
+		if got := r.resumeError("evt-1", handler); any(got) != handler {
+			t.Errorf("resume ignored custom match for %T", cause)
+		}
 	}
 }

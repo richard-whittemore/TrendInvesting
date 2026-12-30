@@ -341,17 +341,41 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 	return nil
 }
 
+// errorWalk counts every occurrence toward the 1024-error limit. The
+// recorder inspects a shared error each time it appears because its
+// methods can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
+type errorWalk struct {
+	budget    int
+	exhausted bool // the budget refusal has been reported once
+	// Resume classifies the error during this guarded walk (ADR 0027 §6).
+	target error // recorder failure to match by identity
+	found  bool
+	stop   bool // divergence or durability failure
+}
+
 // inspectApplyError checks every recorder's failure chain before exemptions
 // (ADR 0030 §3). Even after a violation, inspect every branch so a later
 // panic cannot reach callers through a retained wrapper.
 func inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	walk := &errorWalk{budget: maxApplyErrorNodes}
+	var walk errorWalk
+	return walk.inspectApplyError(in, err)
+}
+
+func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+	walk.budget = maxApplyErrorNodes
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
+		if walk.target != nil && reflect.ValueOf(node).Comparable() && any(node) == any(walk.target) {
+			walk.found = true
+		}
 		switch any(node) {
-		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
+		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil), (*ResumeDivergenceError)(nil):
 			return fmt.Errorf("journal: nil %T in Apply error", node)
 		case (*event.ProcessingFailedError)(nil):
 			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+		}
+		switch any(node).(type) {
+		case *ResumeDivergenceError, *DurabilityError:
+			walk.stop = true
 		}
 		if e, ok := any(node).(*LogReadError); ok && e.Err == nil {
 			invalid = errors.New("journal: LogReadError with nil cause in Apply error")
@@ -374,14 +398,6 @@ const maxApplyErrorNodes = 1024
 // errApplyErrorTooLarge stops recording when inspection exceeds the limit
 // (ADR 0027, docs/manual/engine.md, "Account state in tests").
 var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
-
-// errorWalk counts every occurrence toward the 1024-error limit. The
-// recorder inspects a shared error each time it appears because its
-// methods can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
-type errorWalk struct {
-	budget    int
-	exhausted bool // the budget refusal has been reported once
-}
 
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
@@ -459,8 +475,14 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		is.Is(ErrProcessingFailed)
 	}
 	if hasAs {
-		as.As(new(*ResumeDivergenceError))
-		as.As(new(*DurabilityError))
+		var divergence *ResumeDivergenceError
+		var durability *DurabilityError
+		if as.As(&divergence) && divergence != nil {
+			walk.stop = true
+		}
+		if as.As(&durability) && durability != nil {
+			walk.stop = true
+		}
 		var failed *event.ProcessingFailedError
 		if as.As(&failed) {
 			// As matches before Unwrap. A match outside the tree must

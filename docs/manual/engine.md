@@ -1477,12 +1477,16 @@ stays unchanged.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
-stamp or state error. If the handler returns a separate durability error
-in place of the recorder's failure, replay reports the recorder's failure
-first and the handler's error second. The recorder identifies the first
-difference by decision ID and group position, counting the input as
-position 1. For example, if
-replay changes a valid state after an order release to one with
+stamp or state error. Replay checks the handler's returned error under
+the same depth and size limits as recording, even when a group is missing.
+Replay reports the recorder's failure first and the handler's separate
+error second, even if the handler reports a different mismatch. If replay
+cannot safely inspect the handler's error, it stops and reports the
+inspection problem in that error's place.
+
+The recorder identifies the first difference by decision ID and group
+position, counting the input as position 1. For example, if replay
+changes a valid state after an order release to one with
 `"orders": null`, the recorder reports both the invalid list and the
 changed state at position 3. A missing sole mark is at position 2. A
 release at that position also differs if only its recording time changed,
