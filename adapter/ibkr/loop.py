@@ -208,8 +208,8 @@ from outbox_guard import WhileRunningRefused, check_at_start, check_while_runnin
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _same_json, _shown_name, released_orders, released_quantity, run_logs)
-from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord
+                   _is_text, _same_json, _shown_id, _shown_name, released_orders, released_quantity, run_logs)
+from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
@@ -463,6 +463,16 @@ def _order_name(record):
 
 def _holding_text(positions, symbols):
     return ", ".join("{} {}".format(s, positions.get(s, 0)) for s in symbols)
+
+
+def _shown_pending_field(field, value):
+    """Bound every value in a pending version refusal, including both mentions of the version (ADR 0028)."""
+    if field != "schema_version":
+        return _shown_id(value)
+    if type(value) is not int:
+        return _shown_name(json.dumps(value))
+    decimal = str(value)
+    return decimal if len(decimal) <= 64 else decimal[:63] + "…"
 
 
 def _event_time_readable(payload, field):
@@ -829,6 +839,7 @@ class AdapterLoop:
         # queued (ADR 0019, ADR 0027; docs/manual/ibkr-adapter.md, "The book
         # basis"; docs/manual/restart.md).
         self._check_book_basis()
+        self._check_pending_fill()
         if self.delivery is not None:
             # A batch a stop left queued is taken up before its input
             # awaiting a reply is asked for again (_settle_waiting below), so
@@ -2627,6 +2638,47 @@ class AdapterLoop:
                      PROOF_WAIT_UNTIL.strftime("%H:%M"), "; ".join(reasons))
         return True
 
+    def _check_pending_fill(self):
+        """Check the pending copy after the outbox, before resume or journal seeding, even without streams.
+
+        A queued copy cannot vouch for the one the relay will replay
+        (docs/manual/ibkr-adapter.md, "The book basis").
+        """
+        waiting = self.pending.load()
+        if not isinstance(waiting, dict) or waiting.get("type") != FILL_TYPE or not _is_text(waiting.get("id")):
+            return
+        payload = waiting.get("payload")
+        self._check_saved_fill(self.pending.path, waiting["id"], waiting.get("schema_version"), payload,
+                               shown=_shown_pending_field)
+        # The journal needs the execution base to recognise corrections.
+        # Its exception quotes the raw execution ID, which must not reach a page (ADR 0028).
+        try:
+            _exec_base(payload["fill_id"])
+        except UnreportableOrder:
+            raise ResolveRefused(
+                "the fill {} in {} has an execution ID without a base or final segment, so a correction cannot "
+                "be identified; check it against IBKR before starting (docs/manual/redelivery.md)"
+                .format(_shown_id(waiting["id"]), self.pending.path)) from None
+
+    def _check_saved_fill(self, path, input_id, version, payload, *, shown=None):
+        """Check a queued or pending fill's version, then its shape, then its account (ADR 0015, ADR 0019)."""
+        unread = report_versions.problem(input_id, FILL_TYPE, version, payload, shown=shown)
+        if unread:
+            raise ReportRecordInvalid("{} cannot be read: {}".format(path, unread))
+        ident = input_id if shown is None else shown("id", input_id)
+        if not is_fill(payload):
+            raise ResolveRefused(
+                "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
+                "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
+                .format(ident, path))
+        # Another account's fill never explains this account's holdings and
+        # cash. Neither account is named: the message reaches logs and pages.
+        if payload["account_id"] != self.config.account_id:
+            raise ResolveRefused(
+                "the fill {} in {} names another account than the one this adapter is configured for, so its "
+                "shares and cash are never counted towards this account's book; check it against IBKR before "
+                "starting (docs/manual/redelivery.md)".format(ident, path))
+
     def _book_bases(self, inputs=None):
         """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.
 
@@ -2680,24 +2732,7 @@ class AdapterLoop:
         # aside: a copy under a committed ID is never left unchecked
         # (ADR 0015; AGENTS.md: fail closed).
         for entry in fills:
-            # The version first, with its own guidance, then the fill itself,
-            # before its order is asked for (ADR 0015; AGENTS.md: fail closed).
-            unread = report_versions.problem(entry["id"], FILL_TYPE, entry["schema_version"], entry["payload"])
-            if unread:
-                raise ReportRecordInvalid("{} cannot be read: {}".format(self.outbox.path, unread))
-            if not is_fill(entry["payload"]):
-                raise ResolveRefused(
-                    "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
-                    "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
-                    .format(entry["id"], self.outbox.path))
-            if entry["payload"]["account_id"] != self.config.account_id:
-                # Another account's fill never explains this account's
-                # holdings and cash, as the journal's (book_basis._fill_of).
-                # The account is not named: the message reaches logs and pages.
-                raise ResolveRefused(
-                    "the fill {} in {} names another account than the one this adapter is configured for, so its "
-                    "shares and cash are never counted towards this account's book; check it against IBKR before "
-                    "starting (docs/manual/redelivery.md)".format(entry["id"], self.outbox.path))
+            self._check_saved_fill(self.outbox.path, entry["id"], entry["schema_version"], entry["payload"])
             # A queued copy is set aside below only as the very input the
             # engine committed under its ID, as the drain strikes one off
             # (AGENTS.md: fail closed).
