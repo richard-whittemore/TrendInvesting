@@ -190,11 +190,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   among references to that log. The same reference may repeat in several
   histories.
   The installed engine does not opt in. The read-only helper
-  and its Python handoff are also test-only. The helper's own version check
-  refuses only a non-v1 `strategy.account.state` payload. No running reader
-  calls it. The version allowlist for marks, other decisions, inputs,
-  strategy, recording and envelope is left to the first restart reader
-  that calls the helper (ADR 0030 §6).
+  and its Python handoff are also test-only. Through the requested input,
+  the helper requires the configuration to stand alone and each later
+  group to end in one state linked to its input and predecessor. It checks
+  refusal marks and stops on a processing failure or stopping refusal.
+  No running reader calls it. The first restart reader still needs the
+  full version allowlist (ADR 0030 §6).
 - The account state tests also cover two stops while serving the adapter
   (ADR 0030 §§1, 3). A failure after counting a report blocks
   resume. A refused broker snapshot or reconciliation blocks both resume
@@ -352,7 +353,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
   cash moves the engine did not make, and so do the interest and fees it
-  records. It can also record dividends and withholding tax in a file of
+  records. A separate observation file (`<ledger>.account-capabilities.json`)
+  records IBKR's Account Capabilities (built, pending installation). It has
+  no effect on orders.
+  The reader can also record dividends and withholding tax in a file of
   their own, behind a switch that stays off until an engine that reads them
   is installed. The engine has a strict decoder for that file, but it is not
   connected. No Flex dividend becomes an engine input yet. The IRA's cash is

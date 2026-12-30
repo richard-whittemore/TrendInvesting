@@ -42,10 +42,12 @@ decoder, [read-only Go helper and Python handoff](engine.md#account-state-in-tes
 are test-only. The engine does not write these records yet. Restart and
 approval checks are unchanged.
 
-The helper's own version check refuses only a non-v1 state payload.
-No running reader calls it. The version allowlist for marks, other
-decisions, inputs, strategy, recording and envelope is left to the first
-restart reader that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
+Through the requested input, the helper requires the configuration to
+stand alone and each later group to end in one version 1 state linked
+to its input and predecessor. It checks refusal marks and stops on a
+processing failure or stopping refusal. No running reader calls it.
+The first restart reader still needs the full version allowlist
+([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
 
 ## When the engine refuses a broker snapshot or reconciliation
 
