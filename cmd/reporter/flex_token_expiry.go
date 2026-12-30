@@ -28,8 +28,9 @@ func flexExpiryDates(getenv func(string) string) map[string]string {
 
 // flexTokenStep delivers the Flex reminder independently of the journal's
 // standing (reconciliation.md, "Flex token expiry"). Only the urgent stage
-// can page. Only escalation or a new valid date retires a dated alert
-// and its outstanding emergency (alerts-and-dashboard.md, "Paging invariant").
+// can page. Escalation retires the same date's weekly warning even if the
+// setting is missing or invalid. Only a new valid date retires the urgent
+// alert and its outstanding emergency (alerts-and-dashboard.md, "Paging invariant").
 func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error) []error {
 	date, enabled := p.flexExpiry[instance]
 	if !enabled {
@@ -47,6 +48,11 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 			sent[observed] = at
 		}
 		if err := deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, record, p); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	resolve := func(key string) {
+		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -90,6 +96,10 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		for _, saved := range slices.Sorted(maps.Keys(dates)) {
 			if pending, due, ok := report.FlexTokenExpiryAlert(instance, saved, at, active); ok && due {
 				send(pending)
+				routine := prefix + string(report.Routine) + ":" + saved
+				if pending.Severity == report.Urgent && keys[routine] {
+					resolve(routine)
+				}
 			}
 		}
 		// A standalone journal report without a ledger or date needs no setup notice.
@@ -103,9 +113,7 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 	}
 	delete(keys, a.Key)
 	for key := range keys {
-		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
-			failures = append(failures, err)
-		}
+		resolve(key)
 	}
 	return failures
 }
