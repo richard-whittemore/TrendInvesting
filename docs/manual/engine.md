@@ -1143,9 +1143,10 @@ one account state decision. An engine state decision alone does not
 count. The account state must come last, after any order release or
 engine state change. Before writing the group, the recorder rejects a
 second account state even if both states are valid and their contents
-differ. Through the requested input, the read-only helper rejects
-duplicate states and any decision after a state in the same group.
-It does not check whether preceding groups contain every required state
+differ. Through the requested input, the read-only helper requires
+every group after configuration to end with exactly one account state.
+A missing state in an earlier group blocks the read even if the
+requested group is complete
 ([ADR 0030 §§1, 3–4](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
 
 Before writing a group that needs a final state, the recorder reads each
@@ -1453,24 +1454,45 @@ restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
 journal. Across the whole recording it refuses any repeated or decreasing
-input sequence, any account state filed as an input, and any decision
-before the first input.
+input sequence, any account state or refusal mark filed as an input,
+and any decision before the first input. Decisions have their own sequence
+starting at 1 and increasing by one across groups, including refusal marks
+and account states. Every input and decision must carry the opening
+configuration's hash and full strategy version, which must match the header.
 
-Each input starts a new group. Up to and including the requested group,
-the helper decodes each account state and refuses a second state or any
-other record after the state in the same group. A later valid state cannot
-hide an earlier state with an unsupported version. Python raises
-`ResolveRefused` with the file, record number and reason. It returns no
-state on refusal.
+The configuration must stand alone at input sequence 1. The helper
+validates it without applying defaults. Both `account_id` and `strategy_id`
+must be present and nonempty strings. The helper is stricter than the
+recorder about a later configuration: a configuration input at any
+sequence after 1 blocks the read from that input on, even when the
+engine rejected it as an ordinary error and recorded it with its account
+state.
 
-The helper's own version check refuses only a non-v1
-`strategy.account.state` payload. Existing recording and envelope checks
-still apply. The version allowlist for marks, other decisions, inputs,
-strategy, recording and envelope is left to the first restart reader
-that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
-The helper does not yet check that every group through the requested input
-has its required state, that marks agree with their groups, or that each
-state's input identity and predecessor match the recording.
+From input 2 through the requested input, each group must end with exactly
+one version 1 account state from `target-weight` naming the configured
+account and strategy. The first state must name the opening configuration
+in `start` and have a null `previous_state_id`. Each replacement must name
+the preceding state. The helper does not check later group conclusions,
+marks or state links.
+
+The helper checks the state ID and the input's ID, type and sequence.
+The state's event and recording times must match the input's. Its
+causation ID must be the input ID. It inherits the input's correlation ID
+or, if the input has none, the input ID
+([ADR 0030 §§2, 4](../adr/0030-engine-written-state.md#2-what-version-1-states)).
+
+An ordinary refusal needs one matching version 1 mark immediately before
+the state. Its ID must be `input-refused:` followed by the input ID.
+The report in that state must name the mark. A damaged, misplaced or
+duplicate mark blocks the read. A version 2 processing failure mark or
+a refusal that stops the run gives “state needs investigation” even if
+a state follows. Python raises `ResolveRefused` and returns no state.
+
+Existing recording and envelope checks still apply. Matching the
+recorded strategy version does not establish that a restart reader
+supports it. The first restart reader still needs the full version
+allowlist for marks, other decisions, decoded inputs, strategy, recording
+and envelope ([ADR 0030 §§5–6](../adr/0030-engine-written-state.md#5-who-reads-the-state)).
 
 ## Try it
 

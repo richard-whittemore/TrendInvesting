@@ -31,7 +31,7 @@ for p in (str(tests_dir), str(adapter_dir)):
 import flex
 from cli import main
 from engine_double import LoggedEngine, final_hash, run_approval
-from fake_tws import ACCOUNT
+from fake_tws import ACCOUNT, OTHER_ACCOUNT
 from test_delivery import commit
 from thread_guard import fail_on_thread_exceptions
 
@@ -398,6 +398,266 @@ class ReadOnceHarness(unittest.TestCase):
 
     def coverage(self):
         return json.loads(Path(str(self.ledger) + flex.COVERAGE_SUFFIX).read_text())
+
+
+class AccountCapabilitiesTests(ReadOnceHarness):
+    @property
+    def observation(self):
+        return Path(str(self.ledger) + ".account-capabilities.json")
+
+    def activity(self, *sections):
+        return fixture("statement.xml").replace(b"<CashTransactions>", "".join(sections).encode()
+                                                 + b"<CashTransactions>")
+
+    def information(self, value, account=ACCOUNT):
+        return ('<AccountInformation accountId="{}" currency="USD" accountType="Individual" '
+                'accountCapabilities="{}"/>').format(account, value)
+
+    def assert_observed(self, xml, state, **fields):
+        self.out = io.StringIO()
+        self.assertTrue(self.read(FakeFlex(statements=(xml,))), self.out.getvalue())
+        lines = self.out.getvalue().splitlines()
+        expected = "flex: account capabilities: " + state
+        if state == "present":
+            expected += " ({})".format(fields["capability"])
+        self.assertEqual([line for line in lines if "account capabilities" in line], [expected])
+        self.assertNotEqual(lines[-1], expected)
+        text = self.observation.read_text()
+        for secret in (ACCOUNT, OTHER_ACCOUNT, TOKEN):
+            self.assertNotIn(secret, text + self.out.getvalue())
+        self.assertEqual(json.loads(text), dict(checked_at=self.status()["checked_at"], state=state, **fields))
+
+    def test_only_exact_capabilities_in_the_instances_statement_are_present(self):
+        other = '<FlexStatement accountId="{}">{}</FlexStatement>'.format(
+            OTHER_ACCOUNT, self.information("Cash", OTHER_ACCOUNT))
+        for value in ("Margin", "Cash", "Portfolio Margin"):
+            with self.subTest(value=value):
+                xml = self.activity(self.information(value)).replace(
+                    b'<FlexStatements count="1">', b'<FlexStatements count="2">' + other.encode())
+                self.assert_observed(xml, "present", capability=value)
+
+    def test_unavailable_or_ambiguous_information_never_states_a_capability(self):
+        margin = self.information("Margin")
+        for state, xml in (
+                ("absent", self.activity()),
+                ("missing", self.activity('<AccountInformation accountType="Margin"/>')),
+                ("repeated", self.activity(margin, margin)),
+                ("other-account", self.activity(self.information("Cash", OTHER_ACCOUNT)))):
+            with self.subTest(state=state):
+                self.assert_observed(xml, state)
+
+    def test_nested_or_non_leaf_information_is_ambiguous(self):
+        margin = self.information("Margin")
+        cash = self.information("Cash")
+        for section in (margin[:-2] + ">" + cash + "</AccountInformation>",
+                        margin[:-2] + "><Detail/></AccountInformation>",
+                        margin + "<Group>" + cash + "</Group>"):
+            with self.subTest(section=section):
+                self.assert_observed(self.activity(section), "repeated")
+        self.assert_observed(self.activity("<Group>", cash, "</Group>"), "present", capability="Cash")
+
+    def test_unrecognised_values_leave_no_free_text_in_the_file_or_log(self):
+        for value in ("margin", "Cash&#10;é", "", "type" + OTHER_ACCOUNT,
+                      "x" * (64 - len(OTHER_ACCOUNT)) + OTHER_ACCOUNT + "suffix",
+                      "{} {} {}".format(ACCOUNT, OTHER_ACCOUNT, TOKEN)):
+            with self.subTest(value=value):
+                self.assert_observed(self.activity(self.information(value)), "unrecognised")
+
+    def test_a_refused_statement_leaves_the_previous_observation_alone(self):
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        before = self.observation.read_bytes()
+        self.out = io.StringIO()
+        xml = self.activity(self.information("Margin")).replace(b"CashTransactions", b"NoCash")
+        self.assert_set_aside(xml, "no Cash Transactions")
+        self.assertEqual(self.observation.read_bytes(), before)
+        self.assertNotIn("account capabilities", self.out.getvalue())
+
+    def required_files(self, folder):
+        return {p.name: p.read_bytes() for p in folder.iterdir() if p.name != self.observation.name}
+
+    def full_read(self, folder, now=lambda: ExecutionsTests.MORNING, err=None):
+        folder.mkdir()
+        service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
+        out = err if err is not None else io.StringIO()
+        result = flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(folder / self.ledger.name),
+                                get=service, sleep=lambda s: None, now=now, err=out,
+                                trades_query_id="654321", dividends=True)
+        lines = out.getvalue().splitlines()
+        self.assertNotIn(ACCOUNT, out.getvalue())
+        self.assertTrue(lines[-1].startswith("flex: executions proof:"), lines)
+        closing = [line for line in lines if "account capabilities" not in line]
+        observed = [line for line in lines if "account capabilities" in line]
+        return (result, self.required_files(folder), service.calls, closing), observed
+
+    def baseline(self, **kwargs):
+        with unittest.mock.patch.object(flex, "_observe_account_capabilities"):
+            reading, lines = self.full_read(self.dir / "baseline", **kwargs)
+        self.assertTrue(reading[0])
+        self.assertEqual(lines, [])
+        return reading
+
+    def test_observation_under_lock_sees_final_files_and_cannot_delay_the_trades_period(self):
+        before = datetime(2027, 1, 16, 4, 59, 59, tzinfo=timezone.utc)
+        midnight = datetime(2027, 1, 16, 5, tzinfo=timezone.utc)
+        clock = unittest.mock.Mock(return_value=before)
+        baseline = self.baseline(now=clock)
+        reads = clock.call_count
+        clock.reset_mock()
+        folder = self.dir / "observed"
+        observe = flex._observe_account_capabilities
+        snapshots = []
+
+        def delayed(*args):
+            with (folder / (self.ledger.name + flex.LOCK_SUFFIX)).open() as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            snapshots.append(self.required_files(folder))
+            clock.return_value = midnight
+            observe(*args)
+
+        with unittest.mock.patch.object(flex, "_observe_account_capabilities", delayed):
+            reading, lines = self.full_read(folder, now=clock)
+        self.assertEqual(lines, ["flex: account capabilities: present (Margin)"])
+        self.assertEqual(snapshots, [baseline[1]])
+        self.assertEqual(clock.call_count, reads)
+        self.assertEqual(reading, baseline)
+
+    def test_a_partial_write_leaves_no_temp_file_and_changes_no_other_byte_or_result(self):
+        baseline = self.baseline()
+        folder = self.dir / "failed"
+        partial = []
+
+        def disk_full(path, *args, **kwargs):
+            stream = open(path, *args, **kwargs)
+            if path == str(folder / self.observation.name) + ".tmp":
+                write = stream.write
+
+                def fail(text):
+                    partial.append(write(text[:5]))
+                    raise OSError("disk full " + ACCOUNT)
+
+                stream.write = fail
+            return stream
+
+        with unittest.mock.patch.object(flex, "open", disk_full, create=True):
+            reading, lines = self.full_read(folder)
+        self.assertEqual(partial, [5])
+        self.assertFalse((folder / self.observation.name).exists())
+        self.assertEqual(reading, baseline)
+        self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
+
+    def test_the_next_observation_clears_a_stale_temp_file(self):
+        tmp = Path(str(self.observation) + ".tmp")
+        tmp.write_bytes(b'{"partial"')
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        self.assertFalse(tmp.exists())
+
+    def test_the_observation_has_the_same_permissions_as_the_cash_status(self):
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        status = Path(str(self.ledger) + flex.STATUS_SUFFIX)
+        self.assertEqual(self.observation.stat().st_mode, status.stat().st_mode)
+
+    def test_a_link_at_the_temp_name_is_removed_without_writing_to_its_target(self):
+        tmp = Path(str(self.observation) + ".tmp")
+        for link in (os.symlink, os.link):
+            with self.subTest(link=link.__name__):
+                target = self.dir / link.__name__
+                target.write_bytes(b"unchanged")
+                link(target, tmp)
+                try:
+                    self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+                    self.assertEqual(target.read_bytes(), b"unchanged")
+                    self.assertFalse(os.path.lexists(tmp))
+                finally:
+                    tmp.unlink(missing_ok=True)
+
+    def test_directory_sync_failure_reports_unconfirmed_recording_after_replacement(self):
+        baseline = self.baseline()
+        folder = self.dir / "unsynced"
+        observation = folder / self.observation.name
+        sync = flex._sync_directory
+        failed = False
+
+        def fail_after_replace(directory):
+            nonlocal failed
+            if observation.exists() and not failed:
+                failed = True
+                raise OSError("cannot sync " + ACCOUNT)
+            sync(directory)
+
+        with unittest.mock.patch.object(flex, "_sync_directory", fail_after_replace):
+            reading, lines = self.full_read(folder)
+        self.assertEqual(json.loads(observation.read_text())["capability"], "Margin")
+        self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
+        self.assertEqual(reading, baseline)
+
+    def test_a_parser_exception_is_confined_to_the_observation(self):
+        baseline = self.baseline()
+        with unittest.mock.patch.object(flex, "_account_capabilities", side_effect=RuntimeError(ACCOUNT)):
+            reading, lines = self.full_read(self.dir / "failed")
+        self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
+        self.assertEqual(reading, baseline)
+
+    def test_a_stream_rejecting_the_observation_cannot_change_the_reading(self):
+        class DiagnosticFailure(BaseException):
+            pass
+
+        class RejectObservation(io.StringIO):
+            def write(self, text):
+                if rejected in text:
+                    raise error("diagnostic rejected")
+                return super().write(text)
+
+        baseline = self.baseline()
+        failure = ["flex: account capabilities: could not be recorded"]
+        for name, rejected, error, expected in (
+                ("success", "account capabilities: present", ValueError, failure),
+                ("both", "account capabilities", ValueError, [])):
+            with self.subTest(name=name):
+                reading, lines = self.full_read(self.dir / name, err=RejectObservation())
+                self.assertEqual(lines, expected)
+                self.assertEqual(reading, baseline)
+        # A stop (a BaseException that is not an Exception) is never swallowed by the observation.
+        rejected, error = "account capabilities", DiagnosticFailure
+        with self.assertRaises(DiagnosticFailure):
+            self.full_read(self.dir / "stop", err=RejectObservation())
+
+    def assert_crash_skips_observation(self, failure, error, closing_pattern):
+        earlier = b'{"capability": "Cash", "checked_at": "2027-01-14T10:30:00Z", "state": "present"}\n'
+        for before in (None, earlier):
+            with self.subTest(previous=before is not None):
+                if before is not None:
+                    self.observation.write_bytes(before)
+                out = io.StringIO()
+                service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
+                with failure, self.assertRaises(error):
+                    flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(self.ledger), get=service,
+                                   sleep=lambda s: None, now=lambda: ExecutionsTests.MORNING, err=out,
+                                   trades_query_id="654321")
+                if before is None:
+                    self.assertFalse(self.observation.exists())
+                else:
+                    self.assertEqual(self.observation.read_bytes(), before)
+                self.assertNotIn("account capabilities", out.getvalue())
+                self.assertRegex(out.getvalue().splitlines()[-1], closing_pattern)
+
+    def test_held_closing_lines_are_printed_when_the_token_release_raises(self):
+        release = flex._TokenLock.release
+
+        def release_fails(lock):
+            release(lock)
+            raise OSError("release failed")
+
+        failure = unittest.mock.patch.object(flex._TokenLock, "release", release_fails)
+        self.assert_crash_skips_observation(failure, OSError, r"^flex: executions proof:")
+
+    def test_held_closing_lines_are_printed_when_the_proof_step_raises(self):
+        def proof_then_crash(status, *args):
+            args[6]("flex: executions proof: held line")
+            raise RuntimeError("proof step crashed")
+
+        failure = unittest.mock.patch.object(flex, "_read_executions_once", proof_then_crash)
+        self.assert_crash_skips_observation(failure, RuntimeError, r"^flex: executions proof: held line$")
 
 
 class ReadOnceTests(ReadOnceHarness):
@@ -2160,6 +2420,8 @@ class CommandTests(unittest.TestCase):
     def test_failed_final_cash_status_alone_fails_without_expiry(self):
         _, said = self.run_with_failed_cash_status(FakeFlex())
         self.assertNotIn("token expired", said)
+        self.assertNotIn("account capabilities", said)
+        self.assertFalse(Path(str(self.ledger) + flex.ACCOUNT_CAPABILITIES_SUFFIX).exists())
 
     def test_trades_expiry_is_last_after_successful_cash_read(self):
         class ExpiredTrades(FakeFlex):
