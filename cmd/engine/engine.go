@@ -318,6 +318,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if comp.newRecorder == nil {
+		return errors.New("engine: the composition chose no recorder")
+	}
 	if err := checkModeBinding(opts.mode, comp); err != nil {
 		return err
 	}

@@ -39,11 +39,15 @@ func (h *runningTotal) Apply(_ context.Context, input event.Envelope) ([]event.E
 
 func durableRecorder(t *testing.T, handler replay.Handler, d *disk) *journal.Recorder {
 	t.Helper()
-	log := createLog(t, d)
-	if writer, ok := handler.(journal.AccountStateWriter); ok {
-		return journal.NewAccountStateRecorder(writer, log, journal.DefaultMaxRecords)
+	return journal.NewDurableRecorder(handler, createLog(t, d), journal.DefaultMaxRecords)
+}
+
+func recorderForMode(t *testing.T, handler replay.Handler, d *disk, writer bool) *journal.Recorder {
+	t.Helper()
+	if writer {
+		return journal.NewAccountStateRecorder(stateWriter{handler}, createLog(t, d), journal.DefaultMaxRecords)
 	}
-	return journal.NewDurableRecorder(handler, log, journal.DefaultMaxRecords)
+	return durableRecorder(t, handler, d)
 }
 
 // The chain attests the decoded envelope, which keeps the last copy of a

@@ -17,9 +17,8 @@ func TestDurableRecorderRefusesPromotedAccountStateWriter(t *testing.T) {
 	type wrapper struct{ stateWriter }
 	h := &runningTotal{}
 	d := &disk{}
-	log := createLog(t, d)
+	r := durableRecorder(t, wrapper{stateWriter{h}}, d)
 	before := len(d.calls)
-	r := journal.NewDurableRecorder(wrapper{stateWriter{h}}, log, journal.DefaultMaxRecords)
 	if !r.Failed() {
 		t.Error("plain recorder accepted a promoted account-state writer")
 	}
@@ -74,6 +73,35 @@ func TestHandlerWrapperStaysPlainAndAccountStateRecorderRequiresState(t *testing
 		} else if err != nil || r.Failed() || !committed || len(recoverLog(t, d.durable).Entries) != 2 {
 			t.Errorf("plain wrapper: committed = %t, failed = %t, error = %v", committed, r.Failed(), err)
 		}
+	}
+}
+
+func TestDurableRecorderRequiresHandler(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler replay.Handler
+	}{
+		{"nil", nil},
+		{"typed nil", (*runningTotal)(nil)},
+		{"nil function", replay.HandlerFunc(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &disk{}
+			r := journal.NewDurableRecorder(tc.handler, createLog(t, d), journal.DefaultMaxRecords)
+			before := len(d.calls)
+			if !r.Failed() {
+				t.Fatal("recorder did not fail at construction")
+			}
+			in := testEnvelope(1)
+			out, err := r.Apply(t.Context(), in)
+			var durability *journal.DurabilityError
+			if !errors.As(err, &durability) || durability.Input != in.ID || !strings.Contains(err.Error(), "requires a handler") {
+				t.Fatalf("Apply(%s) error = %v, want a durability error for a missing handler", in.ID, err)
+			}
+			if len(out) != 0 || r.Len() != 0 || len(d.calls) != before {
+				t.Fatalf("released %d decisions, recorded %d entries, log operations = %v", len(out), r.Len(), d.calls[before:])
+			}
+		})
 	}
 }
 

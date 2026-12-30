@@ -117,16 +117,13 @@ func TestRecorderRejectsUnsafeErrorMethods(t *testing.T) {
 					}
 				}()
 				sibling := errors.New("sibling")
-				var handler replay.Handler = replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 					return tc.step.prefix, errors.Join(tc.err, sibling)
 				})
-				if strings.HasSuffix(mode, "writer") {
-					handler = stateWriter{handler}
-				}
 				d := &disk{}
 				r := journal.NewRecorder(handler)
 				if mode != "memory" {
-					r = durableRecorder(t, handler, d)
+					r = recorderForMode(t, handler, d, strings.HasSuffix(mode, "writer"))
 				}
 				before := len(d.calls)
 				var out []event.Envelope

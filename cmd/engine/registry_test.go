@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,20 @@ func refusedStart(t *testing.T, opts options, want string) {
 			t.Errorf("the refused run changed the sentinel at %s: %q, %v", opts.socketPath, got, readErr)
 		}
 	}
+}
+
+func TestRunRefusesMissingRecorderBeforeCreatingLog(t *testing.T) {
+	original := liveStrategies
+	defer func() { liveStrategies = original }()
+	liveStrategies = slices.Clone(original)
+	for i, strategy := range original {
+		liveStrategies[i].compose = func(path string, raw []byte, build string, at time.Time) (composition, error) {
+			c, err := strategy.compose(path, raw, build, at)
+			c.newRecorder = nil
+			return c, err
+		}
+	}
+	refusedStart(t, boostOptions(t, t.TempDir()), "composition chose no recorder")
 }
 
 // TestTheBacktestModeIsRefused: the retired backtest mode (ADR 0029, point 4)

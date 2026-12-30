@@ -101,8 +101,9 @@ func compareGroup(input string, want, got []Entry) *ResumeDivergenceError {
 //
 // An ordinary refusal can be reproduced. A processing failure stops the
 // resume even when the group matches, as does an input that is not recorded
-// again or a group that differs. With an AccountStateWriter, even a reproduced
-// group stops resume if it lacks its required account state (ADR 0030 §1).
+// again or a group that differs. With NewAccountStateRecorder, even a
+// reproduced group stops resume if it lacks its required account state
+// (ADR 0030 §1).
 // Decisions regenerated here are not released again. What a log holds may
 // already have been sent, and matching it against the broker is reconciliation's
 // job (ADR 0019).

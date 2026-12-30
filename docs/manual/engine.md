@@ -1485,11 +1485,18 @@ If a stopping refusal is known or suspected, keep both programs stopped
 and preserve the log, pending input, outbox and journals unchanged.
 Follow the [restart instructions](restart.md).
 
-The engine chooses the checks when it creates the recorder, including
-on resume. `NewAccountStateRecorder` enables the account state and refusal
-mark checks. The outer handler must declare `WritesAccountState`. Passing
-that handler to `NewDurableRecorder` stops recording before the first input
-reaches it, even if it inherited the declaration from an embedded handler.
+The engine chooses the checks by selecting a recorder, including on
+resume. If the strategy composition leaves that choice unset, the engine
+stops before creating the log. Both durable constructors refuse a missing
+handler, including a typed nil.
+
+`NewAccountStateRecorder` enables the account state
+and refusal mark checks. The outer handler must declare `WritesAccountState`.
+`NewDurableRecorder` refuses that handler before the first input, even if
+it inherited the declaration by embedding the writer's concrete type.
+A wrapper that embeds the writer only as `replay.Handler` hides the
+declaration. `NewDurableRecorder` records that wrapper plainly, without
+the account state or refusal mark checks.
 
 With the checks enabled, the recorder reads each account state in every
 group that needs a final state using the version on that decision, even

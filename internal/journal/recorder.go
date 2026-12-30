@@ -247,11 +247,13 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 // NewDurableRecorder holds up to maxRecords records and appends each group
 // to log before releasing decisions (ADR 0027). It performs no account-state
 // or refusal mark checks. Use NewAccountStateRecorder to opt in (ADR 0030
-// §§1, 3). A missing log or an AccountStateWriter fails the recorder before
-// any input reaches the handler or any decision can be released.
+// §§1, 3). A missing log, a nil handler or an AccountStateWriter fails the
+// recorder before any input reaches the handler or any decision can be released.
 func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) *Recorder {
 	r := &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true}
-	if _, ok := handler.(AccountStateWriter); ok {
+	if nilHandler(handler) {
+		r.failed = errNoHandler
+	} else if _, ok := handler.(AccountStateWriter); ok {
 		r.failed = ErrAccountStateRecorderRequired
 	} else if log == nil {
 		r.failed = errNoDurableLog
@@ -268,13 +270,13 @@ func NewAccountStateRecorder(handler AccountStateWriter, log *LogWriter, maxReco
 	r := &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true, writesAccountState: true}
 	if log == nil {
 		r.failed = errNoDurableLog
-	} else if nilAccountStateWriter(handler) {
+	} else if nilHandler(handler) {
 		r.failed = errNoHandler
 	}
 	return r
 }
 
-func nilAccountStateWriter(handler AccountStateWriter) bool {
+func nilHandler(handler replay.Handler) bool {
 	v := reflect.ValueOf(handler)
 	switch v.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
