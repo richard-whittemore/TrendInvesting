@@ -1095,6 +1095,44 @@ the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
 
+While the test engine is serving and has no stop pending, a request
+can repeat at the number sent or the number recorded. The close
+sent at 5 and recorded at 7 returns the same orders and client IDs at
+either number, even after a newer input. At 6 it gets only an ID
+conflict. For a refused order status sent at 3 and recorded at 5,
+asking at 3 returns the refusal with `sequence` set to 5 and explains
+the change. Asking at 5 omits both the explanation and the `sequence`
+field. Conflicts also omit that field. A zero would fail the check.
+
+For each type of request tested, changing the causation ID or moving
+either timestamp by one nanosecond gets only a conflict. For a session
+close, reordering the JSON payload fields also gets a conflict, while
+writing the same instants with a different UTC offset preserves the reply.
+The adapter cannot claim the ID of a recorded operator instruction or
+Flex transfer either. Neither a repeat nor a conflict uses the next
+input number, writes another group or delivers pending work. Only a
+fresh request at that number delivers the waiting clearance and transfer.
+
+In paper tests for both Boost and Momentum, the engine accepts one
+share, refuses a fill for an unknown order and accepts the remainder.
+The tests repeat and alter all three requests for buys and the final
+fill for sales, both immediately and after a later input. The recorded
+states still credit the first share and the remainder exactly once each.
+These are synthetic requests.
+On conflicting content in a running account,
+[stop both programs and investigate](restart.md#the-stop-sentence).
+
+After a crash, the log has the recorded number but no separate note
+of the number sent. The engine uses the operator and Flex inputs
+immediately before the request to determine the possible range.
+Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
+(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
+both ends of that range and rejects numbers outside it.
+[The Boost resume test](../../cmd/engine/redelivery_test.go)
+(`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
+the same order comes back without another release. Repeating requests
+after a crash with the account state writer enabled is still untested here.
+
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
 a changed configuration. An older log with identical records and no marker
@@ -1363,22 +1401,36 @@ The log reads cleanly to its previous commit.
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
 refused or counted the input. The recorder uses the first processing
-failure for the mark reason and keeps the original error and all its causes.
+failure for the mark reason. It keeps the original error and all its
+causes when it can inspect them safely.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
-retirements. Even on inputs that require no mark, the recorder rejects
-a nil `*ProcessingFailedError` anywhere in the error tree.
+retirements. Every recorder checks processing failures supplied by a
+custom `As` method as well as those in the error tree, even without
+account-state checks. A nil `*ProcessingFailedError`, a nil journal error
+wrapper or a `LogReadError` with no cause stops recording. The recorder
+also stops if a branch contains a cycle, exceeds 64 errors along one
+path, or panics during unwrapping, formatting or matching. It reports
+a diagnostic in place of a typed nil or an unsafe branch and keeps
+other causes it can inspect safely.
 
-The recorder checks every stamped envelope in order, including any
-output from the opening configuration. The same check applies when a
-bar returns a `ProcessingFailedError` without a refusal mark and when
-the handler returns a plain refusal. At the first invalid envelope the
-recorder reports the input, the decision's position (counting from zero)
-and the reason, such as a missing source or a payload hash that does
-not match. It keeps the original application error, including its
-wrappers, the processing failure and its cause, and any errors joined
-with it.
+None of these failures releases decisions. The group stays out of the
+durable log unless a decision also fails to stamp and the recorder runs
+without account-state checks. In that case the plain durable recorder
+commits the input and the valid decisions before the bad stamp as
+evidence only (ADR 0027). That commit does not permit a resume.
+
+With account-state checks enabled, the recorder checks every stamped
+envelope in order, including any output from the opening configuration.
+The same check applies when a bar returns a `ProcessingFailedError`
+without a refusal mark and when the handler returns a plain refusal.
+At the first invalid envelope the recorder reports the input, the
+decision's position (counting from zero) and the reason, such as a
+missing source or a payload hash that does not match. If the recorder
+can inspect the application error safely, it keeps the original error,
+including its wrappers, the processing failure and its cause, and any
+errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
 a valid mark or state came first. The original run's journal keeps the
@@ -1396,6 +1448,8 @@ refusal. When a plain error on any of these six input types comes with
 neither the final state nor the input's version 1 mark, the recorder
 reports both omissions. If a later decision fails to stamp, an account
 state at the end of the surviving prefix does not count as final.
+The recorder still checks the ordinary refusal mark immediately before
+that state.
 The recorder never adds a mark or turns the error into a processing failure.
 
 For a refused fill, order status report, retirement or clearance, the
@@ -1409,11 +1463,12 @@ After a successful `Apply`, a report that says `refused` gives
 successful report was applied or repeated. The recorder accepts either.
 
 The durable recorder names the input and the unmet requirement if a
-required final state is missing or repeated, a state appears where none
-is allowed, the error names another input, or a required mark is missing,
-repeated, misplaced or invalid. For an ordinary refusal missing its final state,
-it checks only the surviving mark's envelope type, version and ID. If any
-of those are wrong, it reports both the invalid mark and the missing state.
+required final state is missing or repeated, a state or refusal mark appears
+where none is allowed, the error names another input, or a required mark is
+missing, repeated, misplaced or invalid. For an ordinary refusal with no
+trailing state, it checks only the surviving mark's envelope type, version
+and ID. If any of those are wrong, it reports both the invalid mark and
+the missing state.
 
 For example, the tests put a dry order release before a counted fill's
 version 2 mark or a refused broker snapshot's version 1 mark. If the

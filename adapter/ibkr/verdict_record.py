@@ -98,6 +98,7 @@ import stat
 from datetime import datetime
 
 from masking import mask_accounts, mask_account_numbers
+from quantities import INT64_MAX as _UNITS_MAX
 
 VERDICTS_SUFFIX = ".verdicts"
 VERDICT_VERSION = 1
@@ -107,7 +108,6 @@ MESSAGE_LIMIT = 500
 _MODES = ("paper", "dry-run")
 _SIDES = ("buy", "sell")
 _SEQUENCE_MAX = 2 ** 64 - 1
-_UNITS_MAX = 2 ** 63 - 1
 # The order's own fields and its input's provenance: a later attempt of the same order key must repeat them.
 _ORDER_FIELDS = ("mode", "input_sequence", "input_event_time", "instrument_id", "side", "quantity", "risk_reducing")
 _OUTCOMES = ("passed", "refused", "error")

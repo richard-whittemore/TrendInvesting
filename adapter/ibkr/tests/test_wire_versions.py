@@ -1,12 +1,12 @@
-"""The adapter's event types and versions are the engine's (ADR 0015).
+"""The adapter's wire constants agree with Go (ADR 0015).
 
-Each name in adapter/marketdata/kinds.py, and each other wire constant this
-module lists, is compared with the Go constant that defines it, read from
-the Go source. The versions loop.py holds itself,
-and event types written in place, are not compared. A Go <Type>SchemaVersion is the version of an ordinary
-whole-share payload, not the newest one, so every pair names the exact Go
-constant it means.
+The event pairs in adapter/marketdata/kinds.py, the loop's envelope version
+and the Flex dividend file record are checked against the Go source.
+Event types written in place are not compared. A Go <Type>SchemaVersion
+is the version of an ordinary whole-share payload, not the newest one,
+so every pair names the exact Go constant it means.
 """
+import ast
 import re
 import sys
 import unittest
@@ -28,6 +28,7 @@ import quantities  # noqa: E402
 import relay  # noqa: E402
 import reports  # noqa: E402
 import snapshot  # noqa: E402
+import verdict_record  # noqa: E402
 from wire import kinds  # noqa: E402
 
 CONST = re.compile(r'^(?:const\s+|\t)(\w+)(?:[ \t]+\w+)?[ \t]+=[ \t]+(?:"([^"]*)"|(\d+))[ \t]*(?://.*)?$', re.M)
@@ -138,6 +139,28 @@ class WireVersionsTest(unittest.TestCase):
         self.assertEqual(engine_client.ACCEPTED_SCHEMA_VERSIONS,
                          (go_constants("cmd/engine")["decisionsSchemaVersion"],))
         self.assertEqual(relay.LOG_VERSION, go_constants("internal/journal")["LogFormatVersion"])
+
+    def test_the_loop_uses_the_shared_envelope_version(self):
+        self.assertEqual(loop.ENVELOPE_VERSION, self.event["CurrentEnvelopeVersion"])
+        self.assert_imported_not_defined("loop.py", "ENVELOPE_VERSION", "relay", "ENVELOPE_VERSION")
+
+    def test_the_verdict_record_uses_the_shared_quantity_limit(self):
+        self.assertEqual(verdict_record._UNITS_MAX, quantities.INT64_MAX)
+        self.assert_imported_not_defined("verdict_record.py", "_UNITS_MAX", "quantities", "INT64_MAX")
+
+    def assert_imported_not_defined(self, module, name, source_module, source_name):
+        """module binds name only by importing source_name from source_module, never by its own assignment."""
+        tree = ast.parse((REPO / "adapter/ibkr" / module).read_text())
+        imported = [alias for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == source_module
+                    for alias in node.names if (alias.asname or alias.name) == name]
+        self.assertEqual([alias.name for alias in imported], [source_name])
+        bound = [node.lineno for node in ast.walk(tree)
+                 if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)]
+        self.assertEqual(bound, [], "{} assigns {} itself".format(module, name))
+
+    def test_the_flex_dividend_record_matches_its_go_reader(self):
+        self.assertEqual(flex.DIVIDEND_RECORD,
+                         (self.event["flexDividendEventType"], self.event["flexDividendSchemaVersion"]))
 
     def test_the_release_versions_the_relay_reads_are_the_engines(self):
         # internal/event OrderReleasedVersions, the whole-share ones first,

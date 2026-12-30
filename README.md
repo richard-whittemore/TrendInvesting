@@ -93,6 +93,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the first reply byte for byte the same. The log and journal keep
   account state. The adapter still sees the original decision numbers,
   including on orders and changes to engine state.
+  While the engine is still serving, the tests ask again immediately and
+  after newer inputs. A matching request gets its saved decisions or
+  refusal without another log entry. In paper tests for both strategies,
+  repeating an accepted partial fill counts the execution only once.
+  A request that passes the source, type and run-identity checks and
+  reuses a committed ID with different content or at a disallowed
+  sequence gets only a conflict. Both repeats and conflicts leave pending
+  operator and Flex inputs untouched.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -155,7 +163,7 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   before any order can be released. If a state
   marked version 2 sits between two valid version 1 states, the error
   names its exact position. The live journal keeps every successfully
-  stamped decision in the refused group, including the unreadable state.
+  stamped decision in the stopped group, including the unreadable state.
   A resumed journal keeps only the preceding groups
   it reproduced. These checks also apply after a successful broker
   snapshot or reconciliation. A plain error alone does
@@ -537,6 +545,15 @@ invalid` until the next `--engine` install. The new snapshot is built in
 whole and on disk, so a copy that fails leaves the old snapshot as it was and
 installs nothing; never restore by hand from `initial.new`
 ([server](docs/manual/server.md), "If a release fails part way").
+
+**`--engine` rechecks the engine snapshot after the maintenance wait (built,
+not yet installed on the server).** An `--engine` install or rollback records
+which `.engine-before/` entries it found, and their identities, when it
+starts. It checks them again after the wait for a window, before removing
+`pending` and at the start of recovery. A change found before the install
+installs nothing; any change keeps `pending`, and the run names no retry: run only `sudo ti-release --status`
+and have the owner check `.engine-before/` against the installed engine
+([server](docs/manual/server.md), "The engine snapshot").
 
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a

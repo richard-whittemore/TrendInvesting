@@ -226,8 +226,8 @@ func RefusalMarkReason(input, mark Envelope) (string, error) {
 // ProcessingFailedError stops the driver after an unfinished update to the
 // books (ADR 0027, note of 2026-12-17) or a refused observation
 // (RefusalStopsRun). A driver that finds one applies nothing more.
-// The recorder retains even a typed nil when it fails closed (ADR 0030 §3).
-// Error and Unwrap must let callers report and inspect that rejection.
+// The recorder rejects a typed nil (ADR 0030 §3). Error and Unwrap must
+// let callers report and inspect it safely even before recording.
 type ProcessingFailedError struct {
 	InputID, InputType string
 	Err                error
