@@ -909,6 +909,46 @@ class LoopTests(unittest.TestCase):
                     self.assertNotIn(ACCOUNT, text)
                     self.assertEqual(text.splitlines(), [text])
 
+    def test_a_pending_fill_at_ibkrs_unset_price_stops_the_start_before_resume(self):
+        # ibapi marks an unset price with sys.float_info.max, read as unset at
+        # 1.7e308 or more (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        for value in (sys.float_info.max, 1.7e308):
+            with self.subTest(value=value):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), price=value))
+
+    def test_a_queued_fill_at_ibkrs_unset_price_stops_the_start_before_resume(self):
+        for value in (sys.float_info.max, 1.7e308):
+            for streams in (True, False):
+                with self.subTest(value=value, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": dict(fill_payload("e.1.01", ACCOUNT), price=value)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "not a fill", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    self.assertEqual(text.splitlines(), [text])
+
+    def test_a_queued_fill_refusal_shows_its_input_id_masked_and_bounded(self):
+        # No raw value on a page (ADR 0028): the queued path shows the ID as the pending path does.
+        ident = "idU1234567\n" + "x" * 200
+        for payload, reason in ((dict(fill_payload("e.1.01", ACCOUNT), side="short"), "not a fill"),
+                                (fill_payload("e.1.01", OTHER_ACCOUNT), "names another account"),
+                                (fill_payload(".01", ACCOUNT), "execution ID")):
+            for streams in (True, False):
+                with self.subTest(reason=reason, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": ident, "event_type": FILL_TYPE, "schema_version": FILL_VERSION,
+                                        "event_time": "2026-10-17T13:30:01Z", "payload": payload})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, relay_module._shown_id(ident), reason):
+                        self.assertIn(part, text)
+                    for secret in (ACCOUNT, OTHER_ACCOUNT, "1234567", "x" * 65):
+                        self.assertNotIn(secret, text)
+                    self.assertEqual(text.splitlines(), [text])
+
     def test_a_valid_pending_fill_with_its_outbox_copy_resumes_and_replays_unchanged(self):
         loop = self.fill_loop()
         entry = self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), "ibkr:execution.fill:9")

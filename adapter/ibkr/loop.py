@@ -199,7 +199,7 @@ from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReadin
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
-                    order_key, order_label, snapshot_agrees, unverified_receipt)
+                    order_key, order_label, snapshot_agrees, unverified_receipt, _fill_price)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
@@ -466,7 +466,12 @@ def _holding_text(positions, symbols):
 
 
 def _at_zero_instant(text):
-    """Whether a fill's RFC 3339 time (relay.is_fill) is at or before Go's zero time, 0001-01-01T00:00:00Z."""
+    """Whether a fill's RFC 3339 time (relay.is_fill) is at or before Go's zero time, 0001-01-01T00:00:00Z.
+
+    The engine refuses a fill at Go's zero time (internal/event), so a saved
+    fill at or before it stops the start before resume
+    (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+    """
     try:
         at = datetime.fromisoformat(text.replace("Z", "+00:00"))
         return at <= datetime(1, 1, 1, tzinfo=timezone.utc)
@@ -2661,13 +2666,25 @@ class AdapterLoop:
                                waiting.get("payload"), shown=_shown_pending_field)
 
     def _check_saved_fill(self, path, input_id, version, payload, *, shown=None):
-        """Check a queued or pending fill's version, then its shape, then its account (ADR 0015, ADR 0019)."""
+        """Check a queued or pending fill's version, then its shape, then its account, then its execution base.
+
+        The version is read first (ADR 0015). Its shape is refused when it is
+        not a fill as relay.is_fill reads one, when its time is at or before
+        Go's zero time, or when its price is IBKR's unset marker (ADR 0019;
+        docs/manual/ibkr-adapter.md, "A fill awaiting a reply"). Then another
+        account's fill is refused, then one whose execution ID has no base or
+        final segment. Every refusal shows the input ID masked and bounded
+        (_shown_id, ADR 0028), the queued path as well as the pending one.
+        """
         unread = report_versions.problem(input_id, FILL_TYPE, version, payload, shown=shown)
         if unread:
             raise ReportRecordInvalid("{} cannot be read: {}".format(path, unread))
-        ident = input_id if shown is None else shown("id", input_id)
-        # The engine refuses Go's zero time (internal/event), so it is refused here before resume.
-        if not is_fill(payload) or _at_zero_instant(payload["filled_at"]):
+        ident = _shown_id(input_id) if shown is None else shown("id", input_id)
+        # The engine refuses Go's zero time (internal/event), so it is refused
+        # here before resume; so is ibapi's unset price, read by the rule the
+        # adapter reads a reported fill price by (orders._fill_price).
+        if (not is_fill(payload) or _at_zero_instant(payload["filled_at"])
+                or _fill_price(payload["price"], "price") is None):
             raise ResolveRefused(
                 "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
                 "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
@@ -2825,7 +2842,9 @@ class AdapterLoop:
         version this build does not read, not a fill as the adapter records
         one, or one of another account than the one configured, or a fill
         naming another input's execution, stops the reading as it stops
-        the start (_book_bases: ReportRecordInvalid, ResolveRefused).
+        the start (_book_bases: ReportRecordInvalid, ResolveRefused); so does
+        a queued fill at or before Go's zero time, at IBKR's unset price, or
+        whose execution ID has no base or final segment (_check_saved_fill).
 
         A run whose snapshots state cash, when none has been verified since a
         snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor
