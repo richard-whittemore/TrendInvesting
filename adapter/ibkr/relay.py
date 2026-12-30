@@ -1633,7 +1633,10 @@ class Relay:
     it is fixed and the adapter started again, never retired. UNCHECKED, by
     name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
-    resolve has it, in this process or another); once closed it raises
+    resolve has it, in this process or another, and also, with the lock's
+    descriptor closed, if the lock is a link, is not a regular file or no
+    longer names the locked file after the lock is taken: AGENTS.md rule 5);
+    once closed it raises
     PendingInUse rather than connect to the engine, ask it, edit the record
     or send (a sender's own HandoverUnconfirmed still reaches the caller). close_timeout (a finite
     number of seconds greater than zero and at most MAX_CLOSE_TIMEOUT (24
@@ -2008,8 +2011,12 @@ def _session_today():
 def _lock(path, *, owner=None, inspected=None):
     """Take the pending lock without waiting, returning None on contention.
 
-    Owner commands also require the owner and any lock they inspected
-    before opening it (docs/manual/redelivery.md, "Who runs the commands").
+    Raises ResolveRefused, with the descriptor closed, when the lock cannot
+    be opened as a regular file without following a link, or when the path
+    no longer names the locked file once the lock is taken (AGENTS.md
+    rule 5). Owner commands also require the owner and any lock they
+    inspected before opening it (docs/manual/redelivery.md, "Who runs the
+    commands").
     """
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
