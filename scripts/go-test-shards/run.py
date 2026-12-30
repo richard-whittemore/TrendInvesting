@@ -16,7 +16,12 @@ started and still holds, through their own Popen handles (TERM, then KILL
 after GRACE seconds), prints what each had written, and exits non-zero
 (docs/development.md, "Ending processes").
 
-Usage: run.py --shards N --shard-package ./cmd/engine [--times FILE] --profile coverage.out -- <go test flags>
+CI can run just the other packages (--select rest) or one shard (--select K).
+The coverage job requires every runner's atomic profile and matching shard
+partitions (docs/development.md, "What CI runs").
+
+Usage: run.py --shards N [--select all|rest|K] --shard-package ./cmd/engine [--times FILE] --profile coverage.out -- <go test flags>
+       run.py --shards N --merge DIR --attempt A --profile coverage.out
 """
 import argparse
 from decimal import Decimal, InvalidOperation
@@ -25,7 +30,6 @@ import os
 from pathlib import Path
 import re
 import signal
-from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -90,7 +94,7 @@ def partition(names, shards, times=None):
 
     # Keep equal sums of decimal seconds tied for the lowest-index rule.
     weights = {n: Decimal(str(times[n])) for n in names if n in times}
-    default = median(weights.values()) if weights else 1
+    default = max(weights.values(), default=0) or 1
     for name in names:
         weights.setdefault(name, default)
     loads = [0] * len(groups)
@@ -123,9 +127,9 @@ def run_pattern(shard):
     return "^(" + "|".join(shard) + ")$"
 
 
-def merge_profiles(paths, out):
+def merge_profiles(paths, out, *, required_mode=None):
     """Merge coverage profiles of one mode, summing each block's counter."""
-    mode, blocks = None, {}
+    mode, blocks = required_mode, {}
     for path in paths:
         lines = Path(path).read_text().splitlines() if Path(path).exists() else []
         if not lines or not lines[0].startswith("mode: "):
@@ -133,12 +137,82 @@ def merge_profiles(paths, out):
         if mode is not None and lines[0] != mode:
             raise ShardError(f"coverage profile {path} is {lines[0]!r}, not {mode!r}")
         mode = lines[0]
+        has_blocks = False
         for line in lines[1:]:
             if not line.strip():
                 continue
-            block, count = line.rsplit(" ", 1)
-            blocks[block] = blocks.get(block, 0) + int(count)
+            try:
+                block, count = line.rsplit(" ", 1)
+                blocks[block] = blocks.get(block, 0) + int(count)
+            except ValueError as e:
+                raise ShardError(f"invalid coverage line in {path}: {line!r}") from e
+            has_blocks = True
+        if required_mode and not has_blocks:
+            raise ShardError(f"coverage profile {path} has no counters")
     Path(out).write_text(mode + "\n" + "".join(f"{b} {c}\n" for b, c in blocks.items()))
+
+
+def require_entries(directory, expected):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ShardError(f"missing profile directory {directory}")
+    actual = {path.name for path in directory.iterdir()}
+    if actual != expected:
+        raise ShardError(f"{directory}: missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
+
+
+def unique_keys(pairs):
+    """A manifest object whose keys repeat is refused: json keeps only the last."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"repeated key in {keys}")
+    return dict(pairs)
+
+
+def read_partition(path, shards, selected):
+    """The full partition used by the runner assigned to this artifact."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    except (OSError, ValueError) as e:
+        raise ShardError(f"cannot read {path}: {e}") from e
+    if (not isinstance(data, dict)
+            or type(data.get("shards")) is not int or data["shards"] != shards
+            or type(data.get("selected")) is not int or data["selected"] != selected):
+        raise ShardError(f"{path}: invalid manifest for shard {selected}/{shards}")
+    groups = data.get("partition")
+    if not isinstance(groups, list) or len(groups) != shards:
+        raise ShardError(f"{path}: expected {shards} groups")
+    for group in groups:
+        if (not isinstance(group, list) or not group
+                or not all(isinstance(name, str) and NAME.fullmatch(name) for name in group)):
+            raise ShardError(f"{path}: expected a non-empty list of test names per shard")
+    # A partition that runs a test twice would count its coverage twice.
+    check_partition(sorted({name for group in groups for name in group}), groups)
+    return groups
+
+
+def merge_directory(directory, shards, attempt, out):
+    """Require one separate artifact per runner from this attempt (docs/development.md, "What CI runs")."""
+    names = ["rest", *(f"engine-{i}" for i in range(1, shards + 1))]
+    prefix = f"go-profile-{attempt}-"
+    require_entries(directory, {prefix + name for name in names})
+    profiles = []
+    partition = None
+    for k, name in enumerate(names):
+        folder = directory / (prefix + name)
+        profile = folder / f"{name}.out"
+        manifest = folder / f"{name}.json"
+        files = [profile, manifest] if k else [profile]
+        require_entries(folder, {path.name for path in files})
+        for path in files:
+            if path.is_symlink() or not path.is_file():
+                raise ShardError(f"expected a regular file at {path}")
+        if k:
+            groups = read_partition(manifest, shards, k)
+            if partition is not None and groups != partition:
+                raise ShardError(f"{manifest}: partition differs from shard 1")
+            partition = groups
+        profiles.append(profile)
+    merge_profiles(profiles, out, required_mode="mode: atomic")
 
 
 def rest_parallelism(cpus, shards):
@@ -251,10 +325,35 @@ def go(args):
         raise ShardError(f"go {' '.join(args)} failed (exit status {e.returncode})")
 
 
+def list_shards(a, flags, times, tmp):
+    # -list builds the test binary with the same flags, so the shards
+    # reuse its compiled packages.
+    # -json and -v would wrap or bury the listed names.
+    list_flags = [f for f in flags if f not in ("-json", "-v")]
+    lister = Job(f"go test -list {a.shard_package}", None,
+                 ["go", "test", *list_flags, "-coverprofile=" + os.path.join(tmp, "list.out"), "-list", ".",
+                  a.shard_package], listing=True)
+    run_jobs([lister], tmp)
+    if lister.problem:
+        raise ShardError(f"go test -list {a.shard_package} failed")
+    names = parse_list(lister.output)
+    if times is not None:
+        missing = [name for name in names if name not in times]
+        if missing:
+            print("go-test-shards: warning: missing timings for " + ", ".join(missing), file=sys.stderr)
+    shards = partition(names, a.shards, times)
+    check_partition(names, shards)
+    return names, shards
+
+
 def main(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--shards", type=int, required=True)
-    p.add_argument("--shard-package", required=True)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--select", default="all", metavar="all|rest|K")
+    mode.add_argument("--merge", type=Path, metavar="DIR")
+    p.add_argument("--attempt", type=int)
+    p.add_argument("--shard-package")
     p.add_argument("--profile", required=True)
     p.add_argument("--times", type=Path, metavar="FILE")
     p.add_argument("flags", nargs=argparse.REMAINDER)
@@ -262,6 +361,22 @@ def main(argv):
     flags = [f for f in a.flags if f != "--"]
     if a.shards < 1:
         raise ShardError("--shards must be at least 1")
+    if a.merge is not None:
+        if a.attempt is None or a.attempt < 1:
+            raise ShardError("--merge requires a positive --attempt")
+        if flags or a.shard_package or a.times:
+            p.error("--merge takes only --profile, --shards and --attempt")
+        merge_directory(a.merge, a.shards, a.attempt, a.profile)
+        return 0
+    if a.attempt is not None:
+        p.error("--attempt requires --merge")
+    if not a.shard_package:
+        p.error("--shard-package is required for tests")
+    selected = None
+    if a.select not in ("all", "rest"):
+        if not a.select.isdecimal() or not 1 <= int(a.select) <= a.shards:
+            raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
+        selected = int(a.select)
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action
@@ -278,25 +393,22 @@ def main(argv):
     check_interrupted()
 
     with tempfile.TemporaryDirectory(prefix="go-test-shards.") as tmp:
-        # -list builds the test binary with the same flags, so the shards
-        # reuse its compiled packages.
-        # -json and -v would wrap or bury the listed names.
-        list_flags = [f for f in flags if f not in ("-json", "-v")]
-        lister = Job(f"go test -list {a.shard_package}", None,
-                     ["go", "test", *list_flags, "-coverprofile=" + os.path.join(tmp, "list.out"), "-list", ".",
-                      a.shard_package], listing=True)
-        run_jobs([lister], tmp)
-        if lister.problem:
-            raise ShardError(f"go test -list {a.shard_package} failed")
-        names = parse_list(lister.output)
-        shards = partition(names, a.shards, times)
-        check_partition(names, shards)
+        jobs = []
+        shards = []
+        if a.select != "rest":
+            names, shards = list_shards(a, flags, times, tmp)
+            if selected is not None and len(shards) != a.shards:
+                raise ShardError(f"expected {a.shards} shards, got {len(shards)}")
 
-        # The other packages share the processors with the shards (docs/development.md, "Sharded Go tests").
-        jobs = [Job("the other packages", os.path.join(tmp, "rest.out"),
-                    ["go", "test", *flags, "-coverprofile=" + os.path.join(tmp, "rest.out"),
-                     "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest])]
+        if selected is None:
+            # Reserve processors only for shards running here (docs/development.md, "Sharded Go tests").
+            profile = os.path.join(tmp, "rest.out")
+            jobs.append(Job("the other packages", profile,
+                            ["go", "test", *flags, "-coverprofile=" + profile,
+                             "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest]))
         for i, shard in enumerate(shards):
+            if selected is not None and selected != i + 1:
+                continue
             profile = os.path.join(tmp, f"shard{i}.out")
             jobs.append(Job(f"{a.shard_package} shard {i + 1}/{len(shards)} ({len(shard)} tests)", profile,
                             ["go", "test", *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
@@ -307,7 +419,12 @@ def main(argv):
             print("FAIL: " + "; ".join(failed), file=sys.stderr)
             return 1
         merge_profiles([job.profile for job in jobs], a.profile)
-    print(f"{a.shard_package}: {len(names)} tests in {len(shards)} shards, each run once", flush=True)
+        if selected is not None:
+            manifest = {"shards": a.shards, "selected": selected, "partition": shards}
+            path = Path(a.profile).with_name(f"engine-{selected}.json")
+            path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    if a.select == "all":
+        print(f"{a.shard_package}: {len(names)} tests in {len(shards)} shards, each run once", flush=True)
     return 0
 
 

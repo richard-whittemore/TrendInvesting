@@ -1,4 +1,4 @@
-"""Require a successful matrix and one completed success per deploy shard (docs/development.md, "What CI runs").
+"""Require a successful matrix and one completed success per shard (docs/development.md, "What CI runs").
 
 The input is the jobs API's pages for this attempt, as gh api --paginate --slurp
 writes them. Every page must state the same total_count and the pages together
@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-SHARDS = range(1, 8)
+MATRICES = {"deploy": ("deploy-amd64-shard", 7), "engine": ("go-amd64-engine-shard", 4)}
 
 
 def jobs_of(pages):
@@ -31,17 +31,18 @@ def jobs_of(pages):
     return jobs
 
 
-def check_deploy(result, pages):
+def check_shards(matrix, result, pages):
+    prefix, count = MATRICES[matrix]
     if result != "success":
-        sys.exit(f"Deploy matrix result was {result!r}, expected success")
+        sys.exit(f"{matrix} matrix result was {result!r}, expected success")
 
-    found = {f"deploy-amd64-shard ({n})": [] for n in SHARDS}
+    found = {f"{prefix} ({n})": [] for n in range(1, count + 1)}
     for job in jobs_of(pages):
         name = job["name"]
         if name in found:
             found[name].append((job.get("status"), job.get("conclusion")))
-        elif name.startswith("deploy-amd64-shard ("):
-            sys.exit(f"Unexpected deploy shard {name!r}")
+        elif name.startswith(prefix + " ("):
+            sys.exit(f"Unexpected {matrix} shard {name!r}")
 
     for name, results in found.items():
         if results != [("completed", "success")]:
@@ -49,4 +50,4 @@ def check_deploy(result, pages):
 
 
 if __name__ == "__main__":
-    check_deploy(os.environ["SHARDS_RESULT"], json.load(sys.stdin))
+    check_shards(sys.argv[1], os.environ["SHARDS_RESULT"], json.load(sys.stdin))

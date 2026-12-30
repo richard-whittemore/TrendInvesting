@@ -862,7 +862,11 @@ try, so a holder that lets go later is not waited for): on every channel,
 routed as
 if a session were near, never held (with no record there is nowhere to keep a
 hold), and its full text says the page could not be recorded, so it may repeat
-and no all-clear may follow. The record file is left as it was, and nothing
+and no all-clear may follow. Pushover, which sends no body, says it too: its
+page's what to do ends "Not recorded (the unit-failure record's lock could not
+be got): it may repeat and no all-clear may follow; acknowledge it by hand.",
+and what to do is never cut, so a page delivered only through Pushover still
+tells you to acknowledge it by hand. The record file is left as it was, and nothing
 else is written. The hook or the periodic check then fails with the lock's
 error. systemd never runs that hook invocation again. The reporter's next
 periodic firing, if it gets the lock, handles failed units normally through the
@@ -877,7 +881,10 @@ not the record's format, or not a regular file: a FIFO or device in its
 place is opened without blocking and refused, so it cannot hold the page) is
 treated the same way: the hook and the
 periodic check page the failed unit unrecorded, the page says the record
-could not be read, the file is left as it is (moved aside by you if it is
+could not be read (on Pushover, its what to do ends "Not recorded (the
+unit-failure record could not be read): it may repeat and no all-clear may
+follow; acknowledge it by hand, and see alerts-and-dashboard.md,
+troubleshooting."), the file is left as it is (moved aside by you if it is
 damaged, or left in place while you fix access; see the troubleshooting row "the state file is unreadable"), and the hook or the
 check then fails with the read's error. While the record cannot be read,
 every reporter firing (each account's reporter, about every five minutes)
@@ -1377,11 +1384,14 @@ The delivery rules:
   and replaces strictly later times with zero, even for channels set aside
   or omitted. Old alerts the channel never took can arrive, each once:
   refusals, and acknowledged Halted and Degraded incidents too (an
-  emergency on Pushover). Recorded keys still prevent resends. A reminder
-  whose last send time is ahead of the clock waits until the clock reaches
-  that time plus the repeat interval. You can see a duplicate if a
-  restored file lacks the key or the reporter stopped between delivery
-  and recording it.
+  emergency on Pushover). Recorded keys still prevent resends. You can see
+  a duplicate if a restored file lacks the key or the reporter stopped
+  between delivery and recording it.
+
+  If the last send time is ahead of the clock, the reporter moves it back
+  to the earlier of the two readings and counts the repeat interval from
+  there. Until the reporter saves that change, the reminder is due at once
+  under the usual paging rules.
 
   A channel with a zero start time and no state-at-start key gets the
   standing page if anything is in force, even on a later firing. A failed
@@ -1534,7 +1544,11 @@ page has four parts, each separated by a blank line:
    (`ti-gateway@trad-ira`), login-failures file and healer journal
    (`ti-gateway-heal@ti-adapter@trad-ira.service.service`). An open alert sent again
    at the reporter's start, its title beginning `state at reporter start:`,
-   gets its own alert's sentence;
+   gets its own alert's sentence. A failed-unit page sent without the
+   unit-failure record (its lock could not be got, or the record could not
+   be read; "Maintenance windows", above) ends this part with a short
+   "Not recorded" warning to acknowledge it by hand, since Pushover carries
+   no body and this part is never cut;
 3. where the full text is: `Full text: the reporter's other channels and the
    dashboard` for most alerts the dashboard lists, and `Full text: the
    reporter's other channels` for one the reporter raises from the host (a
@@ -1604,16 +1618,40 @@ and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
 fixed message with the HTTP status code, or the kind of network fault (timeout,
-DNS, refused connection, TLS), never the token, the user key or the address. Pushover has no de-duplication key, so the
-rule against a second emergency is the reporter's own: an alert Pushover
-accepted is never sent again except by the repeat rule above, and a message
-Pushover did not accept opens nothing. The one exception is an answer lost
-after Pushover accepted the message (the connection dropped, or a run stopped
-between the send and the save): the next firing then sends it once more.
-An emergency's answer carries a receipt, which the reporter keeps in its state
-file (never printed or logged). When an incident ends (the clock check passing again, a Gateway logged in
-again, a failed unit seen well, a cleared notice, a tracker count no longer refused that ends the records set-aside page), the reporter cancels that alert's emergencies through Pushover's receipt API, so
-the phone stops repeating a page whose fault has cleared. A cancel that fails
+DNS, refused connection, TLS), never the token, the user key or the address.
+
+Pushover has no de-duplication key. Once the reporter records a delivery,
+it sends the alert again only under the repeat rule above. A message
+Pushover rejects opens nothing. If Pushover accepts the message but the
+connection drops or the run stops before the reporter saves the answer,
+it may be sent once more, at the next firing that still finds the alert
+due and eligible for Pushover. If the unit has recovered by then, or the
+page no longer goes to Pushover, the failure page is not sent again.
+
+For a failed unit, both the rule against sending a second emergency and
+automatic cancellation apply only to pages delivered through the unit-failure
+record and recorded there. A page outside it may repeat, and the reporter
+cannot cancel it when the unit recovers:
+
+- A page sent unrecorded. Its instruction ends with "acknowledge it by hand"
+  or adds a troubleshooting reference after those words.
+- A page whose own save to the record failed. It carries no mark of its own;
+  only the pages sent after that failed save in the same firing do. Their
+  Pushover title starts "Reporter state not saved." (the instruction carries
+  no extra ending) and their full notice ends "acknowledge it by hand." Such a
+  later page may itself still be recorded, and is then cancelled as usual.
+
+**Acknowledge each page marked either way in the Pushover app**, and after a
+"Reporter state not saved." page also any failed-unit emergency from the same
+firing that keeps repeating.
+
+The reporter saves each recorded emergency's receipt in its state file
+(never printed or logged). When an incident ends (the clock check passing
+again, a Gateway logged in again, a failed unit seen well, a cleared notice,
+a tracker count no longer refused that ends the records set-aside page),
+the reporter uses the saved receipts to cancel that alert's emergencies
+through Pushover's receipt API, so the phone stops repeating a page whose
+fault has cleared. A cancel that fails
 is kept and tried again at the next firing until the emergency has run its
 30 minutes (plus 5), when Pushover has stopped it and the record is dropped.
 Every firing drops the receipts that are past that, whatever alert they were

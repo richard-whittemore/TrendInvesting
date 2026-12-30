@@ -103,6 +103,13 @@ class GoRun(unittest.TestCase):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[-1], "./internal/orderplan")
 
+    def test_each_mutant_runs_the_whole_package_suite(self):
+        # The baseline was recorded with every mutant run against the
+        # package's whole suite (docs/manual/mutation-testing.md, "Reading
+        # the report"); gremlins 0.10 selects tests per mutant by default.
+        cmd = run.go_command("internal/orderplan", [], 4, Path("out.json"))
+        self.assertIn("--test-selection=false", cmd)
+
     def test_a_mutant_with_no_verdict_is_named(self):
         statuses = ["KILLED", "LIVED", "TIMED OUT", "ERRORED", "RUN TIMED OUT", "FLAKY", "SKIPPED", "NOT VIABLE"]
         report = {"files": [{"file_name": "a.go", "mutations": [

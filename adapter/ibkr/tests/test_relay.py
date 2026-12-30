@@ -394,17 +394,19 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.pending.handovers(), {})
                 self.assertEqual(self.pending.load(), envelope(0), "the input stays awaiting its reply")
 
-    def test_a_decision_that_is_no_object_stops_the_whole_reply_before_any_hand_over(self):
-        # Fail closed (AGENTS.md): an entry of the reply's decisions that is
-        # not a JSON object is refused by name, as a release that cannot be
-        # read is, and nothing of the reply is handed over.
-        for bad in ("risk.order.released", ["tw-2"], None):
+    def test_a_malformed_decision_stops_the_whole_reply_before_any_hand_over(self):
+        # Fail closed (AGENTS.md). Even a decision after a valid release
+        # must be an object with a non-empty text type.
+        cases = [(bad, "is not a JSON object") for bad in ("risk.order.released", ["tw-2"], None)]
+        cases.extend((bad, "must have a non-empty text type") for bad in
+                     ({}, {"type": ""}, {"type": None}, {"type": True}, {"type": 1}, {"type": []}, {"type": {}}))
+        for bad, reason in cases:
             with self.subTest(bad=bad):
                 self.sent.clear()
                 self.pending.clear()
                 relay = self.relay(Restarts({}, {"session:0": [go_release("tw-1"), bad]}))
                 try:
-                    with self.assertRaisesRegex(EngineUnavailable, "decision 2 of 2 is not a JSON object"):
+                    with self.assertRaisesRegex(EngineUnavailable, f"reply to input session:0: decision 2 of 2 {reason}"):
                         relay.exchange(envelope(0))
                 finally:
                     relay.close()

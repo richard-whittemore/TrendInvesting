@@ -136,6 +136,22 @@ func TestADecodedRecordIsExactlyOneTheToolWrites(t *testing.T) {
 	}
 }
 
+func TestClearanceChecksNestedKeysBeforeFieldTypes(t *testing.T) {
+	r, err := operator.RebalanceCleared(clearance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ object, want string }{
+		{`{"client_order_id":"first"}`, "cannot unmarshal object into"},
+		{`{"client_order_id":"first","client_order_id":"second"}`, `key "client_order_id" is stated more than once, at client_order_ids[0].client_order_id`},
+	} {
+		raw := strings.Replace(string(r.Encode()), `"ira-buy-1"`, tc.object, 1)
+		if _, err := operator.Decode([]byte(raw)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Decode with %s: %v, want %q", tc.object, err, tc.want)
+		}
+	}
+}
+
 func TestDecodeRequiresUniqueExactFieldNames(t *testing.T) {
 	r, err := operator.KillSwitch(engage())
 	if err != nil {

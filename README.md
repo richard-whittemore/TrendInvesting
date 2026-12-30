@@ -82,8 +82,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a writer records whether Boost or Momentum accepted the owner's approval.
   If the strategy refuses it, the log keeps the approval and records the
-  start as unusable. The engine stops before listening for
-  the adapter. Only tests enable this writer and the recorder checks below.
+  start as unusable. The engine stops before listening for the adapter.
+  The start is also unusable if the writer cannot build or record the
+  first account state after configuration, if processing input 2 fails,
+  or if a refusal at input 2 stops the run. In all these cases the
+  writer refuses every later input before the strategy sees it.
+  Only tests enable this writer and the recorder checks below.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -104,11 +108,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   every request, even the earlier one that released an order, with the stop.
   Over the socket, a clearance under the adapter's name is refused by
   the identity check whether its payload is clean or repeats a key. In
-  the operator inbox, a clearance that repeats a top-level field cannot be
-  decoded. Either way the run stops before it is applied: nothing is
-  recorded or delivered, and the log reads clean. A nested repeat or a
-  key outside ASCII in an inbox clearance is not yet tested at this
-  boundary.
+  the operator inbox, a clearance cannot be decoded if it repeats a
+  field (even with an escape), adds a spelling such as `Decision_id` or
+  `deciſion_id` that Go matches to `decision_id`, or repeats a key inside
+  an object in `client_order_ids`. The run stops before applying the
+  clearance. Nothing is recorded or delivered, and the log reads clean.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any
@@ -178,6 +182,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records.
+  The test-only v1 codec compares same-run cash history references with
+  the fills listed in the same state record, and with each other across
+  both histories of every book basis. It rejects reuse of an input ID or
+  sequence for different fills, or one fill under two inputs, anywhere in
+  the record; references to an earlier log are compared the same way
+  among references to that log. The same reference may repeat in several
+  histories.
   The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
@@ -291,8 +302,14 @@ each piece does, which decision backs it, and what can go wrong. Its table
   before that turn the same way, except that a zero is not refused, before
   any cleanup or send; what the turn itself records is checked at the top
   of the next turn. With a pending input waiting, that stop says to check
-  IBKR for orders it may already have released.
+  IBKR for orders it may already have released. At startup an unreadable
+  delivery record can stop the adapter before that warning. Check IBKR
+  for any orders a pending input may have released even then.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
+- **Before handing over any order**, the relay checks that every decision
+  in the engine's reply is an object with a non-empty text `type`. If any
+  decision fails this check, the relay refuses the whole reply and keeps
+  the input pending.
 - The joint account's [**margin alarm**](docs/manual/states-and-kill-switch.md#the-margin-cushion-alarm)
   watches IBKR's Excess Liquidity as a share of net liquidation. The alarm
   is urgent below 20%, warning from 20% to below 40%, and clear at 40% or
@@ -455,11 +472,19 @@ window" and fail, so `ti-release` says the window could not be closed instead
 of reporting success. No marker, or no marker folder, still means nothing to
 close ([server](docs/manual/server.md), "Installing a release").
 
-**A failed release prints its final line last (built, not yet installed on
-the server).** When a release fails and the build is put back, `ti-release`
-first closes its window (within `TI_RELEASE_CLOSE_WAIT` seconds, default 25,
-or 5 seconds more if the close ignores the stop) and removes its lock, then prints one final line that names a close that
-failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
+**Release output (built, not yet installed on the server).** Before taking
+the install lock, marking an engine install or opening a maintenance window,
+`ti-release` writes a line to standard output. If the write fails, the install
+or rollback exits 1 with `nothing replaced`. If the reader goes away later,
+failed progress messages do not interrupt the swap, recovery or recording
+the result. If an `ALERT` or `WARNING` cannot be written to standard output,
+`ti-release` tries standard error for that line. Check `sudo ti-release --status`
+if you lose the output.
+
+After a put-back attempt, `ti-release` tries to close its window (within
+`TI_RELEASE_CLOSE_WAIT` seconds, default 25, or 5 seconds more if the close
+ignores the stop) and remove its lock. Its final line on standard error
+names a close that failed (`ALERT: the maintenance window could not be closed`) or a lock it kept
 (`ALERT: the release lock could not be removed`). Output that is closed or
 has no reader during that close and removal does not cut them short, and a
 hang-up or stop signal during the close does not cut the cleanup or the final
@@ -520,6 +545,10 @@ reporter update that still delivers every alert, marked "Reporter state not
 saved.", when a clock-step correction or another write of its state file
 before delivery fails, instead of sending nothing (built, not installed;
 [server](docs/manual/server.md), "After a clock step"). So does the
+reporter update that moves a channel's saved send time ahead of the clock
+back to the clock, so a reminder is not put off by a clock step, and sends
+a moved reminder at once while its state file can't be saved (built, not
+installed; [server](docs/manual/server.md), "After a clock step"). So does the
 reporter and dashboard update that keeps an order "released (send requested)"
 when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
@@ -634,9 +663,13 @@ CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
-A draft runs `make check-main` on amd64, workflow and shell
-lint and the rule-surface check. Marking it ready for
-review runs the rest (`docs/development.md`, "What CI runs").
+The runner warns about unmeasured tests and gives each the weight of
+the slowest measured test in the listing.
+On amd64 each shard has its own runner. CI merges their coverage with
+the other packages before checking the floor. A draft runs `make check-main-ci`
+on amd64, workflow and shell lint and the rule-surface check. The engine
+shards and coverage floor wait until the pull request is ready for
+review, along with the rest of the full set (`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety

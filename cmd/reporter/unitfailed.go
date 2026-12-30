@@ -267,6 +267,34 @@ const unrecordedNote = "\nThe unit-failure record's lock could not be got, so th
 // not be read.
 const unreadableNote = "\nThe unit-failure record could not be read, so this page could not be recorded: it may repeat and no all-clear may follow; acknowledge it by hand. If the record is damaged or not the record's format, move it aside; if it cannot be read for access or I/O reasons, fix the access and leave it in place (docs/manual/alerts-and-dashboard.md, troubleshooting)."
 
+// pushoverUnrecordedWarning and pushoverUnreadableWarning are the short form
+// of unrecordedNote and unreadableNote that Pushover carries in what to do,
+// since it sends no body and what to do is never cut
+// (alerts-and-dashboard.md, "Pushover details").
+const (
+	pushoverUnrecordedWarning = "Not recorded (the unit-failure record's lock could not be got): it may repeat and no all-clear may follow; acknowledge it by hand."
+	pushoverUnreadableWarning = "Not recorded (the unit-failure record could not be read): it may repeat and no all-clear may follow; acknowledge it by hand, and see alerts-and-dashboard.md, troubleshooting."
+)
+
+// pushoverUnrecorded returns a space and a short warning only for a failed-unit
+// alert whose body ends with the exact note appended by pageUnrecorded.
+// Pushover never cuts the instruction, so even a Pushover-only page says to
+// acknowledge it by hand (alerts-and-dashboard.md, "Pushover details").
+// The warning names no account, so it needs no masking (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func pushoverUnrecorded(a report.Alert) string {
+	if a.Kind != report.KindUnitFailed {
+		return ""
+	}
+	switch {
+	case strings.HasSuffix(a.Body, unreadableNote):
+		return " " + pushoverUnreadableWarning
+	case strings.HasSuffix(a.Body, unrecordedNote):
+		return " " + pushoverUnrecordedWarning
+	}
+	return ""
+}
+
 // pageUnrecorded pages run, a failed run of unit, when the unit-failure
 // record's lock could not be opened or got in time, or the record could not
 // be read; note says which: a page is never withheld

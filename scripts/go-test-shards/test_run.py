@@ -71,6 +71,18 @@ class RecordTimesTest(unittest.TestCase):
 
 
 class EngineTimesTest(unittest.TestCase):
+    def test_ci_recipes_keep_the_literal_test_flags_used_by_isolated_tmp(self):
+        makefile = (RUN.parents[2] / "Makefile").read_text()
+
+        def flags(target):
+            recipe = makefile.split(f"\n{target}:\n\t", 1)[1].splitlines()[0]
+            return recipe.split(" -- ", 1)[1].split()
+
+        local = flags("test")
+        self.assertEqual(local, FLAGS)
+        for target in ("rest-test", "engine-shard-test"):
+            self.assertEqual(flags(target), local)
+
     def test_make_and_ci_pass_the_engine_timings_to_the_runner(self):
         root = RUN.parents[2]
         timings = "scripts/go-test-shards/engine-times.json"
@@ -78,7 +90,7 @@ class EngineTimesTest(unittest.TestCase):
         for source in ("Makefile", ".github/workflows/ci.yml"):
             with self.subTest(source=source):
                 lines = (root / source).read_text().replace("\\\n", " ").splitlines()
-                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line]
+                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line and "--merge" not in line]
                 self.assertTrue(commands)
                 for command in commands:
                     self.assertIn("--times " + timings, command.split(" -- ")[0])
@@ -118,14 +130,16 @@ class PartitionTest(unittest.TestCase):
             with self.subTest(times=times):
                 self.assertEqual(run.partition(names, 2, times), [["TestA", "TestC"], ["TestB"]])
 
-    def test_new_tests_use_the_median_of_listed_times_only(self):
-        names = ["TestA", "TestB", "TestC", "TestD", "TestE"]
-        times = {"TestD": 10, "TestE": 2, "TestRemoved": 100}
+    def test_new_test_weighs_as_much_as_the_heaviest_listed_test(self):
+        names = ["TestA", "TestB", "TestC", "TestNew"]
+        times = {"TestA": 10, "TestB": 2, "TestC": 1, "TestRemoved": 100}
         self.assertEqual(run.partition(names, 2, times),
-                         [["TestD", "TestC"], ["TestA", "TestB", "TestE"]])
-        times["TestC"] = 2
-        self.assertEqual(run.partition(names, 2, times),
-                         [["TestD"], ["TestA", "TestB", "TestC", "TestE"]])
+                         [["TestA", "TestB"], ["TestNew", "TestC"]])
+
+    def test_new_tests_still_split_when_all_listed_times_are_zero(self):
+        names = ["TestA", "TestNewB", "TestNewC"]
+        self.assertEqual(run.partition(names, 2, {"TestA": 0}),
+                         [["TestNewB", "TestA"], ["TestNewC"]])
 
     def test_longest_first_breaks_ties_by_name_then_shard_index(self):
         times = {"TestD": 0.2, "TestB": 0.1, "TestC": 0.15, "TestA": 0.15, "TestE": 0.05}
@@ -201,6 +215,109 @@ class MergeTest(unittest.TestCase):
             with self.assertRaisesRegex(run.ShardError, "absent"):
                 run.merge_profiles([a, Path(d) / "absent"], Path(d) / "out")
             self.assertFalse((Path(d) / "out").exists())
+
+
+class MergeDirectoryTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name) / "profiles"
+        self.directory.mkdir()
+        self.out = Path(folder.name) / "merged.out"
+        for name in ("rest", "engine-1", "engine-2"):
+            self.artifact(name).mkdir()
+            (self.artifact(name) / f"{name}.out").write_text(
+                f"mode: atomic\n{name.split('-')[0]}.go:1.1,2.2 1 1\n")
+        for k in (1, 2):
+            self.manifest(k).write_text(json.dumps(
+                {"shards": 2, "selected": k, "partition": [["TestA"], ["TestB"]]}))
+
+    def artifact(self, name):
+        return self.directory / f"go-profile-7-{name}"
+
+    def manifest(self, k):
+        return self.artifact(f"engine-{k}") / f"engine-{k}.json"
+
+    def merge(self):
+        return subprocess.run([sys.executable, RUN, "--shards", "2", "--merge", self.directory,
+                               "--attempt", "7", "--profile", self.out], capture_output=True, text=True, timeout=10)
+
+    def refused(self, message):
+        result = self.merge()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_merge_sums_one_atomic_profile_per_runner(self):
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.out.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\nengine.go:1.1,2.2 1 2\n")
+
+    def test_extra_artifact_cannot_overwrite_an_expected_profile(self):
+        self.artifact("extra").mkdir()
+        (self.artifact("extra") / "engine-2.out").write_text("mode: atomic\nx.go:1.1,2.2 1 9\n")
+        self.refused("go-profile-7-extra")
+
+    def test_missing_artifact_cannot_be_supplied_by_another_attempt(self):
+        self.artifact("rest").rename(self.directory / "go-profile-6-rest")
+        self.refused("go-profile-7-rest")
+
+    def test_merge_requires_an_attempt_even_with_complete_flat_profiles(self):
+        flat = self.directory.parent / "flat"
+        flat.mkdir()
+        for path in self.directory.glob("*/*.out"):
+            path.rename(flat / path.name)
+        with self.assertRaisesRegex(run.ShardError, "--attempt"):
+            run.main(["--shards", "2", "--merge", str(flat), "--profile", str(self.out)])
+        self.assertFalse(self.out.exists())
+
+    def test_merge_requires_matching_partitions_and_one_selection_per_folder(self):
+        path = self.manifest(2)
+        manifest = json.loads(path.read_text())
+        for change in ({"partition": [["TestA", "TestC"], ["TestB"]]},
+                       {"selected": 1}, {"shards": 3}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps(dict(manifest, **change)))
+                self.refused("engine-2.json")
+
+    def test_merge_refuses_a_partition_that_runs_a_test_twice(self):
+        for partition in ([["TestA"], ["TestA"]], [["TestA", "TestA"], ["TestB"]]):
+            with self.subTest(partition=partition):
+                for k in (1, 2):
+                    self.manifest(k).write_text(json.dumps({"shards": 2, "selected": k, "partition": partition}))
+                self.refused("TestA")
+
+    def test_merge_refuses_a_manifest_with_a_repeated_key(self):
+        text = '{"shards": 2, "selected": 1, "selected": 2, "partition": [["TestA"], ["TestB"]]}'
+        self.manifest(2).write_text(text)
+        self.refused("engine-2.json")
+
+    def test_merge_requires_every_manifest(self):
+        self.manifest(2).unlink()
+        self.refused("engine-2.json")
+
+    def test_extra_file_in_an_artifact_is_refused(self):
+        (self.artifact("rest") / "extra").touch()
+        self.refused("extra")
+
+    def test_profile_in_the_wrong_artifact_is_refused(self):
+        (self.artifact("rest") / "rest.out").rename(self.artifact("engine-1") / "rest.out")
+        self.refused("rest.out")
+
+    def test_missing_profile_is_refused(self):
+        (self.artifact("engine-2") / "engine-2.out").unlink()
+        self.refused("engine-2.out")
+
+    def test_merge_refuses_empty_and_header_only_profiles(self):
+        for contents in ("", "mode: atomic\n", "mode: atomic\n  \n"):
+            with self.subTest(contents=contents):
+                (self.artifact("rest") / "rest.out").write_text(contents)
+                self.refused("rest.out")
+
+    def test_merge_refuses_wrong_mode_even_when_all_agree(self):
+        for path in self.directory.glob("*/*.out"):
+            path.write_text("mode: set\nx.go:1.1,2.2 1 1\n")
+        self.refused("atomic")
 
 
 class ParallelismTest(unittest.TestCase):
@@ -330,25 +447,84 @@ class MainTest(unittest.TestCase):
         return dict(os.environ, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
-    def command(self, shards=2, times=None):
+    def command(self, shards=2, times=None, select=None):
         options = [] if times is None else ["--times", str(times)]
+        if select is not None:
+            options.extend(["--select", str(select)])
         return [sys.executable, str(RUN), "--shards", str(shards), "--shard-package", "./cmd/engine",
                 "--profile", str(self.profile), *options, "--", *FLAGS]
 
-    def run_main(self, shards=2, times=None, **extra):
-        return subprocess.run(self.command(shards, times), cwd=self.dir, env=self.env(**extra), text=True,
+    def run_main(self, shards=2, times=None, select=None, **extra):
+        return subprocess.run(self.command(shards, times, select), cwd=self.dir, env=self.env(**extra), text=True,
                               capture_output=True, timeout=60)
 
     def invocations(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_rest_skips_even_the_engine_listing(self):
+        result = self.run_main(select="rest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tests = [args for args in self.invocations() if args[0] == "test"]
+        self.assertEqual(len(tests), 1)
+        self.assertEqual(tests[0][-1], "example.com/m/a")
+        self.assertFalse(any("engine" in arg for arg in tests[0]))
+        self.assertEqual(self.profile.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\n")
+
+    def test_single_shard_matches_the_full_timed_partition(self):
+        times = self.dir / "times.json"
+        times.write_text('{"TestA": 1, "TestB": 2, "TestC": 5}')
+        full = self.run_main(times=times)
+        self.assertEqual(full.returncode, 0, full.stderr)
+        for k, pattern in enumerate(("^(TestC)$", "^(TestB|TestA)$"), 1):
+            with self.subTest(shard=k):
+                self.assertIn(pattern, full.stdout)
+                self.log.unlink(missing_ok=True)
+                result = self.run_main(times=times, select=k)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                tests = [args for args in self.invocations() if args[0] == "test" and "-list" not in args]
+                self.assertEqual(len(tests), 1)
+                self.assertEqual(tests[0][-3:], ["-run", pattern, "./cmd/engine"])
+                self.assertIn(f"shard {k}/2", result.stdout)
+                self.assertEqual(self.profile.read_text(), "mode: atomic\nengine.go:1.1,2.2 1 1\n")
+                self.assertEqual(json.loads((self.profile.parent / f"engine-{k}.json").read_text()),
+                                 {"shards": 2, "selected": k, "partition": [["TestC"], ["TestB", "TestA"]]})
+
+    def test_invalid_selection_fails_before_starting_go(self):
+        for k in (0, -1, 3, "bad"):
+            with self.subTest(shard=k):
+                result = self.run_main(select=k)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("1..2", result.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_single_shard_requires_the_requested_number_of_groups(self):
+        result = self.run_main(shards=4, select=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("expected 4 shards", result.stderr)
+        self.assertFalse(self.profile.exists())
+
+    def test_failed_selected_shard_writes_no_profile(self):
+        result = self.run_main(select=2, STANDIN_FAIL="TestB")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shard 2/2", result.stderr)
+        self.assertFalse(self.profile.exists())
 
     def test_times_determine_the_shard_commands(self):
         path = self.dir / "times.json"
         path.write_text('{"TestA": 1, "TestB": 2, "TestC": 3.5}')
         result = self.run_main(times=path)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         patterns = [args[args.index("-run") + 1] for args in self.invocations() if "-run" in args]
         self.assertCountEqual(patterns, ["^(TestC)$", "^(TestB|TestA)$"])
+
+    def test_missing_times_warn_once_naming_every_unmeasured_test(self):
+        path = self.dir / "times.json"
+        path.write_text('{"TestB": 2, "TestRemoved": 100}')
+        result = self.run_main(times=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.splitlines(),
+                         ["go-test-shards: warning: missing timings for TestA, TestC"])
 
     def test_bad_times_fail_before_any_go_command(self):
         path = self.dir / "times.json"
