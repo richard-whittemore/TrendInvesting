@@ -111,7 +111,8 @@ type decisionsPayload struct {
 type wireGuard struct {
 	mu sync.Mutex
 	// Writers hold mu and stopMu, so either lock suffices to read the
-	// reason an abandoned decision or a closed run refuses further input.
+	// reason an abandoned decision, a committed group that cannot be
+	// delivered (reply) or a closed run refuses further input.
 	poisoned error
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
@@ -705,7 +706,8 @@ func newDecider(guard *wireGuard, engine *replay.Engine, recorder *journal.Recor
 			// reducer rejects, a bound journal.Recorder itself enforces
 			// (journal.RecordLimitError, journal.EmissionLimitError), a
 			// non-contiguous sequence (replay.Engine.Apply), or a
-			// wireGuard poisoned by an earlier abandoned decision, all reach
+			// wireGuard poisoned by an earlier abandoned decision or an
+			// undeliverable committed group (wireGuard.reply), all reach
 			// the adapter as a protocol error (transport/server.go's
 			// decisionErrorCode maps any non-nil error here to
 			// CodeDeciderFailed, absent a deadline of its own). Nothing is
@@ -713,26 +715,60 @@ func newDecider(guard *wireGuard, engine *replay.Engine, recorder *journal.Recor
 			// is refused with that error (wireGuard.answer).
 			return event.Envelope{}, err
 		}
-		reply, replyErr := committedReply(committed, input, sent, strategyVersion, configurationHash)
-		if replyErr != nil && err != nil && committed.Refusal != "" {
-			// The first answer to a refused input: the committed refusal's
-			// text, which a later re-delivery repeats, unwrapping to the
-			// error the reducer returned.
-			replyErr = &refusalError{text: committed.Refusal, err: err}
-		}
-		if replyErr != nil && committed.Refusal != "" && committed.Input.Sequence != input.Sequence && sameInput(committed.Input, input, sent) {
-			// Operator inputs were recorded first, so the refusal states
-			// where the input was recorded, in the reply's Sequence
-			// (transport.SequencedError), and the adapter continues from it
-			// (the wire contract, engine.go).
-			replyErr = &transport.SequencedError{
-				Sequence: committed.Input.Sequence,
-				Err:      fmt.Errorf("%w (operator inputs were recorded first, so %s was applied at sequence %d)", replyErr, input.ID, committed.Input.Sequence),
-			}
-		}
-		return reply, replyErr
+		return guard.reply(committed, input, sent, err, strategyVersion, configurationHash)
 	}
 }
+
+// reply is newDecider's answer for an input that answer found committed: the
+// committed group's reply (committedReply), err the error applying it
+// returned on its first answer. A group whose decisions cannot be projected
+// into a reply (errUndeliverable) is durable, perhaps with a release in it,
+// and can never be delivered, so the guard is poisoned (poison) and refuses
+// every later input: fail closed (docs/development.md principle 4). A
+// different input under a committed ID and a committed refusal are refusals
+// of that input alone.
+func (g *wireGuard) reply(committed journal.Committed, input event.Envelope, sent bool, err error, strategyVersion, configurationHash string) (event.Envelope, error) {
+	reply, replyErr := committedReply(committed, input, sent, strategyVersion, configurationHash)
+	if errors.Is(replyErr, errUndeliverable) {
+		return event.Envelope{}, g.poison(fmt.Errorf("engine: the decisions committed for input %s cannot be delivered, so this engine's committed state can no longer be delivered, and no further decisions will be made: %w", input.ID, replyErr))
+	}
+	if replyErr != nil && err != nil && committed.Refusal != "" {
+		// The first answer to a refused input: the committed refusal's
+		// text, which a later re-delivery repeats, unwrapping to the
+		// error the reducer returned.
+		replyErr = &refusalError{text: committed.Refusal, err: err}
+	}
+	if replyErr != nil && committed.Refusal != "" && committed.Input.Sequence != input.Sequence && sameInput(committed.Input, input, sent) {
+		// Operator inputs were recorded first, so the refusal states
+		// where the input was recorded, in the reply's Sequence
+		// (transport.SequencedError), and the adapter continues from it
+		// (the wire contract, engine.go).
+		replyErr = &transport.SequencedError{
+			Sequence: committed.Input.Sequence,
+			Err:      fmt.Errorf("%w (operator inputs were recorded first, so %s was applied at sequence %d)", replyErr, input.ID, committed.Input.Sequence),
+		}
+	}
+	return reply, replyErr
+}
+
+// poison refuses every later input with cause, which it returns. Like the
+// other writers of poisoned it holds mu, then stopMu; an earlier cause is
+// kept.
+func (g *wireGuard) poison(cause error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stopMu.Lock()
+	defer g.stopMu.Unlock()
+	if g.poisoned == nil {
+		g.poisoned = cause
+	}
+	return cause
+}
+
+// errUndeliverable marks a committed group whose decisions break the
+// projection a reply needs (ADR 0030 §1): a decision numbered at or below
+// the account states before it, or an account state that is not last.
+var errUndeliverable = errors.New("its decisions cannot be numbered for the wire")
 
 // refusalError is a committed refusal answered for the first time.
 type refusalError struct {
@@ -765,11 +801,11 @@ func committedReply(committed journal.Committed, input event.Envelope, sent bool
 		decisions = make([]event.Envelope, 0, len(committed.Decisions))
 		for i, d := range committed.Decisions {
 			if d.Sequence <= committed.AccountStatesBefore {
-				return event.Envelope{}, fmt.Errorf("engine: input %s has decision sequence %d after %d earlier account states", input.ID, d.Sequence, committed.AccountStatesBefore)
+				return event.Envelope{}, fmt.Errorf("engine: input %s has decision sequence %d after %d earlier account states: %w", input.ID, d.Sequence, committed.AccountStatesBefore, errUndeliverable)
 			}
 			if d.Type == event.AccountStateEventType {
 				if i != len(committed.Decisions)-1 {
-					return event.Envelope{}, fmt.Errorf("engine: account state at decision sequence %d is not last for input %s", d.Sequence, input.ID)
+					return event.Envelope{}, fmt.Errorf("engine: account state at decision sequence %d is not last for input %s: %w", d.Sequence, input.ID, errUndeliverable)
 				}
 				continue
 			}

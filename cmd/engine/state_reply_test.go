@@ -2,16 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
@@ -40,6 +44,76 @@ func TestCommittedReplyRejectsInvalidStateProjection(t *testing.T) {
 			reply, err := committedReply(group, in, true, in.StrategyVersion, in.ConfigurationHash)
 			if err == nil || !reflect.DeepEqual(reply, event.Envelope{}) {
 				t.Fatalf("want error and no reply, got error %v and reply %q", err, reply.ID)
+			}
+		})
+	}
+}
+
+// TestCommittedReplyProjectionFailurePoisons checks that a committed group
+// whose reply cannot be built from its decisions (ADR 0030 §1) stops the
+// engine deciding: its decisions are durable, perhaps a release, and can
+// never be delivered, so the next input is refused, unrecorded, with the
+// same error (docs/development.md principle 4). A different input under a
+// committed ID and a committed refusal are ordinary refusals and do not.
+func TestCommittedReplyProjectionFailurePoisons(t *testing.T) {
+	state := func(seq uint64) event.Envelope {
+		return event.Envelope{Type: event.AccountStateEventType, Sequence: seq}
+	}
+	for _, tc := range []struct {
+		name   string
+		group  func(journal.Committed) journal.Committed
+		resend func(event.Envelope) event.Envelope
+		poison bool
+	}{
+		{"state not last", func(c journal.Committed) journal.Committed {
+			c.WritesAccountState, c.Decisions = true, []event.Envelope{state(2), {Type: event.OrderReleasedEventType, Sequence: 3}}
+			return c
+		}, nil, true},
+		{"sequence at earlier states", func(c journal.Committed) journal.Committed {
+			c.WritesAccountState, c.AccountStatesBefore, c.Decisions = true, 2, []event.Envelope{state(2)}
+			return c
+		}, nil, true},
+		{"different content", nil, func(in event.Envelope) event.Envelope {
+			in.Source = "another-adapter"
+			return in
+		}, false},
+		{"committed refusal", func(c journal.Committed) journal.Committed {
+			c.Refusal = "strategy: refused"
+			return c
+		}, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) { return nil, nil }))
+			decide := newDecider(guard, engine, recorder, "stub/1.0.0+test", "sha256:stub", nil)
+			first := stubInputAt(t, "bar-1", 1)
+			if _, err := decide(context.Background(), first); err != nil {
+				t.Fatal(err)
+			}
+			committed, ok := recorder.Committed(first.ID)
+			if !ok {
+				t.Fatal("bar-1 not committed")
+			}
+			if tc.group != nil {
+				committed = tc.group(committed)
+			}
+			resent := first
+			if tc.resend != nil {
+				resent = tc.resend(first)
+			}
+			if _, err := guard.reply(committed, resent, true, nil, "stub/1.0.0+test", "sha256:stub"); err == nil {
+				t.Fatal("reply built; want it refused")
+			}
+			next := stubInputAt(t, "bar-2", 2)
+			_, err := decide(context.Background(), next)
+			_, recorded := recorder.Committed(next.ID)
+			if !tc.poison {
+				if err != nil || !recorded {
+					t.Fatalf("next input: %v, recorded %t; want it decided", err, recorded)
+				}
+				return
+			}
+			if !errors.Is(err, errUndeliverable) || recorded || !strings.Contains(err.Error(), "no further decisions will be made") {
+				t.Fatalf("next input: %v, recorded %t; want it refused unrecorded", err, recorded)
 			}
 		})
 	}
