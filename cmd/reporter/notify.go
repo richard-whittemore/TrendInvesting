@@ -412,8 +412,8 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 // routing save and one between two channels of this alert (ADR 0019,
 // "Alerting": a page is never withheld, and a state that cannot be saved is
 // said; alerts-and-dashboard.md, "The delivery rules").
-func deliverNoted(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, note func() string) error {
-	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), note)
+func deliverNoted(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy, note func() string, unsavedCorrections ...string) error {
+	return deliverClassified(senders, a, seen, sent, repeats, now, every, record, policy, policy.nearAt(now), note, unsavedCorrections...)
 }
 
 // deliverClassified is deliver with the session classification its receipts

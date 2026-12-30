@@ -32,10 +32,19 @@ func flexExpiryDates(getenv func(string) string) map[string]string {
 // setting is missing or invalid. Only a new valid date resolves the urgent
 // alert; its outstanding emergency still follows the operational paging
 // policy, such as a quiet IBKR window (alerts-and-dashboard.md, "Paging invariant").
-func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error) []error {
+func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error, unsavedCorrections ...string) []error {
 	date, enabled := p.flexExpiry[instance]
 	if !enabled {
 		return nil
+	}
+	// A write for one saved date also saves the corrected reminder clocks
+	// of every date checked after it (docs/manual/server.md, "After a clock step").
+	save := func() error {
+		err := record()
+		if err == nil {
+			unsavedCorrections = nil
+		}
+		return err
 	}
 	var failures []error
 	send := func(a report.Alert) {
@@ -48,7 +57,7 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
 			sent[observed] = at
 		}
-		if err := deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, record, p); err != nil {
+		if err := deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, save, p, unsavedCorrections...); err != nil {
 			failures = append(failures, err)
 		}
 	}
