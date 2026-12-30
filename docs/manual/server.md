@@ -561,14 +561,18 @@ the copies against `bin/`, checks the files and `checksums.txt` against
 `--status` ignores `initial.new`. Which snapshot remains depends on when
 the install stopped.
 
-- A failed copy, digest, record write or check, or flush of `initial.new` leaves the old
-  snapshot intact, with no `pending` mark. The error says
+- Each source in `bin/` must be absent or a regular file. A link, another
+  file type or an inspection error stops the install. As with a failed copy,
+  digest, record write, check or flush of `initial.new`, the old snapshot
+  stays intact with no `pending` mark. The error says
   `could not keep a copy of the installed engine; nothing installed`.
+  A failed snapshot check adds the reason.
 - Removing the old `initial` can fail part way. The folder may still exist
   with files missing. `sudo ti-release --status` reports a partial snapshot
   as `engine before last --engine: invalid`, even if its BUILD survived.
-- If removal finishes but the rename of `initial.new` fails, there is no
-  `initial`. The same status line says `invalid`.
+- If the lock check between removal and rename fails, the installer leaves
+  `initial.new` in place. As with a failed rename, there is no `initial`
+  and the same status line says `invalid`.
 - Once the rename succeeds, a failure to flush the directory or to write
   or flush `pending` leaves the new snapshot in place. The older snapshot
   is gone. The new one holds the engine still installed in `bin/`, so the
@@ -580,7 +584,8 @@ None of these failures changes `bin/`. With no `pending` mark, the next
 snapshot from `bin/`. **A BUILD tag alone does not prove the snapshot is
 usable.** Use `sudo ti-release --status` to check the saved files and
 `checksums.txt` against `engine-set`. It shows the saved tag only if that
-check passes and BUILD is a valid identity.
+check passes and BUILD is a valid identity. A symbolic link at
+`.engine-before` or `.engine-before/initial` gives `invalid`.
 
 Recovery checks `engine-set` first. It refuses, leaving the installed engine, `operator` and BUILD as they are, keeping `pending` and ending with `could NOT be put back`, when the record is missing, a link, unreadable, malformed or missing a line; when a file it records is missing, a link or no longer matches its digest; when the snapshot holds a file the record calls `absent` (for example `holds an operator its engine-set records as not kept`); or when it records an `operator` but `ti-engine absent` (`records an operator but no ti-engine`). Recovery never removes the installed `operator` because the record says `absent`. A BUILD that was not a valid identity when it was kept is put back as its exact bytes; the next `--engine` install is what replaces it. A pending snapshot made by an older `ti-release` has no `engine-set`, so recovery refuses it and names the remedy: roll forward with `sudo ti-release --engine <tag>` at the approved fresh run. A successful `--engine` install clears `pending` without reading the snapshot, and takes a new snapshot at the next `--engine` install. Never restore by hand from `initial.new` or from a snapshot without `engine-set`. Such a snapshot also makes `--status` print `engine before last --engine: invalid` until the next `--engine` install. Recovery also trusts the snapshot only as far as its `checksums.txt` vouches for it: a snapshot whose `engine-set` says `ti-engine absent` and whose list is empty, and that holds no engine and no `operator` (it may hold a BUILD), records that there was no engine before the install (`there was no engine before this install`); one whose list names an engine that is gone or does not match, that holds an engine its list does not name, that holds no engine but whose list is not empty (`has no ti-engine but its checksums.txt is not empty`: anything is listed only beside an engine), whose `engine-set` and list disagree about `ti-engine` or `operator` (`its engine-set and checksums.txt disagree about its operator`, or `its ti-engine`: the record gives a digest the list does not, or lists one the record calls `absent`), whose listed `ti-engine` or `operator` is a symbolic link (`its ti-engine is a symbolic link, so it cannot be checked`, or `its operator`), or whose list is missing, a link or cannot be read, is damaged, so recovery names the damage, leaves the installed engine, `operator` and BUILD as they are, keeps `pending` and ends saying the build `could NOT be put back`. After putting the engine, `operator` and BUILD back, recovery checks each one the record gives a digest for against that digest; one that does not match (`does not match the operator the engine snapshot ... records`, or the `ti-engine` or BUILD) keeps `pending` and ends the same way. The marker is removed only when the engine install or engine recovery completes; the snapshot itself stays. While it is there, `ti-release --status` says `engine install: UNFINISHED`, and the `operator:` line warns if the engine, `operator` or BUILD was already replaced (BUILD is replaced last, so `engine:` can still name the old build). If the run died, follow the runbook’s lock checks and resolve any `.replaced` alert under “Release state” above. With every engine instance stopped for the approved fresh run, run `sudo ti-release --engine <tag>` again, with the same tag or another one whose shadow replay passed. Running `ti-release` without `--engine` does not finish it. Recovery restores the engine, `operator` and BUILD first, even when the saved folder for the other programs is unavailable, and reports the engine and programs outcomes separately. To see which build is installed and whether anything is kept, run `ti-release --status`: it prints the current and previous tags for the other programs, the tag each program is on ("Installing by class", above), the engine build separately (`engine:`), the saved engine (`engine before last --engine:`), an unfinished engine install (`engine install:`), whether `operator` is shown to match the engine (`operator:`), and any kept copy, and changes nothing. If the tag folder is occupied, follow “Release state” above. Otherwise use the ALERT and the runbook’s “Upgrading” section to restore the verified copy to its vacant name. Finish any interrupted install before rollback.
 

@@ -206,6 +206,9 @@ for a in "\$@"; do
 done
 "$real_rm" "\$@" || exit
 for a in "\$@"; do
+  if test "\${TAKEOVER_AT:-}" = snapshot-removed && test "\$a" = "\$TI_PREFIX/releases/.engine-before/initial"; then
+    "$work/paused/takeover"
+  fi
   if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]] && ! grep -q " \$a\$" "\$FAKE_RM_PLANT_LOG"; then
     kind=\${FAKE_RM_PLANT_KIND:-link}
     if test "\$kind" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi && echo "\$kind \$a" >>"\$FAKE_RM_PLANT_LOG"
@@ -757,11 +760,15 @@ PATH=${PATH#*:}
 if command -v sha256sum >/dev/null 2>&1; then exec sha256sum "$@"; else exec shasum -a 256 "$@"; fi
 STUB
 chmod +x "$work/digest/sha256sum"
-for fault in digest list removal; do
+for fault in digest list removal build-directory; do
   fresh_server
   before_dir=$TI_PREFIX/releases/.engine-before
   expect "setup for a failed snapshot $fault" 0 "$(run --engine v1.0.0)"
   snap_sums=$(tree_sums "$before_dir/initial")
+  if test "$fault" = build-directory; then
+    rm "$TI_PREFIX/bin/BUILD"
+    mkdir "$TI_PREFIX/bin/BUILD"
+  fi
   bin_was=$(tree_sums "$TI_PREFIX/bin")
   what="a failed snapshot $fault"
   if test "$fault" = removal; then
@@ -770,6 +777,11 @@ for fault in digest list removal; do
     expect "$what" 1 "$(PATH=$work/digest:$PATH FAULT=$fault run --engine v1.1.0)"
   fi
   says "$what" 'could not keep a copy of the installed engine; nothing installed'
+  if test "$fault" = list; then
+    says "$what" 'nothing installed. The staged engine snapshot has a missing or damaged checksums.txt'
+  elif test "$fault" = build-directory; then
+    test -d "$TI_PREFIX/bin/BUILD" || fail "$what removed the BUILD directory"
+  fi
   expect "$what keeps the snapshot from before" "$snap_sums" "$(tree_sums "$before_dir/initial")"
   expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
   test ! -e "$before_dir/pending" || fail "$what left pending"
@@ -1222,7 +1234,8 @@ done
 # and another holder's pid is recorded. The paused command then returns, and
 # the run changes nothing more in bin or the release state, leaving every
 # marker as it is (server.md, Installing a build). TAKEOVER_AT names the pause:
-# the flush of the staged or renamed engine snapshot, the staging of a
+# the flush of the staged or renamed engine snapshot, removal of the old
+# snapshot, the staging of a
 # program or BUILD (just before its rename), the wait for a
 # maintenance window (before any release record is written), or the
 # dashboard's first settle check (after the last rename, before the release
@@ -1292,15 +1305,18 @@ paused_release() {
   diff "$work/paused-tree" "$work/paused-after" >"$work/paused-diff" || fail "$what: the run changed the tree after the takeover: $(cat "$work/paused-diff")"
   grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "$what: the paused release disturbed the new holder's lock"
 }
-for pause in .engine-before/initial.new .engine-before; do
+for pause in .engine-before/initial.new snapshot-removed .engine-before; do
   fresh_server
   expect "setup for takeover at $pause" 0 "$(run --engine v1.0.0)"
   before_dir=$TI_PREFIX/releases/.engine-before
   snap_sums=$(tree_sums "$before_dir/initial")
   bin_was=$(tree_sums "$TI_PREFIX/bin")
-  TAKEOVER_AT=$pause paused_release "lost the lock flushing $pause" releases/.engine-before --engine v1.1.0
+  TAKEOVER_AT=$pause paused_release "lost the lock at $pause" releases/.engine-before --engine v1.1.0
   if test "$pause" = .engine-before/initial.new; then
     expect "takeover before the swap keeps the old snapshot" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+  elif test "$pause" = snapshot-removed; then
+    test -f "$before_dir/initial.new/engine-set" || fail "takeover after removal lost the staged snapshot"
+    test ! -e "$before_dir/initial" || fail "takeover after removal published the staged snapshot"
   fi
   expect "takeover at $pause leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
   test ! -e "$before_dir/pending" || fail "takeover at $pause left pending"
@@ -3767,8 +3783,10 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
       # The engine snapshot put back after an unfinished install is never
       # reached through a link, nor taken from a file in its place.
       mkdir -p "$TI_PREFIX/foreign/initial"
-      cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/foreign/initial/"
+      cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/foreign/initial/"
+      echo foreign-build >"$TI_PREFIX/foreign/initial/BUILD"
       printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/foreign/initial/checksums.txt"
+      engine_set "$TI_PREFIX/foreign/initial"
       : >"$TI_PREFIX/foreign/pending"
       reason="malformed $release_dir/.engine-before/initial"
       case $bad in
@@ -3798,6 +3816,10 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
   says "$what" "Check"
   expect "$what: --status" 0 "$(run --status)"
   says "$what: --status" "$reason"
+  if test "$bad" = engine-snapshot-link || test "$bad" = engine-before-link; then
+    expect "$what: saved engine" 'engine before last --engine: invalid' "$(grep '^engine before last --engine:' "$work/out")"
+    if grep -Fq foreign-build "$work/out"; then fail "$what: --status showed the linked engine identity"; fi
+  fi
   if [[ $bad == *-previous ]] && grep -q 'operator: held back, not .*installed by hand' "$work/out"; then
     fail "$what: --status used the rejected initial folder"
   fi
