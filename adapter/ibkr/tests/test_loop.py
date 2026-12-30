@@ -892,6 +892,23 @@ class LoopTests(unittest.TestCase):
                         self.assertNotIn(secret, text)
                     self.assertEqual(text.splitlines(), [text])
 
+    def test_a_queued_fill_at_the_zero_instant_stops_the_start_before_resume(self):
+        # A queued fill is held to the same time rule as a pending one
+        # (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        for value in ("0001-01-01T00:00:00Z", "0001-01-01T00:30:00+01:00"):
+            for streams in (True, False):
+                with self.subTest(value=value, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": dict(fill_payload("e.1.01", ACCOUNT), filled_at=value)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "not a fill", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    self.assertNotIn(ACCOUNT, text)
+                    self.assertEqual(text.splitlines(), [text])
+
     def test_a_valid_pending_fill_with_its_outbox_copy_resumes_and_replays_unchanged(self):
         loop = self.fill_loop()
         entry = self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), "ibkr:execution.fill:9")
