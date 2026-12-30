@@ -1,0 +1,188 @@
+package journal_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+)
+
+type cyclicCause struct {
+	next  error
+	calls int
+}
+
+func (e *cyclicCause) Error() string { return "cycle" }
+
+func (e *cyclicCause) Unwrap() error {
+	e.calls++
+	// Break a missed cycle before it can exhaust the test process's stack.
+	if e.calls > 1 {
+		return nil
+	}
+	return e.next
+}
+
+func TestApplyErrorInspectionBounds(t *testing.T) {
+	cycle := &cyclicCause{}
+	cycle.next = &event.ProcessingFailedError{Err: cycle}
+	deep := errors.New("leaf")
+	for range 63 {
+		deep = fmt.Errorf("wrap: %w", deep)
+	}
+	shared := errors.New("shared")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"cycle", errors.Join(cycle, shared), "cycle"},
+		{"past_limit", fmt.Errorf("wrap: %w", deep), "depth"},
+		{"at_limit", deep, ""},
+		{"shared", errors.Join(shared, shared), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(1, 0)}, tc.err
+			}))
+			out, err := r.Apply(t.Context(), testEnvelope(1))
+			_, committed := r.Committed("evt-1")
+			if tc.want == "" {
+				if r.Failed() || !committed || len(out) != 1 || !errors.Is(err, tc.err) {
+					t.Fatalf("lost valid refusal: %v", err)
+				}
+				return
+			}
+			if !r.Failed() || committed || out != nil || err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, tc.err) {
+				t.Fatalf("failed=%t committed=%t released=%d err=%v", r.Failed(), committed, len(out), err)
+			}
+			if tc.name == "cycle" && (cycle.calls != 1 || errors.Is(err, cycle) || !errors.Is(err, shared)) {
+				t.Fatalf("unwrap calls=%d, want only safe sibling: %v", cycle.calls, err)
+			}
+		})
+	}
+}
+
+type panicAs struct {
+	error
+	target any
+}
+
+func (e panicAs) As(target any) bool {
+	if reflect.TypeOf(target) == reflect.TypeOf(e.target) {
+		panic("As")
+	}
+	return false
+}
+
+type panicIs struct{ error }
+
+func (panicIs) Is(error) bool { panic("Is") }
+
+// An invalid custom match must stop even exempt inputs and a counted
+// failure with an otherwise valid version 2 mark (ADR 0030 §3).
+func TestRecorderRejectsUnsafeErrorMethods(t *testing.T) {
+	steps := fatalSteps(t, "fill", "first", "counted")
+	opening, marked := steps[0], steps[1]
+	unmarked := stateStep{in: testEnvelope(1), prefix: []event.Envelope{decisionFor(1, 0)}}
+	plain := errors.New("handler")
+	bad := &event.ProcessingFailedError{InputID: marked.in.ID, InputType: marked.in.Type, Err: (*json.SyntaxError)(nil)}
+	for _, tc := range []struct {
+		name string
+		step stateStep
+		err  error
+		want string
+	}{
+		{"nil_opening", opening, processingFailureAs{plain, nil}, "nil processing failure"},
+		{"nil_unmarked", unmarked, processingFailureAs{plain, nil}, "nil processing failure"},
+		{"nil_after_match", marked, errors.Join(marked.err, processingFailureAs{plain, nil}), "nil processing failure"},
+		{"unprintable_cause", marked, processingFailureAs{plain, bad}, "cannot be inspected"},
+		{"as_processing", unmarked, panicAs{plain, new(*event.ProcessingFailedError)}, "cannot be inspected"},
+		{"as_durability", opening, panicAs{plain, new(*journal.DurabilityError)}, "cannot be inspected"},
+		{"as_divergence", opening, panicAs{plain, new(*journal.ResumeDivergenceError)}, "cannot be inspected"},
+		{"is", opening, panicIs{plain}, "cannot be inspected"},
+	} {
+		for _, mode := range []string{"memory", "plain", "writer", "resume_plain", "resume_writer"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				defer func() {
+					if p := recover(); p != nil {
+						t.Fatalf("unsafe error method escaped: %v", p)
+					}
+				}()
+				sibling := errors.New("sibling")
+				var handler replay.Handler = replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					return tc.step.prefix, errors.Join(tc.err, sibling)
+				})
+				if strings.HasSuffix(mode, "writer") {
+					handler = stateWriter{handler}
+				}
+				d := &disk{}
+				r := journal.NewRecorder(handler)
+				if mode != "memory" {
+					r = durableRecorder(t, handler, d)
+				}
+				before := len(d.calls)
+				var out []event.Envelope
+				var err error
+				if strings.HasPrefix(mode, "resume") {
+					recovery := journal.Recovery{Header: testLogHeader(), Entries: expectedGroup(tc.step, nil, tc.step.prefix)}
+					err = journal.Resume(t.Context(), r, r, recovery)
+				} else {
+					out, err = r.Apply(t.Context(), tc.step.in)
+				}
+				_, committed := r.Committed(tc.step.in.ID)
+				if out != nil || !r.Failed() || committed || len(d.calls) != before {
+					t.Fatalf("released=%d failed=%t committed=%t log calls=%d", len(out), r.Failed(), committed, len(d.calls)-before)
+				}
+				check := func(err error) {
+					t.Helper()
+					var failed *event.ProcessingFailedError
+					var divergence *journal.ResumeDivergenceError
+					if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, tc.err) || !errors.Is(err, sibling) ||
+						errors.As(err, &divergence) || errors.As(err, &failed) && (failed == nil || failed == bad) {
+						t.Fatalf("unsafe error or missing diagnostic: %v", err)
+					}
+				}
+				check(err)
+				_, err = r.Apply(t.Context(), tc.step.in)
+				check(err)
+			})
+		}
+	}
+}
+
+// Resume classifies the error after the recorder has already inspected
+// it. A second call must not lose the stamp failure's divergence (ADR 0027 §6).
+type repeatAs struct {
+	error
+	seen bool
+}
+
+func (e *repeatAs) As(target any) bool {
+	if _, ok := target.(**journal.ResumeDivergenceError); ok {
+		if e.seen {
+			panic("repeated As")
+		}
+		e.seen = true
+	}
+	return false
+}
+
+func TestResumeRejectsPanickingSecondAs(t *testing.T) {
+	handlerErr := &repeatAs{error: errors.New("handler")}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), handlerErr
+	}), &disk{})
+	err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var divergence *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &divergence) || errors.Is(err, handlerErr) || !strings.Contains(err.Error(), "cannot be inspected") {
+		t.Fatalf("failed=%t err=%v", r.Failed(), err)
+	}
+}

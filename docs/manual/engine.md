@@ -1368,11 +1368,14 @@ causes when it can inspect them safely.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
-retirements. Every recorder rejects a nil `*ProcessingFailedError` anywhere
-in the error tree, even without account-state checks. A nil journal error
-wrapper or a `LogReadError` with no cause also stops recording. If the
-recorder cannot unwrap or inspect an error, it stops and reports a
-diagnostic in place of the unsafe branch.
+retirements. Every recorder checks processing failures supplied by a
+custom `As` method as well as those in the error tree, even without
+account-state checks. A nil `*ProcessingFailedError`, a nil journal error
+wrapper or a `LogReadError` with no cause stops recording. The recorder
+also stops if a branch contains a cycle, exceeds 64 errors along one
+path, or panics during unwrapping, formatting or matching. It reports
+a diagnostic in place of a typed nil or an unsafe branch and keeps
+other causes it can inspect safely.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

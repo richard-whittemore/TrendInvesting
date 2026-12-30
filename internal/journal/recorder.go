@@ -161,7 +161,10 @@ type Committed struct {
 // Committed returns the group committed for the input with this ID: made
 // durable for a durable Recorder, recorded for an in-memory one. It reports
 // false on resume divergence, a record or emission limit, or a failed log
-// append. For an AccountStateWriter, an invalid stamped decision or a
+// append. An invalid or uninspectable Apply error stops any recorder
+// without a commit, except for the stamp-failure evidence a plain durable
+// recorder keeps (ADR 0027, ADR 0030 §3).
+// For an AccountStateWriter, an invalid stamped decision or a
 // missing or invalid required state or mark stops recording without a
 // commit. The live journal keeps the input and every decision that passed
 // stamping before the first bad stamp, even an unreadable state (ADR 0030 §§1, 3).

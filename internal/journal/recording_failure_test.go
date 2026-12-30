@@ -59,19 +59,25 @@ func TestRecorderRejectsInvalidProcessingFailureAs(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step.err = processingFailureAs{original, tc.failure}
+			safe := *step
+			if tc.failure == nil {
+				safe.err = original
+			}
 			r := newStateRun(t, steps, true, intact)
 			r.commit(t, steps[:len(steps)-1], intact)
 			before, prior := r.snapshot(t), r.Entries()
 			out, err := r.Apply(t.Context(), in)
 			want := fmt.Sprintf("journal: event %s at input %d %s", in.ID, in.Sequence, tc.want)
 			diagnostic := func(err error) bool {
-				return err != nil && strings.Contains(err.Error(), want)
+				var got *event.ProcessingFailedError
+				return err != nil && strings.Contains(err.Error(), want) &&
+					(tc.failure != nil || errors.As(err, &got) && got == original)
 			}
 			if out != nil || !r.Failed() || !diagnostic(err) {
 				t.Fatalf("released=%d failed=%t err=%v, want %q", len(out), r.Failed(), err, want)
 			}
 			held := joined(prior, expectedGroup(*step, prior, step.prefix))
-			r.checkRejectionEvidence(t, *step, before, held, tc.fault, diagnostic)
+			r.checkRejectionEvidence(t, safe, before, held, tc.fault, diagnostic)
 		})
 	}
 }
@@ -106,11 +112,14 @@ func TestRecorderRejectsNilProcessingFailure(t *testing.T) {
 				for _, in := range testInputs(2) {
 					out, err := r.Apply(t.Context(), in)
 					c, committed := r.Committed(in.ID)
+					var got *event.ProcessingFailedError
+					if err == nil || errors.As(err, &got) || !strings.Contains(err.Error(), "nil processing failure") {
+						t.Fatalf("want diagnostic without a nil processing failure: %v", err)
+					}
 					// A plain durable recorder keeps a stamp failure's input and
 					// valid prefix as evidence, as for any stamp failure (ADR 0027).
 					if keep := mode == "durable" && tc.badStamp && in.ID == "evt-1"; keep {
-						if out != nil || !r.Failed() || !committed || len(c.Decisions) != 1 || len(d.calls) == before ||
-							!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "nil processing failure") {
+						if out != nil || !r.Failed() || !committed || len(c.Decisions) != 1 || len(d.calls) == before {
 							t.Fatalf("stamp-failure evidence: released=%d failed=%t commit=%+v,%t log calls=%d err=%v",
 								len(out), r.Failed(), c, committed, len(d.calls)-before, err)
 						}
@@ -118,7 +127,6 @@ func TestRecorderRejectsNilProcessingFailure(t *testing.T) {
 						continue
 					}
 					if out != nil || !r.Failed() || calls != 1 || committed || (r.Len() != 0 && !tc.badStamp) || len(d.calls) != before ||
-						!errors.Is(err, tc.err) || !strings.Contains(err.Error(), "nil processing failure") ||
 						strings.Contains(err.Error(), "cannot be journalled") != tc.badStamp {
 						t.Fatalf("released=%d failed=%t calls=%d committed=%t records=%d log calls=%d err=%v",
 							len(out), r.Failed(), calls, committed, r.Len(), len(d.calls)-before, err)
@@ -281,6 +289,8 @@ func TestRecordingFailureOnResumeIsDivergence(t *testing.T) {
 		{"different prefix", errors.New("handler failed")},
 		{"matching prefix", (*journal.DurabilityError)(nil)},
 		{"different prefix", (*journal.DurabilityError)(nil)},
+		{"matching prefix", fmt.Errorf("handler: %w", &journal.DurabilityError{Input: "evt-2", Err: errors.New("failed")})},
+		{"different prefix", fmt.Errorf("handler: %w", &journal.DurabilityError{Input: "evt-2", Err: errors.New("failed")})},
 	} {
 		name, handlerErr := tc.name, tc.handlerErr
 		t.Run(fmt.Sprintf("%s/%T", name, handlerErr), func(t *testing.T) {
@@ -319,7 +329,11 @@ func TestRecordingFailureOnResumeIsDivergence(t *testing.T) {
 			err = journal.Resume(t.Context(), replay.HandlerFunc(engine.Apply), r, recovery)
 			var divergence *journal.ResumeDivergenceError
 			var ceiling *journal.EmissionLimitError
-			if !errors.As(err, &divergence) || divergence.Input != "evt-2" || !errors.Is(err, handlerErr) || errors.As(err, &ceiling) != (name == "ceiling") {
+			keptCause := errors.Is(err, handlerErr)
+			if errors.Is(handlerErr, (*journal.DurabilityError)(nil)) {
+				keptCause = !keptCause && err != nil && strings.Contains(err.Error(), "nil *journal.DurabilityError")
+			}
+			if !errors.As(err, &divergence) || divergence.Input != "evt-2" || !keptCause || errors.As(err, &ceiling) != (name == "ceiling") {
 				t.Errorf("resume error = %v, want divergence at evt-2 with causes", err)
 			}
 			if _, err := r.Apply(t.Context(), testEnvelope(4)); err == nil || calls != 2 {
@@ -391,6 +405,7 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 		{"wrapped", fmt.Errorf("encode: %w", bad), false},
 		{"joined", errors.Join(bad, sibling), true},
 		{"invalid_sibling", errors.Join((*journal.LogFailedError)(nil), bad, sibling), true},
+		{"nil_before_failure", errors.Join((*event.ProcessingFailedError)(nil), bad, sibling), true},
 	} {
 		for _, writer := range []bool{false, true} {
 			for _, stamp := range []bool{false, true} {
@@ -409,10 +424,12 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 					t.Helper()
 					var failed *event.ProcessingFailedError
 					var durability *journal.DurabilityError
+					var logFailure *journal.LogFailedError
 					if err == nil || !strings.Contains(err.Error(), "cannot be unwrapped") ||
+						errors.As(err, &logFailure) || errors.Is(err, (*event.ProcessingFailedError)(nil)) ||
 						strings.Contains(err.Error(), "cannot be journalled") != stamp ||
 						errors.As(err, &durability) != later || errors.Is(err, bad) ||
-						errors.As(err, &failed) != tc.wantSibling || errors.Is(err, sibling) != tc.wantSibling {
+						errors.As(err, &failed) != tc.wantSibling || tc.wantSibling && failed != sibling || errors.Is(err, sibling) != tc.wantSibling {
 						t.Fatalf("unsafe wrapper or missing diagnostic: %v", err)
 					}
 				}
