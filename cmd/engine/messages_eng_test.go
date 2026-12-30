@@ -42,8 +42,21 @@ func TestUnflushedJournalStopsForEarlierError(t *testing.T) {
 	requireBriefText(t, err, earlier.Error()+"\nengine: the journal was written, but its name is not yet durable",
 		"Follow the stop sentence (docs/manual/restart.md) first",
 		"If any earlier error was reported, stop for a person and do not approve a fresh run until it is resolved")
-	if strings.Count(err.Error(), "fresh run") != 1 {
-		t.Fatalf("only the prohibition on approving a fresh run should appear: %v", err)
+	requireBriefText(t, err, "Never resume this run")
+}
+
+// Alone, the unflushed-journal stop still leaves the durable log unmarked, so
+// the message refuses a resume and names the owner-approved fresh run
+// (ADR 0027, amended 2026-10-17 and 2026-12-15).
+func TestUnflushedJournalAloneRefusesAResume(t *testing.T) {
+	err := journalWriteFailure(true, "runs/example.log", errors.New("directory flush failed"))
+	requireBriefText(t, err, "engine: the journal was written, but its name is not yet durable",
+		"Never resume this run",
+		"the next start is a fresh run with the owner's approval")
+	for _, advice := range []string{"-resume", "resume from", "resume it"} {
+		if strings.Contains(err.Error(), advice) {
+			t.Fatalf("unflushed-journal message offers a resume (%q): %v", advice, err)
+		}
 	}
 }
 

@@ -716,7 +716,9 @@ func journalWriteFailure(installed bool, logPath string, err error) error {
 		return fmt.Errorf("engine: the journal was written, but its name is not yet durable. "+
 			"Follow the stop sentence (docs/manual/restart.md) first. "+
 			"If any earlier error was reported, stop for a person and do not approve a fresh run until it is resolved. "+
-			"Recover the durable log %s to see where it ends: %w", logPath, err)
+			"Recover the durable log %s to see where it ends. Never resume this run: "+
+			"once all stop conditions are resolved, the next start is a fresh run with the owner's approval "+
+			"(ADR 0027, amended 2026-10-17 and 2026-12-15): %w", logPath, err)
 	}
 	return fmt.Errorf("engine: the journal was not written; the durable log %s holds the decisions committed before the failure. "+
 		"Follow the stop sentence (docs/manual/restart.md) first. Whatever error came before, never resume this run. "+
