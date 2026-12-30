@@ -1358,9 +1358,9 @@ The delivery rules:
   the record by ID, and the firing fails. The read-only dashboard refuses
   such a log too: its page and `/api/summary.json` show no figure or alert
   from it, only "journal unavailable" (on that account's own card for an
-  `-engine-dir`, or for the whole page for a `-journal` file). Its
-  `/api/journal-slice` does not make this check yet: it still serves that
-  log's tables. Otherwise each open alert
+  `-engine-dir`, or for the whole page for a `-journal` file).
+  `/api/journal-slice` also refuses the log, showing only
+  "journal unavailable" for it. Otherwise each open alert
   (a Degraded, Halted or reconciliation alert you have not acknowledged)
   is then sent to it, its title beginning "state at reporter
   start:", and repeats every `-repeat-interval` until you acknowledge it, as
