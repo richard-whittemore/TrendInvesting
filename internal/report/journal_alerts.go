@@ -61,32 +61,25 @@ type journalReports struct {
 	unreadableID error
 }
 
-// RefuseInputReconciliation rejects a journal whose records or entries hold
-// a reconciliation result as an input. Only an engine decision can settle a
-// pending cash read or raise a reconciliation alert (ADR 0019, "Alerting").
-func RefuseInputReconciliation[T journal.Entry | journal.Record](records []T) error {
-	refuse := func(kind string, envelope *event.Envelope) error {
-		if kind == journal.KindInput && envelope.Type == event.ReconciliationResultEventType {
-			return fmt.Errorf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)
+// RefuseInputReconciliation rejects a journal whose records hold a
+// reconciliation result as an input: reconciliation evidence is an input and
+// its consequence is the engine's decision, so only a decision can settle a
+// pending cash read or raise a reconciliation alert (ADR 0019,
+// "Reconciliation evidence is an input; its consequence is a decision").
+func RefuseInputReconciliation(records []journal.Record) error {
+	for i := range records {
+		if err := refuseInputReconciliation(records[i].Kind, &records[i].Envelope); err != nil {
+			return err
 		}
-		return nil
 	}
-	switch rs := any(records).(type) {
-	case []journal.Entry:
-		for i := range rs {
-			if err := refuse(rs[i].Kind, &rs[i].Envelope); err != nil {
-				return err
-			}
-		}
-	case []journal.Record:
-		for i := range rs {
-			if err := refuse(rs[i].Kind, &rs[i].Envelope); err != nil {
-				return err
-			}
-		}
-	default:
-		// Fails closed: a record shape this check cannot read is refused.
-		return fmt.Errorf("report: cannot check records of type %T", records)
+	return nil
+}
+
+// refuseInputReconciliation is RefuseInputReconciliation's rule for one
+// record or entry, by its journal kind and envelope.
+func refuseInputReconciliation(kind string, envelope *event.Envelope) error {
+	if kind == journal.KindInput && envelope.Type == event.ReconciliationResultEventType {
+		return fmt.Errorf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)
 	}
 	return nil
 }
@@ -99,8 +92,10 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := RefuseInputReconciliation(entries); err != nil {
-		return nil, nil, err
+	for i := range entries {
+		if err := refuseInputReconciliation(entries[i].Kind, &entries[i].Envelope); err != nil {
+			return nil, nil, err
+		}
 	}
 	// Both refuse an approval acceptance the engine cannot read back by its
 	// place in the log, which only entries show (acceptancePlaced).

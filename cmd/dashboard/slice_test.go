@@ -144,7 +144,8 @@ func firstAlertHash(t *testing.T, path string) string {
 }
 
 // TestTheJournalSliceRefusesAReconciliationResultRecordedAsAnInput: only
-// an engine decision can settle a pending cash read (ADR 0019, "Alerting").
+// an engine decision can settle a pending cash read (ADR 0019,
+// "Reconciliation evidence is an input; its consequence is a decision").
 // The slice withholds the whole log and still serves the other account.
 func TestTheJournalSliceRefusesAReconciliationResultRecordedAsAnInput(t *testing.T) {
 	result := event.ReconciliationResultPayload{
