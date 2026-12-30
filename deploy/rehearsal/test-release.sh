@@ -5119,6 +5119,17 @@ for f in current.new previous.new; do
     test ! -L "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g became a link"
     cmp -s "$work/$g" "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g changed"
   done
+  # previous is written after the programs are replaced, so the mark must stay
+  # for the next run, which finishes the install once the entry is cleared
+  # (docs/manual/server.md, "Installing by class").
+  if test "$f" = previous.new; then
+    test -f "$TI_PREFIX/releases/installing" || fail "$f link planted after removal: the installing mark was removed"
+    rm -f "$TI_PREFIX/releases/$f"
+    expect "$f cleared: the next run" 0 "$(synced v1.1.0)"
+    expect "$f cleared: current" v1.1.0 "$(cat "$TI_PREFIX/releases/current")"
+    expect "$f cleared: previous" v1.0.0 "$(cat "$TI_PREFIX/releases/previous")"
+    test ! -e "$TI_PREFIX/releases/installing" || fail "$f cleared: the next run left the installing mark"
+  fi
 done
 
 # Each record reaches disk before its rename and the directory before the
