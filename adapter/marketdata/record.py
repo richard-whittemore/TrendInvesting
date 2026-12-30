@@ -15,13 +15,14 @@ sync is made even when removing the temporary file fails after the link;
 once the sync succeeds that failure is raised as NotCleanedUp, which names
 the installed file (a failed sync is NotDurable, whatever the removal did).
 """
+import codecs
 import hashlib
 import json
 import os
 import re
 import tempfile
 
-from . import kinds
+from . import kinds, massive
 
 
 class AlreadyRecorded(Exception):
@@ -202,25 +203,70 @@ def read_open(f, path):
     return doc["record"]
 
 
-# Characters read from a recording at a time by iter_rows.
+# Bytes per read. Both passes use the same open file and the same byte limit
+# (docs/manual/market-data.md, "Memory the data job needs").
 CHUNK = 1 << 16
-_DECODER = json.JSONDecoder()
 _SPACE = " \t\n\r"
 
 
-class _Layout(Exception):
-    """The file is not laid out as write lays it out (or is not JSON)."""
+def _chunks(f):
+    """Decode UTF-8 incrementally, allowing one probe byte if the file grows after fstat."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    remaining = massive.MAX_PAGED_BYTES
+    while True:
+        data = f.read(min(CHUNK, remaining + 1))
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError("exceeds the verification limit of {} bytes".format(massive.MAX_PAGED_BYTES))
+        text = decoder.decode(data, final=not data)
+        if text:
+            yield text
+        if not data:
+            break
+
+
+def _check_order(previous, name):
+    if previous is not None and name <= previous:
+        raise ValueError("repeated or out-of-order field name")
+
+
+def _ordered_object(pairs):
+    # Check nested objects before JSON can silently replace a repeated field.
+    previous = None
+    for name, _ in pairs:
+        _check_order(previous, name)
+        previous = name
+    return dict(pairs)
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_ordered_object)
+_NUMBER_TAIL = re.compile(r"\.|[eE][+-]?")
+
+
+def _incomplete(error):
+    """Whether more text could complete the token at the JSON decoder's error position."""
+    text, pos = error.doc, error.pos
+    if pos == len(text) or error.msg.startswith("Unterminated string"):
+        return True
+    if error.msg == "Expecting value":
+        # A chunk can end between a number's minus sign and its first digit (RFC 8259 §6).
+        if pos == len(text) - 1 and text[pos] == "-":
+            return True
+        literals = ("true", "false", "null", "NaN", "Infinity", "-Infinity")
+        return any(len(text) - pos < len(word) and word.startswith(text[pos:]) for word in literals)
+    if error.msg.startswith(r"Invalid \u"):
+        return re.fullmatch(r"u[0-9a-fA-F]{0,4}", text[pos:]) is not None
+    return error.msg == "Expecting ',' delimiter" and _NUMBER_TAIL.fullmatch(text, pos) is not None
 
 
 class _Text:
-    """A recording's text, read CHUNK characters at a time, each JSON value
-    decoded whole once it has been read to its end."""
+    """Decode one JSON value at a time, retaining only the unconsumed text across reads."""
 
     def __init__(self, f):
-        self.f, self.buf, self.pos, self.eof = f, "", 0, False
+        self.chunks, self.buf, self.pos, self.eof = _chunks(f), "", 0, False
 
     def _more(self):
-        chunk = self.f.read(CHUNK)
+        chunk = next(self.chunks, "")
         if not chunk:
             self.eof = True
             return False
@@ -238,7 +284,7 @@ class _Text:
 
     def take(self, char):
         if self.peek() != char:
-            raise _Layout()
+            raise ValueError("expected {!r}".format(char))
         self.pos += 1
 
     def value(self):
@@ -246,187 +292,145 @@ class _Text:
         while True:
             try:
                 value, end = _DECODER.raw_decode(self.buf, self.pos)
-                # A number at the end of what is read so far may go on in the next chunk.
-                if end < len(self.buf) or self.eof:
+                # raw_decode accepts the integer in "1." or "1e+" before the next digit arrives.
+                if self.eof or type(value) not in (int, float) or (
+                        end < len(self.buf) and not _NUMBER_TAIL.fullmatch(self.buf, end)):
                     self.pos = end
                     return value
-            except ValueError:
-                if self.eof:
-                    raise _Layout() from None
+            except json.JSONDecodeError as error:
+                if self.eof or not _incomplete(error):
+                    raise ValueError("invalid JSON: {}".format(error.msg)) from error
             self._more()
 
 
 def iter_rows(path, header, key="rows"):
-    """Yield the recording's ``key`` rows and put its other fields in ``header`` after the last row.
+    """Replay the rows and supply the other fields in header after the last row.
 
-    Normally hold one row and CHUNK characters (docs/live-trading/lessons-2026-10.md L1). Before yielding
-    any row, defer to read if the text nests beyond STREAM_DEPTH anywhere, even in a value a repeated key
-    replaces (docs/manual/market-data.md, "Memory the data job needs").
-
-    The streamed digest is checked after the last row, so callers must discard all rows on failure.
-    A layout unlike write's falls back to read only before the first row. After that it is Corrupt,
-    since a repeated key could leave rows uncovered by the digest."""
-    try:
-        whole = nested_deeper_than_stream_depth(path)
-    except UnicodeDecodeError:
-        whole = True   # read reports Corrupt with the path and the byte offset in the whole file
-    if whole:
-        yield from _whole_rows(path, header, key)
-    else:
-        yield from _stream_rows(path, header, key)
+    Discard all rows on failure. The digest follows the rows and replay never retries
+    (docs/manual/market-data.md, "Memory the data job needs")."""
+    yield from stream_checked(path, header, key)
 
 
 def stream_checked(path, header, key="rows"):
-    """Returns None when the text at ``path`` nests beyond STREAM_DEPTH anywhere, so the caller decides by
-    a whole read; otherwise the iterator _stream_rows gives. The nesting scan runs here, once, so no caller
-    can stream a text it has not checked (docs/manual/market-data.md, "Memory the data job needs").
-    The scan raises UnicodeDecodeError, a ValueError, on text that is not UTF-8."""
-    if nested_deeper_than_stream_depth(path):
-        return None
-    return _stream_rows(path, header, key)
-
-
-def _stream_rows(path, header, key):
-    """Yields each row of the ``key`` list, filling ``header`` with the other fields, normally holding one
-    row and CHUNK characters. The streamed digest is checked after the last row and a mismatch is Corrupt,
-    so callers discard every row on failure. A layout unlike write's falls back to read only before the
-    first row; after that it is Corrupt, since a repeated key could leave rows uncovered by the digest.
-    Only for text already checked against STREAM_DEPTH, as iter_rows and stream_checked do
-    (docs/manual/market-data.md, "Memory the data job needs")."""
-    yielded = 0
-    with open(path) as f:
-        text, digest, fields, stated = _Text(f), hashlib.sha256(), {}, None
+    """Scan nesting and stream rows from the same open file, without a whole-file retry
+    (docs/manual/market-data.md, "Memory the data job needs"). Discard all rows on failure."""
+    with open(path, "rb", buffering=0) as f:
         try:
-            text.take("{")
-            if text.value() != "record":
-                raise _Layout()
-            text.take(":")
-            text.take("{")
-            digest.update(b"{")
-            names = []
-            while text.peek() != "}":
-                if names:
-                    text.take(",")
-                name = text.value()
-                if not isinstance(name, str):
-                    raise _Layout()
-                text.take(":")
-                digest.update(((',' if names else '') + json.dumps(name) + ":").encode())
-                names.append(name)
-                if name == key:
-                    text.take("[")
-                    digest.update(b"[")
-                    while text.peek() != "]":
-                        if yielded:
-                            text.take(",")
-                        row = text.value()
-                        digest.update(((',' if yielded else '') + canonical(row)).encode())
-                        yielded += 1
-                        yield row
-                    text.take("]")
-                    digest.update(b"]")
-                else:
-                    fields[name] = text.value()
-                    digest.update(canonical(fields[name]).encode())
-            text.take("}")
-            digest.update(b"}")
+            if os.fstat(f.fileno()).st_size > massive.MAX_PAGED_BYTES:
+                raise ValueError("exceeds the verification limit of {} bytes".format(massive.MAX_PAGED_BYTES))
+            if nested_deeper_than_stream_depth(f):
+                raise ValueError("nesting exceeds {} levels".format(STREAM_DEPTH))
+            f.seek(0)
+            yield from _stream_rows(_Text(f), header, key)
+        except UnicodeDecodeError as e:
+            raise Corrupt("{} is not valid UTF-8".format(path)) from e
+        except (ValueError, RecursionError) as e:
+            raise Corrupt("{} is not a recording: {}".format(path, e)) from e
+
+
+def _stream_rows(text, header, key):
+    """Check write's field order and digest, normally holding one row and the other fields
+    (docs/live-trading/lessons-2026-10.md L1). Only publish the header after the digest passes."""
+    text.take("{")
+    if text.value() != "record":
+        raise ValueError("expected record first")
+    text.take(":")
+    if text.peek() != "{":
+        raise ValueError("record must be an object")
+    text.take("{")
+    digest = hashlib.sha256(b"{")
+    fields, previous, seen_rows = {}, None, False
+    while text.peek() != "}":
+        if previous is not None:
             text.take(",")
-            if text.value() != "sha256":
-                raise _Layout()
-            text.take(":")
-            stated = text.value()
-            text.take("}")
-            if text.peek() != "" or names != sorted(set(names)) or key not in names:
-                raise _Layout()
-        except _Layout:
-            if yielded:
-                raise Corrupt(path) from None
-            stated = None
-    if stated is not None:
-        if digest.hexdigest() != stated:
-            raise Corrupt(path)
-        header.update(fields)
-    else:
-        yield from _whole_rows(path, header, key)
+        name = text.value()
+        if not isinstance(name, str):
+            raise ValueError("expected a field name")
+        _check_order(previous, name)
+        text.take(":")
+        digest.update(((',' if previous is not None else '') + json.dumps(name) + ":").encode())
+        previous = name
+        if name == key:
+            seen_rows = True
+            if text.peek() != "[":
+                raise ValueError("{} must be a list".format(key))
+            text.take("[")
+            digest.update(b"[")
+            first = True
+            while text.peek() != "]":
+                if not first:
+                    text.take(",")
+                    digest.update(b",")
+                row = text.value()
+                digest.update(canonical(row).encode())
+                first = False
+                yield row
+            text.take("]")
+            digest.update(b"]")
+        else:
+            fields[name] = text.value()
+            digest.update(canonical(fields[name]).encode())
+    text.take("}")
+    if not seen_rows:
+        raise ValueError("missing {} list".format(key))
+    digest.update(b"}")
+    text.take(",")
+    if text.value() != "sha256":
+        raise ValueError("expected sha256 after record")
+    text.take(":")
+    if text.peek() != '"':
+        raise ValueError("sha256 must be a string")
+    stated = text.value()
+    text.take("}")
+    if text.peek():
+        raise ValueError("trailing text after recording")
+    if digest.hexdigest() != stated:
+        raise ValueError("sha256 digest mismatch")
+    header.update(fields)
 
 
-def _whole_rows(path, header, key):
-    whole = read(path)
-    rows = whole.get(key)
-    if not isinstance(rows, list):
-        raise Corrupt(path)
-    yield from rows
-    header.update({k: v for k, v in whole.items() if k != key})
-
-
-# Nesting of objects and arrays, counted in a recording's text from the document itself, beyond which
-# a check reads the recording whole (docs/manual/market-data.md, "Memory the data job needs").
+# Count objects and arrays from the document itself, before decoding any row.
 STREAM_DEPTH = 64
 _BRACKET = re.compile(r'[\[\]{}"]')
 _STRING_STOP = re.compile(r'["\\]')   # a plain class, so skipping a string saves no state per character
 
 
-def nested_deeper_than_stream_depth(path):
-    """Whether the text at ``path`` nests objects and arrays more than STREAM_DEPTH levels, anywhere: in a
-    row, in another field, or in a value a repeated key later replaces. Counted on the text, CHUNK
-    characters at a time, before anything is decoded, so no decoded value can hide a level. Text that is
-    not JSON is counted as far as it goes; the reader that follows refuses it."""
+def nested_deeper_than_stream_depth(f):
+    """Check the open file's text before yielding any row (manual, Market data, "Memory the data job needs").
+    Count enclosing containers and values a repeated key could hide from the decoder."""
     depth, in_string, text = 0, False, ""
-    with open(path) as f:
+    for chunk in _chunks(f):
+        text += chunk
+        pos = 0
         while True:
-            chunk = f.read(CHUNK)
-            if not chunk:
-                return False
-            text += chunk
-            pos = 0
-            while True:
-                while in_string:
-                    match = _STRING_STOP.search(text, pos)
-                    if match is None or match.group() == "\\" and match.end() == len(text):
-                        break
-                    pos = match.end() + (match.group() == "\\")   # a backslash and the character it escapes
-                    in_string = match.group() != '"'
-                if in_string:   # the string, or an escape in it, goes on in the next chunk
-                    pos = len(text) if match is None else match.start()
+            while in_string:
+                match = _STRING_STOP.search(text, pos)
+                if match is None or match.group() == "\\" and match.end() == len(text):
                     break
-                match = _BRACKET.search(text, pos)
-                if match is None:
-                    pos = len(text)
-                    break
-                pos, char = match.end(), match.group()
-                if char == '"':
-                    in_string = True
-                elif char in "[{":
-                    depth += 1
-                    if depth > STREAM_DEPTH:
-                        return True
-                else:
-                    depth -= 1
-            text = text[pos:]
+                pos = match.end() + (match.group() == "\\")   # a backslash and the character it escapes
+                in_string = match.group() != '"'
+            if in_string:   # the string, or an escape in it, goes on in the next chunk
+                pos = len(text) if match is None else match.start()
+                break
+            match = _BRACKET.search(text, pos)
+            if match is None:
+                pos = len(text)
+                break
+            pos, char = match.end(), match.group()
+            if char == '"':
+                in_string = True
+            elif char in "[{":
+                depth += 1
+                if depth > STREAM_DEPTH:
+                    return True
+            else:
+                depth -= 1
+        text = text[pos:]
+    return False
 
 
 def verify(path, key="rows"):
-    """Checks the recording at ``path`` against its digest, normally holding one row of its ``key`` list
-    and CHUNK characters. It accepts and refuses exactly what read does, with the same
-    exception and message. Used where a recording is checked and not used, as when a rerun or another job's
-    write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
-
-    read decides any refusal of stream_checked, including layouts read accepts and text it reports as Corrupt.
-    A text nested more than STREAM_DEPTH levels anywhere is not streamed at all: read decides it, since
-    decoding a value alone omits its enclosing containers from the decoder's recursion depth, and a
-    repeated key can drop a deep value before anything decoded shows it.
-
-    If stream_checked has already read a different layout whole, a second read here is needed only if that
-    read failed or the record is not an object with a rows list. Dropping the exception before reading
-    again keeps the peak near one whole read. A record in write's layout with no rows list can peak higher
-    as stream_checked holds the other fields while reading the file whole."""
-    try:
-        rows = stream_checked(path, {}, key)
-        refused = rows is None
-        if not refused:
-            for _ in rows:
-                pass
-    except (Corrupt, ValueError, RecursionError, AttributeError):
-        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
-    if refused:
-        read(path)
+    """Check an existing recording by consuming the same stream as replay
+    (docs/manual/market-data.md, "Memory the data job needs")."""
+    for _ in stream_checked(path, {}, key):
+        pass

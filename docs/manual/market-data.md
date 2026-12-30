@@ -994,27 +994,30 @@ written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
 148 MB).
 
-Before streaming any rows, the job counts the nesting of objects and arrays
-in the recording's text, a chunk at a time. This applies both when checking
-existing files and when replaying actions, including the pass that finds
-which dates the recordings cover. If any part nests more than 64 levels
-deep (a row or bar, another field, or a value that a repeated field name
-later replaces), the job reads the whole file once for that pass. Memory
-then grows with the file's size. A nesting scan that finds invalid UTF-8
-also defers to the whole reader. If the decoder refuses the recording, the
-job names the corrupt file before using any row or counting the window as
-covered.
+**Row-by-row verification and replay use the same recording checks.**
+Before streaming action windows, screener rows or grouped bars, the job
+checks the size of the open file. The limit is 256 MiB (268,435,456 bytes),
+the same as for a paged download. A larger recording is refused as corrupt
+with the file name and limit. Each pass reads at most one byte past the
+limit if the file grows. The cap applies to the entire recording, even
+when its digest is valid. Neither verification nor replay retries with
+a whole-file read.
 
-For recordings at most 64 levels deep, verification reads the file whole
-only if the row check fails. The whole read decides whether to accept the
-file and gives the same message as before on refusal. For a different file
-layout, verification reads the file whole a second time only if the first
-read refuses it, it holds no list of rows, or its record is not an object.
-The second read starts once the first is freed, so a refused recording
-peaks at about one whole read. A recording in the job's
-layout with no list of rows peaks higher, as its other fields are held
-while it is read whole. Measured on synthetic
-sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
+Before yielding any rows, the job scans the UTF-8 text in chunks and
+counts nested objects and arrays, starting with the outer object. It
+refuses invalid UTF-8 or more than 64 levels anywhere in the file,
+including inside a value hidden by a repeated field. It then rewinds the
+same open file and checks one row or bar at a time. The pass that finds
+which dates an action window covers uses the same checks.
+
+Both checks refuse a recording outside the writer's layout, even with a
+valid digest. The document must contain a `record` object followed by a
+`sha256` string. Field names must be unique and sorted in each object,
+and the expected `rows` or `bars` must be a list. Malformed JSON or a
+digest mismatch also makes the recording corrupt. The digest comes last,
+so a failure invalidates every row already read from that file.
+
+On synthetic sessions of 10,000 instruments, the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to

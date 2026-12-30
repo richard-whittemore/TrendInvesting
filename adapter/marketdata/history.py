@@ -118,33 +118,15 @@ def read_grouped(path, day):
 
 
 def verify_grouped(path, day):
-    """Checks the grouped recording at ``path`` for ``day``, normally holding one bar and
-    CHUNK characters. It accepts and refuses exactly what read_grouped does, with
-    the same exception and message. Used where a backfill finds a session recorded and does not use its
-    bars (docs/manual/market-data.md, "Memory the data job needs").
+    """Check a session found during backfill (docs/manual/market-data.md, "Memory the data job needs").
 
-    A file that fails its digest is Corrupt whatever else is wrong with it, as read_grouped reads before
-    it checks: record.stream_checked raises Corrupt after the last bar and gives the other fields only then, so the
-    first refused bar is remembered and raised only after the stream completes and the record's own
-    checks have run, in check_bar_recording's order. Any refusal of
-    record.stream_checked (a file not in write's layout that read accepts, a record that is not an object, or one with
-    no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A text
-    nested more than record.STREAM_DEPTH levels anywhere, in a bar, another field or a value a repeated
-    key replaces, is not streamed at all but decided by read_grouped, as record.verify does."""
+    Defer the first bar problem until the stream's digest and the recording's header pass,
+    preserving check_bar_recording's order."""
     header, count, problem = {}, 0, None
-    try:
-        rows = record.stream_checked(path, header, "bars")
-        refused = rows is None
-        if not refused:
-            for row in rows:
-                if problem is None:
-                    problem = raw_bar_problem(row, count, day, path)
-                count += 1
-    except (record.Corrupt, ValueError, RecursionError, AttributeError):
-        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
-    if refused:
-        read_grouped(path, day)
-        return
+    for row in record.stream_checked(path, header, "bars"):
+        if problem is None:
+            problem = raw_bar_problem(row, count, day, path)
+        count += 1
     check_bar_header(header, path, "grouped", day, Gap, count > 0)
     check_listing(header.get("adjusted"), True, path)
     if problem is not None:
