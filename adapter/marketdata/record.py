@@ -305,10 +305,10 @@ class _Text:
                 if self.eof or not _incomplete(error):
                     raise _Layout() from None
             except ValueError:
-                # A prefix over Python's integer digit limit can still become a float
-                # when the fraction or exponent arrives (manual, Market data, "Memory the data job needs").
-                if self.eof or not re.search(r"[0-9](?:\.|[eE][+-]?)?\Z", self.buf[-3:]):
-                    raise _Layout() from None
+                # Over Python's integer digit limit: refused at once, never buffered further, so the
+                # reader keeps one row plus CHUNK in memory. The writer's json.dump never writes such a
+                # token (manual, Market data, "Memory the data job needs").
+                raise _Layout() from None
             self._more()
 
 

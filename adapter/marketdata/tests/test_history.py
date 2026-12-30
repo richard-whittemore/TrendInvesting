@@ -262,17 +262,18 @@ class VerificationFallbackTest(unittest.TestCase):
                     history.verify_grouped(path, REUSED)
                 self.assertEqual(self.reader.tell(), limit + 1)
 
-    def test_long_significand_split_in_a_later_row_matches_the_whole_read(self):
+    def test_long_significand_split_in_a_later_row_is_refused(self):
         digits = "1" + "0" * 4300
         rec = {"rows": [{"id": 1}, {"ratio": 1.0}]}
         text = document(rec, sort=True).replace("1.0", digits + "e-4300")
         with tempfile.TemporaryDirectory() as d:
             path = raw(d, text)
-            expected = record.read(path)["rows"]
             for suffix in ("", "e", "e-"):
                 split = text.index(digits) + len(digits) + len(suffix)
                 with self.subTest(suffix=suffix), mock.patch.object(record, "CHUNK", split):
-                    self.assertEqual(list(record.iter_rows(path, {})), expected)
+                    # Fail closed: a token over the integer digit limit stops the stream at once.
+                    with self.assertRaises(record.Corrupt):
+                        list(record.iter_rows(path, {}))
 
     def test_numeric_header_streams_across_fraction_and_exponent_splits(self):
         for token in ("1.25", "1e+25", "1e-25", "-0", "-1.5", "-1e-5", "-Infinity"):
