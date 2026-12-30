@@ -114,8 +114,9 @@ Whole-market recordings keep the original symbols. See [Encoding](#encoding)
 for how diagnostics display them.
 
 **When a file is installed.** The job checks each temporary recording before
-it can acquire its final name. The entire file must fit in 256 MiB and nest
-at most 64 objects and arrays deep, counting the outer document and the
+creating any missing destination folders or linking the file under its final
+name. The entire file must fit in 256 MiB and nest at most 64 objects
+and arrays deep, counting the outer document and the
 `record` object. JSON escapes, spaces and the digest can put a recording
 over the byte limit even when the downloaded pages fit. Grouped bars,
 splits, dividends and Nasdaq screener rows also pass the streaming checks
@@ -161,8 +162,10 @@ fault. A second write to that name will be refused. A Momentum stream left
 this way is not in the run's manifest yet; the next firing takes it in and
 lists it before it links another stream ("A job for the IRAs", step 4).
 
-If all syncs succeed but the temporary file (`<random>.part` in the same
-folder) cannot be removed, the command reports `NotCleanedUp` and exits 1.
+If all syncs succeed but the temporary file (`<random>.part`) cannot be
+removed, the command reports `NotCleanedUp` and exits 1. The temporary file
+is in the destination folder or, if that folder was missing when the
+recording started, in its nearest existing ancestor.
 The message names the installed file first and the temporary file after it.
 The installed recording or stream is durable by then. Keep it in place
 and do not record or re-fetch it again. Fix the fault (a full disk or
@@ -1019,9 +1022,10 @@ limit if the file grows. The cap applies to the entire recording, even
 when its digest is valid. Neither verification nor replay retries with
 a whole-file read.
 
-Before yielding any rows, the job scans the UTF-8 text in chunks and
-counts nested objects and arrays, starting with the outer object. It
-refuses invalid UTF-8 or more than 64 levels anywhere in the file,
+Before yielding any rows, the job rewinds the open file to byte zero,
+scans the UTF-8 text in chunks and counts nested objects and arrays,
+starting with the outer object. It refuses invalid UTF-8 or more than
+64 levels anywhere in the file,
 including inside a value hidden by a repeated field. It then rewinds the
 same open file and checks one row or bar at a time. The reader compares
 the open file's size and modification time with their starting values

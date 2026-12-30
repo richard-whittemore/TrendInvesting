@@ -137,9 +137,12 @@ def write(directory, record):
     for chunk in _CANONICAL.iterencode(record):
         digest.update(chunk.encode())
     doc = {"sha256": digest.hexdigest(), "record": record}
-    created = make_dirs(directory)
     final = os.path.join(directory, filename(record))
-    fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
+    # Keep the temporary file on the hard link's filesystem (ADR 0018)
+    # without creating destination directories before validation.
+    missing = _missing_dirs(directory)
+    tmp_dir = os.path.dirname(missing[-1]) if missing else directory
+    fd, tmp = tempfile.mkstemp(dir=tmp_dir, suffix=".part")
     try:
         with os.fdopen(fd, "w+") as f:
             json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
@@ -154,6 +157,7 @@ def write(directory, record):
             else:
                 _scan(f.buffer, label)
             os.fsync(f.fileno())
+        created = make_dirs(directory)
         try:
             os.link(tmp, final)   # fails if the recording exists
         except FileExistsError:
@@ -382,6 +386,7 @@ def _scan(f, path):
     before = os.fstat(f.fileno())
     if before.st_size > massive.MAX_PAGED_BYTES:
         raise Corrupt("{} exceeds the verification limit of {} bytes".format(path, massive.MAX_PAGED_BYTES))
+    f.seek(0)
     if nested_deeper_than_stream_depth(f):
         raise Corrupt("{} nesting exceeds {} levels".format(path, STREAM_DEPTH))
     return before
