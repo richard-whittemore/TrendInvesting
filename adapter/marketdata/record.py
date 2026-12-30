@@ -304,11 +304,6 @@ class _Text:
             except json.JSONDecodeError as error:
                 if self.eof or not _incomplete(error):
                     raise _Layout() from None
-            except ValueError:
-                # Over Python's integer digit limit: refused at once, never buffered further, so the
-                # reader keeps one row plus CHUNK in memory. The writer's json.dump never writes such a
-                # token (manual, Market data, "Memory the data job needs").
-                raise _Layout() from None
             self._more()
 
 
@@ -320,8 +315,9 @@ def iter_rows(path, header, key="rows"):
     replaces (docs/manual/market-data.md, "Memory the data job needs").
 
     The streamed digest is checked after the last row, so callers must discard all rows on failure.
-    A layout unlike write's falls back to read only before the first row. After that it is Corrupt,
-    since a repeated key could leave rows uncovered by the digest."""
+    The stream refuses over-limit integers and out-of-order record fields immediately. Other layout
+    failures can fall back to read only before the first row, since a repeated key could leave rows
+    uncovered by the digest."""
     try:
         whole = nested_deeper_than_stream_depth(path)
     except UnicodeDecodeError:
@@ -368,6 +364,8 @@ def _stream_rows(path, header, key, *, allow_whole):
                     text.take(",")
                 name = text.value(header=True)
                 if not isinstance(name, str) or (previous is not None and name <= previous):
+                    if allow_whole:
+                        raise Corrupt(path)
                     raise _Layout()
                 text.take(":")
                 digest.update(((',' if previous is not None else '') + json.dumps(name) + ":").encode())
@@ -398,6 +396,10 @@ def _stream_rows(path, header, key, *, allow_whole):
             text.take("}")
             if text.peek() != "" or not seen_rows:
                 raise _Layout()
+        except ValueError:
+            # Python's integer digit limit stops decoding immediately, even before the first row.
+            # Only verification can retry with a capped read (manual, Market data, "Memory the data job needs").
+            raise Corrupt(path) from None
         except _Layout:
             if yielded:
                 raise Corrupt(path) from None

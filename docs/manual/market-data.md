@@ -1005,6 +1005,12 @@ nesting scan that finds invalid UTF-8 does the same. If the decoder refuses
 the recording, the job names the corrupt file before using any row or
 counting the window as covered.
 
+During replay, the streaming reader stops and reports the recording as
+corrupt as soon as Python refuses an integer over its digit limit or the
+record's field names fall out of strictly ascending order (for example,
+`session` before `rows`). It does not retry either failure with a whole-file
+read, even before the first row.
+
 **Every whole-file fallback during verification is limited to 256 MiB**,
 the same limit as the total bytes fetched across pages. This includes
 nesting beyond 64 levels, invalid UTF-8 in the nesting scan, a layout

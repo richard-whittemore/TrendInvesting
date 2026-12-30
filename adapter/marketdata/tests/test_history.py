@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -262,7 +263,34 @@ class VerificationFallbackTest(unittest.TestCase):
                     history.verify_grouped(path, REUSED)
                 self.assertEqual(self.reader.tell(), limit + 1)
 
+    def limit_integer_digits(self):
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
+
+    def assert_replay_refused_in_first_chunk(self, path):
+        with mock.patch.object(record, "_whole_rows", wraps=record._whole_rows) as whole, \
+                mock.patch.object(record._Text, "_more", autospec=True, side_effect=record._Text._more) as more:
+            with self.assertRaises(record.Corrupt):
+                list(record.iter_rows(path, {}))
+            whole.assert_not_called()
+            more.assert_called_once()
+
+    def test_replay_refuses_over_limit_integer_without_a_whole_read(self):
+        self.limit_integer_digits()
+        for rec in ({"rows": [{"id": 42}]}, {"page": 42, "rows": []}, {"rows": [{"id": 1}, {"id": 42}]}):
+            with self.subTest(rec=rec), tempfile.TemporaryDirectory() as d:
+                text = document(rec, sort=True).replace("42", "9" * 4301, 1)
+                path = raw(d, text + " " * (2 * record.CHUNK))
+                self.assert_replay_refused_in_first_chunk(path)
+
+    def test_replay_refuses_out_of_order_header_without_a_whole_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            rec = {"session": REUSED.isoformat(), "rows": [{"id": "D"}] * 30_000}
+            path = raw(d, document(rec))
+            self.assert_replay_refused_in_first_chunk(path)
+
     def test_long_significand_split_in_a_later_row_is_refused(self):
+        self.limit_integer_digits()
         digits = "1" + "0" * 4300
         rec = {"rows": [{"id": 1}, {"ratio": 1.0}]}
         text = document(rec, sort=True).replace("1.0", digits + "e-4300")
@@ -271,9 +299,7 @@ class VerificationFallbackTest(unittest.TestCase):
             for suffix in ("", "e", "e-"):
                 split = text.index(digits) + len(digits) + len(suffix)
                 with self.subTest(suffix=suffix), mock.patch.object(record, "CHUNK", split):
-                    # Fail closed: a token over the integer digit limit stops the stream at once.
-                    with self.assertRaises(record.Corrupt):
-                        list(record.iter_rows(path, {}))
+                    self.assert_replay_refused_in_first_chunk(path)
 
     def test_numeric_header_streams_across_fraction_and_exponent_splits(self):
         for token in ("1.25", "1e+25", "1e-25", "-0", "-1.5", "-1e-5", "-Infinity"):
