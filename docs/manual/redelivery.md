@@ -201,7 +201,7 @@ Re-delivery closes that gap:
   as before; nothing of it is sent, and a retirement still queued of an
   order of it the adapter found at IBKR (`at-broker`) is struck off with
   it, so it never reaches the fresh run's engine.
-- **A changed copy of a settled input is never struck unseen.** When the
+- **A changed ordinary or batch copy chosen under a settled input's ID is not struck unseen.** When the
   next input the adapter would send is an ordinary outbox entry or a batch's
   adapter entry (not a stream entry), and its ID is the input of a line in
   `PENDING_FILE.run-ended`, it is struck off unsent only if it is that
