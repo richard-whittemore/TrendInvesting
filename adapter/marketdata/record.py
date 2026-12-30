@@ -21,7 +21,7 @@ import os
 import re
 import tempfile
 
-from . import kinds
+from . import kinds, massive
 
 
 class AlreadyRecorded(Exception):
@@ -177,8 +177,12 @@ def remove_temporary(tmp, failure=None):
     return None
 
 
-def read(path):
+def read(path, *, max_bytes=None):
+    """Read and check the recording, limiting the open file's size on a verification fallback
+    (docs/manual/market-data.md, "Memory the data job needs")."""
     with open(path) as f:
+        if max_bytes is not None and os.fstat(f.fileno()).st_size > max_bytes:
+            raise Corrupt("{} exceeds the whole-file verification limit of {} bytes".format(path, max_bytes))
         return read_open(f, path)
 
 
@@ -273,24 +277,24 @@ def iter_rows(path, header, key="rows"):
     if whole:
         yield from _whole_rows(path, header, key)
     else:
-        yield from _stream_rows(path, header, key)
+        yield from _stream_rows(path, header, key, allow_whole=True)
 
 
 def stream_checked(path, header, key="rows"):
     """Returns None when the text at ``path`` nests beyond STREAM_DEPTH anywhere, so the caller decides by
-    a whole read; otherwise the iterator _stream_rows gives. The nesting scan runs here, once, so no caller
-    can stream a text it has not checked (docs/manual/market-data.md, "Memory the data job needs").
+    a whole read. Otherwise return the _stream_rows iterator without a whole-file fallback, so verification
+    can release the stream before a size-limited read (docs/manual/market-data.md, "Memory the data job needs").
     The scan raises UnicodeDecodeError, a ValueError, on text that is not UTF-8."""
     if nested_deeper_than_stream_depth(path):
         return None
-    return _stream_rows(path, header, key)
+    return _stream_rows(path, header, key, allow_whole=False)
 
 
-def _stream_rows(path, header, key):
+def _stream_rows(path, header, key, *, allow_whole):
     """Yields each row of the ``key`` list, filling ``header`` with the other fields, normally holding one
     row and CHUNK characters. The streamed digest is checked after the last row and a mismatch is Corrupt,
-    so callers discard every row on failure. A layout unlike write's falls back to read only before the
-    first row; after that it is Corrupt, since a repeated key could leave rows uncovered by the digest.
+    so callers discard every row on failure. Only iter_rows allows a layout unlike write's to fall back
+    to read here, and only before the first row. A repeated key could leave earlier rows outside the digest.
     Only for text already checked against STREAM_DEPTH, as iter_rows and stream_checked do
     (docs/manual/market-data.md, "Memory the data job needs")."""
     yielded = 0
@@ -346,8 +350,10 @@ def _stream_rows(path, header, key):
         if digest.hexdigest() != stated:
             raise Corrupt(path)
         header.update(fields)
-    else:
+    elif allow_whole:
         yield from _whole_rows(path, header, key)
+    else:
+        raise Corrupt(path)
 
 
 def _whole_rows(path, header, key):
@@ -406,27 +412,24 @@ def nested_deeper_than_stream_depth(path):
 
 
 def verify(path, key="rows"):
-    """Checks the recording at ``path`` against its digest, normally holding one row of its ``key`` list
-    and CHUNK characters. It accepts and refuses exactly what read does, with the same
-    exception and message. Used where a recording is checked and not used, as when a rerun or another job's
-    write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
+    """Check an existing recording against its digest (docs/manual/market-data.md, "Memory the data job needs").
 
-    read decides any refusal of stream_checked, including layouts read accepts and text it reports as Corrupt.
-    A text nested more than STREAM_DEPTH levels anywhere is not streamed at all: read decides it, since
-    decoding a value alone omits its enclosing containers from the decoder's recursion depth, and a
-    repeated key can drop a deep value before anything decoded shows it.
+    stream_checked scans the nesting and returns None beyond STREAM_DEPTH. Otherwise it returns the
+    _stream_rows iterator, which holds the other fields and checks the digest after the last row.
+    If streaming is skipped or fails, _verify_stream releases the rows and fields before read decides
+    the result. Up to MAX_PAGED_BYTES this gives read's exact decision and error message. A larger
+    file needing a whole read is Corrupt."""
+    if not _verify_stream(path, key):
+        read(path, max_bytes=massive.MAX_PAGED_BYTES)
 
-    If stream_checked has already read a different layout whole, a second read here is needed only if that
-    read failed or the record is not an object with a rows list. Dropping the exception before reading
-    again keeps the peak near one whole read. A record in write's layout with no rows list can peak higher
-    as stream_checked holds the other fields while reading the file whole."""
+
+def _verify_stream(path, key):
     try:
         rows = stream_checked(path, {}, key)
-        refused = rows is None
-        if not refused:
-            for _ in rows:
-                pass
+        if rows is None:
+            return False
+        for _ in rows:
+            pass
     except (Corrupt, ValueError, RecursionError, AttributeError):
-        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
-    if refused:
-        read(path)
+        return False
+    return True

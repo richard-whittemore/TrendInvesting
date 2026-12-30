@@ -999,22 +999,22 @@ in the recording's text, a chunk at a time. This applies both when checking
 existing files and when replaying actions, including the pass that finds
 which dates the recordings cover. If any part nests more than 64 levels
 deep (a row or bar, another field, or a value that a repeated field name
-later replaces), the job reads the whole file once for that pass. Memory
-then grows with the file's size. A nesting scan that finds invalid UTF-8
-also defers to the whole reader. If the decoder refuses the recording, the
-job names the corrupt file before using any row or counting the window as
-covered.
+later replaces), the job defers to the whole reader for that pass. A
+nesting scan that finds invalid UTF-8 does the same. If the decoder refuses
+the recording, the job names the corrupt file before using any row or
+counting the window as covered.
 
-For recordings at most 64 levels deep, verification reads the file whole
-only if the row check fails. The whole read decides whether to accept the
-file and gives the same message as before on refusal. For a different file
-layout, verification reads the file whole a second time only if the first
-read refuses it, it holds no list of rows, or its record is not an object.
-The second read starts once the first is freed, so a refused recording
-peaks at about one whole read. A recording in the job's
-layout with no list of rows peaks higher, as its other fields are held
-while it is read whole. Measured on synthetic
-sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
+When verifying an existing recording, the job also falls back to a whole
+read if the layout differs from the writer's or the streamed digest fails.
+It releases the last row and other fields first, then checks the size of
+the open file. **The whole-file fallback is limited to 256 MiB**, the same
+limit as the total bytes fetched across pages. Above that size the job
+refuses the recording as corrupt and names the file and the limit before
+reading it whole. At or below the limit, the whole reader decides as usual
+and memory grows with the file's size. The limit applies only to this
+verification fallback. A file that passes the streaming check can be larger.
+
+On synthetic sessions of 10,000 instruments, the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to

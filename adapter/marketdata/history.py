@@ -110,45 +110,43 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     return {"sessions": have, "fetched": fetched}
 
 
-def read_grouped(path, day):
+def read_grouped(path, day, *, max_bytes=None):
     """Verify a grouped file before reuse (manual, Market data, Recording)."""
-    rec = record.read(path)
+    rec = record.read(path, max_bytes=max_bytes)
     check_bar_recording(rec, path, "grouped", day, Gap)
     return rec
 
 
 def verify_grouped(path, day):
-    """Checks the grouped recording at ``path`` for ``day``, normally holding one bar and
-    CHUNK characters. It accepts and refuses exactly what read_grouped does, with
-    the same exception and message. Used where a backfill finds a session recorded and does not use its
-    bars (docs/manual/market-data.md, "Memory the data job needs").
+    """Check a session found during backfill (docs/manual/market-data.md, "Memory the data job needs").
 
-    A file that fails its digest is Corrupt whatever else is wrong with it, as read_grouped reads before
-    it checks: record.stream_checked raises Corrupt after the last bar and gives the other fields only then, so the
-    first refused bar is remembered and raised only after the stream completes and the record's own
-    checks have run, in check_bar_recording's order. Any refusal of
-    record.stream_checked (a file not in write's layout that read accepts, a record that is not an object, or one with
-    no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A text
-    nested more than record.STREAM_DEPTH levels anywhere, in a bar, another field or a value a repeated
-    key replaces, is not streamed at all but decided by read_grouped, as record.verify does."""
+    record.stream_checked scans the nesting and returns None beyond record.STREAM_DEPTH. Otherwise the
+    returned _stream_rows iterator checks the digest after the last bar, then supplies the other fields.
+    _verify_grouped_stream therefore defers the first bar problem until the digest and header pass,
+    in read_grouped's order. If streaming is skipped or fails, the helper releases the stream before
+    read_grouped decides. Up to MAX_PAGED_BYTES the decision and message match read_grouped exactly.
+    A larger file needing a whole read is Corrupt."""
+    if not _verify_grouped_stream(path, day):
+        read_grouped(path, day, max_bytes=massive.MAX_PAGED_BYTES)
+
+
+def _verify_grouped_stream(path, day):
     header, count, problem = {}, 0, None
     try:
         rows = record.stream_checked(path, header, "bars")
-        refused = rows is None
-        if not refused:
-            for row in rows:
-                if problem is None:
-                    problem = raw_bar_problem(row, count, day, path)
-                count += 1
+        if rows is None:
+            return False
+        for row in rows:
+            if problem is None:
+                problem = raw_bar_problem(row, count, day, path)
+            count += 1
     except (record.Corrupt, ValueError, RecursionError, AttributeError):
-        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
-    if refused:
-        read_grouped(path, day)
-        return
+        return False
     check_bar_header(header, path, "grouped", day, Gap, count > 0)
     check_listing(header.get("adjusted"), True, path)
     if problem is not None:
         raise MissingData(problem)
+    return True
 
 
 def record_actions(client, first, last, directory, now=_now, settle=SETTLE):

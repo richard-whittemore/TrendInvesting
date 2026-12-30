@@ -661,6 +661,27 @@ def grouped_session(bars):
                       "v": 1000 + n, "vw": 10.4 + n, "n": 50, "t": ms} for n in range(bars)]}
 
 
+class VerificationFallbackMemoryTest(unittest.TestCase):
+    def test_wrong_digest_releases_the_last_row_before_the_whole_read(self):
+        # Enough small bars for the whole read to set the peak even with a large last bar.
+        # Allow half that bar for variation between runs (manual, Market data, "Memory the data job needs").
+        size = 1024 * 1024
+        rec = grouped_session(4000)
+        rec["bars"][-1]["extra"] = "x" * size
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, record.filename(rec))
+            with open(path, "w") as f:
+                json.dump({"record": rec, "sha256": "0" * 64}, f, sort_keys=True)
+
+            def peak(call, *args):
+                return traced(lambda: self.assertRaises(record.Corrupt, call, path, *args))
+
+            whole = peak(record.read)
+            for verify, arg in ((record.verify, "bars"), (history.verify_grouped, GROUPED_DAY)):
+                with self.subTest(verify=verify.__name__):
+                    self.assertLess(peak(verify, arg) - whole, size // 2)
+
+
 class RecordedGroupedCheckMemoryTest(unittest.TestCase):
     def test_a_backfill_checks_a_recorded_session_without_reading_it_whole(self):
         with tempfile.TemporaryDirectory() as d:

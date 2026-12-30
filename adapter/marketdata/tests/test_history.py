@@ -220,6 +220,36 @@ def outcome(call):
         return type(e), str(e)
 
 
+class VerificationFallbackTest(unittest.TestCase):
+    def check_fallback(self, rec, key, read, verify):
+        cases = {"digest first": document(rec, record_first=False),
+                 "wrong digest": document(rec, sha="0" * 64, sort=True),
+                 "65 levels": nested_document(rec, key, 65)}
+        for name, text in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                path = raw(d, text)
+                size = os.path.getsize(path)
+                kind, value = outcome(lambda: read(path))
+                expected = (kind, None if kind == "accepted" else value)
+                for limit in (size, size + 1):
+                    with mock.patch.object(massive, "MAX_PAGED_BYTES", limit):
+                        self.assertEqual(outcome(lambda: verify(path)), expected)
+
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", size - 1), \
+                        mock.patch.object(record, "read_open", side_effect=AssertionError("read whole")), \
+                        self.assertRaises(record.Corrupt) as refused:
+                    verify(path)
+                self.assertIn(path, str(refused.exception))
+                self.assertIn(str(size - 1), str(refused.exception))
+
+    def test_verify_caps_the_whole_read(self):
+        self.check_fallback({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", record.read, record.verify)
+
+    def test_verify_grouped_caps_the_whole_read(self):
+        self.check_fallback(grouped_rec(), "bars", lambda path: history.read_grouped(path, REUSED),
+                            lambda path: history.verify_grouped(path, REUSED))
+
+
 class GroupedReuseCheckTest(unittest.TestCase):
     """A grouped session a backfill finds recorded, on disk or written by another
     job first, is accepted or refused exactly as read_grouped decides it, with
