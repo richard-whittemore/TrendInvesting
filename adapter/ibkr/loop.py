@@ -465,6 +465,16 @@ def _holding_text(positions, symbols):
     return ", ".join("{} {}".format(s, positions.get(s, 0)) for s in symbols)
 
 
+def _at_zero_instant(text):
+    """Whether a fill's RFC 3339 time (relay.is_fill) is at or before Go's zero time, 0001-01-01T00:00:00Z."""
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return at <= datetime(1, 1, 1, tzinfo=timezone.utc)
+    except (OverflowError, ValueError):
+        # Fail closed (AGENTS.md): a time Python cannot place is never sent.
+        return True
+
+
 def _shown_pending_field(field, value):
     """Bound every value in a pending version refusal, including both mentions of the version (ADR 0028)."""
     if field != "schema_version":
@@ -2647,18 +2657,8 @@ class AdapterLoop:
         waiting = self.pending.load()
         if not isinstance(waiting, dict) or waiting.get("type") != FILL_TYPE or not _is_text(waiting.get("id")):
             return
-        payload = waiting.get("payload")
-        self._check_saved_fill(self.pending.path, waiting["id"], waiting.get("schema_version"), payload,
-                               shown=_shown_pending_field)
-        # The journal needs the execution base to recognise corrections.
-        # Its exception quotes the raw execution ID, which must not reach a page (ADR 0028).
-        try:
-            _exec_base(payload["fill_id"])
-        except UnreportableOrder:
-            raise ResolveRefused(
-                "the fill {} in {} has an execution ID without a base or final segment, so a correction cannot "
-                "be identified; check it against IBKR before starting (docs/manual/redelivery.md)"
-                .format(_shown_id(waiting["id"]), self.pending.path)) from None
+        self._check_saved_fill(self.pending.path, waiting["id"], waiting.get("schema_version"),
+                               waiting.get("payload"), shown=_shown_pending_field)
 
     def _check_saved_fill(self, path, input_id, version, payload, *, shown=None):
         """Check a queued or pending fill's version, then its shape, then its account (ADR 0015, ADR 0019)."""
@@ -2666,7 +2666,8 @@ class AdapterLoop:
         if unread:
             raise ReportRecordInvalid("{} cannot be read: {}".format(path, unread))
         ident = input_id if shown is None else shown("id", input_id)
-        if not is_fill(payload):
+        # The engine refuses Go's zero time (internal/event), so it is refused here before resume.
+        if not is_fill(payload) or _at_zero_instant(payload["filled_at"]):
             raise ResolveRefused(
                 "the fill {} in {} is not a fill as the adapter records one, so its shares and cash are never "
                 "counted towards a book; check it against IBKR before starting (docs/manual/redelivery.md)"
@@ -2678,6 +2679,15 @@ class AdapterLoop:
                 "the fill {} in {} names another account than the one this adapter is configured for, so its "
                 "shares and cash are never counted towards this account's book; check it against IBKR before "
                 "starting (docs/manual/redelivery.md)".format(ident, path))
+        # The journal needs the execution base to recognise corrections.
+        # Its exception quotes the raw execution ID, which must not reach a page (ADR 0028).
+        try:
+            _exec_base(payload["fill_id"])
+        except UnreportableOrder:
+            raise ResolveRefused(
+                "the fill {} in {} has an execution ID without a base or final segment, so a correction cannot "
+                "be identified; check it against IBKR before starting (docs/manual/redelivery.md)"
+                .format(ident, path)) from None
 
     def _book_bases(self, inputs=None):
         """(daily, cumulative, pending): previous_close's bases walked afresh, and the outbox's uncommitted fills.

@@ -836,6 +836,62 @@ class LoopTests(unittest.TestCase):
             with self.subTest(fill_id=fill_id):
                 self.assert_pending_fill_refused(fill_payload(fill_id, ACCOUNT), "execution ID")
 
+    def test_a_pending_fill_at_the_zero_instant_stops_the_start_before_resume(self):
+        # The engine refuses Go's zero time (internal/event), so the start stops first.
+        for value in ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00", "0001-01-01T01:00:00+01:00",
+                      "0001-01-01T00:30:00+01:00"):
+            with self.subTest(value=value):
+                self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), filled_at=value))
+
+    def test_a_fill_typed_pending_entry_without_a_text_id_stops_the_start_before_resume(self):
+        for streams in (True, False):
+            for ident in (None, 7, ""):
+                with self.subTest(streams=streams, ident=ident):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), "ibkr:waiting")
+                    waiting = json.loads(Path(self.pending).read_text())
+                    if ident is None:
+                        del waiting["id"]
+                    else:
+                        waiting["id"] = ident
+                    Path(self.pending).write_text(json.dumps(waiting, separators=(",", ":")))
+                    # The start's saved-input check refuses it first (outbox_guard.check_at_start),
+                    # so _check_pending_fill never meets one.
+                    text = self.assert_start_refused_before_resume(loop, OutboxInvalid)
+                    self.assertIn(self.pending, text)
+                    self.assertIn("no usable ID", text)
+
+    def test_an_invalid_pending_fill_beside_a_valid_outbox_copy_of_its_id_stops_the_start(self):
+        # The queued copy cannot vouch for the pending one (independent copies).
+        for streams in (True, False):
+            with self.subTest(streams=streams):
+                self.setUp()
+                loop = self.fill_loop(streams)
+                entry = self.save_pending_fill(loop, dict(fill_payload("e.1.01", ACCOUNT), side="short"),
+                                               "ibkr:execution.fill:9")
+                loop.outbox.append(dict(entry, payload=fill_payload("e.1.01", ACCOUNT)))
+                text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                self.assertIn("the fill {} in {}".format(relay_module._shown_id("ibkr:execution.fill:9"),
+                                                         self.pending), text)
+                self.assertIn("not a fill", text)
+
+    def test_a_queued_fill_without_an_execution_base_or_last_segment_stops_the_start_before_resume(self):
+        for fill_id in ("idU1234567z", ".01", "e.1."):
+            for streams in (True, False):
+                with self.subTest(fill_id=fill_id, streams=streams):
+                    self.setUp()
+                    loop = self.fill_loop(streams)
+                    loop.outbox.append({"id": "ibkr:execution.fill:9", "event_type": FILL_TYPE,
+                                        "schema_version": FILL_VERSION, "event_time": "2026-10-17T13:30:01Z",
+                                        "payload": fill_payload(fill_id, ACCOUNT)})
+                    text = self.assert_start_refused_before_resume(loop, ResolveRefused)
+                    for part in (loop.outbox.path, "execution ID", "check it against IBKR"):
+                        self.assertIn(part, text)
+                    for secret in (ACCOUNT, "1234567"):
+                        self.assertNotIn(secret, text)
+                    self.assertEqual(text.splitlines(), [text])
+
     def test_a_valid_pending_fill_with_its_outbox_copy_resumes_and_replays_unchanged(self):
         loop = self.fill_loop()
         entry = self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), "ibkr:execution.fill:9")

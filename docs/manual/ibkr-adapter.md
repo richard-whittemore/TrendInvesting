@@ -163,8 +163,11 @@ the fill in the pending file itself, even if the outbox holds a copy.
 With or without streams, it checks the version against the quantity scale,
 then the fill's fields and then its account, just as for a queued fill.
 It requires a commission even when zero, and a fill time in whole seconds
-with a time zone. It also checks that the execution ID has a base and a
+with a time zone, after 0001-01-01T00:00:00Z (the engine refuses that
+zero time). It also checks that the execution ID has a base and a
 final segment separated by a dot so the journal can recognise corrections.
+A queued fill in the outbox is held to the same time and execution-ID
+rules.
 
 If any check fails, the adapter stops before resuming delivery, seeding
 the order journal or replaying the input. The message names the pending
