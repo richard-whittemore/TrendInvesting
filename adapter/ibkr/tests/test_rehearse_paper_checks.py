@@ -123,6 +123,11 @@ class ExecutionTests(unittest.TestCase):
                 del release["payload"][field]
                 fills = [{"payload": {k: v for k, v in f["payload"].items() if k != field}} for f in self.fills]
                 self.assertFalse(paper.fills_match(fills, self.expected, release))
+            with self.subTest(null_everywhere=field):
+                # Null in the release and every fill is no match either (ADR 0019).
+                release = dict(self.release, payload=dict(self.release["payload"], **{field: None}))
+                fills = [{"payload": dict(f["payload"], **{field: None})} for f in self.fills]
+                self.assertFalse(paper.fills_match(fills, self.expected, release))
         a = dict(self.fills[0]["payload"], client_order_id="another")
         self.assertFalse(paper.fills_match([{"payload": a}, self.fills[1]], self.expected, self.release))
 
