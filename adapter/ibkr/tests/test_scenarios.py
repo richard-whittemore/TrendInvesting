@@ -21,6 +21,7 @@ if str(tests_dir) not in sys.path:
 
 from scenario_harness import (ACCOUNT, BROKER_SNAPSHOT, DECIDED, FILL, LIFECYCLE, RECONCILIATION, RESULT,  # noqa: E402
                               RETIRED, SPY_CON_ID, AdapterCrashed, Clock, Scenario, close_id, ny, stamp)
+from test_ira_engine import CON_IDS  # noqa: E402
 import relay  # noqa: E402
 import reports  # noqa: E402
 from delivery import nyse_calendar  # noqa: E402
@@ -114,17 +115,46 @@ class ScenarioTest(unittest.TestCase):
         return orders[0]
 
     def assert_sent_on(self, released, day):
-        """The released order reached IB Gateway once, on day's New York date, as released: a whole-share SPY DAY
-        limit order for the account, tagged with its client order ID (ADR 0026 point 2)."""
+        self.assert_orders_sent_on([released], day, {"SPY": SPY_CON_ID})
+
+    def assert_orders_sent_on(self, released, day, con_ids):
+        """Match every placement and submitted report to the releases for this New York day.
+
+        ADR 0026 point 2 and D7-F, docs/manual/paper-trading.md ("A paper day") and
+        docs/manual/ibkr-adapter.md ("Contracts and marks for an IRA"). Pass the whole
+        day's releases, including any earlier sell, and the scenario's contract IDs.
+        """
         g = self.s.gateway
-        self.assertEqual(len(g.placed), 1, self.s.log_tail())
-        _, contract, order = g.placed[0]
-        self.assertEqual(g.placed_at[0].date(), day)
-        self.assertEqual((order.orderRef, order.totalQuantity, order.lmtPrice),
-                         (released["client_order_id"], Decimal(released["quantity"]), released["limit_price"]))
-        self.assertEqual((order.orderType, order.tif, order.account, contract.conId),
-                         ("LMT", "DAY", ACCOUNT, SPY_CON_ID))
-        self.assertEqual(order.totalQuantity, order.totalQuantity.to_integral_value())
+        ids = [r["client_order_id"] for r in released]
+        self.assertCountEqual([order.orderRef for _, _, order in g.placed], ids, "placed orderRef")
+        self.assertCountEqual([i["payload"]["client_order_id"] for i in self.accepted()], ids,
+                              "submitted client_order_id")
+        by_id = {r["client_order_id"]: r for r in released}
+        self.assertEqual(len(by_id), len(released), "duplicate released client_order_id")
+        for (_, contract, order), at, mapped in zip(g.placed, g.placed_at, g.mapped_orders, strict=True):
+            ref = order.orderRef
+            release = by_id[ref]
+            symbol = release["instrument_id"]
+            shares = Decimal(release["quantity"]) / (release.get("quantity_scale") or 1)
+            self.assertEqual(at.date(), day, f"{ref} New York placement date")
+            self.assertEqual(contract.conId, con_ids[symbol], f"{ref} conId")
+            self.assertEqual(contract.symbol, symbol.replace(".", " "), f"{ref} symbol")
+            self.assertEqual(contract.secType, "STK", f"{ref} secType")
+            self.assertEqual(contract.exchange, "SMART", f"{ref} exchange")
+            self.assertEqual(contract.currency, "USD", f"{ref} currency")
+            self.assertEqual(order.action, release["side"].upper(), f"{ref} action")
+            self.assertEqual(order.orderType, "LMT", f"{ref} orderType")
+            self.assertEqual(order.lmtPrice, release["limit_price"], f"{ref} lmtPrice")
+            self.assertEqual(order.totalQuantity, shares, f"{ref} totalQuantity")
+            self.assertEqual(shares % 1, 0, f"{ref} whole shares")
+            self.assertEqual(release["account_id"], ACCOUNT, f"{ref} released account")
+            self.assertEqual(order.account, release["account_id"], f"{ref} account")
+            self.assertIs(release["send"], True, f"{ref} send")
+            self.assertIs(order.transmit, True, f"{ref} transmit")
+            self.assertEqual(order.tif, "DAY", f"{ref} tif")
+            # Only the mapped ibapi Order carries the session flags (tws.TWSApi, ADR 0026 point 2).
+            self.assertIs(mapped.outsideRth, False, f"{ref} outsideRth")
+            self.assertIs(mapped.includeOvernight, False, f"{ref} includeOvernight")
 
     def accepted(self):
         return [i for i in self.s.of(LIFECYCLE) if i["payload"]["status"] == "submitted"]
@@ -156,7 +186,6 @@ class NextMorningTests(ScenarioTest):
         released = self.released(MONDAY)
         self.assertEqual(self.retired(released["client_order_id"]), [], "retired as session over")
         self.assert_sent_on(released, TUESDAY)
-        self.assertEqual([a["payload"]["client_order_id"] for a in self.accepted()], [released["client_order_id"]])
 
     def test_2_mondays_delivery_of_fridays_close_sends_the_order_on_monday(self):
         """Scenario 2, Monday after a weekend (docs/manual/paper-trading.md, "A paper day": the next session after
@@ -197,7 +226,7 @@ class NextMorningTests(ScenarioTest):
         self.assertEqual(status, 0, s.log_tail())
         self.assertEqual([(f["payload"]["fill_id"], f["payload"]["quantity"]) for f in s.of(FILL)],
                          [("0001f4e8.scenario3.01.01", released["quantity"])])
-        self.assertEqual(len(s.gateway.placed), 1, "worked, not sent again")
+        self.assert_sent_on(released, HOLIDAY)
 
     def holiday_without_the_adapter(self):
         """Friday's run begun, then the Monday holiday's reader and data job run with the adapter down."""
@@ -272,7 +301,8 @@ class LateDeliveryTests(ScenarioTest):
             s.executions_proof()
             s.at(day, 6, 5)
             s.data_job()
-        status = self.morning(WEDNESDAY, lambda: s.committed(close_id(TUESDAY)) and s.outbox_empty(), minute=10)
+        status = self.morning(WEDNESDAY, lambda: s.committed(close_id(TUESDAY)) and self.sent_or_retired()
+                              and s.outbox_empty(), minute=10)
         self.assertEqual(status, 0, s.log_tail())
         for day in (FRIDAY, MONDAY):
             decided = [d["payload"] for d in s.decisions(close_id(day)) if d["type"] == DECIDED]
@@ -513,7 +543,7 @@ class FillThenCloseTests(ScenarioTest):
         self.assertEqual({r["action"] for r in results}, {"continue"})
         decided = [d["payload"] for d in s.decisions(close_id(TUESDAY)) if d["type"] == DECIDED]
         self.assertEqual([d["outcome"] for d in decided], ["decided"])
-        self.assertEqual(len(s.gateway.placed), 1)
+        self.assert_sent_on(released, TUESDAY)
 
 
 class IraRebalanceTests(ScenarioTest):
@@ -550,27 +580,13 @@ class IraRebalanceTests(ScenarioTest):
 
         def done():
             released[:] = s.released(close_id(last)) if s.committed(close_id(last)) else []
-            return bool(released) and (len(self.accepted()) == len(released) or bool(s.of(RETIRED)))
+            return bool(released) and (len(self.accepted()) >= len(released) or bool(s.of(RETIRED)))
         self.assertEqual(s.adapter(done), 0, s.log_tail())
         decided = [d["payload"] for d in s.decisions(close_id(last)) if d["type"] == DECIDED]
         self.assertEqual([d["outcome"] for d in decided], ["decided"])
         self.assertTrue(released)
         self.assertEqual(s.of(RETIRED), [])
-        # A released quantity is in its D7-F units, quantity_scale to the share (ADR 0026, D7-F).
-        shares = {o["client_order_id"]: Decimal(str(o["quantity"])) / (o.get("quantity_scale") or 1) for o in released}
-        for order in released:
-            self.assertTrue(order["send"])
-            self.assertEqual(shares[order["client_order_id"]] % 1, 0, order)
-        # Each released order is placed exactly once: compared with duplicates kept, before keying by order.
-        refs = [o.orderRef for _, _, o in s.gateway.placed]
-        self.assertEqual(sorted(refs), sorted(r["client_order_id"] for r in released))
-        placed = {o.orderRef: (o, at) for (_, _, o), at in zip(s.gateway.placed, s.gateway.placed_at)}
-        for order in released:
-            sent, at = placed[order["client_order_id"]]
-            self.assertEqual(at.date(), morning)
-            self.assertEqual((sent.orderType, sent.tif, sent.account), ("LMT", "DAY", ACCOUNT))
-            self.assertEqual(Decimal(sent.totalQuantity), shares[order["client_order_id"]])
-            self.assertEqual(Decimal(sent.totalQuantity) % 1, 0, "a whole number of shares")
+        self.assert_orders_sent_on(released, morning, CON_IDS)
 
 
 class IraPartialSaleTests(ScenarioTest):
@@ -617,9 +633,8 @@ class IraPartialSaleTests(ScenarioTest):
         sell = sells[0]
         scale = sell.get("quantity_scale") or 1
         self.assertEqual(Decimal(str(sell["quantity"])) / scale, s.START_HELD)
-        self.assertEqual(len(s.gateway.placed), 1)
-        order_id, _, placed = s.gateway.placed[0]
-        self.assertEqual((placed.action, Decimal(placed.totalQuantity)), ("SELL", Decimal(s.START_HELD)))
+        self.assert_orders_sent_on(sells, morning, CON_IDS)
+        order_id = s.gateway.placed[0][0]
 
         # 10:00: IBKR fills part of the sell; its commission report has not come when the adapter dies. It dies once
         # its report journal holds the execution awaiting that commission, not after a count of steps.
@@ -663,7 +678,7 @@ class IraPartialSaleTests(ScenarioTest):
         # Sells first (docs/manual/momentum.md): with the sell still working, no reply to any input, the fill's
         # included, releases a buy.
         self.assertEqual(released_buys(), [])
-        self.assertEqual(len(s.gateway.placed), 1, "nothing but the sell placed while it works")
+        self.assert_orders_sent_on(sells, morning, CON_IDS)
 
         # 10:10: the engine crashes again, its log now holding the fill and its fee, and is resumed from that log; the
         # buy budget below is answered by an engine that rebuilt the fill from it.
@@ -682,19 +697,21 @@ class IraPartialSaleTests(ScenarioTest):
         def cancel_then_buys():
             if not cancelled and len(s.of(RECONCILIATION)) > reconciled:
                 # What IBKR had been sent when the rest of the sell is cancelled: the sell alone.
-                cancelled.append(len(s.gateway.placed))
+                cancelled.append([order.orderRef for _, _, order in s.gateway.placed])
                 s.gateway.open_orders = [o for o in s.gateway.open_orders if o[0] != order_id]
                 s.gateway.status(order_id, "Cancelled", filled=str(partial), remaining=str(s.START_HELD - partial),
                                  avg_fill_price=float(price), last_fill_price=float(price))
             buys[:] = released_buys()
-            return bool(cancelled) and bool(buys) and (len(s.gateway.placed) > len(buys) or bool(s.of(RETIRED)))
+            return bool(cancelled) and bool(buys) and (
+                len(self.accepted()) >= len(sells) + len(buys) or bool(s.of(RETIRED)))
         self.assertEqual(s.adapter(cancel_then_buys), 0, s.log_tail())
-        self.assertEqual(cancelled, [1], "no buy placed before the sell's cancellation")
+        self.assertEqual(cancelled, [[sell["client_order_id"]]], "only the sell placed before cancellation")
         # Every buy is released in the engine's reply to the sell's cancellation, the report that ends the sell, and
         # in the reply to no other input.
         self.assertEqual({(i["type"], i["payload"].get("client_order_id"), i["payload"].get("status")) for i, _ in buys},
                          {(LIFECYCLE, sell["client_order_id"], "canceled")}, [(i["type"], i["payload"]) for i, _ in buys])
         buys = [b for _, b in buys]
+        self.assert_orders_sent_on(sells + buys, morning, CON_IDS)
 
         fills = [f["payload"] for f in s.of(FILL)]
         self.assertEqual([f["fill_id"] for f in fills], [exec_id], "exactly one fill")
@@ -709,18 +726,11 @@ class IraPartialSaleTests(ScenarioTest):
         figures = [b["figures"] for b in buys]
         self.assertEqual(round(Decimal(str(figures[0]["cash_available"])), 2), available, figures)
         self.assertEqual(Decimal(str(figures[0]["net_liquidation"])), net_liquidation, figures)
-        # Each buy a whole number of shares, as placed, and together, fees and slack included, within that cash.
-        cost = Decimal(0)
-        placed = {o.orderRef: o for _, _, o in s.gateway.placed}
-        for buy in buys:
-            shares = Decimal(str(buy["quantity"])) / (buy.get("quantity_scale") or 1)
-            self.assertEqual(shares % 1, 0, buy)
-            self.assertEqual(Decimal(placed[buy["client_order_id"]].totalQuantity), shares)
-            cost += Decimal(str(buy["figures"]["buy_cost"]))
+        # Together, fees and slack included, the buys fit within that cash.
+        cost = sum(Decimal(str(buy["figures"]["buy_cost"])) for buy in buys)
         self.assertLessEqual(cost, available)
         # More than the cash alone allows: the sale's proceeds were spent.
         self.assertGreater(cost, s.START_CASH - Decimal("0.01") * net_liquidation)
-        self.assertEqual(len(s.gateway.placed), 1 + len(buys), "the sell once, each buy once")
 
 
 if __name__ == "__main__":
