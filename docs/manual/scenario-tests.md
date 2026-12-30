@@ -30,7 +30,8 @@ A scenario has **one clock**, and every part reads it:
 
 No part has a "today" of its own. A scenario moves the clock from one
 moment of the table to the next (5:30, 6:05, 10:00 the next day, ...) and
-starts the adapter at each, as the server would.
+starts the adapter at each, as the server would. The scenario's one clock
+only moves forwards, and the harness refuses any attempt to move it back.
 
 **What is real and what is not.** The engine, the adapter's code and the
 data job are the real ones. Only IBKR and Massive are stood in for:

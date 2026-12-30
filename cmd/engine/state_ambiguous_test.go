@@ -654,8 +654,9 @@ func (c *ambCase) savedRelease(t *testing.T, reply event.Envelope, committed jou
 	}
 	// With the writer on, the reply leaves out the trailing account state
 	// and numbers each decision as the writer-off run did (ADR 0030 §1).
-	// The mode and the earlier states are taken from the test and the log,
-	// not from the recorder values the reply itself reads.
+	// The test supplies the mode and counts earlier account states in the
+	// recorder's entries before this group's input, independently of the
+	// values used to build the reply.
 	if committed.WritesAccountState != enabled {
 		t.Fatal("the committed group misstates the writer mode")
 	}
@@ -665,13 +666,21 @@ func (c *ambCase) savedRelease(t *testing.T, reply event.Envelope, committed jou
 			t.Fatal("the writer-on group does not end with its account state")
 		}
 		var before uint64
+		foundInput := false
 		for _, e := range entries {
 			if e.Kind == journal.KindInput && e.Envelope.ID == committed.Input.ID {
+				foundInput = true
 				break
 			}
 			if e.Kind == journal.KindDecision && e.Envelope.Type == event.AccountStateEventType {
 				before++
 			}
+		}
+		if !foundInput {
+			t.Fatal("recorder entries do not contain the release group's input")
+		}
+		if before == 0 {
+			t.Fatal("testing release renumbering requires at least one account state before the group's input")
 		}
 		want--
 		sent.Sequence -= before

@@ -1094,6 +1094,12 @@ Each change should reference its GitHub issue (`#N`) and state:
 - the `README.md` and `docs/manual/` updates it makes, or that it needs none (AGENTS.md rule 8); and
 - unresolved assumptions.
 
+When a piece changes status, edit its row file in [`docs/manual/built/`](manual/built/).
+For a new piece, add a new file. Then run `python3 scripts/built-table/built_table.py`
+from the repository root. Never edit the "Built today and not built yet" table
+in `docs/manual/README.md` by hand. If a merge conflicts inside that
+generated table, take either side and run the generator again.
+
 Never hide a failed research result by rewriting or removing its recorded configuration and evidence.
 
 ## Review cost

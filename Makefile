@@ -91,6 +91,12 @@ comment-refs:
 	cd scripts/comment-refs && python3 -m unittest test_comment_refs
 	python3 scripts/comment-refs/comment_refs.py
 
+# Check the generator and the manual's status table against its rows (AGENTS.md rule 8).
+.PHONY: built-table
+built-table:
+	cd scripts/built-table && python3 -m unittest test_built_table
+	python3 scripts/built-table/built_table.py --check
+
 # The decision whether a merge to main gets a release tag, and the release
 # workflow's check of the tag it runs on and its alert when it fails
 # (docs/manual/server.md, "Tagging a release", "When a release fails").
@@ -120,7 +126,7 @@ shellcheck:
 shellcheck-test:
 	./scripts/shellcheck/test-shellcheck.sh
 
-lint: fmt-check fmt-check-test vet staticcheck golangci comment-refs shellcheck shellcheck-test
+lint: fmt-check fmt-check-test vet staticcheck golangci comment-refs built-table shellcheck shellcheck-test
 
 # GOVULNDB, when set, is a local copy of Go's vulnerability database
 # (file:///...), for a check with no network: the triage job's gate

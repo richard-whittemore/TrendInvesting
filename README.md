@@ -40,6 +40,7 @@ still here (ADR 0029, “Consequences”).
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
 "Built today and not built yet" is the one list of what is finished.
+Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
 
 ## How it is built
 
@@ -95,21 +96,21 @@ each piece does, which decision backs it, and what can go wrong. Its table
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
-  Once the test engine is listening, a rejected group gets one error
-  reply and no decisions. The engine stops before applying the next
-  request. The log ends at the previous commit, with no clean stop
-  marker. The shutdown journal keeps the input and every decision up
-  to the first one that fails its envelope check; a decision rejected
-  for its content is kept.
+  Once the test engine is listening, a rejected group gets no decisions
+  and one error reply if it fits and the decision finishes in time.
+  The engine stops before applying the next request. The log ends at
+  the previous commit, with no clean stop marker. When the journal
+  fits, it keeps the input and every decision up to the first one that
+  fails its envelope check. A decision rejected for its content is kept.
   Strategy tests send ambiguous payloads (a repeated key or a key outside
   ASCII) for all six marked input types. Each is refused before counting
   with one mark and no new account state. Its bytes stay intact and both
   readers refuse the line. Engine tests repeat every case through the
   engine's own composition, with the writer off and on, and check that both
   `-resume` and a fresh `-approval` refuse the log for a person. When the
-  flush finishes within the deadline, a refused fill or snapshot gets one
-  error reply and the run stops with no clean stop marker. After the
-  refusal, the still-open guard answers every request with the stop,
+  flush succeeds within the deadline and the reply fits, a refused fill
+  or snapshot gets one error reply. The run stops with no clean stop
+  marker. The still-open guard answers every request with the stop,
   even the earlier one that released an order.
   Over the socket, a clearance under the adapter's name is refused by
   the identity check whether its payload is clean or repeats a key. In
@@ -207,16 +208,21 @@ each piece does, which decision backs it, and what can go wrong. Its table
   No running reader calls it. The first restart reader still needs the
   full version allowlist (ADR 0030 §6).
 - The account state tests also cover two stops while serving the adapter
-  (ADR 0030 §§1, 3). A failure after counting a report blocks
-  resume. A refused broker snapshot or reconciliation blocks both resume
-  and a fresh start. The engine flushes the mark before replying with
-  the error and writes no new account state. While the flush is pending,
-  the client can receive a timeout and then a frame error. In the
-  Momentum tests, shutdown waits for that flush to succeed or fail before
-  writing the journal and exiting in error. The journal keeps the full
-  group. A failed write or flush earns no delivery credit even if the
-  commit is visible. These tests use synthetic accounts. The installed
-  engine is unchanged.
+  (ADR 0030 §§1, 3). A recorded failure after counting a report blocks
+  resume. A recorded refusal of a broker snapshot or reconciliation
+  blocks both resume and a fresh start. The engine flushes the mark
+  before replying with the refusal and writes no new account state.
+  In dry-run Momentum tests, the client gets a timeout and then a frame
+  error while the flush is pending. Shutdown waits for that flush to
+  succeed or fail before writing the journal and exiting in error.
+  A failed write or flush releases no decisions and earns no delivery
+  credit even if the commit is visible. The journal keeps the full
+  group when it fits.
+  Paper Momentum tests check the
+  [encoding limits](docs/manual/engine.md#encoding-limits-in-paper-momentum-tests).
+  A refusal can fit the journal alone, fit neither recording, or reach
+  both recordings even when the reply is too large to send. These tests
+  use synthetic accounts. The installed engine is unchanged.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
   happened; an **operator** command records the owner's approvals and
@@ -261,10 +267,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   levels, and stops ([engine](docs/manual/engine.md#an-input-that-repeats-a-key));
   until that build is installed, nested rows such as positions still lack
   this check on the server (`docs/manual/reconciliation.md`).
-  From rules 1.46.0, a refusal of either input stops the engine. The log
-  keeps the input and its refusal mark. Neither the engine nor the adapter
-  will start on that log or one with a refusal mark it cannot validate, and
-  `operator approve -log` writes no approval from it.
+  From rules 1.46.0, refusing a broker snapshot or reconciliation stops
+  the engine. Neither the engine nor the adapter will start on a log
+  containing that refusal or a mark it cannot validate, and
+  `operator approve -log` writes no approval from it. If recording fails,
+  a readable prefix alone cannot establish that restarting is safe.
   [Stop for a person](docs/manual/restart.md#when-the-engine-refuses-a-broker-snapshot-or-reconciliation):
   keep the log and the adapter's pending input unchanged. There is no built
   route on from that log yet.
