@@ -112,7 +112,7 @@ type wireGuard struct {
 	mu sync.Mutex
 	// Writers hold mu and stopMu, so either lock suffices to read the
 	// reason an abandoned decision, a committed group that cannot be
-	// delivered (reply) or a closed run refuses further input.
+	// delivered (replyLocked) or a closed run refuses further input.
 	poisoned error
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
@@ -141,9 +141,45 @@ type wireGuard struct {
 	identity *adapterIdentity
 }
 
-// answer returns the committed group for input, applying input through
-// engine only when no input with its ID was committed before, all while
-// holding g. An input sent again is the adapter asking for its committed
+// decisionRecorder is the part of the engine's journal.Recorder used to
+// answer first and repeated inputs from the same log (ADR 0027 §4).
+type decisionRecorder interface {
+	Committed(string) (journal.Committed, bool)
+	Failed() bool
+	NoteSent(string, uint64)
+	InputsRecordedBefore(string, func(event.Envelope) bool) uint64
+}
+
+// answer holds mu from admission through reply projection. If the committed
+// group cannot be delivered, no later input may reach the reducer before
+// the guard is poisoned (ADR 0027 §4, ADR 0030 §1).
+func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder decisionRecorder, input event.Envelope, inbox *operatorInbox, strategyVersion, configurationHash string) (event.Envelope, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	committed, sent, ok, err := g.committedLocked(ctx, engine, recorder, input, inbox)
+	// Keep the application error for a concurrent wire refusal even when
+	// the reply wraps it in the text of a committed refusal (ADR 0027).
+	defer func() { g.noteLateFailure(err, recorder.Failed()) }()
+	if !ok {
+		// Fail closed (docs/development.md principle 4): an envelope the
+		// reducer rejects, a bound journal.Recorder itself enforces
+		// (journal.RecordLimitError, journal.EmissionLimitError), a
+		// non-contiguous sequence (replay.Engine.Apply), or a wireGuard
+		// poisoned by an earlier abandoned decision or an undeliverable
+		// committed group (replyLocked), all reach the adapter as a
+		// protocol error (transport/server.go's decisionErrorCode maps any
+		// non-nil error here to CodeDeciderFailed, absent a deadline of its
+		// own). Nothing is fabricated in its place; an input applied but
+		// not committed is refused with that error (committedLocked).
+		return event.Envelope{}, err
+	}
+	return g.replyLocked(committed, input, sent, err, strategyVersion, configurationHash)
+}
+
+// committedLocked returns the committed group for input, applying input
+// only when its ID was not committed before. The caller holds mu.
+// An input sent again is the adapter asking for its committed
 // reply, so it is never applied twice and never yields a second order (ADR
 // 0027, section 4: durable means possibly sent), and no operator record is
 // delivered before it. The lookup is under g because the recorder is not
@@ -174,14 +210,7 @@ type wireGuard struct {
 // event.ProcessingFailedError, whether the handler counted a report and
 // then failed or refused a broker snapshot or reconciliation. The input is
 // recorded and the adapter gets its failure first (docs/manual/engine.md).
-func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	// Whichever way this call returns, a failure of it after the wire
-	// refused a frame during it is kept for the run's final error
-	// (noteLateFailure); deferred functions run last first, so this runs
-	// while g is still held.
-	defer func() { g.noteLateFailure(err, recorder.Failed()) }()
+func (g *wireGuard) committedLocked(ctx context.Context, engine *replay.Engine, recorder decisionRecorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	if cause := g.failure(); cause != nil {
 		return journal.Committed{}, false, false, cause
 	}
@@ -416,7 +445,7 @@ func unconfirmed(cause error) error {
 // an operator input stands at each of those sequences, so no other input
 // can have been sent with one, and the adapter's waiting input after a
 // restart carries one of them.
-func sentWith(recorder *journal.Recorder, committed journal.Committed, sequence uint64) bool {
+func sentWith(recorder decisionRecorder, committed journal.Committed, sequence uint64) bool {
 	recorded := committed.Input.Sequence
 	switch {
 	case sequence == recorded:
@@ -444,7 +473,7 @@ func sentWith(recorder *journal.Recorder, committed journal.Committed, sequence 
 // shadow replay stops at a second group under an ID, so nothing may write
 // one; the inbox and the Flex ledger refuse a record whose ID is already
 // held the same way. The error states the last sequence committed.
-func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (uint64, error) {
+func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, recorder decisionRecorder, input event.Envelope, inbox *operatorInbox) (uint64, error) {
 	sent := input.Sequence
 	// The engine's cursor is read before any delivery: engine.Apply moves
 	// it past a record whose handler ran even when recording that record
@@ -698,39 +727,19 @@ func (g *wireGuard) runFailure() error {
 // goroutine either one came from, would race that state — memory corruption
 // in the component that decides real positions, not a mere correctness
 // nicety.
-func newDecider(guard *wireGuard, engine *replay.Engine, recorder *journal.Recorder, strategyVersion, configurationHash string, inbox *operatorInbox) transport.Decider {
+func newDecider(guard *wireGuard, engine *replay.Engine, recorder decisionRecorder, strategyVersion, configurationHash string, inbox *operatorInbox) transport.Decider {
 	return func(ctx context.Context, input event.Envelope) (event.Envelope, error) {
-		committed, sent, ok, err := guard.answer(ctx, engine, recorder, input, inbox)
-		if !ok {
-			// Fail closed (docs/development.md principle 4): an envelope the
-			// reducer rejects, a bound journal.Recorder itself enforces
-			// (journal.RecordLimitError, journal.EmissionLimitError), a
-			// non-contiguous sequence (replay.Engine.Apply), or a
-			// wireGuard poisoned by an earlier abandoned decision or an
-			// undeliverable committed group (wireGuard.reply), all reach
-			// the adapter as a protocol error (transport/server.go's
-			// decisionErrorCode maps any non-nil error here to
-			// CodeDeciderFailed, absent a deadline of its own). Nothing is
-			// fabricated in its place; an input applied but not committed
-			// is refused with that error (wireGuard.answer).
-			return event.Envelope{}, err
-		}
-		return guard.reply(committed, input, sent, err, strategyVersion, configurationHash)
+		return guard.answer(ctx, engine, recorder, input, inbox, strategyVersion, configurationHash)
 	}
 }
 
-// reply is newDecider's answer for an input that answer found committed: the
-// committed group's reply (committedReply), err the error applying it
-// returned on its first answer. A group whose decisions cannot be projected
-// into a reply (errUndeliverable) is durable, perhaps with a release in it,
-// and can never be delivered, so the guard is poisoned (poison) and refuses
-// every later input: fail closed (docs/development.md principle 4). A
-// different input under a committed ID and a committed refusal are refusals
-// of that input alone.
-func (g *wireGuard) reply(committed journal.Committed, input event.Envelope, sent bool, err error, strategyVersion, configurationHash string) (event.Envelope, error) {
+// replyLocked projects a first or repeated reply while answer holds mu
+// (ADR 0027 §4, ADR 0030 §1). Only an undeliverable group poisons the
+// guard. A conflict or a committed refusal affects that input alone.
+func (g *wireGuard) replyLocked(committed journal.Committed, input event.Envelope, sent bool, err error, strategyVersion, configurationHash string) (event.Envelope, error) {
 	reply, replyErr := committedReply(committed, input, sent, strategyVersion, configurationHash)
 	if errors.Is(replyErr, errUndeliverable) {
-		return event.Envelope{}, g.poison(fmt.Errorf("engine: the decisions committed for input %s cannot be delivered, so this engine's committed state can no longer be delivered, and no further decisions will be made: %w", input.ID, replyErr))
+		return event.Envelope{}, g.poisonLocked(fmt.Errorf("engine: the decisions committed for input %s cannot be turned into a reply, so no further decisions will be made: %w", input.ID, replyErr))
 	}
 	if replyErr != nil && err != nil && committed.Refusal != "" {
 		// The first answer to a refused input: the committed refusal's
@@ -751,12 +760,9 @@ func (g *wireGuard) reply(committed journal.Committed, input event.Envelope, sen
 	return reply, replyErr
 }
 
-// poison refuses every later input with cause, which it returns. Like the
-// other writers of poisoned it holds mu, then stopMu; an earlier cause is
-// kept.
-func (g *wireGuard) poison(cause error) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+// poisonLocked refuses later inputs without replacing an earlier cause.
+// The caller holds mu and acquires stopMu second, as in applyLocked.
+func (g *wireGuard) poisonLocked(cause error) error {
 	g.stopMu.Lock()
 	defer g.stopMu.Unlock()
 	if g.poisoned == nil {
