@@ -61,7 +61,7 @@ func (b *unsavedBench) page(t *testing.T) {
 
 func (b *unsavedBench) remind(t *testing.T, at time.Time) {
 	t.Helper()
-	if err := remindRun(b.u, unsavedUnit, firstRun, "", b.senders, at, nil); err != nil && !b.u.unsaved {
+	if err := remindRun(b.u, unsavedUnit, firstRun, b.senders, at, nil); err != nil && !b.u.unsaved {
 		t.Fatal(err)
 	}
 }

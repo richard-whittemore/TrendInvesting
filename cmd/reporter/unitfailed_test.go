@@ -1244,9 +1244,43 @@ func TestAnUnnamedFailedRunIsOneEpisode(t *testing.T) {
 	}
 }
 
+// A restart of the engine or the reporter's next failing timer firing can
+// be the first run a hook names after an unnamed page. Its failure counts
+// in the same episode (alerts-and-dashboard.md, "The reporter itself").
+func TestFirstHookInvocationAfterAnUnnamedPageCountsAsANewRun(t *testing.T) {
+	for _, unit := range []string{"ti-engine@boost.service", "ti-reporter@boost.service"} {
+		t.Run(unit, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			dir := t.TempDir()
+			start := t0.Add(time.Hour)
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			systemd.invoke("")
+			if err := notifyAt(t, r, dir, systemd, twoChannels(), start, unit); err != nil {
+				t.Fatal(err)
+			}
+			events := pdEvents(r)
+			if len(events) != 1 || !strings.HasPrefix(events[0], "trigger "+report.UnitFailedKey(unit, unnamedRun+"-")) {
+				t.Fatalf("want a page under an unnamed key, got %v", events)
+			}
+
+			systemd.invoke(secondRun)
+			if err := notifyAt(t, r, dir, systemd, monitored(unit, secondRun), start.Add(time.Hour), unit); err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range []string{ntfyHost, pdHost} {
+				messages := r.to(host)
+				if pagesFor(r, host, unit) != 1 || count(messages, unit+" still failing") != 1 || count(messages, ", 2 failed runs") != 1 {
+					t.Errorf("%s: want one page and a reminder with two failed runs, got %v", host, messages)
+				}
+			}
+		})
+	}
+}
+
 // The hook pages even when systemctl's answer is unreadable. Each firing
-// reloads the shared record. The first confirmed ID identifies the run that
-// paged (alerts-and-dashboard.md, "The reporter itself").
+// reloads the shared record. The first ID sampled by a firing confirms the
+// run that paged (alerts-and-dashboard.md, "The reporter itself").
 func TestFirstConfirmedInvocationOfAnUnnamedEpisodeCountsOnceAcrossReloads(t *testing.T) {
 	const unit = "ti-engine@boost.service"
 	r := &relay{sent: map[string][]string{}}

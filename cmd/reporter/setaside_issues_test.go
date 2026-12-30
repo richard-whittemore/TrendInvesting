@@ -435,7 +435,7 @@ func TestAReminderWithNoStartOnRecordIsDatedFromItsFiring(t *testing.T) {
 	key := report.UnitFailedKey(unit, firstRun)
 	pager := &policyRecorder{channel: "pushover"}
 	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{channelKey("pushover", key): true}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
-	if err := remindRun(u, unit, firstRun, "", []sender{pager}, t0, nil); err != nil {
+	if err := remindRun(u, unit, firstRun, []sender{pager}, t0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(pager.alerts) != 1 || !strings.Contains(pager.alerts[0].Body, "still failing since "+t0.UTC().Format(time.RFC3339)) {

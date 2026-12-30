@@ -583,23 +583,17 @@ func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []
 	if episode == "" {
 		return pageRun(u, unit, run, journalctl, secrets, senders, at, every, policy)
 	}
-	if episode == run {
-		// The unit is failed under the run that opened the episode: still
-		// the same failure, so a reminder falls due even though no later run
-		// was named.
-		errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
-		if !remindsUnit(unit) {
-			return errors.Join(errs...)
-		}
-		return errors.Join(append(errs, remindRun(u, unit, episode, "", senders, at, policy))...)
-	}
 	// A channel that has not yet taken the episode's page is sent it first.
 	errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
-	if !remindsUnit(unit) {
-		noteLaterRun(u, unit, episode, run, at)
-		return errors.Join(append(errs, u.record())...)
+	if run != episode {
+		noteLaterRun(u, unit, episode, run, at, sampledAt)
 	}
-	return errors.Join(append(errs, remindRun(u, unit, episode, run, senders, at, policy))...)
+	if remindsUnit(unit) {
+		errs = append(errs, remindRun(u, unit, episode, senders, at, policy))
+	} else if run != episode {
+		errs = append(errs, u.record())
+	}
+	return errors.Join(errs...)
 }
 
 // remindsUnit is whether a failed unit is reminded hourly. The data job is
@@ -656,15 +650,16 @@ func latestRun(u *unitState, key string) time.Time {
 func remindedKey(channel, key string) string { return channelKey("reminded:"+channel, key) }
 
 // noteLaterRun keeps the latest run for handleRuns and counts new failures
-// for reminders. When the episode opened without an invocation ID, the first
-// confirmed ID identifies the run already counted by the page
-// (alerts-and-dashboard.md, "The reporter itself").
-func noteLaterRun(u *unitState, unit, episode, run string, at time.Time) {
+// for reminders. Only a firing's sample can confirm the run behind an
+// unnamed page. A hook may name a new run, and the reporter never samples
+// itself (alerts-and-dashboard.md, "The reporter itself").
+func noteLaterRun(u *unitState, unit, episode, run string, at, sampledAt time.Time) {
 	key := report.UnitFailedKey(unit, episode)
 	if run == "" || !u.sent[failedRunKey(run, key)].IsZero() {
 		return
 	}
-	confirming := strings.HasPrefix(episode, unnamedRun+"-") && invocationShape.MatchString(run)
+	confirming := !sampledAt.IsZero() && remindsUnit(unit) && !strings.HasPrefix(unit, "ti-reporter@") &&
+		strings.HasPrefix(episode, unnamedRun+"-") && invocationShape.MatchString(run)
 	for k := range u.sent {
 		if strings.HasPrefix(k, "run:") && strings.HasSuffix(k, channelKey("", key)) {
 			confirming = false
@@ -677,16 +672,14 @@ func noteLaterRun(u *unitState, unit, episode, run string, at time.Time) {
 	}
 }
 
-// remindRun counts run, a later failed run of the episode begun by episode
-// (none when run is empty), and reminds each channel that took the episode's page an
-// unitReminderInterval or more since its page or its last reminder: "still
+// remindRun reminds each channel that took the episode's page once at least
+// unitReminderInterval has elapsed since its page or its last reminder: "still
 // failing since <time>", with ", N failed runs" once two or more runs are
 // known, under the episode's key. A channel
 // whose reminder fails is retried at the next firing that finds the unit
 // still failed.
-func remindRun(u *unitState, unit, episode, run string, senders []sender, at time.Time, policy *pagingPolicy) error {
+func remindRun(u *unitState, unit, episode string, senders []sender, at time.Time, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, episode)
-	noteLaterRun(u, unit, episode, run, at)
 	interval := unitReminderInterval
 	var policyErr error
 	if policy != nil {
