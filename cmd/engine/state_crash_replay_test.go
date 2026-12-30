@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -13,7 +14,8 @@ import (
 )
 
 // TestStateCrashReplay checks re-delivery on request after a committed
-// group survives a crash (ADR 0027, amendment of 2026-10-17, ADR 0030 §4).
+// group survives a crash (ADR 0027, amendment "re-delivery on request" of
+// 2026-10-17, accepted 2026-10-18; ADR 0030 §4).
 // Each checkpoint starts from its own copy, before any repeat or conflict.
 func TestStateCrashReplay(t *testing.T) {
 	for _, tc := range []struct {
@@ -69,17 +71,31 @@ func TestStateCrashReplay(t *testing.T) {
 }
 
 // The probe cursor n precedes the frozen suffix only at immediate.
-// The fresh mark always follows that suffix (ADR 0027 §4).
+// The fresh mark always follows that suffix (ADR 0027 §4). With pending
+// set, the second clearance and T2 are already waiting when the engine
+// resumes, so only the request path may deliver them (ADR 0030 §4).
 type crashPlan struct {
 	*redeliveryPlan
-	cut  int
-	n, f uint64
+	cut     int
+	n, f    uint64
+	pending bool
 }
 
 func crashCheckpoints(t *testing.T, name string, build func(*testing.T) *redeliveryPlan) {
-	for _, when := range []string{"immediate", "after_continuation"} {
+	checkpoints := []string{"immediate", "after_continuation"}
+	if strings.HasSuffix(name, "/operator_flex") {
+		checkpoints = append(checkpoints, "pending_at_resume")
+	}
+	for _, when := range checkpoints {
 		t.Run(name+"/"+when, func(t *testing.T) {
+			pending := when == "pending_at_resume"
+			if pending {
+				when = "immediate"
+			}
 			p := build(t)
+			if pending && p.clearance.ID == "" {
+				t.Fatal("pending work needs a clearance plan")
+			}
 			cut := slices.IndexFunc(p.requests, func(q replyRequest) bool { return q.at == p.target.at }) + 1
 			if cut == 0 {
 				t.Fatal("missing crash target")
@@ -105,7 +121,7 @@ func crashCheckpoints(t *testing.T, name string, build func(*testing.T) *redeliv
 			if fresh.sent.Sequence != f || p.requests[p.checkpoint].sent.Sequence != n || fresh.sent.ID != "mark:fresh" {
 				t.Fatalf("probe and fresh cursors want %d and %d, got %d and %d", n, f, p.requests[p.checkpoint].sent.Sequence, fresh.sent.Sequence)
 			}
-			plan := crashPlan{p, cut, n, f}
+			plan := crashPlan{p, cut, n, f, pending}
 			var runs [2][2]*crashRun
 			var originals [2]crashCopy
 			for mode := range originals {
@@ -136,8 +152,16 @@ func crashCheckpoints(t *testing.T, name string, build func(*testing.T) *redeliv
 	}
 }
 
+// writePending leaves the second clearance and T2 waiting in the inbox
+// and the ledger (ADR 0027 §4).
+func (r *crashRun) writePending(t *testing.T) {
+	o, p := r.opts, r.plan
+	startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
+	appendFile(t, o.cashLedger, ledgerRecord("T2"))
+}
+
 func (r *crashRun) driveCrash(t *testing.T, first []byte) {
-	p, o := r.plan, r.opts
+	p := r.plan
 	fresh := p.requests[len(p.requests)-1]
 	advance := func(requests []replyRequest) {
 		for _, q := range requests {
@@ -148,9 +172,8 @@ func (r *crashRun) driveCrash(t *testing.T, first []byte) {
 		}
 	}
 	advance(p.requests[p.cut:p.checkpoint])
-	if p.second.ID != "" {
-		startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
-		appendFile(t, o.cashLedger, ledgerRecord("T2"))
+	if p.second.ID != "" && !p.pending {
+		r.writePending(t)
 	}
 	checked := r.probes(t, p.n)
 	p.probeRecovered(t, checked, first)

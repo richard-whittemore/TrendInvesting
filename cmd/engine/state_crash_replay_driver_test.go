@@ -154,6 +154,16 @@ func (r *crashRun) exerciseCrash(t *testing.T, socket bool, original crashCopy) 
 		r.sent[q.sent.ID] = q.sent.Sequence
 	}
 
+	// Pending work is written before the engine opens its inbox and
+	// ledger. It must stay undelivered until a request (ADR 0030 §4).
+	files := original.files
+	if p.pending {
+		r.writePending(t)
+		files = crashFiles(t, r.opts)
+		if len(files) != len(original.files)+1 || files["ledger"] != original.files["ledger"]+ledgerRecord("T2") {
+			t.Fatal("pending clearance and T2 not written")
+		}
+	}
 	var final []byte
 	drive := func() {
 		t.Run("resume", func(t *testing.T) {
@@ -161,7 +171,7 @@ func (r *crashRun) exerciseCrash(t *testing.T, socket bool, original crashCopy) 
 			if !bytes.Equal(original.raw, raw) {
 				t.Fatal("destination differs from the crash copy")
 			}
-			if r.sink.completed.Load() != p.target.at+1 || !maps.Equal(original.files, crashFiles(t, r.opts)) {
+			if r.sink.completed.Load() != p.target.at+1 || !maps.Equal(files, crashFiles(t, r.opts)) {
 				t.Fatal("unexpected writes or deliveries on resume")
 			}
 		})

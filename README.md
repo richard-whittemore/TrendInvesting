@@ -103,7 +103,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   operator and Flex inputs untouched.
   The crash tests resume a copy taken after a group was flushed. With
   the writer off and on, the new log matches the copy byte for byte.
-  The engine sends nothing until asked. A matching repeat at the original
+  The engine sends nothing until asked, even with a clearance and
+  transfer already waiting when it resumes. A matching repeat at the original
   number returns the same reply or refusal without recording another
   release or crediting a fill twice.
   After an accepted approval, the tests check that a clean stop installs

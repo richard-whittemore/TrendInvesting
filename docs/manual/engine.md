@@ -1146,7 +1146,9 @@ refusal recorded at 5 gives the same explanation and `sequence` at
 the recovered range gets only an ID conflict. Neither a repeat nor
 a conflict applies the input again or delivers the next clearance and
 transfer. A fresh request delivers both. It can repeat only at the number
-sent or the number recorded. In the paper fill tests, each accepted
+sent or the number recorded. When the clearance and transfer are already
+waiting as the engine resumes, nothing is delivered at resume or to a
+silent client either. In the paper fill tests, each accepted
 execution still counts once and the refused fill earns no credit.
 The final Momentum sale releases buys once. Repeating its reply says
 nothing about whether a broker received those orders.
