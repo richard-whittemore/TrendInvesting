@@ -1181,13 +1181,20 @@ class RealEngineTests(ScenarioTest):
                     return steps[0] > 200 and s.outbox_empty()
                 self.assertEqual(s.adapter(until), 0, s.log_tail())
                 self.assertEqual(len(s.gateway.placed), int(urgent))
+                placed = list(s.gateway.placed)
                 s.at(tuesday, 11)
                 s.data_job()
                 close = close_id(monday)
                 self.assertEqual(s.adapter(lambda: s.committed(close) and s.outbox_empty()), 0, s.log_tail())
+                # One sale per urgent alarm (ADR 0019, amended 2026-10-17): the 11:00 start sends nothing again.
+                self.assertEqual(s.gateway.placed, placed)
                 stamps = [i["payload"]["as_of"] for i in s.of(BROKER_SNAPSHOT_TYPE)]
                 self.assertEqual((len(stamps), stamps), (3 if urgent else 2, sorted(set(stamps))))
-                self.assertFalse(s.of(BROKER_SNAPSHOT_TYPE)[-1]["payload"]["as_of_close"])
+                latest = s.of(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+                self.assertFalse(latest["as_of_close"])
+                # Withheld because it was read after Tuesday's open, not for a missing executions proof.
+                self.assertIn("not before the next session's open", latest["not_as_of_close"])
+                self.assertNotIn("executions proof", latest["not_as_of_close"])
                 decided = [d["payload"] for d in s.decisions(close) if d["type"] == "strategy.targets.decided"]
                 self.assertEqual([d.get("withheld_reason") for d in decided], ["stale-account-snapshot"])
 
