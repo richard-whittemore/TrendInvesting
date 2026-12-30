@@ -138,7 +138,7 @@ def write(directory, record):
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
             f.flush()
             os.fsync(f.fileno())
@@ -182,7 +182,7 @@ def read(path, *, max_bytes=None):
     """Read and check the recording, limiting the open file's size on a verification fallback
     (docs/manual/market-data.md, "Memory the data job needs")."""
     if max_bytes is None:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return read_open(f, path)
     with open(path, "rb", buffering=0) as f:
         if os.fstat(f.fileno()).st_size > max_bytes:
@@ -205,7 +205,8 @@ def _limited_text(f, path, max_bytes):
 
 def read_open(f, path, *, max_bytes=None):
     """The record in the open file ``f`` (named ``path`` for errors), checked
-    against its digest as read does. A capped read takes an unbuffered binary file.
+    against its digest as read does. Pass a UTF-8 text file for an ordinary read
+    and an unbuffered binary file for a capped read.
 
     Fails closed: text that is not one complete JSON document (empty,
     truncated, not UTF-8, or nested too deeply to decode), or a document
@@ -236,6 +237,9 @@ def _incomplete(error):
     if pos == len(text) or error.msg.startswith("Unterminated string"):
         return True
     if error.msg == "Expecting value":
+        # A chunk can end between a number's minus sign and its first digit (RFC 8259 §6).
+        if pos == len(text) - 1 and text[pos] == "-":
+            return True
         literals = ("true", "false", "null", "NaN", "Infinity", "-Infinity")
         return any(len(text) - pos < len(word) and word.startswith(text[pos:]) for word in literals)
     if error.msg.startswith(r"Invalid \u"):
@@ -254,6 +258,7 @@ class _Text:
     def __init__(self, f, max_chars=None):
         self.f, self.buf, self.pos, self.eof = f, "", 0, False
         self.max_chars = max_chars
+        self.header_chars = 0
 
     def _more(self):
         size = CHUNK
@@ -282,7 +287,7 @@ class _Text:
             raise _Layout()
         self.pos += 1
 
-    def value(self):
+    def value(self, *, header=False):
         self.peek()
         while True:
             try:
@@ -290,13 +295,20 @@ class _Text:
                 # raw_decode accepts the integer in "1." or "1e+" before the next digit arrives.
                 if self.eof or type(value) not in (int, float) or (
                         end < len(self.buf) and not _NUMBER_TAIL.fullmatch(self.buf, end)):
+                    if header and self.max_chars is not None:
+                        self.header_chars += end - self.pos
+                        if self.header_chars >= self.max_chars:
+                            raise _Layout()
                     self.pos = end
                     return value
             except json.JSONDecodeError as error:
                 if self.eof or not _incomplete(error):
                     raise _Layout() from None
             except ValueError:
-                raise _Layout() from None
+                # A prefix over Python's integer digit limit can still become a float
+                # when the fraction or exponent arrives (manual, Market data, "Memory the data job needs").
+                if self.eof or not re.search(r"[0-9](?:\.|[eE][+-]?)?\Z", self.buf[-3:]):
+                    raise _Layout() from None
             self._more()
 
 
@@ -338,7 +350,7 @@ def _stream_rows(path, header, key, *, allow_whole):
     Only for text already checked against STREAM_DEPTH, as iter_rows and stream_checked do
     (docs/manual/market-data.md, "Memory the data job needs")."""
     yielded = 0
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         # Every UTF-8 character takes at least one byte. If one value needs more
         # characters, the verification fallback must refuse the file anyway.
         text = _Text(f, None if allow_whole else massive.MAX_PAGED_BYTES)
@@ -350,17 +362,18 @@ def _stream_rows(path, header, key, *, allow_whole):
             text.take(":")
             text.take("{")
             digest.update(b"{")
-            names = []
+            previous, seen_rows = None, False
             while text.peek() != "}":
-                if names:
+                if previous is not None:
                     text.take(",")
-                name = text.value()
-                if not isinstance(name, str):
+                name = text.value(header=True)
+                if not isinstance(name, str) or (previous is not None and name <= previous):
                     raise _Layout()
                 text.take(":")
-                digest.update(((',' if names else '') + json.dumps(name) + ":").encode())
-                names.append(name)
+                digest.update(((',' if previous is not None else '') + json.dumps(name) + ":").encode())
+                previous = name
                 if name == key:
+                    seen_rows = True
                     text.take("[")
                     digest.update(b"[")
                     while text.peek() != "]":
@@ -373,7 +386,7 @@ def _stream_rows(path, header, key, *, allow_whole):
                     text.take("]")
                     digest.update(b"]")
                 else:
-                    fields[name] = text.value()
+                    fields[name] = text.value(header=True)
                     digest.update(canonical(fields[name]).encode())
             text.take("}")
             digest.update(b"}")
@@ -383,7 +396,7 @@ def _stream_rows(path, header, key, *, allow_whole):
             text.take(":")
             stated = text.value()
             text.take("}")
-            if text.peek() != "" or names != sorted(set(names)) or key not in names:
+            if text.peek() != "" or not seen_rows:
                 raise _Layout()
         except _Layout:
             if yielded:
@@ -422,7 +435,7 @@ def nested_deeper_than_stream_depth(path):
     hide a deeply nested value. Count before decoding so neither can mask a whole-file refusal.
     Malformed text is counted as far as it goes and the reader that follows refuses it."""
     depth, in_string, text = 0, False, ""
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         while True:
             chunk = f.read(CHUNK)
             if not chunk:

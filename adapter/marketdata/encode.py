@@ -315,7 +315,7 @@ def _read_listed(directory, name, listing):
     since the listing was taken)."""
     path = os.path.join(directory, name)
     try:
-        f = open(path)
+        f = open(path, encoding="utf-8")
     except FileNotFoundError:
         raise Conflict("{} disappeared during the encode".format(name)) from None
     with f:

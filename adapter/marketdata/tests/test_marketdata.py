@@ -840,7 +840,7 @@ class RecordTest(unittest.TestCase):
                     with open(path, "w") as f:
                         f.write(text)
                     def read_open(p):
-                        with open(p) as f:
+                        with open(p, encoding="utf-8") as f:
                             return record.read_open(f, p)
                     for reader in (record.read, read_open):
                         with self.assertRaises(record.Corrupt) as caught:

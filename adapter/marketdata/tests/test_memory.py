@@ -663,6 +663,20 @@ def grouped_session(bars):
 
 
 class VerificationFallbackMemoryTest(unittest.TestCase):
+    def test_oversized_header_does_not_retain_every_small_field(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(massive, "MAX_PAGED_BYTES", 1024):
+            path = os.path.join(d, "bad.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('{"record":{"bars":[],')
+                for i in range(30000):
+                    f.write('"field%05d":0,' % i)
+                f.write('"last":0},"sha256":"bad"}')
+            for verify, arg in ((record.verify, "bars"), (history.verify_grouped, GROUPED_DAY)):
+                with self.subTest(verify=verify.__name__):
+                    peak = traced(lambda: self.assertRaisesRegex(
+                        record.Corrupt, "verification limit of 1024 bytes", verify, path, arg))
+                    self.assertLess(peak, 1024 * 1024)
+
     def test_oversized_malformed_rows_do_not_buffer_the_rest_of_the_file(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(massive, "MAX_PAGED_BYTES", 1024):
             path = os.path.join(d, "bad.json")

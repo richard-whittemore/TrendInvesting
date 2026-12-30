@@ -994,6 +994,7 @@ written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
 148 MB).
 
+The job reads recordings as UTF-8 regardless of the system locale.
 Before streaming any rows, the job counts the nesting of objects and arrays
 in the recording's text, a chunk at a time. This applies both when checking
 existing files and when replaying actions, including the pass that finds
@@ -1009,6 +1010,8 @@ the same limit as the total bytes fetched across pages. This includes
 nesting beyond 64 levels, invalid UTF-8 in the nesting scan, a layout
 different from the writer's, a failed streamed digest, or a single value
 that fills the 268,435,456-character buffer before it can be decoded.
+Verification also falls back when the record's field names and the values
+outside the row list together reach 268,435,456 characters of JSON.
 
 The job releases the last row and other fields first. It checks the size
 of the open file and reads at most one byte past the limit in case the

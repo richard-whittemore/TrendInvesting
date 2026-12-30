@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from marketdata import adjust, history, massive, record, steps
+from marketdata import adjust, encode, history, massive, record, steps
 from marketdata.tests import backward_adjust
 from marketdata.tests.test_marketdata import (LATER, NOW, bar, depth_boundary_document, grouped, make_client,
                                               nested_document, ny, write_depth_boundary_dividends)
@@ -222,6 +222,27 @@ def outcome(call):
 
 
 class VerificationFallbackTest(unittest.TestCase):
+    def test_recording_text_is_utf8_even_with_an_ascii_default(self):
+        real_open = open
+
+        def ascii_default(path, mode="r", **kwargs):
+            if "b" not in mode:
+                kwargs.setdefault("encoding", "ascii")
+            return real_open(path, mode, **kwargs)
+
+        with tempfile.TemporaryDirectory() as d:
+            rec = grouped_rec(label="café")
+            path = raw(d, document(rec, sort=True).replace(r"\u00e9", "é"))
+            size = os.path.getsize(path)
+            with mock.patch("builtins.open", ascii_default):
+                self.assertEqual(record.read(path, max_bytes=size), rec)
+                with self.subTest("read"):
+                    self.assertEqual(record.read(path), rec)
+                with self.subTest("listed"):
+                    self.assertEqual(encode._read_listed(d, os.path.basename(path), encode.list_recordings(d)), rec)
+                with self.subTest("stream"), mock.patch.object(massive, "MAX_PAGED_BYTES", size - 1):
+                    record.verify(path, "bars")
+
     def test_fallback_stops_one_byte_past_the_limit_if_the_file_grows_after_fstat(self):
         with tempfile.TemporaryDirectory() as d:
             path = raw(d, document(grouped_rec(), record_first=False))
@@ -241,15 +262,27 @@ class VerificationFallbackTest(unittest.TestCase):
                     history.verify_grouped(path, REUSED)
                 self.assertEqual(self.reader.tell(), limit + 1)
 
+    def test_long_significand_split_in_a_later_row_matches_the_whole_read(self):
+        digits = "1" + "0" * 4300
+        rec = {"rows": [{"id": 1}, {"ratio": 1.0}]}
+        text = document(rec, sort=True).replace("1.0", digits + "e-4300")
+        with tempfile.TemporaryDirectory() as d:
+            path = raw(d, text)
+            expected = record.read(path)["rows"]
+            for suffix in ("", "e", "e-"):
+                split = text.index(digits) + len(digits) + len(suffix)
+                with self.subTest(suffix=suffix), mock.patch.object(record, "CHUNK", split):
+                    self.assertEqual(list(record.iter_rows(path, {})), expected)
+
     def test_numeric_header_streams_across_fraction_and_exponent_splits(self):
-        for number in (1.25, 1e+25, 1e-25):
+        for token in ("1.25", "1e+25", "1e-25", "-0", "-1.5", "-1e-5", "-Infinity"):
             with tempfile.TemporaryDirectory() as d:
-                rec = {"kind": "dividends", "session": REUSED.isoformat(), "ratio": number, "rows": []}
-                path = record.write(d, rec)
-                with open(path) as f:
-                    start = f.read().index(json.dumps(number))
-                for split in range(1, len(json.dumps(number)) + 1):
-                    with self.subTest(number=number, split=split), mock.patch.object(record, "CHUNK", start + split), \
+                number = json.loads(token)
+                text = document({"ratio": number, "rows": []}, sort=True).replace(json.dumps(number), token, 1)
+                path = raw(d, text)
+                start = text.index(token)
+                for split in range(1, len(token) + 1):
+                    with self.subTest(token=token, split=split), mock.patch.object(record, "CHUNK", start + split), \
                             mock.patch.object(massive, "MAX_PAGED_BYTES", os.path.getsize(path) - 1):
                         self.assertIsNone(record.verify(path))
 
