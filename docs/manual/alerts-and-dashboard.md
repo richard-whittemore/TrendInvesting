@@ -1621,7 +1621,9 @@ Pushover has no de-duplication key. Once the reporter records a delivery,
 it sends the alert again only under the repeat rule above. A message
 Pushover rejects opens nothing. If Pushover accepts the message but the
 connection drops or the run stops before the reporter saves the answer,
-the next firing sends it once more.
+it may be sent once more, at the next firing that still finds the alert
+due and eligible for Pushover. If the unit has recovered by then, or the
+page no longer goes to Pushover, the failure page is not sent again.
 
 For a failed unit, both the rule against sending a second emergency and
 automatic cancellation apply only to pages delivered through the unit-failure
