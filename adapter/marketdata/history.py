@@ -22,7 +22,7 @@ import glob
 import os
 
 from . import massive, nyse_calendar, record
-from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_header, check_bar_recording,
+from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_header,
                     check_listing, fetch_context, grouped_bars, raw_bar_problem, require_settled)
 
 KINDS = ("splits", "dividends")
@@ -110,24 +110,40 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     return {"sessions": have, "fetched": fetched}
 
 
-def read_grouped(path, day):
+def read_grouped(path, day, f=None, *, gap=Gap):
     """Verify a grouped file before reuse (manual, Market data, Recording)."""
-    rec = record.read_grouped(path)
-    check_bar_recording(rec, path, "grouped", day, Gap)
+    rec, count, problem = scan_grouped(path, day, f)
+    check_grouped(rec, path, day, count, problem, gap)
     return rec
 
 
 def verify_grouped(path, day):
-    """Check a session found during backfill (docs/manual/market-data.md, "Memory the data job needs").
+    """Check a session found during backfill (docs/manual/market-data.md, "Memory the data job needs")."""
+    rec, count, problem = scan_grouped(path, day, keep_bars=False)
+    check_grouped(rec, path, day, count, problem, Gap)
 
-    Defer the first bar problem until the stream's digest and the recording's header pass,
-    preserving check_bar_recording's order."""
+
+def scan_grouped(path, day, f=None, *, keep_bars=True):
+    """Check bars as they arrive (manual, Market data, "Memory the data job needs").
+    After a bad bar, drain only for the digest. Call check_grouped before using the recording."""
     header, count, problem = {}, 0, None
-    for row in record.stream_checked(path, header, "bars"):
-        if problem is None:
-            problem = raw_bar_problem(row, count, day, path)
-        count += 1
-    check_bar_header(header, path, "grouped", day, Gap, count > 0)
+    bars = []
+    for count, row in enumerate(record.stream_checked(path, header, "bars", file=f), 1):
+        if problem is not None:
+            continue
+        problem = raw_bar_problem(row, count - 1, day, path)
+        if problem is not None:
+            bars.clear()
+        elif keep_bars:
+            bars.append(row)
+    if keep_bars and problem is None:
+        header["bars"] = bars
+    return header, count, problem
+
+
+def check_grouped(header, path, day, count, problem, gap):
+    """Report header failures before the first bad bar, as check_bar_recording does (manual, Market data, Recording)."""
+    check_bar_header(header, path, "grouped", day, gap, count > 0)
     check_listing(header.get("adjusted"), True, path)
     if problem is not None:
         raise MissingData(problem)

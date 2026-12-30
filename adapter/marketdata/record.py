@@ -119,9 +119,10 @@ def filename(record):
 def write(directory, record):
     """Install ``record`` by hard link and return its path (ADR 0018).
 
-    Only a failure before the link leaves the final name unchanged; an
-    existing recording raises AlreadyRecorded. After the link the complete
-    recording is in place and exactly one of two failures can follow: a
+    Only a failure before the link leaves the final name unchanged. A
+    refused temporary file raises Corrupt for the new record. An existing
+    recording at link time raises AlreadyRecorded. After the link the
+    complete recording is in place and exactly one of two failures can follow: a
     directory sync failure raises NotDurable (even when the temporary file
     could not be removed either), and a failure to remove the temporary
     file, with every sync done, raises NotCleanedUp.
@@ -145,12 +146,13 @@ def write(directory, record):
             # Check the serialized document before the ADR 0018 commit point.
             # Escapes, separators and the enclosing objects count toward the limits.
             f.seek(0)
+            label = "new record for {} not installed: temporary file".format(final)
             if record["kind"] in ("grouped", "splits", "dividends", "sectors-nasdaq"):
                 key = "bars" if record["kind"] == "grouped" else "rows"
-                for _ in stream_checked(final, {}, key, file=f.buffer):
+                for _ in stream_checked(label, {}, key, file=f.buffer):
                     pass
             else:
-                _scan(f.buffer, final)
+                _scan(f.buffer, label)
             os.fsync(f.fileno())
         try:
             os.link(tmp, final)   # fails if the recording exists
@@ -372,14 +374,6 @@ def iter_rows(path, header, key="rows"):
     Discard all rows on failure. The digest follows the rows and replay never retries
     (docs/manual/market-data.md, "Memory the data job needs")."""
     yield from stream_checked(path, header, key)
-
-
-def read_grouped(path, f=None):
-    """Collect one session's checked bars (manual, Market data, Recording).
-    A listed recording must use the caller's already checked binary file."""
-    rec = {}
-    rec["bars"] = list(stream_checked(path, rec, "bars", file=f))
-    return rec
 
 
 def _scan(f, path):

@@ -797,6 +797,17 @@ class UtcStampTest(unittest.TestCase):
 
 
 class RecordTest(unittest.TestCase):
+    def test_refused_write_identifies_the_new_record_and_leaves_the_installed_one(self):
+        for rec in (self.action_rec(1), self.rec()):
+            with self.subTest(kind=rec["kind"]), tempfile.TemporaryDirectory() as d:
+                path = record.write(d, rec)
+                limit = os.path.getsize(path)
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", limit), self.assertRaises(record.Corrupt) as caught:
+                    record.write(d, dict(rec, extra="too large"))
+                self.assertIn("new record for {} not installed".format(path), str(caught.exception))
+                self.assertIn("{} bytes".format(limit), str(caught.exception))
+                self.assertEqual(record.read(path), rec)
+
     def test_write_checks_serialized_bytes_before_linking(self):
         for rec in (self.action_rec(1), self.rec()):
             digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()

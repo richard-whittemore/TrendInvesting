@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+import weakref
 from unittest import mock
 
 from marketdata import adjust, encode, history, massive, record, steps
@@ -445,6 +446,31 @@ class RecordingStreamTest(unittest.TestCase):
 
 class GroupedReuseCheckTest(unittest.TestCase):
     """Backfill must reject corrupt streams before checking the session and its bars."""
+
+    def test_invalid_bar_stops_retention_but_digest_still_takes_precedence(self):
+        class Bar(dict):
+            pass
+
+        stream = record.stream_checked
+        rec = grouped_rec(bars=[{}] * 1024)
+        for sha, error, reason in ((None, steps.MissingData, "bar 0"), ("0" * 64, record.Corrupt, "digest")):
+            with self.subTest(sha=sha), tempfile.TemporaryDirectory() as d:
+                path = raw(d, document(rec, sha=sha, sort=True))
+                live = weakref.WeakValueDictionary()
+                peak = 0
+
+                def tracked(*args, **kwargs):
+                    nonlocal peak
+                    for i, row in enumerate(stream(*args, **kwargs)):
+                        item = Bar(row)
+                        live[i] = item
+                        peak = max(peak, len(live))
+                        yield item
+
+                with mock.patch.object(record, "stream_checked", tracked):
+                    with self.assertRaisesRegex(error, reason):
+                        history.read_grouped(path, REUSED)
+                self.assertLessEqual(peak, 2)
 
     def expected(self, directory, name):
         path = GROUPED_FILES[name](directory)

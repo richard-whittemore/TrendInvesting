@@ -119,9 +119,10 @@ at most 64 objects and arrays deep, counting the outer document and the
 `record` object. JSON escapes, spaces and the digest can put a recording
 over the byte limit even when the downloaded pages fit. Grouped bars,
 splits, dividends and Nasdaq screener rows also pass the streaming checks
-below before installation. If a limit stops a write, no new recording is
-installed. Keep any earlier recordings and report the file name and limit
-to the orchestrator.
+below before installation. If a limit stops a write, `new record for <path>
+not installed` identifies the rejected temporary file. Any recording already
+at that path is unchanged. Keep it and report the file name and limit to
+the orchestrator.
 
 The job writes and syncs a temporary file,
 then installs it under its final name with a hard link (ADR 0018). The
@@ -869,17 +870,17 @@ open either way.
    **What the check costs.** The job encodes the recordings once, from
    `warm_up_start` through the newest file's last session, and compares each
    file with its own sessions of that one encoding, so the check grows with
-   the number of sessions, not with the number of files. Measured on the Mac
-   mini with market-sized recordings (about 11,000 tickers a session) for a
-   warm-up from 2025-01-02 and ten daily files (447 sessions): about 8
-   seconds for the check, about 16 seconds for a whole daily run (the check
-   and the new file each read the history once), 8 seconds for a firing that
-   finds the day already written. That grows by about 18 milliseconds a
-   session per read, so a year more of sessions adds about 5 seconds to
-   each; allow two or three times as long on the Lightsail server. Encoding
-   every file separately instead would have cost about 8 seconds per file,
-   over half an hour a run after a year, against the unit's one-hour
-   timeout. For the cost of streaming large action recordings, see
+   the number of sessions, not with the number of files. A daily publication
+   reads the history twice, once for the check and once for the new file.
+   A firing that finds the day already written reads it once.
+
+   **Historical timings with the previous grouped reader.** On the Mac mini,
+   a warm-up from 2025-01-02 and ten daily files (447 sessions, about 11,000
+   tickers each) took about 8 seconds to check, or 18 milliseconds per session
+   per read. A whole daily run took about 16 seconds. The current reader scans
+   nesting and checks each bar as it decodes it. Use elapsed times from the
+   current job on the server to judge how close it comes to the unit's
+   one-hour timeout. For the cost of streaming large action recordings, see
    "Memory the data job needs" below.
 5. Writes the engine's input for the new sessions: SPY's bar, then the
    session close, for each session, to
@@ -1042,6 +1043,12 @@ valid digest. The document must contain a `record` object followed by a
 and the expected `rows` or `bars` must be a list. Malformed JSON or a
 digest mismatch also makes the recording corrupt. The digest comes last,
 so a failure invalidates every row already read from that file.
+
+Momentum checks Nasdaq screener rows this way both on restart and when
+encoding sector labels. Grouped replay keeps a session's bars only while
+their timestamps pass the session check. At the first bad bar it releases
+the earlier bars and drains the rest without keeping them, so a corrupt
+digest still takes precedence over a bar error.
 
 On synthetic sessions of 10,000 instruments, the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
@@ -2759,7 +2766,8 @@ Repeated fields are refused even if the digest matches the last value.
 It reports each failing bar file and the first failure of each independent
 check. For example, it reports the first repeated ticker and can still
 report a bad fetch time and a disagreement between the two files. It goes
-no further in a file it cannot read or whose bars are not a list of rows.
+no further in a file it cannot read, whose bars are not a list of rows,
+or whose grouped bars were discarded after a timestamp error.
 In `N recordings checked, M failed`, M counts messages, so it can exceed N.
 It does not check bar values, splits, dividends, sectors or the written streams.
 
