@@ -47,25 +47,38 @@ class SectorRefusalTest(unittest.TestCase):
                                              "fetched_at": "2026-11-27T22:05:00Z", "url": sectors.NASDAQ_URL,
                                              "rows": rows})
 
-    def assert_refused(self, path):
-        job = self.job()
-        before = Path(path).read_bytes()
-        status, out, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+    def assert_refused(self, path, now=None):
+        before = path.read_bytes()
+        err = self.assert_firing_refused(path, now)
+        self.assertEqual(path.read_bytes(), before)   # the refused file is kept as it is
+        return err
+
+    def assert_firing_refused(self, path, now=None):
+        get = mock.Mock(wraps=sector_pages)
+        job = self.job(sectors_get=get)
+        status, out, err = job.main(now or after_settle(DAY), "--backfill-from", "2026-11-23")
         self.assertEqual((status, out), (1, ""), err)
-        self.assertIn("ti-data refused:", err)
+        self.assertIn("ti-data refused: Refused: the sector recording of 2026-11-27 is refused:", err)
         self.assertIn(str(path), err)
         self.assertIn("this stops the job for a person", err)
         self.assertIn("stop every data timer", err)
         self.assertIn("never restore a server snapshot", err)
         self.assertNotIn("were not recorded", err)
+        get.assert_not_called()
+        self.assertEqual(job.client.calls, [])
         self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
-        self.assertEqual(Path(path).read_bytes(), before)   # the refused file is kept as it is
         return err
 
     def test_a_garbled_existing_recording_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"
         path.write_text('{"record": {"kind": "sectors-iwv", "body": "trunc')
         self.assert_refused(path)
+
+    def test_corrupt_recording_refuses_after_the_next_close_before_settlement(self):
+        path = self.data / "sectors-nasdaq_2026-11-27.json"
+        path.write_text('{"record": {"kind": "sectors-nasdaq", "rows": [')
+        self.assertFalse((self.data / "sectors-iwv_2026-11-27.json").exists())
+        self.assert_refused(path, now=after_settle(D(2026, 11, 30), minutes=10))
 
     def test_an_existing_recording_with_a_malformed_token_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"
@@ -82,19 +95,15 @@ class SectorRefusalTest(unittest.TestCase):
 
     def test_an_existing_recording_whose_lookup_fails_refuses_the_firing(self):
         path = Path(self.nasdaq_recording())
-        real = os.stat
+        real = os.lstat
 
         def failing(p, *a, **k):
             if os.fspath(p) == str(path):
                 raise OSError(errno.EIO, "Input/output error", str(p))
             return real(p, *a, **k)
-        with mock.patch("os.stat", failing):   # os.path.exists sees the same failure
-            status, out, err = self.job().main(after_settle(DAY), "--backfill-from", "2026-11-23")
-        self.assertEqual((status, out), (1, ""), err)
-        self.assertIn("ti-data refused:", err)
+        with mock.patch("os.lstat", failing):
+            err = self.assert_refused(path)
         self.assertIn("the sector recording of 2026-11-27 is refused: {} cannot be looked up".format(path), err)
-        self.assertIn(str(path), err)
-        self.assertNotIn("were not recorded", err)
 
     def test_a_fetcher_raising_corrupt_is_a_source_down_and_only_warns(self):
         def broken(url):
@@ -108,15 +117,15 @@ class SectorRefusalTest(unittest.TestCase):
     def test_an_existing_recording_that_cannot_be_read_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"
         path.mkdir()   # on disk, but open() refuses it (IsADirectoryError)
-        job = self.job()
-        status, out, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
-        self.assertEqual((status, out), (1, ""), err)
-        self.assertIn("ti-data refused:", err)
-        self.assertIn(str(path), err)
-        self.assertIn("this stops the job for a person", err)
-        self.assertIn("stop every data timer", err)
-        self.assertIn("never restore a server snapshot", err)
-        self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
+        err = self.assert_firing_refused(path)
+        self.assertIn("{} cannot be read".format(path), err)
+
+    def test_a_dangling_symlink_at_a_recording_path_refuses_the_firing(self):
+        path = self.data / "sectors-iwv_2026-11-27.json"
+        path.symlink_to("missing.json")
+        err = self.assert_firing_refused(path)
+        self.assertIn("{} cannot be read".format(path), err)
+        self.assertEqual(os.readlink(path), "missing.json")
 
     def test_a_good_existing_recording_publishes_as_before(self):
         self.nasdaq_recording()

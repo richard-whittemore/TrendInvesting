@@ -249,18 +249,14 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     if not nyse_calendar.is_trading_day(session):
         raise MarketDataError("{} is not an NYSE trading day".format(session))
     require_settled(session, now, settle)
-    until = _window(session)[1]
-    if now() >= until:
-        raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
     day = session.isoformat()
     missing = []
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
-        # Only a file that is not there is missing: a lookup that fails for another reason is a recording on
-        # disk that cannot be trusted, never a reason to fetch again (docs/manual/market-data.md, "A job for
-        # the IRAs").
+        # Only an absent directory entry is missing. A dangling link is an unreadable recording, and a
+        # failed lookup also stops the job (docs/manual/market-data.md, "A job for the IRAs").
         try:
-            os.stat(path)
+            os.lstat(path)
         except FileNotFoundError:
             missing.append(fetch)
             continue
@@ -282,6 +278,11 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             raise RefusedRecording(reason) from None
         except OSError as e:
             raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+    # Until the next session settles, the job still checks this session's recordings even after its
+    # download window closes (docs/manual/market-data.md, "A job for the IRAs").
+    until = _window(session)[1]
+    if now() >= until:
+        raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
     fetched = [fetch(get, day, now) for fetch in missing]
     late = [rec["fetched_at"] for rec, done in fetched if done >= until]
     if late:

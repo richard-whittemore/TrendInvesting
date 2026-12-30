@@ -1620,14 +1620,13 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
   session's file is already on disk, but it cannot be looked up or read, or
   its text is not a complete recording, or it fails its digest or layout
-  check. Waiting does not clear it. The job publishes nothing at this firing,
-  and a later firing refuses again only while that session is the latest one
-  it checks, so stop the IRA's timer at once: once the next session settles,
-  a later firing could otherwise go on. Stop the IRA's job, keep the file as it is (do not
-  edit or delete it), check the named file and its reason, and stop for a
-  person. As for other recordings, it may be restored only from a separate,
-  unchanged copy of the recording files, with the data timers stopped; never
-  roll the server back to a snapshot for it.
+  check. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
+  at once. This firing publishes nothing. The job still checks the recording
+  after the next session closes, but a later firing can proceed once that
+  session settles. Leave the file unchanged and show the owner the file
+  and the reason for refusal. Restore only from a separate, unchanged copy
+  of the recording files with all data timers stopped. Never roll the server
+  back to a snapshot for it.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows
