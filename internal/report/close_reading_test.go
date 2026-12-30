@@ -432,6 +432,7 @@ func TestAFailedCloseReadingEndsOnlyOnALaterUnrefusedReading(t *testing.T) {
 				if len(got) != 1 {
 					t.Fatalf("%s: pages = %+v, want one", path, got)
 				}
+				checkSnapshotIncident(t, got, c.ends)
 				ended := got[0].History && got[0].Ended && !got[0].Standing && strings.Contains(got[0].Body, "This has ended")
 				open := !got[0].History && !got[0].Ended && got[0].Standing && !strings.Contains(got[0].Body, "This has ended")
 				if c.ends && !ended || !c.ends && !open {

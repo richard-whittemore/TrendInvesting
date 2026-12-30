@@ -135,10 +135,12 @@ func TestAPageNamingTwoComponentsStandsUntilBothAreRead(t *testing.T) {
 	s := newStream(t)
 	s.fullSnapshot("joint", 0, event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders)
 	s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders)
+	checkSnapshotIncident(t, unreadablePages(t, s), false)
 	if got := unreadablePages(t, s); len(got) != 1 || got[0].History {
 		t.Fatalf("pages = %+v, want one standing", got)
 	}
 	s.fullSnapshot("joint", 2)
+	checkSnapshotIncident(t, unreadablePages(t, s), true)
 	if got := unreadablePages(t, s); len(got) != 1 || !got[0].History {
 		t.Errorf("pages = %+v, want it ended", got)
 	}
@@ -366,6 +368,7 @@ func TestARefusedLaterSnapshotEndsNoSnapshotPage(t *testing.T) {
 				s.fullSnapshot("joint", 2)
 				s.markSnapshot(how)
 				for path, got := range pagesOnEveryPath(t, s, page.kind) {
+					checkSnapshotIncident(t, got, false)
 					if len(got) != 1 || got[0].History || !got[0].Standing || strings.Contains(got[0].Body, "This has ended") {
 						t.Errorf("%s: pages = %+v, want one still standing", path, got)
 					}

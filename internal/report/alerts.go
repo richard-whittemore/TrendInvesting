@@ -274,7 +274,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 // Momentum callers must supply it; Boost retains its fixed unit names.
 // Invalid nonempty momentum names are unknown and omit unit commands.
 func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, true, journalReports{})
+	return alerts(envelopes, instance, true, &closeReadings{}, journalReports{})
 }
 
 // AlertsForDashboard preserves incidents when the deployment instance is
@@ -282,10 +282,10 @@ func Alerts(envelopes []event.Envelope, instance string) ([]Alert, error) {
 // must come from a provisioned engine folder (docs/manual/server.md); invalid
 // names are treated as unknown.
 func AlertsForDashboard(envelopes []event.Envelope, instance string) ([]Alert, error) {
-	return alerts(envelopes, instance, false, journalReports{})
+	return alerts(envelopes, instance, false, &closeReadings{}, journalReports{})
 }
 
-func alerts(envelopes []event.Envelope, instance string, requireInstance bool, reports journalReports) ([]Alert, error) {
+func alerts(envelopes []event.Envelope, instance string, requireInstance bool, readings *closeReadings, reports journalReports) ([]Alert, error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, err
@@ -372,7 +372,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 		if key := sell.key(account); !paged[key] {
 			paged[key] = true
 			text[len(out)] = func() Alert { return sellHeldBackAlert(account, instance, e, sell, inForce) }
-			out = append(out, Alert{})
+			out = append(out, Alert{Lifecycle: LifecycleRepeat})
 		}
 	}
 	// A buy phase can append missing-mark evidence after the original
@@ -397,7 +397,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	// readAt holds each reconciliation input's observation time, by its ID:
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}
-	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
+	readings.account, readings.momentum = account, isMomentum(strategy)
 	// boostRunSessions holds each Boost withheld run's key and the session
 	// that opened it, for the decision that ends it.
 	boostRunSessions := map[string]time.Time{}
@@ -474,7 +474,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 				refused = refused || reports.misplaced[e.ID] != nil || reports.unreadableID != nil
 			}
 			out = unread.observe(out, e, p, refused)
-			out = readings.observe(out, e, p, refused)
+			out = readings.observe(out, i, e, p, refused)
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
 			if err != nil {
@@ -538,7 +538,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 						// For information, it ends on its own input's decision
 						// or on this account's acknowledgement
 						// (docs/manual/alerts-and-dashboard.md, "When an
-						// incident ends"). Any other pending read is unlisted.
+						// incident ends"). Other pending reads repeat.
 						a.Lifecycle, a.OpenedAt = LifecycleOwnOrAcknowledge, i
 						pendingInfo[p.InputID] = len(out)
 					}
@@ -684,6 +684,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			}
 			releasedIDs[p.ClientOrderID] = true
 			if a, ok := pending.release(account, e, p); ok {
+				pending[p.ClientOrderID].releasePage = len(out)
 				out = append(out, a)
 			}
 		case event.FillEventType:
@@ -691,7 +692,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 			// pages it (ADR 0019, "Alerting").
 			if write, ok := pending.fill(account, e, engineReads, decided, releasedIDs, fillOrders); ok {
 				text[len(out)] = write
-				out = append(out, Alert{})
+				out = append(out, Alert{OpenedAt: i})
 			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
@@ -831,6 +832,14 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool, r
 	}
 	stampOpened(out[min(stampFrom, len(out)):], len(envelopes)-1)
 	out = readings.settle(out, nil)
+	// Settle releases against the whole log: a late fill can complete a
+	// sale and a conflicting resend can dispute it. Retirement alone is
+	// no end (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+	for _, sl := range pending {
+		if sl.released != nil && sl.released.Send && sl.released.AccountID == account {
+			out[sl.releasePage].IncidentEnded = sl.complete() || sl.successor
+		}
+	}
 	for i := range out {
 		if write, ok := text[i]; ok {
 			opened := out[i].OpenedAt
@@ -1019,7 +1028,7 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 		book = "against the book " + p.AnchorID
 	}
 	return Alert{
-		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Key: key, Kind: KindReconciliation, Lifecycle: LifecycleRepeat, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
 		Body: fmt.Sprintf("Reconciliation %s at %s %s found %s. %s. %s Check the named positions and cash at the broker.%s",
 			p.ReconciliationID, when, book, doubt, detailInShares(p), effect, recovery),
@@ -1185,7 +1194,7 @@ func pendingCashAlert(account string, boost bool, e event.Envelope, p event.Reco
 	}
 	end := " Check IBKR's activity for the transfer if you made none that day: docs/manual/reconciliation.md, \"A deposit or withdrawal you make\"." + how
 	return Alert{
-		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, NoAction: noAction, Standing: noAction, Repeat: !noAction,
+		Key: key, Kind: KindReconciliation, Lifecycle: LifecycleRepeat, Severity: Urgent, AccountID: account, At: e.EventTime, NoAction: noAction, Standing: noAction, Repeat: !noAction,
 		Title:      fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
 		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, formatSize(residual), p.Currency, rest, p.ReconciliationID, detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
@@ -1543,7 +1552,7 @@ func engineStateAlert(account string, boost bool, e event.Envelope, p event.Engi
 			account, degradedEffect(p, boost), stateRunbook(p.Reason))
 	}
 	key := engineStateKey(p) + ":" + e.EventTime.UTC().Format(time.RFC3339Nano) + "@" + account
-	return Alert{Key: key, Kind: kind, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+	return Alert{Key: key, Kind: kind, Lifecycle: LifecycleStanding, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: engine %s (%s)", account, p.State, p.Reason), Body: body + acknowledgeLine(key)}
 }
 
@@ -1999,7 +2008,7 @@ func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	}
 	key := historyKey(account, broken.Run, broken.Previous, broken.Cause, restart.RepeatsKey(broken))
 	return Alert{
-		Key: key, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
+		Key: key, Kind: KindHistoryUnavailable, Lifecycle: LifecycleOperational, Severity: Routine, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the history of earlier runs is unavailable", account),
 		Body: fmt.Sprintf("%s (%v). The equity comparison, on the dashboard and in the daily summary, runs from %s, the first intact run it includes, until the chain is whole; the incident alerts, the engine state and the day's figures are the current run's and are unaffected. %s %s",
 			HistoryUnavailable(broken), broken, historyStartsAt(h), remedy, withdrawn),
@@ -2032,7 +2041,7 @@ func RestoredLogNewer(restored, current string) string {
 // next start would read the wrong run.
 func RestoredLogNewerAlert(account, restored, current string, at time.Time) Alert {
 	return Alert{
-		Key: RestoredLogNewerKeyPrefix(account) + restored + ":" + current, Kind: KindRestoredLogNewer, Severity: Routine, AccountID: account, At: at,
+		Key: RestoredLogNewerKeyPrefix(account) + restored + ":" + current, Kind: KindRestoredLogNewer, Lifecycle: LifecycleOperational, Severity: Routine, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: a restored log looks newer than the current run", account),
 		Body:  RestoredLogNewer(restored, current) + ". The engine finds the latest run by modification time, so at its next start it would take the restored log for the latest run. Restore the log again from its backup keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log, before any restart. If the engine already refused a start saying the latest earlier run is the restored log, do not approve that log: fix its time and start again with the approval naming the current log.",
 	}
@@ -2054,7 +2063,7 @@ func rebalanceWithheldAlert(account string, e event.Envelope, p event.TargetsDec
 	key := fmt.Sprintf("%s:%s:%s@%s", KindRebalanceWithheld, p.WithheldReason, session, account)
 	body := fmt.Sprintf("The month-end rebalance for the session ending %s was withheld (%s): %s. Nothing was ordered, held positions and orders are unchanged, and the account decides again only at the next month-end, so this skips the whole month unless you act.",
 		session, p.WithheldReason, p.Detail)
-	return Alert{Key: key, Kind: KindRebalanceWithheld, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+	return Alert{Key: key, Kind: KindRebalanceWithheld, Lifecycle: LifecycleRepeat, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: rebalance withheld (%s)", account, p.WithheldReason), Body: body + acknowledgeLine(key)}
 }
 
@@ -2076,7 +2085,7 @@ func pickWithheldAlert(account string, e event.Envelope, p event.TargetsDecidedP
 	month := session[:len("2006-01")]
 	key := fmt.Sprintf("%s:%s:%s@%s", KindPickWithheld, month, pick.InstrumentID, account)
 	body := fmt.Sprintf("The rebalance for the session ending %s withheld %s for this month because its mark was missing (%s): %s. Its unbought allocation stays in cash for the month and is not redistributed. This missing mark does not degrade the account; other picks proceed subject to the gate's other limits. Check the adapter's recorded contract lookup and the instrument at IBKR. Acknowledging this page stops repeats; it does not buy the pick or change the decision.", session, pick.InstrumentID, pick.Failure, pick.Detail)
-	return Alert{Key: key, Kind: KindPickWithheld, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+	return Alert{Key: key, Kind: KindPickWithheld, Lifecycle: LifecycleRepeat, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: %s withheld this month (missing mark: %s — %s)", account, pick.InstrumentID, pick.Failure, pick.Detail),
 		Body:  body + acknowledgeLine(key)}
 }
@@ -2168,7 +2177,7 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 		}
 	}
 	return Alert{
-		Key: key, Kind: KindSellHeldBack, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Key: key, Kind: KindSellHeldBack, Lifecycle: LifecycleRepeat, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: sell of %s held back, %s of its %s shares counted as already being sold", label, s.instrumentID, counted, held),
 		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account%s Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it, approved as step (4) says: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included. Then check executions and the actual position. (3) If you want to sell now, use the IRA rule in docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5, for how many, never more than IBKR shows held now. This page counts shares already being sold and shares held: neither is a number to sell. Wait until your order has filled or been cancelled. (4) %s; resuming the stopped run keeps the count.%s",
 			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, effect, s.instrumentID, stop, approve, acknowledgeLine(key)),

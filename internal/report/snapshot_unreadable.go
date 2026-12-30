@@ -90,7 +90,7 @@ func (u *unreadableSnapshots) unreadAlert(e event.Envelope, err error) Alert {
 	text := fmt.Sprintf("The log holds broker snapshot record %s, recorded at %s, which the reporter cannot read, so it cannot tell you what the snapshot says, or whether it lists a value IBKR did not give. The engine makes the same checks, so it should have refused the record too, but the log does not say whether it did. If it did, the adapter has stopped with the record in its pending file, sends nothing more for the account, and every start stops again until a person has settled it: docs/manual/ibkr-adapter.md, \"Every stop, and the command that settles it\", the row \"the engine refused the input\", and, once the owner has approved a fresh run of the engine, the row \"awaits its reply from an earlier engine run\", which has the command. Starting the adapter again does not settle it.%s The adapter is built never to send such a record, so this is a fault in itself: check that the engine, the adapter and the reporter are from the same release, and look at the adapter's journal. This page changes nothing the engine does, and comes once until a broker snapshot reads.",
 		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), effect)
 	return Alert{
-		Key: fmt.Sprintf("%s:%s:%d@%s", KindSnapshotRecordUnread, e.ID, e.Sequence, u.account), Kind: KindSnapshotRecordUnread, Severity: Urgent, AccountID: u.account, At: e.EventTime, Standing: true,
+		Key: fmt.Sprintf("%s:%s:%d@%s", KindSnapshotRecordUnread, e.ID, e.Sequence, u.account), Kind: KindSnapshotRecordUnread, Severity: Urgent, AccountID: u.account, At: e.EventTime, Standing: true, Lifecycle: LifecycleOwn,
 		Title:      fmt.Sprintf("%s: broker snapshot record could not be read", u.account),
 		Body:       text + " Why it does not read: " + strings.ReplaceAll(err.Error(), "\n", "; ") + ".",
 		PublicBody: text + " The reason is in the private channel and the dashboard.",
@@ -118,7 +118,7 @@ func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.Bro
 	if follows {
 		for _, page := range u.unreadPages {
 			ended := fmt.Sprintf(" This has ended: broker snapshot %s was read.", e.ID)
-			out[page].History, out[page].Standing = true, false
+			out[page].History, out[page].Standing, out[page].IncidentEnded = true, false, true
 			out[page].Body += ended
 			out[page].PublicBody += ended
 		}
@@ -131,7 +131,7 @@ func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.Bro
 		case p.Readable(c) && open && follows:
 			delete(u.open, c)
 			if !u.names(page) {
-				out[page].History, out[page].Standing = true, false
+				out[page].History, out[page].Standing, out[page].IncidentEnded = true, false, true
 				out[page].Body += fmt.Sprintf(" This has ended: by broker snapshot %s every value named here had been read again.", e.ID)
 			}
 		case !p.Readable(c) && !open && (u.boost || c != event.BrokerComponentExcessLiquidity):
@@ -177,7 +177,7 @@ func (u *unreadableSnapshots) alert(e event.Envelope, p event.BrokerSnapshotPayl
 		}
 	}
 	return Alert{
-		Key: "snapshot-unreadable:" + e.ID + "@" + u.account, Kind: KindSnapshotUnreadable, Severity: Urgent, AccountID: u.account, At: e.EventTime, Standing: true,
+		Key: "snapshot-unreadable:" + e.ID + "@" + u.account, Kind: KindSnapshotUnreadable, Severity: Urgent, AccountID: u.account, At: e.EventTime, Standing: true, Lifecycle: LifecycleOwn,
 		Title: fmt.Sprintf("%s: broker snapshot could not read %s", u.account, list),
 		Body: fmt.Sprintf("IBKR broker snapshot %s, as of %s, lists as unreadable: %s. An unreadable value is not zero, and the engine uses no figure for it.%s The adapter is built never to send such a snapshot, so this one is a fault in itself: look at the adapter's journal. This page changes nothing the engine does, and comes once until a later snapshot has read what it names.",
 			e.ID, p.AsOf.UTC().Format(time.RFC3339), list, effect),
