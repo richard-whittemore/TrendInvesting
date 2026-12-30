@@ -1377,11 +1377,14 @@ The delivery rules:
   and replaces strictly later times with zero, even for channels set aside
   or omitted. Old alerts the channel never took can arrive, each once:
   refusals, and acknowledged Halted and Degraded incidents too (an
-  emergency on Pushover). Recorded keys still prevent resends. A reminder
-  whose last send time is ahead of the clock waits until the clock reaches
-  that time plus the repeat interval. You can see a duplicate if a
-  restored file lacks the key or the reporter stopped between delivery
-  and recording it.
+  emergency on Pushover). Recorded keys still prevent resends. You can see
+  a duplicate if a restored file lacks the key or the reporter stopped
+  between delivery and recording it.
+
+  If the last send time is ahead of the clock, the reporter moves it back
+  to the earlier of the two readings and counts the repeat interval from
+  there. Until the reporter saves that change, the reminder is due at once
+  under the usual paging rules.
 
   A channel with a zero start time and no state-at-start key gets the
   standing page if anything is in force, even on a later firing. A failed
