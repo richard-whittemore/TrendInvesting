@@ -6,6 +6,7 @@ Event types written in place are not compared. A Go <Type>SchemaVersion
 is the version of an ordinary whole-share payload, not the newest one,
 so every pair names the exact Go constant it means.
 """
+import ast
 import re
 import sys
 import unittest
@@ -141,13 +142,23 @@ class WireVersionsTest(unittest.TestCase):
 
     def test_the_loop_uses_the_shared_envelope_version(self):
         self.assertEqual(loop.ENVELOPE_VERSION, self.event["CurrentEnvelopeVersion"])
-        source = (REPO / "adapter/ibkr/loop.py").read_text()
-        self.assertIsNone(re.search(r"^ENVELOPE_VERSION\s*=\s*\d", source, re.M))
+        self.assert_imported_not_defined("loop.py", "ENVELOPE_VERSION", "relay", "ENVELOPE_VERSION")
 
     def test_the_verdict_record_uses_the_shared_quantity_limit(self):
         self.assertEqual(verdict_record._UNITS_MAX, quantities.INT64_MAX)
-        source = (REPO / "adapter/ibkr/verdict_record.py").read_text()
-        self.assertIsNone(re.search(r"\b(?:2\s*\*\*|1\s*<<)\s*63\b", source))
+        self.assert_imported_not_defined("verdict_record.py", "_UNITS_MAX", "quantities", "INT64_MAX")
+
+    def assert_imported_not_defined(self, module, name, source_module, source_name):
+        """module binds name only by importing source_name from source_module, never by its own assignment."""
+        tree = ast.parse((REPO / "adapter/ibkr" / module).read_text())
+        imported = [alias for node in tree.body if isinstance(node, ast.ImportFrom) and node.module == source_module
+                    for alias in node.names if (alias.asname or alias.name) == name]
+        self.assertEqual([alias.name for alias in imported], [source_name])
+        bound = [node.lineno for node in ast.walk(tree)
+                 if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+                 for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                 for leaf in ast.walk(target) if isinstance(leaf, ast.Name) and leaf.id == name]
+        self.assertEqual(bound, [], "{} assigns {} itself".format(module, name))
 
     def test_the_flex_dividend_record_matches_its_go_reader(self):
         self.assertEqual(flex.DIVIDEND_RECORD,
