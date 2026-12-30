@@ -16,7 +16,7 @@ env:
   COVERAGE_MIN: "80.0"
   GOTOOLCHAIN: local
   # The shellcheck pin, set once: the lint job and the job that runs make
-  # check-main (whose lint runs shellcheck.sh) install this release, and
+  # check-main-ci (whose lint runs shellcheck.sh) install this release, and
   # scripts/shellcheck/shellcheck.sh reads the version from here
   # (docs/dependency-policy.md, "Pinned linter binaries"; docs/development.md, "Shell lint").
   SHELLCHECK_VERSION: "0.11.0"
@@ -43,9 +43,9 @@ concurrency:
 # the replaced run's `go` fails, which can only hold a merge back
 # (docs/development.md, "Local checks").
 #
-# The full set (go-arm64, marketdata-amd64, the deploy shards and their
-# summary) runs on a push and on a pull request that is not a draft; a draft
-# skips it, so its run starts the light set and `go` alone. A draft cannot
+# The full set (go-arm64, marketdata-amd64, the engine and deploy shards
+# and their summaries) runs on main and on pull requests ready for review.
+# A draft runs only the light set and `go`. A draft cannot
 # merge, and its `go` is named `go (draft)`, so no draft's run supplies the
 # required `go` (docs/development.md, "What CI runs").
 jobs:
@@ -62,6 +62,8 @@ jobs:
     if: always()
     needs:
       - go-amd64
+      - go-amd64-engine-shard
+      - go-amd64-coverage
       - go-arm64
       - marketdata-amd64
       - deploy-amd64
@@ -72,6 +74,8 @@ jobs:
       - name: Require every gating job
         env:
           AMD64_RESULT: ${{ needs.go-amd64.result }}
+          ENGINE_RESULT: ${{ needs.go-amd64-engine-shard.result }}
+          COVERAGE_RESULT: ${{ needs.go-amd64-coverage.result }}
           ARM64_RESULT: ${{ needs.go-arm64.result }}
           MARKETDATA_RESULT: ${{ needs.marketdata-amd64.result }}
           DEPLOY_RESULT: ${{ needs.deploy-amd64.result }}
@@ -89,11 +93,15 @@ jobs:
             test "$RULE_SURFACE_RESULT" = skipped
           fi
           if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then
+            test "$ENGINE_RESULT" = skipped
+            test "$COVERAGE_RESULT" = skipped
             test "$ARM64_RESULT" = skipped
             test "$MARKETDATA_RESULT" = skipped
             test "$DEPLOY_RESULT" = skipped
             echo "Full set skipped, draft: it runs when the pull request is marked ready for review."
           else
+            test "$ENGINE_RESULT" = success
+            test "$COVERAGE_RESULT" = success
             test "$ARM64_RESULT" = success
             test "$MARKETDATA_RESULT" = success
             test "$DEPLOY_RESULT" = success
@@ -330,7 +338,7 @@ jobs:
         env:
           SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}
         run: |
-          python3 scripts/ci-jobs/check_deploy.py < "$RUNNER_TEMP/deploy-jobs.json"
+          python3 scripts/ci-jobs/check_shards.py deploy < "$RUNNER_TEMP/deploy-jobs.json"
 
   go-amd64:
     concurrency:
@@ -352,7 +360,7 @@ jobs:
           cache: true
 
       - name: Install pinned shellcheck
-        # make check-main runs scripts/shellcheck/shellcheck.sh, which requires the
+        # make check-main-ci runs scripts/shellcheck/shellcheck.sh, which requires the
         # pinned version; the runner image's own shellcheck is older. Verified
         # by SHA-256 like the lint job's copy (docs/dependency-policy.md).
         run: |
@@ -369,10 +377,109 @@ jobs:
         run: ./scripts/go-mod-download.sh
 
       - name: Run quality gates
-        # All of make check but the market-data suite, which marketdata-amd64
-        # runs, and the deploy tests, which deploy-amd64-shard runs, under the same
-        # temporary folder wrapper (Makefile, check-main).
-        run: ./scripts/isolated-tmp/run.sh make check-main
+        # The engine runners contribute the remaining tests to the coverage
+        # job's single floor check (docs/development.md, "What CI runs").
+        run: ./scripts/isolated-tmp/run.sh make check-main-ci
+
+      - name: Upload coverage for the other packages
+        if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-profile-${{ github.run_attempt }}-rest
+          path: rest.out
+          if-no-files-found: error
+          retention-days: 1
+
+  go-amd64-engine-shard:
+    name: go-amd64-engine-shard (${{ matrix.shard }})
+    # Each race-enabled shard gets a runner so the other packages cannot
+    # exhaust its 20-minute timeout (docs/development.md, "Sharded Go tests").
+    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    concurrency:
+      group: ci-go-amd64-engine-shard-${{ matrix.shard }}-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go modules for the engine
+        run: ./scripts/go-mod-download.sh
+
+      - name: Run the engine shard
+        run: ./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}
+
+      - name: Upload engine coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-profile-${{ github.run_attempt }}-engine-${{ matrix.shard }}
+          path: |
+            engine-${{ matrix.shard }}.out
+            engine-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  go-amd64-coverage:
+    concurrency:
+      group: ci-go-amd64-coverage-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
+    needs: [go-amd64, go-amd64-engine-shard]
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go modules
+        run: ./scripts/go-mod-download.sh
+
+      # A cancelled shard can be missing from a successful matrix result.
+      # Check the jobs and profiles of this attempt only (docs/development.md, "What CI runs").
+      - name: List jobs for this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" > "$RUNNER_TEMP/engine-jobs.json"
+
+      - name: Require every engine shard
+        env:
+          REST_RESULT: ${{ needs.go-amd64.result }}
+          SHARDS_RESULT: ${{ needs.go-amd64-engine-shard.result }}
+        run: |
+          test "$REST_RESULT" = success
+          python3 scripts/ci-jobs/check_shards.py engine < "$RUNNER_TEMP/engine-jobs.json"
+
+      - name: Download coverage profiles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: go-profile-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/profiles
+
+      - name: Merge profiles and check the coverage floor
+        run: ./scripts/isolated-tmp/run.sh make coverage-merge
 
       - name: Add coverage to job summary
         if: always()
