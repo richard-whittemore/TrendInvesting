@@ -106,10 +106,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   with one mark and no new account state. Its bytes stay intact and both
   readers refuse the line. Engine tests repeat every case through the
   engine's own composition, with the writer off and on, and check that both
-  `-resume` and a fresh `-approval` refuse the log for a person. Over the
-  socket, a refused fill or snapshot gets one error reply and the run stops
-  with no clean stop marker. After the refusal, the still-open guard answers
-  every request, even the earlier one that released an order, with the stop.
+  `-resume` and a fresh `-approval` refuse the log for a person. When the
+  flush finishes within the deadline, a refused fill or snapshot gets one
+  error reply and the run stops with no clean stop marker. After the
+  refusal, the still-open guard answers every request with the stop,
+  even the earlier one that released an order.
   Over the socket, a clearance under the adapter's name is refused by
   the identity check whether its payload is clean or repeats a key. In
   the operator inbox, a clearance cannot be decoded if it repeats a
@@ -208,11 +209,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The account state tests also cover two stops while serving the adapter
   (ADR 0030 §§1, 3). A failure after counting a report blocks
   resume. A refused broker snapshot or reconciliation blocks both resume
-  and a fresh start. In each case the engine must flush the mark, return
-  only the error and stop without writing a new account state. If the
-  log write or flush fails, the engine releases no decisions from that
-  input, even when the commit reads back. The shutdown journal keeps
-  the full group. These tests use synthetic accounts. The installed
+  and a fresh start. The engine flushes the mark before replying with
+  the error and writes no new account state. While the flush is pending,
+  the client can receive a timeout and then a frame error. In the
+  Momentum tests, shutdown waits for that flush to succeed or fail before
+  writing the journal and exiting in error. The journal keeps the full
+  group. A failed write or flush earns no delivery credit even if the
+  commit is visible. These tests use synthetic accounts. The installed
   engine is unchanged.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
