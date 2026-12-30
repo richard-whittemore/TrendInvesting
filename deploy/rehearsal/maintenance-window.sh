@@ -78,9 +78,21 @@ check_window_delivery() {
   ! grep -q '"held:' "$record" || fail "a hold remains after paging $key"
 }
 
+# flex_status_now: a synthetic Boost Flex status, as the reader writes one
+# as it begins a reading (internal/event/flex.go, DecodeFlexStatus), stamped
+# now in whole seconds. The clean container has no reader, so without it the
+# first reporter firing sends the missing-reading alert
+# (docs/manual/reconciliation.md, "When no reading ran"), which a window does
+# not hold, and the drills' page counts would include it.
+flex_status_now() { printf '{"state":"running","checked_at":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; }
+
 rehearse_maintenance_window() {
   /deploy/release.sh --install >/dev/null || fail "release.sh --install failed"
   test -x /usr/local/sbin/ti-maintenance || fail "release.sh --install did not install ti-maintenance"
+  install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/flex /var/lib/trend-investing/flex/boost
+  flex_status_now >/var/lib/trend-investing/flex/boost/cash-movements.jsonl.status.json || fail "cannot write the Boost Flex status"
+  chown ti-trader:ti-trader /var/lib/trend-investing/flex/boost/cash-movements.jsonl.status.json
+  chmod 0640 /var/lib/trend-investing/flex/boost/cash-movements.jsonl.status.json
   new_episode
   rehearse_data_hold
   rehearse_engine_window
