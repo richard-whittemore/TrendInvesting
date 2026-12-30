@@ -39,8 +39,8 @@ no other key is allowed:
   risk_reducing are the same on every attempt of one order (a retry
   carries its input unchanged)
   identifiers          run, input_id, client_order_id, instrument_id and each
-                       reservation: non-blank, no surrounding space or
-                       Unicode format characters
+                       reservation: one or more printable ASCII characters
+                       with no spaces (U+0021 through U+007E)
   configuration_hash   "sha256:" and 64 lower-case hex (ADR 0016), or null
                        on a refused or error mirror only
   read_time, read_time_fresh, read_time_source
@@ -93,7 +93,6 @@ import json
 import os
 import re
 import stat
-import unicodedata
 
 from datetime import datetime
 
@@ -259,11 +258,12 @@ def _is_str(v):
 
 
 def _is_id(v):
-    """Require a non-blank identifier without surrounding whitespace or Unicode format characters.
+    """Require a non-empty identifier of printable ASCII characters with no spaces.
 
-    A trailing space or an invisible character can make two different order keys look the same.
+    This keeps invisible characters and Unicode look-alikes from making two different order keys
+    look the same (docs/manual/ibkr-adapter.md, "The send-verdict record").
     """
-    return _is_str(v) and v.strip() == v and all(unicodedata.category(c) != "Cf" for c in v)
+    return _is_str(v) and all("!" <= c <= "~" for c in v)
 
 
 _UTC_FORMAT = "%Y-%m-%dT%H:%M:%S"
