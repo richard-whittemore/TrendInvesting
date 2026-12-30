@@ -1338,8 +1338,11 @@ class RecordVerifyTest(unittest.TestCase):
                     with open(path, "w") as f:
                         f.write(nested_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", levels, where))
                     self.assertIsNotNone(record.read(path))
-                    with mock.patch.object(record, "read", wraps=record.read) as read:
+                    with mock.patch.object(record, "read", wraps=record.read) as read, \
+                            mock.patch.object(record, "nested_deeper_than_stream_depth",
+                                              wraps=record.nested_deeper_than_stream_depth) as scan:
                         self.assertIsNone(record.verify(path))
+                        scan.assert_called_once_with(path)
                         self.assertEqual(read.call_count, whole_reads)
 
     def test_brackets_and_escapes_in_strings_do_not_count_as_nesting(self):

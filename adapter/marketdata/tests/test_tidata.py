@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from marketdata import encode, massive, nyse_calendar, record, tidata
+from marketdata import encode, history, massive, nyse_calendar, record, tidata
 from marketdata.tests.test_marketdata import make_client, midnight_ms, write_depth_boundary_dividends
 
 D = dt.date
@@ -1688,6 +1688,31 @@ class RetryAndInputTest(unittest.TestCase):
             status, _, err = job.main(now)
             self.assertEqual(status, 0, err)
             self.assertEqual(job.client.calls, [])   # the day and its action window were recorded by the first try
+
+    def test_action_readers_report_invalid_utf8_beyond_the_first_chunk_as_read_does(self):
+        row = dict(id="D", ticker="A", ex_dividend_date=str(BASE), cash_amount=1)
+        rec = {"kind": "dividends", "from": str(BASE), "session": str(BASE), "rows": [row]}
+        digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, record.filename(rec))
+            with open(path, "wb") as f:
+                f.write(json.dumps({"sha256": digest, "record": rec}).encode())
+                f.write(b" " * record.CHUNK + b"\xff")
+            with self.assertRaises(record.Corrupt) as whole:
+                record.read(path)
+            self.assertIn(path, str(whole.exception))
+            self.assertIsInstance(whole.exception.__cause__, UnicodeDecodeError)
+            rows = []
+            for name, read in (
+                ("iter_rows", lambda: rows.extend(record.iter_rows(path, {}))),
+                ("load_actions", lambda: history.load_actions(d, "dividends", BASE, BASE, tickers={"A"})),
+                ("_actions_reach", lambda: tidata._actions_reach(d, BASE)),
+            ):
+                with self.subTest(reader=name):
+                    with self.assertRaises(record.Corrupt) as refused:
+                        read()
+                    self.assertEqual(str(refused.exception), str(whole.exception))
+                    self.assertEqual(rows, [])
 
     def test_actions_reach_refuses_a_repeated_field_at_the_decoder_depth_limit(self):
         with tempfile.TemporaryDirectory() as d:

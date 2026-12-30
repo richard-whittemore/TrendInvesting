@@ -247,8 +247,11 @@ class GroupedReuseCheckTest(unittest.TestCase):
                 with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
                     path = raw(d, nested_document(grouped_rec(bars=[bar("A", day=REUSED)]), "bars", levels, where))
                     self.assertIsNotNone(history.read_grouped(path, REUSED))
-                    with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read:
+                    with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read, \
+                            mock.patch.object(record, "nested_deeper_than_stream_depth",
+                                              wraps=record.nested_deeper_than_stream_depth) as scan:
                         self.assertIsNone(history.verify_grouped(path, REUSED))
+                        scan.assert_called_once_with(path)
                         self.assertEqual(read.call_count, whole_reads)
 
     def test_verify_grouped_decides_as_read_grouped(self):
