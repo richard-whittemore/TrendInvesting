@@ -1645,7 +1645,7 @@ cannot cancel it when the unit recovers:
   not even on the channels it reaches after the failure; only the pages and
   reminders started after that failed save in the same firing do (if none
   follows, nothing on the phone is marked, though the hook or the check still
-  fails with `reporter: write state`). Those later pages' Pushover title starts "Reporter state not saved." (the instruction carries
+  fails with `reporter: write state`). Their Pushover title starts "Reporter state not saved." (the instruction carries
   no extra ending) and their full notice ends "acknowledge it by hand." Such a
   later page may itself still be recorded, and is then cancelled as usual.
 
