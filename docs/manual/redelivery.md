@@ -224,7 +224,10 @@ a folder, the command refuses without changing anything: the adapter's
 files are never links. It also refuses when the lock belongs to another
 user than the pending file, or can't be opened. A command that reads the
 pending input refuses if the file appeared, disappeared or was replaced
-(even by a link to the same file) since the owner check. Check the adapter's folder.
+(even by a link to the same file) since the owner check. A command also
+refuses if someone replaces an existing lock or the required decisions
+file between the owner check and the moment the command opens it.
+Check the adapter's folder.
 
 The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but

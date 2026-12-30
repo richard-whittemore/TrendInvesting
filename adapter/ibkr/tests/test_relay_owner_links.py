@@ -1,5 +1,7 @@
 """Owner commands use the files they inspected (docs/manual/redelivery.md, "Who runs the commands")."""
+import json
 import os
+import signal
 import sys
 import unittest
 from pathlib import Path
@@ -20,21 +22,39 @@ class OwnerLinkTests(unittest.TestCase):
     def resolve(self):
         relay.resolve(self.pending, "tw-1", "sent", "IBKR shows tw-1", today=self.today)
 
-    def check_pending_swap(self, command, replace):
-        self.pending.mark("tw-1", "handing-over")
+    def check_swap(self, command, path, replace):
         flock = relay.fcntl.flock
 
         def lock_then_replace(fd, flags):
             flock(fd, flags)
             if flags & relay.fcntl.LOCK_EX:
-                replace(Path(self.pending.path))
+                replace(Path(path))
 
         with mock.patch.object(relay.fcntl, "flock", lock_then_replace):
             with self.assertRaisesRegex(relay.ResolveRefused, "check the adapter's folder") as caught:
                 command()
-        self.assertIn(self.pending.path, str(caught.exception))
+        self.assertIn(path, str(caught.exception))
+
+    def check_pending_swap(self, command, replace):
+        self.pending.mark("tw-1", "handing-over")
+        self.check_swap(command, self.pending.path, replace)
         self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
         self.assertEqual(self.pending.decisions(), [])
+
+    def replace_with_fifo(self, path):
+        def timed_out(signum, frame):
+            self.fail("blocked on FIFO {}".format(path))
+
+        path.rename(self.folder / "original")
+        os.mkfifo(path)
+        previous = signal.signal(signal.SIGALRM, timed_out)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        signal.alarm(5)
+        self.addCleanup(signal.alarm, 0)
+
+    def test_pending_fifo_is_refused_without_blocking(self):
+        self.pending.save(test_relay.envelope(0))
+        self.check_pending_swap(self.resolve, self.replace_with_fifo)
 
     def test_pending_link_to_the_inspected_inode_is_refused(self):
         journal = test_relay.write_engine_journal(self.folder / "engine.log", [])
@@ -67,6 +87,30 @@ class OwnerLinkTests(unittest.TestCase):
     def test_a_pending_file_that_appears_is_refused(self):
         self.check_pending_swap(self.resolve, lambda path: self.pending.save(test_relay.envelope(0)))
 
+    def test_run_ended_refuses_a_changed_input_during_refusal(self):
+        journal = self.folder / "fresh.log"
+        journal.write_text(test_relay.chained([test_relay.log_header()] + test_relay.log_group(1, [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"})])))
+        original = dict(test_relay.envelope(0), recorded_at="2026-10-16T20:00:00Z")
+        current = dict(original, id="e:1")
+
+        def substitute():
+            if in_place:
+                Path(self.pending.path).write_text(json.dumps(replacement))
+            else:
+                self.pending.save(replacement)
+
+        for in_place, replacement in ((False, current), (True, current), (True, dict(original, sequence=2.0))):
+            with self.subTest(in_place=in_place, replacement=replacement):
+                self.pending.record_run("session:0", "earlier", "earlier.log")
+                self.pending.save(original)
+                with mock.patch.object(self.pending, "refusal", substitute):
+                    with self.assertRaisesRegex(relay.ResolveRefused,
+                                                "pending file .* changed; check the adapter's folder"):
+                        relay.resolve_run_ended(self.pending, "session:0", "run ended", str(journal), today=self.today)
+                self.assertEqual(self.pending.load(), replacement)
+                self.assertEqual(self.pending.run_ended(), [])
+
     def test_lock_replaced_with_a_link_at_open_is_refused(self):
         self.pending.save(test_relay.envelope(0))
         lock = Path(self.pending.lock_path)
@@ -86,6 +130,27 @@ class OwnerLinkTests(unittest.TestCase):
                 self.resolve()
         self.assertTrue(lock.is_symlink())
         self.assertEqual(target.read_bytes(), b"keep this")
+
+    def test_lock_replaced_with_another_regular_file_is_refused_before_flock(self):
+        self.pending.save(test_relay.envelope(0))
+        self.pending.mark("tw-1", "handing-over")
+        replacement = self.folder / "replacement"
+        replacement.touch()
+        real_open = os.open
+
+        def swap(path, flags, *args, **kwargs):
+            if path == self.pending.lock_path:
+                replacement.replace(path)
+            return real_open(path, flags, *args, **kwargs)
+
+        with open(self.pending.lock_path, "w") as held:
+            relay.fcntl.flock(held, relay.fcntl.LOCK_EX)
+            with mock.patch.object(os, "open", swap), mock.patch.object(relay.fcntl, "flock") as flock:
+                with self.assertRaisesRegex(relay.ResolveRefused, "lock .* changed; check the adapter's folder"):
+                    self.resolve()
+                flock.assert_not_called()
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+        self.assertEqual(self.pending.decisions(), [])
 
     def test_distinct_owners_are_refused_on_opposite_sides_of_the_lock_open(self):
         self.pending.save(test_relay.envelope(0))
@@ -123,6 +188,45 @@ class OwnerLinkTests(unittest.TestCase):
 
     def settle(self):
         relay.settle_ended_run(self.pending, str(self.folder / "engine.log"), "owner", "run ended")
+
+    def decisions_without_pending_input(self):
+        journal = test_relay.write_engine_journal(self.folder / "engine.log", [])
+        (self.folder / relay.ENGINE_LOCK).touch()
+        self.pending.record_decision({"client_order_id": "tw-1", "decision": "sent",
+                                      "run": relay.run_identity(journal)})
+
+    def test_settle_refuses_decisions_replaced_with_a_link_or_regular_file(self):
+        self.decisions_without_pending_input()
+
+        def replace(path):
+            original = path.rename(self.folder / "original")
+            if link:
+                path.symlink_to(original)
+            else:
+                path.write_bytes(original.read_bytes())
+
+        for link in (False, True):
+            with self.subTest(link=link):
+                self.check_swap(self.settle, self.pending.decisions_path, replace)
+
+    def test_settle_refuses_a_decisions_fifo_without_blocking(self):
+        self.decisions_without_pending_input()
+        self.check_swap(self.settle, self.pending.decisions_path, self.replace_with_fifo)
+        self.assertEqual(self.pending.handovers(), {})
+        self.assertFalse(Path(self.pending.never_sent_path).exists())
+
+    def test_settle_uses_one_decisions_snapshot_without_pending_input(self):
+        self.decisions_without_pending_input()
+        with mock.patch("builtins.open", wraps=open) as opened:
+            self.settle()
+        reads = [call for call in opened.call_args_list if call.args[0] == self.pending.decisions_path]
+        self.assertEqual(len(reads), 1)
+
+    def test_null_pending_input_cannot_authorize_uninspected_decisions(self):
+        self.decisions_without_pending_input()
+        Path(self.pending.path).write_text("null")
+        with self.assertRaises(relay.ResolveRefused):
+            self.settle()
 
     def test_retire_and_settle_refuse_a_pending_link_before_creating_the_lock(self):
         self.pending.save(test_relay.envelope(0))
