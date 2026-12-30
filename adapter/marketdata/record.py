@@ -257,12 +257,18 @@ class _Text:
 
 
 def iter_rows(path, header, key="rows"):
-    """The rows of the recording at ``path`` (its ``key`` list), yielded one at a time, its other fields put
-    in ``header`` after the last row, checked against its digest as read checks it but holding one row and
-    CHUNK characters, never the whole file (docs/live-trading/lessons-2026-10.md L1). The digest is taken as
-    the rows go by, so Corrupt is raised after the last row and a caller keeps nothing from a file that
-    raises; a file not laid out as write lays it out is read whole by read only if no row was yielded yet,
-    and is otherwise Corrupt (rows no digest covers, such as a repeated key, are never passed on)."""
+    """Yield the recording's ``key`` rows and put its other fields in ``header`` after the last row.
+
+    Normally hold one row and CHUNK characters (docs/live-trading/lessons-2026-10.md L1). Before yielding
+    any row, defer to read if the text nests beyond STREAM_DEPTH anywhere, even in a value a repeated key
+    replaces (docs/manual/market-data.md, "Memory the data job needs").
+
+    The streamed digest is checked after the last row, so callers must discard all rows on failure.
+    A layout unlike write's falls back to read only before the first row. After that it is Corrupt,
+    since a repeated key could leave rows uncovered by the digest."""
+    if nested_deeper_than_stream_depth(path):
+        yield from _whole_rows(path, header, key)
+        return
     yielded = 0
     with open(path) as f:
         text, digest, fields, stated = _Text(f), hashlib.sha256(), {}, None
@@ -315,14 +321,18 @@ def iter_rows(path, header, key="rows"):
     if stated is not None:
         if digest.hexdigest() != stated:
             raise Corrupt(path)
+        header.update(fields)
     else:
-        whole = read(path)   # raises Corrupt; else the layout was the reader's limit, not the file's fault
-        rows = whole.get(key)
-        if not isinstance(rows, list):
-            raise Corrupt(path)
-        yield from rows
-        fields = {k: v for k, v in whole.items() if k != key}
-    header.update(fields)
+        yield from _whole_rows(path, header, key)
+
+
+def _whole_rows(path, header, key):
+    whole = read(path)
+    rows = whole.get(key)
+    if not isinstance(rows, list):
+        raise Corrupt(path)
+    yield from rows
+    header.update({k: v for k, v in whole.items() if k != key})
 
 
 # Nesting of objects and arrays, counted in a recording's text from the document itself, beyond which

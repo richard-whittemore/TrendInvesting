@@ -1267,6 +1267,47 @@ def depth_boundary_document(rec, key, where="row"):
     return nested_document(rec, key, decoder_depth_limit(), where)
 
 
+def write_depth_boundary_dividends(directory, day):
+    row = dict(id="D", ticker="A", ex_dividend_date=str(day), cash_amount=1)
+    rec = {"kind": "dividends", "from": str(day), "session": str(day), "rows": [row]}
+    with open(os.path.join(directory, record.filename(rec)), "w") as f:
+        f.write(depth_boundary_document(rec, "rows", "repeated"))
+
+
+class RecordRowDepthTest(unittest.TestCase):
+    def test_iter_rows_refuses_the_decoder_depth_limit_before_yielding(self):
+        for where in ("row", "field", "repeated"):
+            with self.subTest(where=where), tempfile.TemporaryDirectory() as d:
+                # "bars" sorts before "extra", so the deep record field comes after a readable bar.
+                key = "bars" if where == "field" else "rows"
+                path = os.path.join(d, "recording.json")
+                with open(path, "w") as f:
+                    f.write(depth_boundary_document({key: [{"id": "D"}]}, key, where))
+                with self.assertRaises(record.Corrupt) as whole:
+                    record.read(path)
+                self.assertIsInstance(whole.exception.__cause__, RecursionError)
+                rows = []
+                with self.assertRaises(record.Corrupt) as refused:
+                    rows.extend(record.iter_rows(path, {}, key))
+                self.assertEqual(rows, [])
+                self.assertEqual(str(refused.exception), str(whole.exception))
+                self.assertIsInstance(refused.exception.__cause__, RecursionError)
+
+    def test_iter_rows_streams_at_64_levels_and_reads_whole_once_at_65(self):
+        for where in ("row", "field", "repeated"):
+            for levels, whole_reads in ((64, 0), (65, 1)):
+                with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, "dividends.json")
+                    with open(path, "w") as f:
+                        f.write(nested_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", levels, where))
+                    whole = record.read(path)
+                    header = {}
+                    with mock.patch.object(record, "read", wraps=record.read) as read:
+                        self.assertEqual(list(record.iter_rows(path, header)), whole.pop("rows"))
+                        self.assertEqual(read.call_count, whole_reads)
+                    self.assertEqual(header, whole)
+
+
 class RecordVerifyTest(unittest.TestCase):
     """record.verify checks a recording a row at a time and accepts or refuses exactly what record.read does,
     with the same exception and message."""

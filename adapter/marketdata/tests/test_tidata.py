@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import encode, massive, nyse_calendar, record, tidata
-from marketdata.tests.test_marketdata import make_client, midnight_ms
+from marketdata.tests.test_marketdata import make_client, midnight_ms, write_depth_boundary_dividends
 
 D = dt.date
 UTC = dt.timezone.utc
@@ -1688,6 +1688,13 @@ class RetryAndInputTest(unittest.TestCase):
             status, _, err = job.main(now)
             self.assertEqual(status, 0, err)
             self.assertEqual(job.client.calls, [])   # the day and its action window were recorded by the first try
+
+    def test_actions_reach_refuses_a_repeated_field_at_the_decoder_depth_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_depth_boundary_dividends(d, BASE)
+            with self.assertRaises(record.Corrupt) as refused:
+                tidata._actions_reach(d, BASE)
+            self.assertIsInstance(refused.exception.__cause__, RecursionError)
 
     def test_action_windows_with_a_hole_reach_only_to_the_hole(self):
         with tempfile.TemporaryDirectory() as d:
