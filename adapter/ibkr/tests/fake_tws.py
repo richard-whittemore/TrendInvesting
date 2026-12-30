@@ -215,6 +215,7 @@ class FakeTWS(TWSApi):
         self.commissions = {}
         self.client_id = None
         self.placed = []
+        self.mapped_orders = []
         self.on_place = None
         self.place_error = None
         self.can_place = True
@@ -579,12 +580,14 @@ class FakeTWS(TWSApi):
         # accepts anything, at its configured account scale (ADR 0026 D7-F).
         from real_client import ibapi_order, ORDER_REQUEST_FIELDS, ORDER_FIELDS_SET
         fields = dict.fromkeys(ORDER_REQUEST_FIELDS)
-        fields.update(dict(ORDER_FIELDS_SET))
-        ibapi_order(order_, lambda: SimpleNamespace(**fields), scale=self.quantity_scale)
+        # Leave defaults unset so a missing assignment is visible on the mapped order (ADR 0026 point 2).
+        fields.update(dict.fromkeys(name for name, _ in ORDER_FIELDS_SET))
+        mapped = ibapi_order(order_, lambda: SimpleNamespace(**fields), scale=self.quantity_scale)
         self.calls.append(("place_order", order_id))
         if self.place_error is not None:
             raise self.place_error
         self.placed.append((order_id, contract_, order_))
+        self.mapped_orders.append(mapped)
         # IBKR's next valid ID on a later connect is past every ID used.
         self.next_order_id = max(self.next_order_id, order_id + 1)
         if self.on_place is not None:
