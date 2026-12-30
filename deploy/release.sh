@@ -184,10 +184,12 @@ while read -r -a entry; do
 done <<<"$release_programs"
 test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
-# state_entry PATH TYPE [read|digest] prints "present" for the requested file or
+# state_entry PATH TYPE [read|digest|record] prints "present" for the requested file or
 # directory, nothing for absence and fails on links or inspection errors.
-# Both options require a full read. digest prints the SHA-256 instead of
-# "present" for unlocked comparisons (docs/manual/server.md, "Release state").
+# read checks the entire file and digest returns its SHA-256. Both snapshot
+# records fit in 256 bytes (at most three named digests). record rejects NUL
+# and appends a dot to preserve final newlines and distinguish an empty list
+# from absence in shell substitution (server.md, "If a release fails part way").
 state_entry() {
   python3 -I -c '
 import os, stat, sys
@@ -198,7 +200,7 @@ except FileNotFoundError:
 matches = {"file": stat.S_ISREG, "directory": stat.S_ISDIR}
 if not matches[sys.argv[2]](info.st_mode):
     sys.exit(1)
-if sys.argv[3] in ("read", "digest"):
+if sys.argv[3] in ("read", "digest", "record"):
     digest = None
     if sys.argv[3] == "digest":
         import hashlib
@@ -207,6 +209,12 @@ if sys.argv[3] in ("read", "digest"):
     with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             sys.exit(1)
+        if sys.argv[3] == "record":
+            raw = f.read(257)
+            if len(raw) > 256 or b"\0" in raw:
+                sys.exit(1)
+            sys.stdout.buffer.write(raw + b".")
+            sys.exit(0)
         for block in iter(lambda: f.read(65536), b""):
             if digest is not None:
                 digest.update(block)
@@ -689,24 +697,25 @@ engine_set_changed() {
 # fails, so a snapshot without a whole record is never trusted
 # (docs/manual/server.md, "If a release fails part way").
 read_engine_set() {
-  local f=$1/engine-set n1 n2 n3 v
+  local record n1 n2 n3 v
   set_engine='' set_operator='' set_build=''
-  { test ! -L "$f" && test -f "$f" && test -r "$f"; } || return 1
-  { read -r n1 set_engine && read -r n2 set_operator && read -r n3 set_build; } <"$f" 2>/dev/null || return 1
+  record=$(state_entry "$1/engine-set" file record) || return 1
+  { read -r n1 set_engine && read -r n2 set_operator && read -r n3 set_build; } <<<"$record" || return 1
   test "$n1 $n2 $n3" = "ti-engine operator BUILD" || return 1
   for v in "$set_engine" "$set_operator" "$set_build"; do
     test "$v" = absent && continue
     test "${#v}" = 64 || return 1
     case $v in *[!0-9a-f]*) return 1 ;; esac
   done
-  engine_record_matches "$f"
+  engine_record_matches "$record"
 }
 
 # Compare the exact bytes with the values parsed by read_engine_set
 # (server.md, "If a release fails part way").
 engine_record_matches() {
-  test ! -L "$1" && test -f "$1" &&
-    printf 'ti-engine %s\noperator %s\nBUILD %s\n' "$set_engine" "$set_operator" "$set_build" | cmp -s - "$1"
+  local expected
+  printf -v expected 'ti-engine %s\noperator %s\nBUILD %s\n' "$set_engine" "$set_operator" "$set_build" || return 1
+  test "$1" = "$expected."
 }
 
 # Read the snapshot identity and its digest together. Status takes no lock,
@@ -765,6 +774,8 @@ engine_set_problem() {
       fi
     elif test "$want" = absent; then
       if test -e "$d/$f"; then echo "holds $a $f its engine-set records as not kept, so it is damaged"; return 0; fi
+    elif test "$mode" = status; then
+      got=$(state_entry "$d/$f" file digest) && test "$got" = "$want" || return 1
     elif test ! -f "$d/$f"; then
       echo "has lost the $f its engine-set records, so it is damaged"
       return 0
@@ -774,7 +785,11 @@ engine_set_problem() {
     fi
   done
   if test "${2:-}" = checksums; then
-    if test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt"; then
+    # Status needs only the exact comparison. Never reopen the unlocked
+    # path to diagnose a mismatch (server.md, "If a release fails part way").
+    if test "$mode" = status; then
+      got=$(state_entry "$d/checksums.txt" file record) && test "$got" = "$set_sums." || return 1
+    elif test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt"; then
       echo "has no readable checksums.txt, so it cannot say which engine was there before this install"
     elif ! printf '%s' "$set_sums" | cmp -s - "$d/checksums.txt"; then
       # Only diagnose the mismatch. Even a matching pair of digests does
@@ -2197,7 +2212,7 @@ restored_kept() {
 # and operator either never moved or is that engine's own (match_operator).
 put_back() {
   local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_problem build_kept=''
-  local set_engine='' set_operator='' set_build='' set_sums f want
+  local set_engine='' set_operator='' set_build='' set_sums f want clear_after_restore=0
   test ! -f "$d/BUILD" || build_kept=$d/BUILD
   if test "$engine" = 1; then
     # keep_engine writes engine-set last, recording each of ti-engine,
@@ -2220,7 +2235,9 @@ put_back() {
     else
       # install_from opens the inventory again. Refuse a replacement, even
       # another valid list (server.md, "If a release fails part way").
-      if ! engine_record_matches "$d/engine-set" || test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" ||
+      local record
+      if ! record=$(state_entry "$d/engine-set" file record) || ! engine_record_matches "$record" ||
+        test -L "$d/checksums.txt" || test ! -f "$d/checksums.txt" ||
         ! printf '%s' "$set_sums" | cmp -s - "$d/checksums.txt"; then
         die "ALERT: the engine snapshot $d could NOT be put back. Its engine-set or checksums.txt changed or could not be checked again. The install is unfinished. Leave pending in place and stop for the owner to check the release state"
       fi
@@ -2245,12 +2262,12 @@ put_back() {
       log "ALERT: $bin/BUILD does not match the BUILD the engine snapshot $d records"
       engine_restored=0
     fi
-    # With no saved engine, only a pair from the verified target can finish
-    # recovery. BUILD may already be the old one again (server.md, "If a
-    # release fails part way").
+    # With no saved engine, the installed pair must match the verified
+    # target and the restored BUILD must name it (server.md, "If a release
+    # fails part way").
     if test "$engine_restored" = 1 && test "$set_engine" = absent; then
-      local target=$releases/.staging got
-      if test "$mode" = rollback; then target=$releases/$prev; fi
+      local target=$releases/.staging identity=$tag got
+      if test "$mode" = rollback; then target=$releases/$prev identity=$prev; fi
       for f in ti-engine operator; do
         if test "$target" = "$releases/initial" ||
           ! got=$(state_entry "$bin/$f" file digest) || test -z "$got" ||
@@ -2261,6 +2278,11 @@ put_back() {
           break
         fi
       done
+      if test "$keep_pending" = 0 && { ! got=$(snapshot_identity "$bin/BUILD") || test "${got#* }" != "$identity"; }; then
+        put_back_unfinished="BUILD does not name the installed engine"
+        keep_pending=1
+        log "ALERT: the installed pair matches $identity but BUILD does not name it. Do not approve a fresh run until sudo ti-release --engine <tag> completes"
+      fi
     elif test "$engine_restored" = 1 && test "$set_operator" = absent; then
       if operator_source >/dev/null; then
         match_operator || engine_restored=0
@@ -2276,7 +2298,7 @@ put_back() {
         if test "$keep_pending" = 1; then
           log "$releases/.engine-before/pending is kept, so the engine install counts as unfinished until sudo ti-release --engine <tag> completes"
         else
-          clear_pending
+          clear_after_restore=1
         fi
       else
         put_back_unfinished+="${put_back_unfinished:+, }the engine could not be forced to disk"
@@ -2304,9 +2326,22 @@ put_back() {
   fi
   if test "$restored" = 0; then
     log "ALERT: putting $1 back failed partway; the programs in $bin may be a mix of builds: run $remedy"
-    return 1
+  elif ! restore_kept "$1"; then
+    log "ALERT: the programs in $bin may be a mix of builds: run $remedy"
+    restored=0
+  else
+    finish_put_back "$1" "$remedy"
   fi
-  restore_kept "$1" || { log "ALERT: the programs in $bin may be a mix of builds: run $remedy"; return 1; }
+  # Engine recovery is independent, but a failed clear must not cut short
+  # program recovery or the dashboard check (server.md, "If a release fails part way").
+  if test "$clear_after_restore" = 1; then clear_pending; fi
+  test "$restored" = 1
+}
+
+# Finish a restored build and check the dashboard, recording any unfinished
+# steps in put_back_unfinished (server.md, "If a release fails part way").
+finish_put_back() {
+  local remedy=$2
   # The programs restore_kept put back may have no other copy, so they and bin
   # are on disk before the copies kept with NAME go.
   if ! flush_finished "$1"; then

@@ -622,8 +622,10 @@ usable.** Use `sudo ti-release --status` to check the saved files and
 `checksums.txt` against `engine-set`. It shows the saved tag only if that
 check passes and BUILD is a valid identity. Status takes no lock. It
 checks the digest and identity of the same BUILD bytes it reports, so a
-concurrent swap can show the checked tag or `invalid`. A symbolic link at
-`.engine-before` or `.engine-before/initial` gives `invalid`.
+concurrent swap can show the checked tag or `invalid`. If a named pipe
+replaces a snapshot file just before status opens it, status reports
+`invalid` without waiting for a writer. A symbolic link at `.engine-before`
+or `.engine-before/initial` also gives `invalid`.
 
 Before removing `pending`, including during cleanup, `ti-release` checks
 that it still owns the install lock. If another run took over, it leaves
@@ -657,9 +659,10 @@ keeps `pending` and says the build `could NOT be put back`.
   program. It may hold a BUILD. A nonempty list means damage
   (`has no ti-engine but its checksums.txt is not empty`). With no saved
   engine, recovery can leave the new pair in place. Both installed
-  programs must match the target release's checksums. A hand-installed
-  rollback target cannot prove the pair. If either program is missing
-  or the match is unproved, recovery reports `recovery is unfinished`
+  programs must match the target release's checksums and the restored
+  `bin/BUILD` must name that release. A hand-installed rollback target
+  cannot prove the pair. If the pair is unproved or BUILD is missing,
+  invalid or names another build, recovery reports `recovery is unfinished`
   and keeps `pending`. Do not approve a fresh run until
   `sudo ti-release --engine <tag>` completes.
 
@@ -703,7 +706,9 @@ again with the same tag or another whose shadow replay passed. Running
 
 Recovery restores the engine, `operator` and BUILD first, even when the
 saved folder for the other programs is unavailable. It reports the engine
-and programs outcomes separately. Use `ti-release --status` to see the
+and programs outcomes separately. It clears `pending` last, after trying
+to restore the other programs and checking the dashboard when the
+restore succeeds. Use `ti-release --status` to see the
 current and previous tags, each program’s tag (“Installing by class” above),
 the engine build (`engine:`), the saved engine (`engine before last --engine:`),
 an unfinished engine install (`engine install:`), whether `operator` matches

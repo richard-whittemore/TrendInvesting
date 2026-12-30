@@ -784,21 +784,53 @@ for change in record list; do
   expect "$what stops before installing any snapshot program" 'echo ti-reporter v1.2.0' "$(installed ti-reporter)"
 done
 
-# Swap the snapshot just after the list comparison. Status may print the
+# Replace a regular snapshot entry with a pipe between lstat and open.
+# Unlocked status must finish without a writer (server.md, "Release state").
+snap_setup
+rm "$TI_PREFIX/releases/.engine-before/pending"
+mkdir "$work/status-pipe"
+cat >"$work/status-pipe/python3" <<'STUB'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "${4:-}" = "$SWAP" && test -f "$SWAP"; then
+  exec python3 -I -c '
+import os, sys
+original = os.open
+def swap(path, flags):
+    os.rename(path, path + ".saved")
+    os.mkfifo(path)
+    return original(path, flags)
+os.open = swap
+exec(sys.argv.pop(1))
+' "$3" "${@:4}"
+fi
+exec python3 "$@"
+STUB
+chmod +x "$work/status-pipe/python3"
+for f in engine-set ti-engine operator checksums.txt; do
+  what="status when $f becomes a pipe before open"
+  expect "$what" 0 "$(RELEASE_TIMEOUT=10 PATH=$work/status-pipe:$PATH SWAP=$snap/$f run --status)"
+  test -p "$snap/$f" || fail "$what missed the swap"
+  says "$what" "engine before last --engine: invalid"
+  says "$what" "lock: none"
+  if test -f "$snap/$f.saved"; then mv "$snap/$f.saved" "$snap/$f"; fi
+done
+
+# Swap the snapshot just after reading the list. Status may print the
 # checked identity or invalid, never the unchecked replacement (server.md,
 # "If a release fails part way").
 snap_setup
 mkdir "$work/status-swap"
-cat >"$work/status-swap/cmp" <<STUB
+cat >"$work/status-swap/python3" <<STUB
 #!/bin/bash
-"$(command -v cmp)" "\$@" || exit
-if test "\${*: -1}" = "$snap/checksums.txt"; then
+"$(command -v python3)" "\$@" || exit
+if test "\${4:-}" = "$snap/checksums.txt"; then
   mv "$snap" "$work/checked"
   mkdir "$snap"
   echo unchecked >"$snap/BUILD"
 fi
 STUB
-chmod +x "$work/status-swap/cmp"
+chmod +x "$work/status-swap/python3"
 what="status during a snapshot swap"
 expect "$what" 0 "$(PATH=$work/status-swap:$PATH run --status)"
 test -d "$work/checked" || fail "$what missed the swap"
@@ -1125,14 +1157,21 @@ for old_operator in hand missing; do
   expect "$what status" 0 "$(run --status)"
   says "$what" "engine install: UNFINISHED"
 done
+# With no saved engine, the new pair alone cannot vouch for the restored
+# BUILD (server.md, "If a release fails part way").
 for missing in engine build both; do
   fresh_server
   case $missing in engine) rm "$TI_PREFIX/bin/ti-engine" ;; build) rm "$TI_PREFIX/bin/BUILD" ;; both) rm "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" ;; esac
   expect "failed engine release with missing $missing" nonzero "$(nonzero "$(run --engine v1.2.0)")"
   if test "$missing" != build; then
     grep -q 'there was no engine before this install' "$work/out" || fail 'missing engine recovery lacks explanation'
-    if grep -q 'ALERT' "$work/out"; then fail 'missing engine recovery gives mixed-builds ALERT'; fi
-    test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail 'a matching new pair stayed pending'
+    what="new pair with missing $missing before recovery"
+    for f in ti-engine operator; do expect "$what: $f" "echo $f v1.2.0" "$(installed "$f")"; done
+    test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what dropped pending"
+    unfinished "$what" previous "BUILD does not name the installed engine"
+    expect "$what status" 0 "$(run --status)"
+    says "$what" "engine install: UNFINISHED"
+    says "$what" "operator: WARNING: an --engine install did not finish"
   else
     expect "engine restored without prior BUILD" 'echo ti-engine hand' "$(installed ti-engine)"
   fi
@@ -1142,6 +1181,12 @@ for missing in engine build both; do
     expect "prior BUILD restored" hand-build "$(cat "$TI_PREFIX/bin/BUILD")"
   fi
 done
+fresh_server
+rm "$TI_PREFIX/bin/ti-engine"
+echo v1.2.0 >"$TI_PREFIX/bin/BUILD"
+expect "new pair with a matching BUILD" 1 "$(run --engine v1.2.0)"
+says "new pair with a matching BUILD" "there was no engine before this install"
+test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail 'a matching new pair and BUILD stayed pending'
 
 # operator writes the fresh-run approval the engine reads (ADR 0027 §6), so it
 # moves only with the engine's build (docs/manual/server.md, "Installing a
@@ -4660,13 +4705,27 @@ for path in same-tag put-back; do
     put-back) arg=v1.2.0 ;;
   esac
   expect "$what" 1 "$(TAKE_BIN_LOCK=yes synced --engine "$arg")"
-  says "$what" "lost the install lock before publishing releases/.engine-before/pending"
+  if test "$path" = put-back; then
+    says "$what" "lost the install lock before publishing ti-reporter"
+    expect "$what stops before restoring programs" "echo ti-reporter v1.2.0" "$(installed ti-reporter)"
+  else
+    says "$what" "lost the install lock before publishing releases/.engine-before/pending"
+  fi
   expect "$what leaves the holder" 999999 "$(state .lock/pid)"
   test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
 done
 
 # Removal must reach disk after the engine flush, even on a retry or a
 # failed install (server.md, "If a release fails part way").
+fresh_server
+what="pending removal refused on put-back"
+expect "$what setup" 0 "$(synced --engine v1.0.0)"
+entry=$TI_PREFIX/releases/.engine-before/pending
+expect "$what" 1 "$(FAKE_RM_FAIL=$entry synced --engine v1.2.0)"
+says "$what" "could not remove $entry, so the engine install counts as unfinished"
+test -f "$entry" || fail "$what dropped pending"
+all_are "$what" v1.0.0
+
 for path in same-tag put-back install rollback cleanup; do
   fresh_server
   what="pending removal not flushed on $path"
@@ -4684,6 +4743,11 @@ for path in same-tag put-back install rollback cleanup; do
   says "$what" "failed flush after unlink"
   says "$what" "the engine install counts as unfinished"
   test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail "$what missed the removal"
+  if test "$path" = put-back; then
+    all_are "$what" v1.0.0
+    expect "$what checks the restored dashboard" 4 \
+      "$(awk '/^restart ti-dashboard$/ { checks = 0 } /^is-active --quiet ti-dashboard$/ { checks++ } END { print checks }' "$work/ctl.log")"
+  fi
 done
 
 # A mark appearing during snapshot publication belongs to someone else
