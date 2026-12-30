@@ -139,7 +139,10 @@ func bookedFillReconciliation(t *testing.T, start func(*testing.T) cashBookedRun
 }
 
 // fillCostCents is buy p's cost in whole cents: its value and its
-// commission, each rounded to the cent (ADR 0019, amended 2026-12-02).
+// commission, each rounded to the cent. The amendment rounds an order's
+// commission once per order (ADR 0019, amended 2026-12-02); rounding per
+// fill agrees with it only for an order's sole fill, which is the only case
+// these runs build.
 func fillCostCents(p event.TargetWeightFillPayload) int64 {
 	value := p.Price * float64(p.Quantity) / float64(event.QuantityUnits(p.QuantityScale))
 	return int64(math.Round(value*100)) + int64(math.Round(p.Commission*100))
@@ -150,9 +153,12 @@ func fillCostCents(p event.TargetWeightFillPayload) int64 {
 // idempotent redelivery under a fresh envelope ID, or the ordinary
 // reused-fill-ID refusal, a reconciliation's result is the one a control run
 // that never received the redelivery records, and that result is the single
-// booking, the anchor's cash less the fill's one cost, explained by that one fill (ADR 0019,
-// "Explained means": a fill already applied can never be added again to
-// erase a difference; ADR 0019, amended 2026-12-02; fail closed, AGENTS.md).
+// booking, the anchor's cash less the fill's one cost, explained by that one
+// fill (ADR 0019, "Explained means": a fill already applied can never be
+// added again to erase a difference; ADR 0019, amended 2026-12-02; fail
+// closed, AGENTS.md). It sees the booking only through the reconciliation,
+// which is built from the risk gate's fill changes: cash or budget a
+// strategy keeps for its own sizing is not checked here.
 func TestACleanRedeliveryOfACountedFillBooksItsCommissionAndCashOnce(t *testing.T) {
 	for strategy, start := range cashBookedRuns() {
 		t.Run(strategy, func(t *testing.T) {
