@@ -42,7 +42,7 @@ func TestUnflushedJournalStopsForEarlierError(t *testing.T) {
 	requireBriefText(t, err, earlier.Error()+"\nengine: the journal was written, but its name is not yet durable",
 		"Follow the stop sentence (docs/manual/restart.md) first",
 		"If any earlier error was reported, stop for a person and do not approve a fresh run until it is resolved")
-	requireBriefText(t, err, "Never resume this run")
+	requireNoJournalResume(t, err)
 }
 
 // Alone, the unflushed-journal stop still leaves the durable log unmarked, so
@@ -51,12 +51,23 @@ func TestUnflushedJournalStopsForEarlierError(t *testing.T) {
 func TestUnflushedJournalAloneRefusesAResume(t *testing.T) {
 	err := journalWriteFailure(true, "runs/example.log", errors.New("directory flush failed"))
 	requireBriefText(t, err, "engine: the journal was written, but its name is not yet durable",
-		"Never resume this run",
 		"the next start is a fresh run with the owner's approval")
-	for _, advice := range []string{"-resume", "resume from", "resume it"} {
-		if strings.Contains(err.Error(), advice) {
-			t.Fatalf("unflushed-journal message offers a resume (%q): %v", advice, err)
-		}
+	requireNoJournalResume(t, err)
+}
+
+// requireNoJournalResume requires "never resume this run" and no other
+// mention of a resume: an unflushed journal leaves the log unmarked, and only
+// a crash is resumed (ADR 0027, amended 2026-12-15).
+func requireNoJournalResume(t *testing.T, err error) {
+	t.Helper()
+	const warning = "never resume this run"
+	if err == nil {
+		t.Fatal("expected an unflushed-journal error")
+	}
+	message := strings.ToLower(err.Error())
+	rest := strings.Replace(message, warning, "", 1)
+	if rest == message || strings.Contains(rest, "resume") {
+		t.Fatalf("want %q as the only mention of resume: %v", warning, err)
 	}
 }
 
