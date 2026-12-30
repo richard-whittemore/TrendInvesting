@@ -221,7 +221,6 @@ import json
 import math
 import os
 import re
-import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -577,27 +576,23 @@ def _account_capabilities(statement, account_id):
 
 
 def _write_account_capabilities(path, observation):
-    """Replace only the observation, using a private file beside it (docs/manual/reconciliation.md,
-    "Account Capabilities"). A directory sync failure leaves the replacement visible but durability uncertain.
+    """Replace only the observation under the ledger lock (docs/manual/reconciliation.md, "Account Capabilities").
+    Remove a stale temporary entry first so a link cannot redirect the write to another file.
+    A directory sync failure leaves the replacement visible but durability uncertain.
     """
-    folder = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".")
+    tmp = path + ".tmp"
     try:
-        try:
-            with open(fd, "w", encoding="utf-8", closefd=False) as f:
-                f.write(json.dumps(observation, sort_keys=True) + "\n")
-                f.flush()
-                os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, path)
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    try:
+        _write_whole(path, json.dumps(observation, sort_keys=True) + "\n")
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
-    _sync_directory(folder)
 
 
 def _observe_account_capabilities(statement, account_id, ledger_path, checked_at, say):

@@ -529,7 +529,7 @@ class AccountCapabilitiesTests(ReadOnceHarness):
 
         def disk_full(path, *args, **kwargs):
             stream = open(path, *args, **kwargs)
-            if isinstance(path, int) or str(path).startswith(str(folder / self.observation.name)):
+            if path == str(folder / self.observation.name) + ".tmp":
                 write = stream.write
 
                 def fail(text):
@@ -546,7 +546,18 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         self.assertEqual(reading, baseline)
         self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
 
-    def test_a_link_at_the_predictable_temp_name_is_never_opened_or_replaced(self):
+    def test_the_next_observation_clears_a_stale_temp_file(self):
+        tmp = Path(str(self.observation) + ".tmp")
+        tmp.write_bytes(b'{"partial"')
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        self.assertFalse(tmp.exists())
+
+    def test_the_observation_has_the_same_permissions_as_the_cash_status(self):
+        self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
+        status = Path(str(self.ledger) + flex.STATUS_SUFFIX)
+        self.assertEqual(self.observation.stat().st_mode, status.stat().st_mode)
+
+    def test_a_link_at_the_temp_name_is_removed_without_writing_to_its_target(self):
         tmp = Path(str(self.observation) + ".tmp")
         for link in (os.symlink, os.link):
             with self.subTest(link=link.__name__):
@@ -556,7 +567,7 @@ class AccountCapabilitiesTests(ReadOnceHarness):
                 try:
                     self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
                     self.assertEqual(target.read_bytes(), b"unchanged")
-                    self.assertTrue(tmp.samefile(target))
+                    self.assertFalse(os.path.lexists(tmp))
                 finally:
                     tmp.unlink(missing_ok=True)
 
@@ -611,37 +622,42 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         with self.assertRaises(DiagnosticFailure):
             self.full_read(self.dir / "stop", err=RejectObservation())
 
+    def assert_crash_skips_observation(self, failure, error, closing_pattern):
+        earlier = b'{"capability": "Cash", "checked_at": "2027-01-14T10:30:00Z", "state": "present"}\n'
+        for before in (None, earlier):
+            with self.subTest(previous=before is not None):
+                if before is not None:
+                    self.observation.write_bytes(before)
+                out = io.StringIO()
+                service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
+                with failure, self.assertRaises(error):
+                    flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(self.ledger), get=service,
+                                   sleep=lambda s: None, now=lambda: ExecutionsTests.MORNING, err=out,
+                                   trades_query_id="654321")
+                if before is None:
+                    self.assertFalse(self.observation.exists())
+                else:
+                    self.assertEqual(self.observation.read_bytes(), before)
+                self.assertNotIn("account capabilities", out.getvalue())
+                self.assertRegex(out.getvalue().splitlines()[-1], closing_pattern)
+
     def test_held_closing_lines_are_printed_when_the_token_release_raises(self):
-        out = io.StringIO()
-        folder = self.dir / "release"
-        folder.mkdir()
-        service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
+        release = flex._TokenLock.release
 
         def release_fails(lock):
+            release(lock)
             raise OSError("release failed")
 
-        with unittest.mock.patch.object(flex._TokenLock, "release", release_fails):
-            with self.assertRaises(OSError):
-                flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(folder / self.ledger.name), get=service,
-                               sleep=lambda s: None, now=lambda: ExecutionsTests.MORNING, err=out,
-                               trades_query_id="654321")
-        self.assertTrue(out.getvalue().splitlines()[-1].startswith("flex: executions proof:"), out.getvalue())
+        failure = unittest.mock.patch.object(flex._TokenLock, "release", release_fails)
+        self.assert_crash_skips_observation(failure, OSError, r"^flex: executions proof:")
 
     def test_held_closing_lines_are_printed_when_the_proof_step_raises(self):
         def proof_then_crash(status, *args):
             args[6]("flex: executions proof: held line")
             raise RuntimeError("proof step crashed")
 
-        out = io.StringIO()
-        folder = self.dir / "crash"
-        folder.mkdir()
-        service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
-        with unittest.mock.patch.object(flex, "_read_executions_once", proof_then_crash):
-            with self.assertRaises(RuntimeError):
-                flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(folder / self.ledger.name), get=service,
-                               sleep=lambda s: None, now=lambda: ExecutionsTests.MORNING, err=out,
-                               trades_query_id="654321")
-        self.assertEqual(out.getvalue().splitlines()[-1], "flex: executions proof: held line")
+        failure = unittest.mock.patch.object(flex, "_read_executions_once", proof_then_crash)
+        self.assert_crash_skips_observation(failure, RuntimeError, r"^flex: executions proof: held line$")
 
 
 class ReadOnceTests(ReadOnceHarness):
