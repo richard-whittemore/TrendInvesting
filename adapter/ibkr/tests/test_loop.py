@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
-from test_relay import fill_payload, saved_evidence
+from test_relay import fill_payload, lifecycle_payload, saved_evidence
 from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged, ConnectFailed, MaintenanceExpired, StopRequested
 import engine_client
@@ -730,16 +730,27 @@ class LoopTests(unittest.TestCase):
         (folder / "engine").mkdir(parents=True)
         return self.loop(streams=str(folder))
 
-    def save_pending_fill(self, loop, payload, input_id, version=FILL_VERSION):
+    def save_pending_entry(self, loop, entry):
         """An input awaiting its reply in this run, with the hash and sequence the adapter sends (ADR 0014)."""
+        waiting = loop._envelope(entry, read_engine_log(self.engine_log))
+        if entry["schema_version"] is None:
+            del waiting["schema_version"]
+        loop.pending.record_run(entry["id"], run_identity(self.engine_log), "engine.log")
+        loop.pending.save(waiting)
+        return waiting
+
+    def save_pending_fill(self, loop, payload, input_id, version=FILL_VERSION):
         entry = {"id": input_id, "event_type": FILL_TYPE, "schema_version": version,
                  "event_time": "2026-10-17T13:30:01Z", "payload": payload}
-        waiting = loop._envelope(entry, read_engine_log(self.engine_log))
-        if version is None:
-            del waiting["schema_version"]
-        loop.pending.record_run(input_id, run_identity(self.engine_log), "engine.log")
-        loop.pending.save(waiting)
+        self.save_pending_entry(loop, entry)
         return entry
+
+    def repeat_pending_side(self):
+        # The last side alone still matches the payload hash (ADR 0014).
+        path = Path(self.pending)
+        raw = path.read_bytes()
+        self.assertEqual(raw.count(b'"side":"buy"'), 1)
+        path.write_bytes(raw.replace(b'"side":"buy"', b'"side":"short","side":"buy"'))
 
     def assert_start_refused_before_resume(self, loop, error):
         before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
@@ -779,6 +790,48 @@ class LoopTests(unittest.TestCase):
                 else:
                     self.assertIn("the fill {} in {}".format(shown, self.pending), text)
                     self.assertIn("check it against IBKR", text)
+
+    def test_a_pending_fill_stating_a_field_twice_stops_the_start_and_keeps_the_file(self):
+        for streams in (True, False):
+            with self.subTest(streams=streams):
+                self.setUp()
+                loop = self.fill_loop(streams)
+                input_id = "ibkr:DU0000000:fill"
+                self.save_pending_fill(loop, fill_payload("e.1.01", ACCOUNT), input_id)
+                self.repeat_pending_side()
+                text = self.assert_start_refused_before_resume(loop, OutboxInvalid)
+                self.assertEqual(text, '{} states the field "side" twice in one object (input {})'.format(
+                    self.pending, relay_module._shown_id(input_id)))
+                self.assertNotIn("0000000", text)
+
+    def lifecycle_entry(self):
+        payload = lifecycle_payload("tw-paper-1", "submitted", ACCOUNT)
+        return {"id": "ibkr:execution.order.lifecycle:9", "event_type": LIFECYCLE_TYPE, "schema_version": 2,
+                "event_time": payload["occurred_at"], "payload": payload}
+
+    def assert_pending_replayed(self, loop, waiting):
+        with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+            loop.start()
+            resume.assert_called_once_with()
+        self.assertEqual(self.engine.received, [waiting])
+        self.assertFalse(Path(self.pending).exists())
+
+    def test_a_pending_non_fill_input_is_not_held_to_the_fill_check(self):
+        from test_outbox_guard import snapshot
+        close = {"id": WAITING_CLOSE["id"], "event_type": WAITING_CLOSE["type"], "schema_version": 1,
+                 "event_time": SESSION_CLOSED, "payload": CLOSE_PAYLOAD}
+        for entry in (close, snapshot(), self.lifecycle_entry()):
+            with self.subTest(event_type=entry["event_type"]):
+                self.setUp()
+                loop = self.fill_loop()
+                waiting = self.save_pending_entry(loop, entry)
+                self.assert_pending_replayed(loop, waiting)
+
+    def test_a_pending_lifecycle_report_with_a_repeated_nested_field_behaves_as_before(self):
+        loop = self.fill_loop()
+        waiting = self.save_pending_entry(loop, self.lifecycle_entry())
+        self.repeat_pending_side()
+        self.assert_pending_replayed(loop, waiting)
 
     def test_a_pending_fill_with_a_bad_side_stops_the_start_before_resume(self):
         self.assert_pending_fill_refused(dict(fill_payload("e.1.01", ACCOUNT), side="short"), stream_modes=(True,))
