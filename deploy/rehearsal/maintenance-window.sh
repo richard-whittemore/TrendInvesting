@@ -8,13 +8,27 @@
 # Needs its helpers: fail, pass, new_episode, fail_engine, wait_hook,
 # instances, run_of, ntfy_pages, pushover_pages, decoded_bodies.
 
-# rehearse_maintenance_window: a unit that fails inside a window and stays
-# failed is recorded and pages once, at the firing after the window closes (a
-# release inside a window is exactly this: ti-release opens and closes the
-# window around its install, and deploy/rehearsal/inside.sh rehearses that);
-# a window that expires on its own stops holding by itself.
+# weekday_session_clock reading: whether a New York reading (%u%H%M, from
+# ny_clock) falls Monday to Friday, 05:30 to 15:59, the hours in which a
+# trading day's session is near (docs/manual/alerts-and-dashboard.md, "Paging
+# invariant"). The shell keeps no holiday table, so this is only an upper
+# bound on session-near: a holiday is a weekday here and off-session to the
+# reporter.
+ny_clock() { TZ=America/New_York date +%u%H%M; }
+weekday_session_clock() {
+  local day=${1:0:1} hm=$((10#${1:1}))
+  test "$day" -ge 1 && test "$day" -le 5 && test "$hm" -ge 530 && test "$hm" -le 1559
+}
+
+# rehearse_maintenance_window: off-session, a unit that fails inside a window
+# and stays failed is recorded and pages once, at the firing after the window
+# closes (a release inside a window is exactly this: ti-release opens and
+# closes the window around its install, and deploy/rehearsal/inside.sh
+# rehearses that); while a session is near, the engine's failure inside a
+# window pages at once as capital-safety; a window that expires on its own
+# stops holding by itself.
 rehearse_maintenance_window() {
-  local marker=/run/ti-maintenance/maintenance.json n push0 ntfy0
+  local marker=/run/ti-maintenance/maintenance.json n push0 ntfy0 clock0 clock1
   /deploy/release.sh --install >/dev/null || fail "release.sh --install failed"
   test -x /usr/local/sbin/ti-maintenance || fail "release.sh --install did not install ti-maintenance"
 
@@ -28,10 +42,39 @@ rehearse_maintenance_window() {
   runuser -u ti-trader -- test -r "$marker" || fail "the reporter's user cannot read the window's marker"
   ti-maintenance status | grep -q 'maintenance window open until' || fail "ti-maintenance status does not show the window"
 
-  # The engine fails inside the window: the hook records and pages no one.
+  # The engine fails inside the window. Which of two outcomes is right
+  # depends on the hour (docs/manual/alerts-and-dashboard.md, the
+  # `<host>: <unit> failed` row: capital-safety for the engine, adapter and
+  # Gateway services while a session is near; "Maintenance windows":
+  # capital-safety takes precedence over maintenance), and every unit the
+  # reporter monitors is one of those, so the step takes its branch from what
+  # the hook decided: off-session it records the failure and pages no one;
+  # while a session is near it pages each channel at once. The New York clock
+  # either side of the failure checks one way only: a page with neither
+  # reading on a weekday 05:30-15:59 is an operational failure paged inside a
+  # window, the bug this step guards; a hold is accepted whatever the clock
+  # says, since a holiday is off-session to the reporter but a weekday here.
+  clock0=$(ny_clock)
   fail_engine
   wait_hook "$n"
-  { test "$(ntfy_pages)" = "$ntfy0" && test "$(pushover_pages)" = "$push0"; } || fail "the failed unit's hook paged inside a window"
+  clock1=$(ny_clock)
+  if test "$(ntfy_pages)" != "$ntfy0" || test "$(pushover_pages)" != "$push0"; then
+    weekday_session_clock "$clock0" || weekday_session_clock "$clock1" ||
+      fail "the failed unit's hook paged inside a window off-session (New York $clock0 to $clock1, %u%H%M)"
+    { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } ||
+      fail "the engine's failure inside a window while a session is near did not page each channel once (ntfy $(ntfy_pages) from $ntfy0, Pushover $(pushover_pages) from $push0)"
+    decoded_bodies | grep -q "$engine failed" || fail "the page inside the window does not name $engine"
+    ! grep -q 'held:' "$reports/unit-failures.json" 2>/dev/null || fail "the hook paged and also recorded a hold: $(cat "$reports/unit-failures.json")"
+    # A reporter firing inside the window finds the failure already paged and does not page it again.
+    systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
+    { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } || fail "the reporter paged the engine's failure again inside a window"
+    ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
+    test ! -e "$marker" || fail "ti-maintenance end left the marker"
+    pass "a session-near engine failure inside a window pages each channel at once, once, as capital-safety (docs/manual/alerts-and-dashboard.md, \"Maintenance windows\"); the hold itself is rehearsed off-session"
+    rehearse_window_expiry
+    return
+  fi
+  # Off-session: the hook paged no one and recorded the failure as held.
   grep -q 'held:' "$reports/unit-failures.json" || fail "the hook did not record the failure with the window noted: $(cat "$reports/unit-failures.json")"
   # A reporter firing inside the window still finds the unit failed and pages no one.
   systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
@@ -48,8 +91,14 @@ rehearse_maintenance_window() {
   systemctl start ti-reporter@boost.service || fail "the second reporter firing after the window failed"
   { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } || fail "the unit paged again at the next firing"
   pass "a unit that fails inside a window and stays failed is recorded, not paged, and pages once at the firing after the window closes"
+  rehearse_window_expiry
+}
 
-  # A window that expires on its own: nobody ends it, and it holds nothing after.
+# rehearse_window_expiry: a window that expires on its own: nobody ends it,
+# and it holds nothing after, at any hour (with no window open, the failure
+# pages either way).
+rehearse_window_expiry() {
+  local marker=/run/ti-maintenance/maintenance.json n push0
   new_episode
   n=$(($(instances) + 1))
   push0=$(pushover_pages)
