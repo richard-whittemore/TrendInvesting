@@ -262,12 +262,19 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Download Go modules for the engine
+        run: ./scripts/go-mod-download.sh
+
       - name: Run the engine shard
-        # --select K writes a manifest beside the profile (docs/development.md, "Sharded Go tests").
-        run: |
-          profiles=$(mktemp -d)
-          trap 'rm -rf "$profiles"' EXIT
-          python3 scripts/go-test-shards/run.py --shards 4 --select ${{ matrix.shard }} --shard-package ./cmd/engine --times scripts/go-test-shards/engine-times.json --profile "$profiles/engine.out" -- -race -timeout 20m
+        run: python3 scripts/go-test-shards/run.py --shards 4 --select ${{ matrix.shard }} --shard-package ./cmd/engine --times scripts/go-test-shards/engine-times.json --profile engine-${{ matrix.shard }}.out -- -race -timeout 20m
+
+      - name: Upload engine manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-arm64-manifest-${{ github.run_attempt }}-engine-${{ matrix.shard }}
+          path: engine-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
 
   marketdata-amd64:
     # Full set: skipped on a draft (see the note above the jobs).
@@ -404,6 +411,18 @@ jobs:
           SHARDS_RESULT: ${{ needs.go-arm64-engine-shard.result }}
         run: |
           python3 scripts/ci-jobs/check_shards.py arm64-engine < "$RUNNER_TEMP/engine-jobs.json"
+
+      - name: Create an empty manifest directory
+        run: mkdir arm64-manifests
+
+      - name: Download engine manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: go-arm64-manifest-${{ github.run_attempt }}-*
+          path: arm64-manifests
+
+      - name: Check engine partitions
+        run: python3 scripts/go-test-shards/run.py --shards 4 --check-manifests arm64-manifests --attempt "$GITHUB_RUN_ATTEMPT"
 
   go-amd64:
     concurrency:

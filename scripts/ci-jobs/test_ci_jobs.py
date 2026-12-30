@@ -591,9 +591,19 @@ class CIJobsTest(unittest.TestCase):
                     .replace("deploy-jobs.json", "engine-jobs.json")
                     .replace("Require every deploy shard", "Require every engine shard")
                     .replace("check_shards.py deploy", "check_shards.py arm64-engine"))
+        expected += """      - name: Create an empty manifest directory
+        run: mkdir arm64-manifests
+      - name: Download engine manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: go-arm64-manifest-${{ github.run_attempt }}-*
+          path: arm64-manifests
+      - name: Check engine partitions
+        run: python3 scripts/go-test-shards/run.py --shards 4 --check-manifests arm64-manifests --attempt "$GITHUB_RUN_ATTEMPT"
+"""
         self.assertEqual(gate.lines, expected.splitlines())
         self.assertEqual(gate, jobs("jobs:\n  go-arm64-engine:\n" + expected)["go-arm64-engine"])
-        self.check_engine_summary(gate["steps"][-1], "go-arm64-engine-shard")
+        self.check_engine_summary(gate["steps"][2], "go-arm64-engine-shard")
 
     def check_engine_summary(self, step, prefix):
         shards = [{"name": f"{prefix} ({n})", "status": "completed", "conclusion": "success"}
@@ -665,14 +675,18 @@ class CIJobsTest(unittest.TestCase):
         self.assertEqual(shard["name"], "go-arm64-engine-shard (${{ matrix.shard }})")
         self.assertEqual(shard["strategy"], {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4"]}})
         self.assertEqual(shard["runs-on"], "ubuntu-24.04-arm")
-        checkout, setup, test = shard["steps"]
+        self.assertEqual(len(shard["steps"]), 5)
+        checkout, setup, fetch, test, upload = shard["steps"]
         self.assertEqual(checkout, expected_deploy_gate()["steps"][0])
         self.assertRegex(setup["uses"], r"^actions/setup-go@[0-9a-f]{40}$")
         self.assertEqual(setup["with"]["go-version-file"], "go.mod")
-        # A selected shard writes its partition beside the profile (docs/development.md, "Sharded Go tests").
-        command = self.arm64_command("${{ matrix.shard }}", '"$profiles/engine.out"')
-        self.assertEqual(make_steps(shard), [test])
-        self.assertEqual(test["run"], 'profiles=$(mktemp -d)\ntrap \'rm -rf "$profiles"\' EXIT\n' + command + "\n")
+        self.assertEqual(fetch, {"name": "Download Go modules for the engine", "run": "./scripts/go-mod-download.sh"})
+        self.assertEqual(make_steps(shard), [fetch, test])
+        engine = "engine-${{ matrix.shard }}"
+        self.assertEqual(test["run"], self.arm64_command("${{ matrix.shard }}", engine + ".out"))
+        self.assertTrue(artifact_step(upload, "upload", {
+            "name": "go-arm64-manifest-${{ github.run_attempt }}-" + engine,
+            "path": engine + ".json", "if-no-files-found": "error", "retention-days": "1"}))
 
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())

@@ -302,8 +302,8 @@ nothing there.
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | Runs the race-enabled Go tests outside `cmd/engine` with `--select rest`, then `make adapter-test`. |
-| `go-arm64-engine-shard` | Four arm64 runners each run one race-enabled `cmd/engine` shard with `--select K`. |
-| `go-arm64-engine` | Requires all four arm64 engine shards to succeed. |
+| `go-arm64-engine-shard` | Four arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
+| `go-arm64-engine` | Requires all four arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
@@ -312,6 +312,11 @@ result and the jobs GitHub lists for this run attempt. Each expected shard must 
 once with a completed success. This catches a cancelled shard even if the
 matrix reports success. Re-run all jobs after a failure. A partial rerun
 that omits a shard cannot pass the summary.
+
+For attempt A, the arm64 engine summary downloads the manifests into a
+new `arm64-manifests` directory. It runs `--check-manifests` with
+`--attempt "$GITHUB_RUN_ATTEMPT"` and requires exactly four artifact folders
+named `go-arm64-manifest-A-engine-K`, each holding only its `engine-K.json`.
 
 The coverage job downloads each artifact into its own folder under
 `$RUNNER_TEMP/profiles`, outside the checkout. For attempt A, `make coverage-merge`
@@ -672,14 +677,15 @@ so contention with other tests cannot consume its timeout. A single-shard
 run fails if the partition has fewer groups than requested. After a successful
 run, the runner writes the shard count (`shards`), K (`selected`) and all
 groups as ordered lists of test names (`partition`) beside the profile in
-`engine-K.json`. On arm64, each shard uses a temporary directory and discards
-both files when the step ends. The arm64 `--select rest` job writes its
-profile to `/dev/null` because it produces no manifest.
+`engine-K.json`. Each arm64 shard uploads only the manifest, which GitHub
+retains for one day. The arm64 `--select rest` job writes its profile to
+`/dev/null` because it produces no manifest.
 
-On amd64, before summing counters, the merge checks that every manifest
-reports the configured count, selects the shard named by its
-folder and has the same partition as every other runner. This catches
-different listings that would otherwise leave tests out of the combined run.
+The arm64 engine summary and the amd64 coverage merge use the same check.
+Within each architecture, every manifest must report the configured count,
+select the shard named by its folder and list the same partition as every
+other runner. This catches different listings that would otherwise leave
+tests out of the combined run.
 
 Slow tests can cluster in one shard and exhaust its timeout. All test runs
 pass `--times scripts/go-test-shards/engine-times.json` to balance the
