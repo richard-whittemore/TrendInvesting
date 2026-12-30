@@ -562,9 +562,11 @@ the copies against `bin/`, checks the files and `checksums.txt` against
 the install stopped.
 
 - Each source in `bin/` must be absent or a regular file. A link, another
-  file type or an inspection error stops the install. As with a failed copy,
+  file type or an inspection error stops the install, on a retry of an
+  unfinished install too. On a fresh snapshot, as with a failed copy,
   digest, record write, check or flush of `initial.new`, the old snapshot
-  stays intact with no `pending` mark. The error says
+  stays intact with no `pending` mark. On a retry, the original `pending`
+  mark and the snapshot it marks are kept as they were. The error says
   `could not keep a copy of the installed engine; nothing installed`.
   A failed snapshot check adds the reason.
 - Removing the old `initial` can fail part way. The folder may still exist
