@@ -87,11 +87,13 @@ rehearse_maintenance_window() {
   # A reporter firing inside the window still finds the unit failed and pages
   # no one, unless a session became near since the hold: then the firing
   # releases it and pages at once ("Maintenance windows"), accepted only when
-  # the New York clock after the firing is a weekday 05:30-15:59.
+  # the New York clock after the hold was not a weekday 05:30-15:59 and the
+  # clock after the firing is.
   systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
   clock2=$(ny_clock)
   if test "$(ntfy_pages)" != "$ntfy0" || test "$(pushover_pages)" != "$push0"; then
-    weekday_session_clock "$clock2" || fail "the reporter paged a failed unit inside a window off-session (New York $clock2, %u%H%M)"
+    { ! weekday_session_clock "$clock1" && weekday_session_clock "$clock2"; } ||
+      fail "the hook held a failure while a session was near, or the reporter paged a failed unit inside a window off-session (New York $clock1 after the hold, $clock2 after the firing, %u%H%M)"
     { test "$(ntfy_pages)" = "$((ntfy0 + 1))" && test "$(pushover_pages)" = "$((push0 + 1))"; } ||
       fail "the hold released as a session became near did not page each channel once (ntfy $(ntfy_pages) from $ntfy0, Pushover $(pushover_pages) from $push0)"
     bodies_since "$posts0" | grep -q "$engine failed" || fail "the page at the hold's release does not name $engine"
