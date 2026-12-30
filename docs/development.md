@@ -113,7 +113,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head or of the draft run that marking it ready replaces, and on `main` only a waiting run that a newer one replaces.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main-ci`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main-ci`, and that the same workflow cancels only the jobs of a pull request's replaced head or of the draft run that marking it ready replaces, and on `main` only a waiting run that a newer one replaces.
 
 ## Local checks
 
@@ -260,16 +260,16 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs the three parts of `make check` in parallel on amd64.
+CI splits `make check` across parallel amd64 runners.
 
-GitHub's free plan runs at most 20 jobs at once, and a full run starts 14. So a
-draft pull request runs the **light set** only, and the rest, the **full set**,
-waits until the pull request can merge:
+A ready pull request starts 19 jobs and a push to `main` starts 18.
+To stay within the free plan's 20 concurrent jobs, a draft runs only the
+**light set**. The **full set** runs once the pull request is ready for review.
 
 | Set | Jobs | Runs on |
 |---|---|---|
-| light | `go-amd64` (all of `make check-main`: lint and the race-enabled Go tests among it), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
-| full | `go-arm64`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
+| light | `go-amd64` (including lint and the race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
+| full | the four `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
 
 A draft's push starts four jobs. Marking the pull request ready for review
 (`ready_for_review`) starts a full run on the same head, and so does every later
@@ -295,17 +295,26 @@ nothing there.
 
 | Job | Runs |
 |---|---|
-| `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
+| `go-amd64` | `make check-main-ci` runs the same checks as local `check-main` with `rest-test` in place of `coverage`. It uploads `rest.out` on full runs. |
+| `go-amd64-engine-shard` | Four runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out`. |
+| `go-amd64-coverage` | Requires `go-amd64` and all four engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | the race-enabled Go tests, with `cmd/engine` run in four shards as `make test` runs it (`scripts/go-test-shards/run.py`, inside this one job, so the `go-arm64` result stays a single pass or fail), and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-The deploy summary requires a successful matrix result and checks the jobs
-listed by GitHub for this run attempt. Each shard must appear exactly once
-and have succeeded. To retry a failed deploy check, re-run all jobs. A
-partial retry that omits a shard cannot pass the summary.
+Both the deploy and coverage summaries check the matrix result and the jobs
+GitHub lists for this run attempt. Each expected shard must appear exactly
+once with a completed success. This catches a cancelled shard even if the
+matrix reports success. Re-run all jobs after a failure. A partial rerun
+that omits a shard cannot pass the summary.
+
+The intermediate coverage artifacts include the attempt number in their
+names. The merge requires exactly `rest.out` and `engine-1.out` through
+`engine-4.out` in `profiles/`, each with an atomic header and counters.
+The job adds `coverage.txt` to its summary and keeps it and `coverage.out`
+in `go-coverage` for 14 days, including when the floor fails.
 
 The inventory reads the Makefile without running Make. It rejects a root
 `GNUmakefile` or `makefile` that would take precedence. Keep the deploy targets
@@ -318,7 +327,7 @@ that could hide recipes, and rules with multiple targets. It also rejects
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
-needs all six and fails unless each succeeded (on a draft, see above). A
+needs all eight jobs listed above and checks their results for the event. A
 full-set job's one condition, that the run is a push or a pull request that is
 not a draft, is the only job condition under which its checks count as run;
 `go` fails wherever it skipped them on a run that can merge. `make ci-jobs-test` (part of `make check`) reads
@@ -326,10 +335,11 @@ the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs directly or through the deploy summary, when a check in
 the test's own list is gone from `check-run`, when a step that runs one has
 a condition or may fail unnoticed, when a full-set job's condition is not the
-full set's, when a deploy shard's job has any key or its
+full set's, when the engine matrix, its attempt check or its merge is
+missing, when a deploy shard's job has any key or its
 test step any line the test does not expect, when `adapter-test` no longer runs both
 adapter suites, when `go` differs in any line but a comment from the job the
-test expects, or when a job is missing from its `needs`. So a new check is added to `check-main` and to
+test expects, or when a job is missing from its `needs`. So a new shared check is added to `check-common` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`,
 and to its light or full set there. The same test evaluates each job's
 condition, the summary's name and every concurrency setting for each event: a
@@ -360,7 +370,8 @@ comment, counts as no check run. So do the ways a step can build that
 name at run time: bash's `${!name}` indirect expansion; the runner's
 file-command folder and file names (`_runner_file_commands`, `set_env_`);
 `RUNNER_TEMP`, which holds them, except as the exact quoted words
-`"$RUNNER_TEMP"`, `"$RUNNER_TEMP/bin"` and `"$RUNNER_TEMP/deploy-jobs.json"`
+`"$RUNNER_TEMP"`, `"$RUNNER_TEMP/bin"`, `"$RUNNER_TEMP/deploy-jobs.json"`
+and `"$RUNNER_TEMP/engine-jobs.json"`
 that `ci.yml` uses, followed by a space or the line end and not straight
 after `=` (so `"$RUNNER_TEMP";`, `"$RUNNER_TEMP/bin"/..` and
 `t="$RUNNER_TEMP"` all count); `_temp` and `RUNNER_WORKSPACE`; the
@@ -494,7 +505,7 @@ does not fail a run. The versions and checksums are unchanged by this.
   The URL ends the curl command so the shell cannot exit successfully between
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
-  `go-amd64` job and the weekly mutation workflow first run
+  `go-amd64` job, each engine shard and the weekly mutation workflow first run
   `./scripts/go-mod-download.sh` in an unconditional step with only `run`
   and an optional `name`. Run all Go commands, make targets (including
   `deps`) and other repository scripts after the fetch.
@@ -527,7 +538,7 @@ does not fail a run. The versions and checksums are unchanged by this.
   including trailing ones, from values. Expressions cannot supply a
   setting, action input or mapping.
 
-  From the first step through the expected `make check-main` or
+  From the first step through the expected `make check-main-ci` or
   `make mutation` step **inclusive**, use block mappings with exactly
   one direct `run` or `uses` key. A flow-style step still fails, even
   between the fetch and that make step. The guard stops checking step
@@ -637,13 +648,20 @@ until then. `make parallel-tests-test` runs its tests.
 
 ### Sharded Go tests
 
-`make test` (including CI's `go-amd64` job) and CI's `go-arm64` job run
-`scripts/go-test-shards/run.py` with four `cmd/engine` shards, the race
-detector and a 20-minute timeout per package. Override `ENGINE_TEST_SHARDS`
-on make's command line to change the count locally. `make test` passes
-`-covermode=atomic`. The arm64 job writes the coverage profile to `/dev/null`.
+Local `make test` and both CI architectures use `scripts/go-test-shards/run.py`
+with four `cmd/engine` shards, the race detector and a 20-minute timeout per
+package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
+count locally. Local and amd64 tests pass `-covermode=atomic`. The arm64 job
+writes the coverage profile to `/dev/null`.
 
-Slow tests can cluster in one shard and exhaust its timeout. Both commands
+Local and arm64 runs use the default `--select all`. On amd64, `--select rest`
+runs the other packages without building the engine test listing. Each
+engine runner uses `--select K` to compute the full partition and run only
+its own group, numbered from 1. This gives each shard its own processors
+so contention with other tests cannot consume its timeout. A single-shard
+run fails if the partition has fewer groups than requested.
+
+Slow tests can cluster in one shard and exhaust its timeout. All test runs
 pass `--times scripts/go-test-shards/engine-times.json` to balance the
 predicted running times. The runner lists top-level tests with `go test -list .`
 and assigns the longest first, breaking ties by name. Each test goes to the
@@ -675,13 +693,13 @@ CI's shard times show whether that ranking still holds.
 It counts top-level pass, fail and skip events. Subtest time is already
 included in the parent's elapsed time.
 
-Each shard runs in its own `go test -run '^(...)$'` process alongside one
-`go test` of every other package. A test that swaps a package-level hook
-shares it with no test of another shard. Within a shard the tests run one
-at a time as before.
+Each shard runs in its own `go test -run '^(...)$'` process. Local and
+arm64 runs start one `go test` of every other package alongside the shards.
+A test that swaps a package-level hook shares it with no test of another
+shard. Within a shard the tests run one at a time as before.
 
 The other-packages `go test` gets `-p` set to the processors the shards
-leave (`os.cpu_count()` minus the shard count, at least 2), rather than
+leave (`os.cpu_count()` minus the number of shards on that runner, at least 2), rather than
 go's default of one package per processor: with the shards beside it, that
 default would run about twice as many race-built test binaries as there are
 processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to

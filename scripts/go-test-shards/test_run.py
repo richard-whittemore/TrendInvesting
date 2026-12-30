@@ -78,7 +78,7 @@ class EngineTimesTest(unittest.TestCase):
         for source in ("Makefile", ".github/workflows/ci.yml"):
             with self.subTest(source=source):
                 lines = (root / source).read_text().replace("\\\n", " ").splitlines()
-                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line]
+                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line and "--merge" not in line]
                 self.assertTrue(commands)
                 for command in commands:
                     self.assertIn("--times " + timings, command.split(" -- ")[0])
@@ -201,6 +201,53 @@ class MergeTest(unittest.TestCase):
             with self.assertRaisesRegex(run.ShardError, "absent"):
                 run.merge_profiles([a, Path(d) / "absent"], Path(d) / "out")
             self.assertFalse((Path(d) / "out").exists())
+
+
+class MergeDirectoryTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name) / "profiles"
+        self.directory.mkdir()
+        self.out = Path(folder.name) / "merged.out"
+        for name in ("rest", "engine-1", "engine-2"):
+            (self.directory / f"{name}.out").write_text(
+                f"mode: atomic\n{name.split('-')[0]}.go:1.1,2.2 1 1\n")
+
+    def merge(self):
+        return subprocess.run([sys.executable, RUN, "--shards", "2", "--merge", self.directory,
+                               "--profile", self.out], capture_output=True, text=True, timeout=10)
+
+    def refused(self, message):
+        result = self.merge()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_merge_sums_one_atomic_profile_per_runner(self):
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.out.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\nengine.go:1.1,2.2 1 2\n")
+
+    def test_merge_requires_the_exact_profile_set(self):
+        extra = self.directory / "engine-3.out"
+        extra.write_text((self.directory / "engine-1.out").read_text())
+        self.refused("engine-3.out")
+        (self.directory / "engine-2.out").unlink()
+        self.refused("engine-2.out")
+        extra.unlink()
+        self.refused("engine-2.out")
+
+    def test_merge_refuses_empty_and_header_only_profiles(self):
+        for contents in ("", "mode: atomic\n", "mode: atomic\n  \n"):
+            with self.subTest(contents=contents):
+                (self.directory / "rest.out").write_text(contents)
+                self.refused("rest.out")
+
+    def test_merge_refuses_wrong_mode_even_when_all_agree(self):
+        for path in self.directory.iterdir():
+            path.write_text("mode: set\nx.go:1.1,2.2 1 1\n")
+        self.refused("atomic")
 
 
 class ParallelismTest(unittest.TestCase):
@@ -330,17 +377,65 @@ class MainTest(unittest.TestCase):
         return dict(os.environ, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
-    def command(self, shards=2, times=None):
+    def command(self, shards=2, times=None, select=None):
         options = [] if times is None else ["--times", str(times)]
+        if select is not None:
+            options.extend(["--select", str(select)])
         return [sys.executable, str(RUN), "--shards", str(shards), "--shard-package", "./cmd/engine",
                 "--profile", str(self.profile), *options, "--", *FLAGS]
 
-    def run_main(self, shards=2, times=None, **extra):
-        return subprocess.run(self.command(shards, times), cwd=self.dir, env=self.env(**extra), text=True,
+    def run_main(self, shards=2, times=None, select=None, **extra):
+        return subprocess.run(self.command(shards, times, select), cwd=self.dir, env=self.env(**extra), text=True,
                               capture_output=True, timeout=60)
 
     def invocations(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_rest_skips_even_the_engine_listing(self):
+        result = self.run_main(select="rest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tests = [args for args in self.invocations() if args[0] == "test"]
+        self.assertEqual(len(tests), 1)
+        self.assertEqual(tests[0][-1], "example.com/m/a")
+        self.assertFalse(any("engine" in arg for arg in tests[0]))
+        self.assertEqual(self.profile.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\n")
+
+    def test_single_shard_matches_the_full_timed_partition(self):
+        times = self.dir / "times.json"
+        times.write_text('{"TestA": 1, "TestB": 2, "TestC": 5}')
+        full = self.run_main(times=times)
+        self.assertEqual(full.returncode, 0, full.stderr)
+        for k, pattern in enumerate(("^(TestC)$", "^(TestB|TestA)$"), 1):
+            with self.subTest(shard=k):
+                self.assertIn(pattern, full.stdout)
+                self.log.unlink(missing_ok=True)
+                result = self.run_main(times=times, select=k)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                tests = [args for args in self.invocations() if args[0] == "test" and "-list" not in args]
+                self.assertEqual(len(tests), 1)
+                self.assertEqual(tests[0][-3:], ["-run", pattern, "./cmd/engine"])
+                self.assertIn(f"shard {k}/2", result.stdout)
+                self.assertEqual(self.profile.read_text(), "mode: atomic\nengine.go:1.1,2.2 1 1\n")
+
+    def test_invalid_selection_fails_before_starting_go(self):
+        for k in (0, -1, 3, "bad"):
+            with self.subTest(shard=k):
+                result = self.run_main(select=k)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("1..2", result.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_single_shard_requires_the_requested_number_of_groups(self):
+        result = self.run_main(shards=4, select=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("expected 4 shards", result.stderr)
+        self.assertFalse(self.profile.exists())
+
+    def test_failed_selected_shard_writes_no_profile(self):
+        result = self.run_main(select=2, STANDIN_FAIL="TestB")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("shard 2/2", result.stderr)
+        self.assertFalse(self.profile.exists())
 
     def test_times_determine_the_shard_commands(self):
         path = self.dir / "times.json"
