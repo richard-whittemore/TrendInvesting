@@ -1561,12 +1561,34 @@ fi
 keep_replaced=0
 trap 'close_window || true; cleanup_release full' EXIT
 
+# write_fresh FILE: write standard input to a fresh temporary record and
+# flush it. The file is created with O_EXCL and O_NOFOLLOW, so any entry that
+# appears between the removal and the creation, a link to a device or a pipe
+# included, is refused rather than written through; the refusal is one line
+# naming the path. It does not stop an entry being swapped after the
+# creation: that needs write access to releases/ while the run holds its
+# lock, and the next run's check_state refuses a link in releases/ (fail
+# closed, docs/manual/server.md, "Release state").
+write_fresh() {
+  rm -f "$1" || return 1
+  python3 -I -c '
+import os, sys
+path = sys.argv[1]
+try:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    with os.fdopen(fd, "wb") as f:
+        f.write(sys.stdin.buffer.read())
+except OSError as err:
+    sys.exit(f"ti-release: could not write {path}: {err.strerror}")
+' "$1" && flush "$1"
+}
+
 # Publish a fresh regular file under the lock. Each rename must reach disk
 # before the next state change (docs/manual/server.md, "Release state").
 write_state() {
   local tmp=$releases/$1.new
   require_publish "releases/$1"
-  if ! rm -f "$tmp" || ! (set -C; printf '%s\n' "$2" >"$tmp") || ! flush "$tmp" \
+  if ! printf '%s\n' "$2" | write_fresh "$tmp" \
     || ! mv -f "$tmp" "$releases/$1" || ! flush "$releases"; then
     log "could not record $2 in $releases/$1. Check the disk and release state before retrying"
     if test "$keep_replaced" = 1; then
@@ -1609,25 +1631,14 @@ moved_toward() {
   moved_list "$1"
 }
 
-# write_list FILE FROM TO PROGRAMS: flush a fresh move list without following
-# a link planted after check_state. The file is created with O_EXCL and
-# O_NOFOLLOW, so any entry that appears between the removal and the creation,
-# a link to a device or a pipe included, is refused rather than written
-# through. It does not stop an entry being swapped after the creation: that
-# needs write access to releases/ while the run holds its lock, and the next
-# run's check_state refuses a link in releases/ (fail closed,
-# docs/manual/server.md, "Release state").
+# write_list FILE FROM TO PROGRAMS: flush a fresh move list, each program
+# named once, without following a link planted after check_state
+# (write_fresh; docs/manual/server.md, "Release state").
 write_list() {
   local names count
   names=$(printf '%s\n' "$4" | tr ' ' '\n' | sed '/^$/d' | sort -u) || return 1
   count=$(printf '%s\n' "$names" | wc -l) || return 1
-  rm -f "$1" || return 1
-  printf '%s %s %d\n%s\n' "$2" "$3" "$count" "$names" | python3 -I -c '
-import os, sys
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
-with os.fdopen(fd, "wb") as f:
-    f.write(sys.stdin.buffer.read())
-' "$1" && flush "$1"
+  printf '%s %s %d\n%s\n' "$2" "$3" "$count" "$names" | write_fresh "$1"
 }
 
 # begin_moves FROM TO PROGRAMS [UNDO]: write releases/installing for PROGRAMS

@@ -495,6 +495,7 @@ For malformed or inconsistent state, the run stops with the programs, records an
 | --- | --- |
 | `releases is not a directory` or `releases is a symbolic link` | Leave the lock and the link target alone. Even a working link is refused before locking or reading records. Have the owner verify and restore the real release directory. |
 | `cannot check saved builds` | Check the disk and permissions. The run could not list the folder or inspect an entry, so it cannot establish that this is a first install. |
+| `could not write <path>.new` | Check the disk and permissions. If the error says `File exists`, an entry appeared after the temporary file was removed, and the run refused to write through it. Leave the entry and any link target alone for the owner to inspect. Run `sudo ti-release --status` before retrying, since programs may already have changed. |
 | `malformed` followed by `current` or `previous` | Check the disk, file permissions and contents. A link, directory, empty file, extra line or invalid name stops the run. |
 | `malformed` followed by a build folder | Check the disk and permissions. Leave the entry and any link target alone for the owner. Even a working link could redirect reads or writes outside the release directory. |
 | `current is missing but previous exists` | Check which build is installed and which one was kept for rollback. |
