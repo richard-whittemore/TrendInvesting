@@ -188,8 +188,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
   adds beyond what the source log records.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
-  recorded its input. The installed engine does not opt in.
-  The read-only helper
+  recorded its input.
+  The test-only v1 codec compares same-run cash history references with
+  the fills listed in the same state record, and with each other across
+  both histories of every book basis. It rejects reuse of an input ID or
+  sequence for different fills, or one fill under two inputs, anywhere in
+  the record; references to an earlier log are compared the same way
+  among references to that log. The same reference may repeat in several
+  histories.
+  The installed engine does not opt in. The read-only helper
   and its Python handoff are also test-only. The helper's own version check
   refuses only a non-v1 `strategy.account.state` payload. No running reader
   calls it. The version allowlist for marks, other decisions, inputs,
@@ -545,6 +552,10 @@ reporter update that still delivers every alert, marked "Reporter state not
 saved.", when a clock-step correction or another write of its state file
 before delivery fails, instead of sending nothing (built, not installed;
 [server](docs/manual/server.md), "After a clock step"). So does the
+reporter update that moves a channel's saved send time ahead of the clock
+back to the clock, so a reminder is not put off by a clock step, and sends
+a moved reminder at once while its state file can't be saved (built, not
+installed; [server](docs/manual/server.md), "After a clock step"). So does the
 reporter and dashboard update that keeps an order "released (send requested)"
 when the engine refused its retirement. Once it is installed, if a mark
 cannot be checked on a day with a recorded retirement, the daily summary and
@@ -659,6 +670,8 @@ CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
+The runner warns about unmeasured tests and gives each the weight of
+the slowest measured test in the listing.
 On amd64 each shard has its own runner. CI merges their coverage with
 the other packages before checking the floor. A draft runs `make check-main-ci`
 on amd64, workflow and shell lint and the rule-surface check. The engine
