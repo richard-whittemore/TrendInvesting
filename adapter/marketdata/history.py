@@ -128,18 +128,17 @@ def verify_grouped(path, day):
     first refused bar is remembered and raised only after the stream completes and the record's own
     checks have run, in check_bar_recording's order. Any refusal of
     iter_rows (a file not in write's layout that read accepts, a record that is not an object, or one with
-    no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A bar
-    deeper than 64 levels also stops streaming for read_grouped to decide, since decoding the bar
-    alone omits the enclosing objects and list from the decoder's recursion depth."""
-    header, count, problem, refused = {}, 0, None, False
+    no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A text
+    nested more than record.STREAM_DEPTH levels anywhere, in a bar, another field or a value a repeated
+    key replaces, is not streamed at all but decided by read_grouped, as record.verify does."""
+    header, count, problem = {}, 0, None
     try:
-        for row in record.iter_rows(path, header, "bars"):
-            if record.too_deep_to_stream(row):
-                refused = True
-                break
-            if problem is None:
-                problem = raw_bar_problem(row, count, day, path)
-            count += 1
+        refused = record.nested_deeper_than_stream_depth(path)
+        if not refused:
+            for row in record.iter_rows(path, header, "bars"):
+                if problem is None:
+                    problem = raw_bar_problem(row, count, day, path)
+                count += 1
     except (record.Corrupt, ValueError, RecursionError, AttributeError):
         refused = True   # read after the except block, so the exception, and what its frames hold, is freed
     if refused:

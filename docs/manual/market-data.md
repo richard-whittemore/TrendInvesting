@@ -965,9 +965,12 @@ recording is one text with no list of rows, so it is always read whole). A
 backfill that finds a session's grouped bars already recorded, on disk or
 written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
-148 MB). If a row or bar contains more than 64 levels of nested objects and
-arrays, the job reads the recording whole so the decoder counts the enclosing
-objects and list too. Otherwise, only a recording that fails the row check is
+148 MB). Before checking a row at a time, the job counts the nesting of
+objects and arrays in the recording's text, a chunk at a time. If any part
+nests more than 64 levels deep (a row or bar, another field, or a value that
+a repeated field name later replaces), the recording is not checked a row at
+a time at all: it is read whole once, so it is accepted or refused exactly
+as the whole read decides. Otherwise, only a recording that fails the row check is
 read whole, so it is accepted or refused exactly as before, with the same
 message. A valid recording not laid out as the job
 writes it is read whole once and accepted; it is read whole a second time

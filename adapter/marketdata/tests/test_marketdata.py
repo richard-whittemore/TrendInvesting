@@ -1228,8 +1228,8 @@ class EndToEndTest(unittest.TestCase):
                 self.assertNotIn(KEY, f.read())
 
 
-def depth_boundary_document(rec, key):
-    """One row that decodes alone, but not inside the document, record and row list."""
+def decoder_depth_limit():
+    """The first nesting depth the JSON decoder refuses."""
     low, high = 0, 1000000   # the excessive nesting used in RecordTest
     while high - low > 1:
         depth = (low + high) // 2
@@ -1239,17 +1239,32 @@ def depth_boundary_document(rec, key):
             high = depth
         else:
             low = depth
+    return high
 
-    # The row object and its three enclosing containers bring the document to
-    # the first refused depth. Insert the arrays as text because the encoder
-    # can reach its own recursion limit before the decoder does.
-    arrays = "[" * (high - 4) + "0" + "]" * (high - 4)
-    row = rec[key][0]
-    row["extra"] = None
-    json.loads(record.canonical(row).replace('"extra":null', '"extra":' + arrays))
-    body = record.canonical(rec).replace('"extra":null', '"extra":' + arrays)
-    digest = hashlib.sha256(body.encode()).hexdigest()
+
+def nested_document(rec, key, levels, where="row"):
+    """A digest-valid recording whose text nests ``levels`` deep in all, through a field "extra" of its first
+    row (where="row"), of its record (where="field"), or of its first row and then repeated in that row as
+    0, so the decoded row is shallow (where="repeated"). The arrays are inserted as text because the encoder
+    can reach its own recursion limit before the decoder does."""
+    holder = rec if where == "field" else rec[key][0]
+    holder["extra"] = 0
+    enclosing = 2 if where == "field" else 4   # document, record (, row list, row)
+    arrays = "[" * (levels - enclosing) + "0" + "]" * (levels - enclosing)
+    body = record.canonical(rec)
+    if where == "repeated":   # the digest covers the decoded row, which keeps the last "extra"
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        body = body.replace('"extra":0', '"extra":' + arrays + ',"extra":0', 1)
+    else:
+        body = body.replace('"extra":0', '"extra":' + arrays, 1)
+        digest = hashlib.sha256(body.encode()).hexdigest()
     return '{"record":' + body + ',"sha256":"' + digest + '"}'
+
+
+def depth_boundary_document(rec, key, where="row"):
+    """A recording the whole reader refuses as nested too deeply, though the value nested deepest decodes
+    alone, outside the document, record and row list (see nested_document for ``where``)."""
+    return nested_document(rec, key, decoder_depth_limit(), where)
 
 
 class RecordVerifyTest(unittest.TestCase):
@@ -1264,27 +1279,40 @@ class RecordVerifyTest(unittest.TestCase):
         return None
 
     def test_verify_defers_to_read_at_the_decoder_depth_limit(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "dividends.json")
-            with open(path, "w") as f:
-                f.write(depth_boundary_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows"))
-            with self.assertRaises(record.Corrupt) as refused:
-                record.read(path)
-            self.assertIsInstance(refused.exception.__cause__, RecursionError)
-            self.assertEqual(self.outcome(record.verify, path), (type(refused.exception), str(refused.exception)))
+        for where in ("row", "field", "repeated"):
+            with self.subTest(where=where), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "dividends.json")
+                with open(path, "w") as f:
+                    f.write(depth_boundary_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", where))
+                with self.assertRaises(record.Corrupt) as refused:
+                    record.read(path)
+                self.assertIsInstance(refused.exception.__cause__, RecursionError)
+                self.assertEqual(self.outcome(record.verify, path), (type(refused.exception), str(refused.exception)))
 
-    def test_verify_streams_64_levels_and_reads_the_whole_file_at_65(self):
-        for depth, whole_reads in ((64, 0), (65, 1)):
-            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as d:
-                value = 0
-                for _ in range(depth - 1):   # the row object counts as one level
-                    value = [value]
-                rec = {"kind": "dividends", "session": "2026-03-27", "rows": [{"extra": value}]}
+    def test_verify_streams_a_document_64_levels_deep_and_reads_the_whole_file_at_65(self):
+        for where in ("row", "field", "repeated"):
+            for levels, whole_reads in ((64, 0), (65, 1)):
+                with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
+                    path = os.path.join(d, "dividends.json")
+                    with open(path, "w") as f:
+                        f.write(nested_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", levels, where))
+                    self.assertIsNotNone(record.read(path))
+                    with mock.patch.object(record, "read", wraps=record.read) as read:
+                        self.assertIsNone(record.verify(path))
+                        self.assertEqual(read.call_count, whole_reads)
+
+    def test_brackets_and_escapes_in_strings_do_not_count_as_nesting(self):
+        # The text before the row's string is about 45 characters, so the pads put each place in the
+        # escapes, backslash or the character it escapes, at a chunk boundary.
+        for pad in range(record.CHUNK - 64, record.CHUNK - 32):
+            text = 'x' * pad + '\\"[{' * 100 + "\\\\"
+            rec = {"kind": "dividends", "session": "2026-03-27", "rows": [{"id": text}]}
+            with self.subTest(pad=pad), tempfile.TemporaryDirectory() as d:
                 path = record.write(d, rec)
-                self.assertEqual(record.read(path), rec)
+                self.assertFalse(record.nested_deeper_than_stream_depth(path))
                 with mock.patch.object(record, "read", wraps=record.read) as read:
                     self.assertIsNone(record.verify(path))
-                    self.assertEqual(read.call_count, whole_reads)
+                    self.assertEqual(read.call_count, 0)
 
     def test_verify_accepts_and_refuses_exactly_what_read_does(self):
         rec = {"kind": "dividends", "source": "massive", "session": "2026-03-27", "from": "2026-03-02",

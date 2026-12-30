@@ -18,6 +18,7 @@ the installed file (a failed sync is NotDurable, whatever the removal did).
 import hashlib
 import json
 import os
+import re
 import tempfile
 
 from . import kinds
@@ -324,28 +325,47 @@ def iter_rows(path, header, key="rows"):
     header.update(fields)
 
 
-def too_deep_to_stream(value):
-    """Whether a decoded row exceeds 64 levels of nested JSON objects and arrays.
+# Nesting of objects and arrays, counted in a recording's text from the document itself, beyond which
+# a check reads the recording whole (docs/manual/market-data.md, "Memory the data job needs").
+STREAM_DEPTH = 64
+_BRACKET = re.compile(r'[\[\]{}"]')
+_STRING_REST = re.compile(r'(?:[^"\\]|\\.)*(")?', re.S)
 
-    No real Massive bar or recording row comes near 64 levels. Beyond that,
-    let the whole reader count the enclosing containers toward the decoder's
-    recursion limit (docs/manual/market-data.md, "Memory the data job needs").
-    """
-    pending = [(value, 1)]
-    while pending:
-        item, depth = pending.pop()
-        if isinstance(item, dict):
-            children = item.values()
-        elif isinstance(item, list):
-            children = item
-        else:
-            continue
-        if depth > 64:
-            return True
-        for child in children:
-            if isinstance(child, (dict, list)):
-                pending.append((child, depth + 1))
-    return False
+
+def nested_deeper_than_stream_depth(path):
+    """Whether the text at ``path`` nests objects and arrays more than STREAM_DEPTH levels, anywhere: in a
+    row, in another field, or in a value a repeated key later replaces. Counted on the text, CHUNK
+    characters at a time, before anything is decoded, so no decoded value can hide a level. Text that is
+    not JSON is counted as far as it goes; the reader that follows refuses it."""
+    depth, in_string, text = 0, False, ""
+    with open(path) as f:
+        while True:
+            chunk = f.read(CHUNK)
+            if not chunk:
+                return False
+            text += chunk
+            pos = 0
+            while True:
+                if in_string:
+                    match = _STRING_REST.match(text, pos)
+                    pos = match.end()
+                    if match.group(1) is None:   # the string, or an escape in it, goes on in the next chunk
+                        break
+                    in_string = False
+                match = _BRACKET.search(text, pos)
+                if match is None:
+                    pos = len(text)
+                    break
+                pos, char = match.end(), match.group()
+                if char == '"':
+                    in_string = True
+                elif char in "[{":
+                    depth += 1
+                    if depth > STREAM_DEPTH:
+                        return True
+                else:
+                    depth -= 1
+            text = text[pos:]
 
 
 def verify(path, key="rows"):
@@ -355,19 +375,19 @@ def verify(path, key="rows"):
     write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
 
     read decides any refusal of iter_rows, including layouts read accepts and text it reports as Corrupt.
-    A row deeper than 64 levels also stops streaming for read to decide, since decoding the row alone
-    omits the enclosing objects and list from the decoder's recursion depth.
+    A text nested more than STREAM_DEPTH levels anywhere is not streamed at all: read decides it, since
+    decoding a value alone omits its enclosing containers from the decoder's recursion depth, and a
+    repeated key can drop a deep value before anything decoded shows it.
 
     If iter_rows has already read a different layout whole, a second read here is needed only if that
-    read failed, the record is not an object with a rows list, or a row exceeds the depth bound. Dropping
-    the exception before reading again keeps the peak near one whole read. A record in write's layout
-    with no rows list can peak higher as iter_rows holds the other fields while reading the file whole."""
-    refused = False
+    read failed or the record is not an object with a rows list. Dropping the exception before reading
+    again keeps the peak near one whole read. A record in write's layout with no rows list can peak higher
+    as iter_rows holds the other fields while reading the file whole."""
     try:
-        for row in iter_rows(path, {}, key):
-            if too_deep_to_stream(row):
-                refused = True
-                break
+        refused = nested_deeper_than_stream_depth(path)
+        if not refused:
+            for _ in iter_rows(path, {}, key):
+                pass
     except (Corrupt, ValueError, RecursionError, AttributeError):
         refused = True   # read after the except block, so the exception, and what its frames hold, is freed
     if refused:

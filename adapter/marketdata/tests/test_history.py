@@ -6,10 +6,12 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from marketdata import adjust, history, massive, record, steps
 from marketdata.tests import backward_adjust
-from marketdata.tests.test_marketdata import LATER, NOW, bar, depth_boundary_document, grouped, make_client, ny
+from marketdata.tests.test_marketdata import (LATER, NOW, bar, depth_boundary_document, grouped, make_client,
+                                              nested_document, ny)
 
 D = dt.date
 
@@ -163,6 +165,10 @@ GROUPED_FILES = {
     "good, one bar": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED)])),
     "bar at decoder depth limit": lambda d: raw(d, depth_boundary_document(
         grouped_rec(bars=[bar("A", day=REUSED)]), "bars")),
+    "field at decoder depth limit": lambda d: raw(d, depth_boundary_document(
+        grouped_rec(bars=[bar("A", day=REUSED)]), "bars", "field")),
+    "repeated bar field at decoder depth limit": lambda d: raw(d, depth_boundary_document(
+        grouped_rec(bars=[bar("A", day=REUSED)]), "bars", "repeated")),
     "wrong kind": lambda d: placed(d, grouped_rec(kind="universe")),
     "wrong session": lambda d: placed(d, grouped_rec(session="2026-03-25")),
     "no kind": lambda d: raw(d, document(grouped_rec(kind=DROP), sort=True)),
@@ -231,8 +237,19 @@ class GroupedReuseCheckTest(unittest.TestCase):
         for name, make in GROUPED_FILES.items():
             with tempfile.TemporaryDirectory() as d:
                 kinds[name] = self.expected(d, make)[0]
-        self.assertIs(kinds["bar at decoder depth limit"], record.Corrupt)
+        for name in ("bar", "field", "repeated bar field"):
+            self.assertIs(kinds[name + " at decoder depth limit"], record.Corrupt)
         self.assertEqual(set(kinds.values()), {"accepted", record.Corrupt, steps.MissingData, history.Gap})
+
+    def test_verify_grouped_streams_a_document_64_levels_deep_and_reads_the_whole_file_at_65(self):
+        for where in ("row", "field", "repeated"):
+            for levels, whole_reads in ((64, 0), (65, 1)):
+                with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
+                    path = raw(d, nested_document(grouped_rec(bars=[bar("A", day=REUSED)]), "bars", levels, where))
+                    self.assertIsNotNone(history.read_grouped(path, REUSED))
+                    with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read:
+                        self.assertIsNone(history.verify_grouped(path, REUSED))
+                        self.assertEqual(read.call_count, whole_reads)
 
     def test_verify_grouped_decides_as_read_grouped(self):
         for name, make in GROUPED_FILES.items():
