@@ -1627,16 +1627,20 @@ page no longer goes to Pushover, the failure page is not sent again.
 
 For a failed unit, both the rule against sending a second emergency and
 automatic cancellation apply only to pages delivered through the unit-failure
-record and recorded there. Two kinds of page fall outside it, and either may
-repeat and is not cancelled when the unit recovers:
+record and recorded there. A page outside it may repeat, and the reporter
+cannot cancel it when the unit recovers:
 
 - A page sent unrecorded. Its instruction ends with "acknowledge it by hand"
   or adds a troubleshooting reference after those words.
-- A page sent through the record whose save then failed. Its Pushover title
-  starts "Reporter state not saved." (its instruction carries no extra
-  ending), and its full notice ends "acknowledge it by hand."
+- A page whose own save to the record failed. It carries no mark of its own;
+  only the pages sent after that failed save in the same firing do. Their
+  Pushover title starts "Reporter state not saved." (the instruction carries
+  no extra ending) and their full notice ends "acknowledge it by hand." Such a
+  later page may itself still be recorded, and is then cancelled as usual.
 
-**Acknowledge each such page in the Pushover app.**
+**Acknowledge each page marked either way in the Pushover app**, and after a
+"Reporter state not saved." page also any failed-unit emergency from the same
+firing that keeps repeating.
 
 The reporter saves each recorded emergency's receipt in its state file
 (never printed or logged). When an incident ends (the clock check passing
