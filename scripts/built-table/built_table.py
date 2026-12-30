@@ -19,9 +19,12 @@ def mentions_marker(line):
 
 
 def is_three_cell_row(row):
-    """Count escaped pipes as cell text when checking the Markdown row shape."""
-    return (row.startswith(b"| ") and row.endswith(b" |")
-            and row.replace(rb"\|", b"").count(b"|") == 4)
+    """Only data rows may follow the generated header and divider (AGENTS.md rule 8)."""
+    if not row.startswith(b"| ") or not row.endswith(b" |"):
+        return False
+    cells = header_cells(row)
+    return (len(cells) == 3 and cells != header_cells(HEADER.splitlines()[0])
+            and not all(re.fullmatch(r":?-+:?", cell) for cell in cells))
 
 
 def read_row(path):
@@ -80,7 +83,7 @@ def generate(original):
         stop -= 1
     table = [line.rstrip(b"\r\n") for line in lines[first:stop]]
     header = HEADER.splitlines()
-    if table[:2] != header or any(row in header or not is_three_cell_row(row) for row in table[2:]):
+    if table[:2] != header or any(not is_three_cell_row(row) for row in table[2:]):
         raise ValueError(f"{README}: only the generated table may stand between the built-table markers")
 
     # A second copy of the table outside the markers would stand stale beside the generated one.

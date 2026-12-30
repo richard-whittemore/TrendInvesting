@@ -85,6 +85,15 @@ class BuiltTableTest(unittest.TestCase):
                 bad.write_bytes(data)
                 self.assert_refused(bad.name)
 
+    def test_header_or_divider_in_a_row_file_is_refused(self):
+        heading, divider = HEADER.splitlines(keepends=True)
+        for row in (heading, divider, b"| :---|---:|  :-: |\n"):
+            self.first.write_bytes(row)
+            for args in ((), ("--check",)):
+                with self.subTest(row=row, args=args):
+                    self.readme.write_bytes(CURRENT)
+                    self.assert_refused(self.first.name, *args)
+
     def test_check_current(self):
         result = self.generate("--check")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -183,7 +192,9 @@ class BuiltTableTest(unittest.TestCase):
                       HEADER.replace(b"Piece", b"Other") + FIRST,
                       HEADER + FIRST + b"\n" + LAST,
                       HEADER + FIRST + heading + LAST,
-                      HEADER + FIRST + divider + LAST):
+                      HEADER + FIRST + divider + LAST,
+                      HEADER + FIRST + b"|  Piece | Built\t today | Not   built yet |\n" + LAST,
+                      HEADER + FIRST + b"| :---|---:|  :-: |\n" + LAST):
             for args in ((), ("--check",)):
                 with self.subTest(table=table, args=args):
                     self.readme.write_bytes(BEFORE + table + AFTER)
