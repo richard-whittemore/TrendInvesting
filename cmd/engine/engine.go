@@ -15,8 +15,9 @@
 // # Wire contract: the adapter's first input continues the engine's own
 //
 // This run's own configuration input is always delivered first, at Sequence
-// configurationSequence (1), before the socket opens. A fresh run after an
-// earlier one then delivers the owner's approval as its second input, at
+// configurationSequence (1), before the socket opens. A run started with
+// the owner's approval (an account's first run, or a fresh run after an
+// earlier one) then delivers that approval as its second input, at
 // Sequence approvalSequence (2; approval.go), also before the socket opens.
 // The adapter's bars, session closes and account snapshots continue that
 // SAME sequence — it does not start a numbering of its own — so its very
@@ -137,8 +138,8 @@ type options struct {
 	outPath    string
 	logPath    string
 	resumePath string
-	// approvalPath names the owner's operator.run.approved file for a
-	// fresh run after an earlier one (approval.go).
+	// approvalPath names the owner's operator.run.approved file for an
+	// account's first run or a fresh run after an earlier one (approval.go).
 	approvalPath string
 	// operatorDir names the operator inbox (operator.go), where the
 	// operator tool records the owner's kill switch and rebalance
@@ -609,9 +610,15 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return errors.Join(serveErr, fmt.Errorf("engine: %w", headerErr))
 	}
 	writeRecorded := func(w io.Writer) error { return recorder.WriteJournal(w, header) }
-	// The durable log holds the run's decisions (ADR 0027). Still fail
-	// closed if the journal is missing or its name may not survive a power
-	// loss, preserving any earlier stop reason (docs/manual/engine.md).
+	// Fail closed (docs/development.md principle 4: "Fail closed on
+	// unknown schemas, missing sequences, stale data, or uncertain
+	// brokerage state"; applied here to a journal write): a journal that
+	// fails to write is reported as a failure of this command, never
+	// folded into a nil error. This exit code is the only signal an
+	// operator has that the journal is missing (the durable log still
+	// holds the run's decisions, ADR 0027) or, when the journal was
+	// installed and only the flush of its directory failed, that its name
+	// may not survive a power loss. Any earlier stop reason stays first.
 	if installed, writeErr := writeJournal(opts.outPath, writeRecorded); writeErr != nil {
 		return errors.Join(serveErr, journalWriteFailure(installed, opts.logPath, writeErr))
 	}
@@ -706,7 +713,7 @@ func journalWriteFailure(installed bool, logPath string, err error) error {
 	if installed {
 		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
 	}
-	return fmt.Errorf("engine: the journal was not written; the durable log %s still holds this run's decisions. Fix the cause (often a full disk). If nothing else stopped the run, treat it as a crash and resume from the durable log (docs/manual/restart.md): %w", logPath, err)
+	return fmt.Errorf("engine: the journal was not written; the durable log %s still holds this run's decisions. Fix the cause (often a full disk), then choose between a resume and a fresh run as docs/manual/engine.md says for this message, reading the stop sentence (docs/manual/restart.md) first: %w", logPath, err)
 }
 
 // writeJournal installs the run's journal

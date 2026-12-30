@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-// A missing end-of-run journal leaves the durable log for crash recovery
-// (docs/manual/engine.md and docs/manual/restart.md).
+// A missing end-of-run journal names the durable log and sends the operator
+// to the manual's choice between a resume and a fresh run, never to a resume
+// on its own (docs/manual/engine.md; docs/manual/restart.md, the stop sentence).
 func TestMissingJournalNamesTheDurableLogAndRecovery(t *testing.T) {
 	cause := errors.New("disk full")
 	err := journalWriteFailure(false, "runs/example.log", cause)
@@ -19,7 +20,10 @@ func TestMissingJournalNamesTheDurableLogAndRecovery(t *testing.T) {
 		t.Fatalf("missing journal write failure in %v", err)
 	}
 	requireBriefText(t, err, "engine: the journal was not written; the durable log runs/example.log still holds this run's decisions",
-		"Fix the cause (often a full disk)", "If nothing else stopped the run, treat it as a crash and resume from the durable log", "docs/manual/restart.md")
+		"Fix the cause (often a full disk)", "as docs/manual/engine.md says for this message", "the stop sentence (docs/manual/restart.md) first")
+	if strings.Contains(err.Error(), "treat it as a crash") {
+		t.Fatalf("the message advises a resume on its own: %v", err)
+	}
 }
 
 // A failed directory flush leaves the journal installed (ADR 0018).
