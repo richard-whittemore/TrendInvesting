@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -66,7 +67,7 @@ func (p *redeliveryPlan) writerRun(t *testing.T) *redeliveryRun {
 }
 
 func (r *redeliveryRun) directGuard(t *testing.T) {
-	r.withGuard(t, func(t *testing.T) {
+	r.withGuard(t, nil, func(t *testing.T) {
 		for _, in := range r.p.inputs[:r.p.requests[0].sent.Sequence-1] {
 			_, err := r.engine.Apply(t.Context(), in)
 			startCheck(t, err)
@@ -80,7 +81,7 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 
 // withGuard opens a fresh durable engine. The driver supplies the startup
 // inputs or resumes a recovered log before making requests (ADR 0027 §§4–5).
-func (r *redeliveryRun) withGuard(t *testing.T, drive func(*testing.T)) {
+func (r *redeliveryRun) withGuard(t *testing.T, recovery *journal.Recovery, drive func(*testing.T)) {
 	p, o := r.p, r.opts
 	c := p.compose(t)
 	r.guard.identity = servingIdentity(c)
@@ -89,7 +90,7 @@ func (r *redeliveryRun) withGuard(t *testing.T, drive func(*testing.T)) {
 	if o.operatorDir != "" {
 		r.inbox, err = openOperatorInbox(o, c, io.Discard)
 		startCheck(t, err)
-		r.guard.ledger, err = openFlexLedger(o, c, nil, io.Discard)
+		r.guard.ledger, err = openFlexLedger(o, c, recovery, io.Discard)
 		startCheck(t, err)
 	}
 	h := r.handler(c)
@@ -190,6 +191,14 @@ func (r *redeliveryRun) socket(t *testing.T) {
 	}
 }
 
+func (r *redeliveryRun) queueSecond(t *testing.T) {
+	p, o := r.p, r.opts
+	if p.second.ID != "" {
+		startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
+		appendFile(t, o.cashLedger, ledgerRecord("T2"))
+	}
+}
+
 func (r *redeliveryRun) drive(t *testing.T) {
 	p, o := r.p, r.opts
 	send := func(t *testing.T, in event.Envelope, want []byte, next uint64) []byte {
@@ -234,10 +243,7 @@ func (r *redeliveryRun) drive(t *testing.T) {
 	}
 	fresh := p.requests[p.checkpoint]
 	next := fresh.sent.Sequence
-	if p.second.ID != "" {
-		startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
-		appendFile(t, o.cashLedger, ledgerRecord("T2"))
-	}
+	r.queueSecond(t)
 	// Between probes no other work runs. Each after-snapshot is also
 	// the next probe's before-snapshot, including for the long paper month.
 	before := r.evidence(t)
@@ -317,7 +323,7 @@ func (r *redeliveryRun) evidence(t *testing.T) redeliveryEvidence {
 	x.replySnapshot = r.snapshot(t, journal.Committed{})
 	if r.inbox != nil {
 		pairs := 1
-		if x.next > r.p.requests[r.p.checkpoint].sent.Sequence {
+		if o.resumePath == "" && x.next > r.p.requests[r.p.checkpoint].sent.Sequence {
 			pairs++
 		}
 		if len(x.operators) != pairs || len(x.transfers) != pairs {
@@ -352,7 +358,7 @@ func (r *redeliveryRun) evidence(t *testing.T) redeliveryEvidence {
 			if v.input.Source == event.FlexSource {
 				delivered = x.transfers
 			}
-			if !reflect.DeepEqual(delivered[v.input.ID], loggedInput{input: v.input, log: filepath.Base(o.logPath)}) {
+			if !reflect.DeepEqual(delivered[v.input.ID], loggedInput{input: v.input, log: filepath.Base(cmp.Or(o.resumePath, o.logPath))}) {
 				t.Fatalf("wrong delivery for %s", v.input.ID)
 			}
 		}

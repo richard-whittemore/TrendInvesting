@@ -99,19 +99,23 @@ type redeliveryPlan struct {
 	dual       bool
 }
 
+func (p *redeliveryPlan) secondClearance(t *testing.T) operator.Record {
+	var clearance event.RebalanceClearedPayload
+	startCheck(t, event.DecodeStrict(p.clearance.Payload, &clearance))
+	clearance.AsOf = clearance.AsOf.Add(time.Second)
+	record, err := operator.RebalanceCleared(clearance)
+	startCheck(t, err)
+	return record
+}
+
 // extend advances only the independent, unwrapped handler. Probes never
 // enter this history or spend input or output numbers (ADR 0030 §1).
 func (p *redeliveryPlan) extend(t *testing.T, id string, pending bool) {
 	sent := uint64(len(p.inputs) + 1)
 	at := p.inputs[sent-2].EventTime.Add(time.Minute)
 	if pending {
-		var clearance event.RebalanceClearedPayload
-		startCheck(t, event.DecodeStrict(p.clearance.Payload, &clearance))
-		clearance.AsOf = clearance.AsOf.Add(time.Second)
-		record, err := operator.RebalanceCleared(clearance)
-		startCheck(t, err)
-		p.second = record
-		op := record.Envelope(sent, p.comp.strategyVersion, p.comp.configurationHash)
+		p.second = p.secondClearance(t)
+		op := p.second.Envelope(sent, p.comp.strategyVersion, p.comp.configurationHash)
 		transfers, err := event.DecodeFlexLedger([]byte(ledgerRecord("T2")))
 		startCheck(t, err)
 		if len(transfers) != 1 || transfers[0].ID != "ibkr-flex:T2" {
@@ -581,9 +585,19 @@ func (p *redeliveryPlan) checkResume(t *testing.T) {
 	recovery := readStart(t, source, false, false)
 
 	r := p.writerRun(t)
-	r.withGuard(t, func(t *testing.T) {
+	r.want = p.predicted(t, true)
+	if p.clearance.ID != "" {
+		r.opts.resumePath = o.logPath
+		r.opts.logPath = filepath.Join(filepath.Dir(o.logPath), "run-2.log")
+		r.opts.cashLedger = o.cashLedger
+		r.opts.operatorDir = filepath.Join(t.TempDir(), "operator")
+		makeOperatorInbox(t, r.opts.operatorDir)
+		p.second = p.secondClearance(t)
+	}
+	r.withGuard(t, &recovery, func(t *testing.T) {
 		startCheck(t, resumeRun(t.Context(), r.engine, r.rec, recovery))
-		before := r.snapshot(t, journal.Committed{})
+		r.queueSecond(t)
+		before := r.evidence(t)
 		if !bytes.Equal(before.raw, source) || before.groups[len(before.groups)-1].Sent != 0 {
 			t.Fatal("resume must reproduce the original log without a sent sequence")
 		}
@@ -591,9 +605,7 @@ func (p *redeliveryPlan) checkResume(t *testing.T) {
 			t.Helper()
 			got := r.exchange(t, in, nil, next)
 			startCheck(t, frameMismatch(want, got))
-			if !reflect.DeepEqual(before, r.snapshot(t, journal.Committed{})) {
-				t.Fatalf("%s at %d changed the resumed recording or progress", in.ID, in.Sequence)
-			}
+			before.unchanged(t, r.evidence(t), in)
 			return got
 		}, before.next, reply, true)
 	})
@@ -635,7 +647,7 @@ func TestStateRepeatedExecution(t *testing.T) {
 			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: c.startFixture}, fill: c}
 			r := p.writerRun(t)
 			r.sink.recordOnly = true
-			r.withGuard(t, func(t *testing.T) {
+			r.withGuard(t, nil, func(t *testing.T) {
 				for _, in := range c.inputs[:first.Sequence-1] {
 					_, err := r.engine.Apply(t.Context(), in)
 					startCheck(t, err)
