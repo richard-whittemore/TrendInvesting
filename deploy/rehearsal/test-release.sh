@@ -1661,7 +1661,11 @@ for pause in .engine-before/initial.new snapshot-removed .engine-before; do
   before_dir=$TI_PREFIX/releases/.engine-before
   snap_sums=$(tree_sums "$before_dir/initial")
   bin_was=$(tree_sums "$TI_PREFIX/bin")
-  TAKEOVER_AT=$pause paused_release "lost the lock at $pause" releases/.engine-before --engine v1.1.0
+  # A takeover at .engine-before lands at the flush after the swap, so the next
+  # step the run refuses is the mark (server.md, Installing a build).
+  published=releases/.engine-before
+  if test "$pause" = .engine-before; then published=releases/.engine-before/pending; fi
+  TAKEOVER_AT=$pause paused_release "lost the lock at $pause" "$published" --engine v1.1.0
   if test "$pause" = .engine-before/initial.new; then
     expect "takeover before the swap keeps the old snapshot" "$snap_sums" "$(tree_sums "$before_dir/initial")"
   elif test "$pause" = snapshot-removed; then
