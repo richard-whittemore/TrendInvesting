@@ -155,9 +155,7 @@ class WireVersionsTest(unittest.TestCase):
                     for alias in node.names if (alias.asname or alias.name) == name]
         self.assertEqual([alias.name for alias in imported], [source_name])
         bound = [node.lineno for node in ast.walk(tree)
-                 if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign))
-                 for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-                 for leaf in ast.walk(target) if isinstance(leaf, ast.Name) and leaf.id == name]
+                 if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)]
         self.assertEqual(bound, [], "{} assigns {} itself".format(module, name))
 
     def test_the_flex_dividend_record_matches_its_go_reader(self):
