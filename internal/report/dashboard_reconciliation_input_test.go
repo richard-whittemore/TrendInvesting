@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
@@ -17,6 +18,18 @@ func TestTheDashboardRefusesAReconciliationResultRecordedAsAnInput(t *testing.T)
 	s := newStream(t)
 	s.pendingRead(1, "A", -50000, "")
 	entries := entriesOf(s)
+	// The venue's observation is an input, as the durable log holds it
+	// (ADR 0019); only its result is the engine's decision.
+	observations := 0
+	for i := range entries {
+		if entries[i].Envelope.Type == event.ReconciliationEventType {
+			entries[i].Kind = journal.KindInput
+			observations++
+		}
+	}
+	if observations != 1 {
+		t.Fatalf("fixture holds %d reconciliation observations, want 1", observations)
+	}
 	if _, err := report.JournalAlertsForDashboard(s.out, entries, "boost"); err != nil {
 		t.Fatalf("result recorded as a decision was refused: %v", err)
 	}
