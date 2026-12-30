@@ -328,6 +328,19 @@ func (c *fsCase) state(in event.Envelope, refused bool) (event.AccountStatePaylo
 		if refused {
 			p.Report = &event.StateReport{Outcome: "refused", ClientOrderIDs: []string{}, RefusalDecisionID: new("input-refused:" + in.ID),
 				PossibleVenueOrderIDs: []string{}, AllEarlierReleases: true}
+			// These synthetic fills are unambiguous. Only an unknown ID
+			// names every earlier release (ADR 0030 §2, event.VenueReportNames).
+			for _, release := range c.releases {
+				var order event.OrderReleasedPayload
+				if err := event.DecodeStrict(release.Payload, &order); err != nil {
+					return p, err
+				}
+				if order.ClientOrderID == f.ClientOrderID {
+					p.Report.PossibleVenueOrderIDs = []string{order.ClientOrderID}
+					p.Report.AllEarlierReleases = false
+					break
+				}
+			}
 		} else {
 			p.Fills = []event.StateFill{{AccountID: f.AccountID, FillID: f.FillID, InputID: in.ID, InputSequence: in.Sequence, ClientOrderID: f.ClientOrderID,
 				InstrumentID: f.InstrumentID, Side: f.Side, Quantity: f.Quantity, QuantityScale: f.QuantityScale, Price: f.Price, Commission: f.Commission, FilledAt: f.FilledAt}}
@@ -459,7 +472,7 @@ func (c *fsCase) checkStates(t *testing.T, entries []journal.Entry) {
 				t.Fatalf("want applied retirement of %s, got %+v, fills %+v", retired.ClientOrderID, r, state.Fills)
 			}
 		case event.FillEventType:
-			c.checkFill(t, in, state)
+			c.checkFill(t, in, state, nil)
 			fills = append(fills, state.Fills...)
 		}
 	}
@@ -473,14 +486,15 @@ func (c *fsCase) checkStates(t *testing.T, entries []journal.Entry) {
 	}
 }
 
-func (c *fsCase) checkFill(t *testing.T, in event.Envelope, state event.AccountStatePayload) {
+func (c *fsCase) checkFill(t *testing.T, in event.Envelope, state event.AccountStatePayload, wantVenueIDs []string) {
 	var f event.TargetWeightFillPayload
 	startCheck(t, event.DecodeStrict(in.Payload, &f))
 	r := state.Report
 	if in.ID == c.target().ID {
 		if r == nil || r.Outcome != "refused" || r.RefusalDecisionID == nil || *r.RefusalDecisionID != "input-refused:"+in.ID ||
-			r.ExecutionID != nil || len(state.Fills) != 0 || len(r.ClientOrderIDs) != 0 || !r.AllEarlierReleases {
-			t.Fatalf("want refusal without execution for %s, got %+v, fills %+v", f.FillID, r, state.Fills)
+			r.ExecutionID != nil || len(state.Fills) != 0 || len(r.ClientOrderIDs) != 0 ||
+			r.AllEarlierReleases != (len(wantVenueIDs) == 0) || !slices.Equal(r.PossibleVenueOrderIDs, wantVenueIDs) {
+			t.Fatalf("want refusal without execution for %s, possible venue orders %v, got %+v, fills %+v", f.FillID, wantVenueIDs, r, state.Fills)
 		}
 		return
 	}

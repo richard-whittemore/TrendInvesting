@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -170,7 +172,7 @@ type redeliverySend func(*testing.T, event.Envelope, []byte, uint64) []byte
 
 // The original input fixes reply bytes. Only progress on a refusal
 // depends on which allowed sequence was requested (ADR 0027 §4).
-func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, first []byte) {
+func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, first []byte, resumed bool) {
 	q := p.target
 	r := p.original[q.at-1]
 	repeat := func(t *testing.T, seq uint64) {
@@ -207,7 +209,14 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 	}
 	sequence("below", s-1)
 	for n := s + 1; n < a; n++ {
-		sequence("interior", n)
+		// Only the open run remembers the sent number. After resume
+		// the preceding operator and Flex inputs bound the possible
+		// numbers (docs/manual/engine.md, "After a crash").
+		if resumed {
+			t.Run("repeat/interior", func(t *testing.T) { repeat(t, n) })
+		} else {
+			sequence("interior", n)
+		}
 	}
 	sequence("above", a+1)
 	if next != a+1 {
@@ -222,7 +231,7 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 			for _, pos := range []string{"next", "recorded"} {
 				t.Run("conflict/content/prelude/"+id+"/"+pos, func(t *testing.T) {
 					in := p.requests[len(p.requests)-1].sent
-					in.ID = prelude.ID
+					in.ID, in.Sequence = prelude.ID, next
 					if pos == "recorded" {
 						in.Sequence = prelude.Sequence
 					}
@@ -534,16 +543,36 @@ func validateDualClose(t *testing.T, in event.Envelope) {
 // repeats and conflicts without another Apply, state or write (ADR 0027
 // §§4–5 and ADR 0030 §1).
 func TestStateRedeliveryAfterResume(t *testing.T) {
-	p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: firstFixture(t, "boost", "config")}}
-	p.comp = p.compose(t)
-	p.inputs = []event.Envelope{p.comp.configEnvelope}
-	boostRelease(t, p.replyPlan)
-	p.freeze(t)
-	p.checkNumbers(t, 6, 6, 2, 6)
+	for _, tc := range []struct {
+		name                  string
+		setup                 func(*testing.T, *replyPlan)
+		sent, applied, stored uint64
+	}{
+		{"boost_dry", boostRelease, 6, 6, 6},
+		{"operator_flex", shiftedRelease, 5, 7, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: firstFixture(t, "boost", "config")}}
+			p.comp = p.compose(t)
+			p.inputs = []event.Envelope{p.comp.configEnvelope}
+			tc.setup(t, p.replyPlan)
+			p.freeze(t)
+			p.checkNumbers(t, tc.sent, tc.applied, 2, tc.stored)
+			p.checkResume(t)
+		})
+	}
+}
+
+func (p *redeliveryPlan) checkResume(t *testing.T) {
 	p.target = p.requests[len(p.requests)-1]
 
 	first := &replyProbe{plan: p.replyPlan, enabled: true}
 	o := p.isolated(t)
+	if p.clearance.ID != "" {
+		o.logPath, o.cashLedger = instanceDirs(t, "joint")
+		o.operatorDir = filepath.Join(t.TempDir(), "operator")
+		makeOperatorInbox(t, o.operatorDir)
+	}
 	frames := first.direct(t, o, false)
 	first.check(t, o, false)
 	reply := frames[len(frames)-1]
@@ -566,13 +595,14 @@ func TestStateRedeliveryAfterResume(t *testing.T) {
 				t.Fatalf("%s at %d changed the resumed recording or progress", in.ID, in.Sequence)
 			}
 			return got
-		}, before.next, reply)
+		}, before.next, reply, true)
 	})
 	r.check(t, r.opts, false)
 }
 
-// TestStateRepeatedExecution checks the real order's remaining quantity
-// independently of the test builder's report (ADR 0019 and ADR 0030 §2).
+// TestStateRepeatedExecution compares the handler's books with a run
+// without the repeat, independently of the builder's report (ADR 0019,
+// ADR 0026 point 2 and ADR 0030 §2).
 func TestStateRepeatedExecution(t *testing.T) {
 	for _, strategy := range []string{"boost", "momentum"} {
 		t.Run(strategy, func(t *testing.T) {
@@ -584,11 +614,22 @@ func TestStateRepeatedExecution(t *testing.T) {
 			at := c.last().EventTime.Add(time.Minute)
 			c.fill(t, order, "part", one, at)
 			first := c.last()
+			c.fill(t, order, "rest", order.Quantity-one, at.Add(time.Minute))
+			// The unwrapped handler sees each execution once. Compare after
+			// the remainder, when both handlers have closed the buy and only
+			// actual spending counts against the budget (ADR 0026, point 2).
+			once := c.comp.handler
+			startCheck(t, armApproval(once, &c.approval))
+			for _, in := range fsCopy(c.inputs) {
+				_, err := once.Apply(t.Context(), in)
+				startCheck(t, err)
+			}
+
 			repeat := first
 			repeat.ID = "fill:repeat"
 			repeat.Sequence++
-			c.inputs = append(c.inputs, repeat)
-			c.fill(t, order, "rest", order.Quantity-one, at.Add(time.Minute))
+			c.inputs = slices.Insert(c.inputs, len(c.inputs)-1, repeat)
+			c.inputs[len(c.inputs)-1].Sequence++
 			c.fill(t, order, "extra", one, at.Add(2*time.Minute))
 
 			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: c.startFixture}, fill: c}
@@ -599,8 +640,6 @@ func TestStateRepeatedExecution(t *testing.T) {
 					_, err := r.engine.Apply(t.Context(), in)
 					startCheck(t, err)
 				}
-				// The exact remainder must fit and one more share must not.
-				// Neither verdict comes from the builder (ADR 0019).
 				for _, in := range c.inputs[first.Sequence-1:] {
 					reason := ""
 					if in.ID == "fill:extra" {
@@ -613,6 +652,9 @@ func TestStateRepeatedExecution(t *testing.T) {
 					frame := r.exchange(t, in, nil, in.Sequence+1)
 					if err := frameMismatch(expectedFrame(t, in, in.Sequence, nil, reason), frame); err != nil {
 						t.Fatalf("%s: %v", in.ID, err)
+					}
+					if in.ID == "fill:rest" && !reflect.DeepEqual(r.Handler, once) {
+						t.Fatal("handler state (including books and buy budget) differs after the remainder from the run without the repeat")
 					}
 				}
 			})
@@ -634,11 +676,12 @@ func TestStateRepeatedExecution(t *testing.T) {
 					t.Fatalf("wrong state for %s", in.ID)
 				}
 				if in.ID != repeat.ID {
-					c.checkFill(t, in, s)
+					c.checkFill(t, in, s, []string{order.ClientOrderID})
 					continue
 				}
 				report := s.Report
-				if report == nil || report.Outcome != "repeated" || report.OriginalInputID == nil || *report.OriginalInputID != first.ID ||
+				if report == nil || report.Outcome != "repeated" || !slices.Equal(report.ClientOrderIDs, []string{order.ClientOrderID}) ||
+					report.OriginalInputID == nil || *report.OriginalInputID != first.ID ||
 					report.ExecutionID == nil || *report.ExecutionID != "execution:part" || len(s.Fills) != 0 {
 					t.Fatalf("want repeat of %s without credit, got %+v, fills %+v", first.ID, report, s.Fills)
 				}

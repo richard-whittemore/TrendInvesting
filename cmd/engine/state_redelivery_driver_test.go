@@ -248,7 +248,7 @@ func (r *redeliveryRun) drive(t *testing.T) {
 		before = after
 		return got
 	}
-	p.probe(t, checked, next, first)
+	p.probe(t, checked, next, first, false)
 	for _, req := range p.requests[p.checkpoint:] {
 		send(t, req.sent, req.frame, req.at+1)
 	}

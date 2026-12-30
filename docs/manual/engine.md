@@ -1095,10 +1095,10 @@ the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
 
-While the test engine is serving and has no stop pending, a request
-can repeat at the number sent or the number recorded. The close
-sent at 5 and recorded at 7 returns the same orders and client IDs at
-either number, even after a newer input. At 6 it gets only an ID
+While the test engine still remembers the number sent and has no stop
+pending, a request can repeat at that number or the number recorded.
+The close sent at 5 and recorded at 7 returns the same orders and client
+IDs at either number, even after a newer input. At 6 it gets only an ID
 conflict. For a refused order status sent at 3 and recorded at 5,
 asking at 3 returns the refusal with `sequence` set to 5 and explains
 the change. Asking at 5 omits both the explanation and the `sequence`
@@ -1120,9 +1120,14 @@ fill for sales, both immediately and after a later input. The recorded
 states still credit the first share and the remainder exactly once each.
 In a separate buy test for each strategy, the same one-share execution
 arrives under a new input ID. The engine records a new group. The test
-builder marks the report `repeated`, names the first input and adds no
-fill. The test checks the order separately from that report. The engine
-accepts the exact remainder and refuses one more share.
+builder marks the report `repeated`, names the first input and the
+released order, and adds no fill. Both strategies accept the exact
+remainder. The test then compares the strategy's books, including
+Momentum's buy budget, with a separate run that received each execution
+once. Boost refuses one more share because it would exceed the order
+quantity. Momentum refuses it because the order is already complete.
+In both cases the test builder records only that order as one the
+venue may have received.
 All these requests are synthetic.
 On conflicting content in a running account,
 [stop both programs and investigate](restart.md#the-stop-sentence).
@@ -1141,13 +1146,16 @@ are refused. It does not try 2 or 3 again.
 the same order comes back without another release.
 
 With the writer enabled, [the dry Boost restart test](../../cmd/engine/state_redelivery_test.go)
-resumes the log and asks again for the close recorded at input 6.
-The reply matches the original byte for byte. Its first decision is
-number 2, stored as number 6 in the log, and the account state stays
-out of the reply. Changing the content or using the wrong sequence
-under that ID gets only a conflict. After replay, neither a repeat nor
-a conflict applies the input again, builds another state, writes to the
-log or uses the next input number.
+resumes two logs through `resumeRun`. In the first, the close was sent
+and recorded at 6. Asking again at 6 returns the original reply byte
+for byte. In the second, an operator clearance and a Flex transfer
+shifted the close from 5 to 7. After resume, asking at 5, 6 or 7
+returns the original reply byte for byte. Asking at 4 or 8 gets only
+a conflict. The close's first decision is number 2 in both replies,
+stored as 6 in the first log and 7 in the second. Account state stays
+out of the reply. Changing the content under the same ID gets only a
+conflict. Neither a repeat nor a conflict applies the input again,
+builds another state, writes to the log or uses the next input number.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
