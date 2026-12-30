@@ -1,11 +1,10 @@
-"""The adapter's event types and versions are the engine's (ADR 0015).
+"""The adapter's wire constants agree with Go (ADR 0015).
 
-Each name in adapter/marketdata/kinds.py, and each other wire constant this
-module lists, is compared with the Go constant that defines it, read from
-the Go source. The versions loop.py holds itself,
-and event types written in place, are not compared. A Go <Type>SchemaVersion is the version of an ordinary
-whole-share payload, not the newest one, so every pair names the exact Go
-constant it means.
+The event pairs in adapter/marketdata/kinds.py, the loop's envelope version
+and the Flex dividend file record are checked against the Go source.
+Event types written in place are not compared. A Go <Type>SchemaVersion
+is the version of an ordinary whole-share payload, not the newest one,
+so every pair names the exact Go constant it means.
 """
 import re
 import sys
@@ -28,6 +27,7 @@ import quantities  # noqa: E402
 import relay  # noqa: E402
 import reports  # noqa: E402
 import snapshot  # noqa: E402
+import verdict_record  # noqa: E402
 from wire import kinds  # noqa: E402
 
 CONST = re.compile(r'^(?:const\s+|\t)(\w+)(?:[ \t]+\w+)?[ \t]+=[ \t]+(?:"([^"]*)"|(\d+))[ \t]*(?://.*)?$', re.M)
@@ -138,6 +138,20 @@ class WireVersionsTest(unittest.TestCase):
         self.assertEqual(engine_client.ACCEPTED_SCHEMA_VERSIONS,
                          (go_constants("cmd/engine")["decisionsSchemaVersion"],))
         self.assertEqual(relay.LOG_VERSION, go_constants("internal/journal")["LogFormatVersion"])
+
+    def test_the_loop_uses_the_shared_envelope_version(self):
+        self.assertEqual(loop.ENVELOPE_VERSION, self.event["CurrentEnvelopeVersion"])
+        source = (REPO / "adapter/ibkr/loop.py").read_text()
+        self.assertIsNone(re.search(r"^ENVELOPE_VERSION\s*=\s*\d", source, re.M))
+
+    def test_the_verdict_record_uses_the_shared_quantity_limit(self):
+        self.assertEqual(verdict_record._UNITS_MAX, quantities.INT64_MAX)
+        source = (REPO / "adapter/ibkr/verdict_record.py").read_text()
+        self.assertIsNone(re.search(r"\b(?:2\s*\*\*|1\s*<<)\s*63\b", source))
+
+    def test_the_flex_dividend_record_matches_its_go_reader(self):
+        self.assertEqual(flex.DIVIDEND_RECORD,
+                         (self.event["flexDividendEventType"], self.event["flexDividendSchemaVersion"]))
 
     def test_the_release_versions_the_relay_reads_are_the_engines(self):
         # internal/event OrderReleasedVersions, the whole-share ones first,
