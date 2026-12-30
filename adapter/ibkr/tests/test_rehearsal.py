@@ -80,7 +80,11 @@ class RehearsalTests(unittest.TestCase):
 
     def test_the_rehearsal_passes_when_its_sessions_are_full_days(self):
         # 2026-12-17, 18 and 21 all close at 4 p.m. New York.
-        self.assert_passes_counted_from(datetime.date(2026, 12, 17))
+        gateway = FakeTWS()
+        gateway.next_order_id = 43
+        with mock.patch.object(rehearse_paper, "FakeTWS", return_value=gateway):
+            self.assert_passes_counted_from(datetime.date(2026, 12, 17))
+        self.assertEqual([order_id for order_id, _, _ in gateway.placed], [43])
 
     def assert_passes_counted_from(self, today):
         with mock.patch.object(rehearse_paper, "TODAY", today):
@@ -117,10 +121,15 @@ class RehearsalTests(unittest.TestCase):
     def test_an_order_with_no_record_behind_it_fails_the_rehearsal(self):
         # The guard's own cases are test_placement_guard.py's; this is that
         # the rehearsal gives the gateway the guard and hears its verdict.
-        with mock.patch.object(rehearse_paper, "unbacked", return_value="synthetic: no record"):
+        gateway = FakeTWS()
+        first_order_id = gateway.next_order_id
+        with mock.patch.object(rehearse_paper, "FakeTWS", return_value=gateway), \
+                mock.patch.object(rehearse_paper, "unbacked", return_value="synthetic: no record"):
             status, out = self.run_rehearsal(TI_REHEARSAL_ACCOUNT="")
         self.assertEqual(status, 1, out)
-        self.assertIn("FAIL: an order reached IB Gateway before its record: order 7", out)
+        order_id, _, _ = gateway.placed[0]
+        self.assertEqual(order_id, first_order_id)
+        self.assertIn(f"FAIL: an order reached IB Gateway before its record: order {order_id} (", out)
         self.assertIn("synthetic: no record", out)
 
     def test_an_adapter_that_stops_fails_the_rehearsal(self):

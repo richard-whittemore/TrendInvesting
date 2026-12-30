@@ -339,19 +339,28 @@ through the fake gateway. It prints a `PASS` line for each of:
   engine as one lifecycle record;
 - a dropped link and a restart, each reconciled again and matched by the
   engine, sending nothing twice;
-- the next day's fills, after the close, so that day's reading is stamped
-  at its read time with the reason and the engine withholds the session
+- two fills for the order the fake gateway took, both after release and
+  after the next day's close. The rehearsal checks each execution's ID,
+  time, quantity, price and commission, and that its account, instrument
+  and side are the released order's own. The reading is stamped at its read
+  time with the reason and the engine withholds the session
   (`stale-account-snapshot`), ordering nothing;
 - a crash resume of the engine under a new run name, which takes the next
-  day's file from the run's own folder, once, and decides it;
+  day's file from the run's own folder, once, and decides it. The fake
+  gateway leaves cash unchanged, so unexplained cash must equal the buy
+  cost calculated from its callbacks. The rehearsal rounds each fill's
+  value and the order's total commission to cents, half away from zero
+  (ADR 0019, amended 2026-12-02);
 - no further order reaching the fake gateway at the next start of the
   resumed run (nor during the resume);
 - a holding no order explains, found at the next start's reconciliation,
   taking the engine out of Normal (Degraded on SPY).
 
+The rehearsal masks account numbers and prints each line as it completes.
 It ends "rehearsal passed: nothing was sent to IBKR", or exits with `FAIL:`
-and the reason. Nothing reaches Massive or IBKR and your account number is
-never printed.
+and the reason. The failure report shows up to 4,096 characters from each
+masked diagnostic and log. Nothing reaches Massive or IBKR and your account
+number is never printed.
 
 ### Turning sending on, and off again
 
