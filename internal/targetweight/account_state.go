@@ -25,8 +25,9 @@ func (h *Handler) awaitingApproval() bool { return h.awaiting }
 
 // StateResult gives the builder the completed outer Apply result before
 // recorder stamping (ADR 0030 §§1–3). Treat envelopes and decisions as
-// read-only. ApprovalDisposition is set only for the first state. The
-// writer owns the start and both approval references.
+// read-only. ApprovalDisposition is set only for the first state. On the
+// first state the writer owns the start and both approval references; on a
+// later state the builder states the standing's approval reference.
 type StateResult struct {
 	Opening, Input      event.Envelope
 	Decisions           []event.Envelope
@@ -38,6 +39,8 @@ type stateWriter struct {
 	inner   StateHandler
 	build   func(StateResult) (event.AccountStatePayload, error)
 	opening event.Envelope
+	// unaccepted records a first state marked required-approval-not-accepted.
+	unaccepted bool
 }
 
 // WithAccountState opts one run into account state recording (ADR 0030 §§1–3).
@@ -58,7 +61,13 @@ func (w *stateWriter) AwaitApproval() {
 // Apply concludes a completed group after the handler has classified it
 // (ADR 0030 §§1, 3). Leave the original prefix and both causes for the
 // recorder if construction fails. Only the recorder can commit the group.
+// After an unaccepted start the run has no usable starting state, so every
+// later input is refused before the handler applies it and gets no state,
+// which stops the recorder before commit (ADR 0030 §§1–2).
 func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	if w.unaccepted {
+		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start whose required approval was not accepted, so this run has no usable starting state and decides nothing (ADR 0030 §2)", in.ID, in.Sequence)
+	}
 	out, applyErr := w.inner.Apply(ctx, in)
 	if in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
 		w.opening = in
@@ -82,6 +91,7 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 			start.ApprovalDisposition = "required-approval-not-accepted"
 		}
 		result.ApprovalDisposition = start.ApprovalDisposition
+		w.unaccepted = start.ApprovalDisposition == "required-approval-not-accepted"
 	}
 	p, err := w.build(result)
 	if err != nil {
@@ -99,11 +109,47 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 }
 
 // Only the handler can report a processing failure that exempts a group
-// from state (ADR 0030 §§1, 3). Keep such a builder or stamp error as text.
+// from state (ADR 0030 §§1, 3). A builder or stamp error keeps its text and
+// every other cause, but never that classification.
 func stateConstructionError(applyErr, cause error) error {
-	var failed *event.ProcessingFailedError
-	if errors.As(cause, &failed) {
-		cause = errors.New(cause.Error())
-	}
-	return errors.Join(applyErr, cause)
+	return errors.Join(applyErr, hideProcessingFailure(cause))
 }
+
+// hideProcessingFailure returns err unchanged unless its chain holds a
+// ProcessingFailedError, a typed nil included. Then every error on a path to
+// one is replaced by its text, unwrapping to the hidden forms of its causes,
+// so errors.Is and errors.As still reach every other cause and the failure's
+// own cause (ADR 0030 §3).
+func hideProcessingFailure(err error) error {
+	var failed *event.ProcessingFailedError
+	if err == nil || !errors.As(err, &failed) {
+		return err
+	}
+	// Each error's own unwrap method is read, not its chain, so the walk
+	// visits every node.
+	var next []error
+	var node any = err
+	switch e := node.(type) {
+	case interface{ Unwrap() []error }:
+		next = e.Unwrap()
+	case interface{ Unwrap() error }:
+		next = []error{e.Unwrap()}
+	}
+	hidden := &failureHidden{text: err.Error()}
+	for _, c := range next {
+		if c = hideProcessingFailure(c); c != nil {
+			hidden.causes = append(hidden.causes, c)
+		}
+	}
+	return hidden
+}
+
+// failureHidden is a construction error with any processing-failure
+// classification removed from its chain.
+type failureHidden struct {
+	text   string
+	causes []error
+}
+
+func (e *failureHidden) Error() string   { return e.text }
+func (e *failureHidden) Unwrap() []error { return e.causes }

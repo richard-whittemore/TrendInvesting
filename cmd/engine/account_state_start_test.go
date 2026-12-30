@@ -72,9 +72,10 @@ func TestAccountStateBuilderFailureStopsBeforeCommit(t *testing.T) {
 	}
 }
 
-// An approval the handler actually accepted is never a dry start, even
-// when the caller did not require approval (ADR 0030 §2).
-func TestFirstStateUnarmedAcceptance(t *testing.T) {
+// On a run that did not require approval, the first state records what the
+// handler did with the approval: one it accepted is never a dry start, and
+// one it refused is never a usable dry start (ADR 0030 §2).
+func TestFirstStateUnarmedApprovalOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		strategy string
 		reject   bool
@@ -90,10 +91,16 @@ func TestFirstStateUnarmedAcceptance(t *testing.T) {
 			startCheck(t, err)
 			in, err := approvalEnvelope(f.approval, comp, at)
 			startCheck(t, err)
-			_, w := f.instrument(t, comp, true, tc.reject)
+			p, w := f.instrument(t, comp, true, tc.reject)
 			_, err = w.Apply(t.Context(), comp.configEnvelope)
 			startCheck(t, err)
 			out, err := w.Apply(t.Context(), in)
+			// Every case must take the unarmed branch, so a refusal here is
+			// not the armed run's unaccepted start (ADR 0027, amended
+			// 2026-10-17).
+			if p.armed || p.armedAtOpening {
+				t.Fatal("the handler was armed; this test covers a run that did not require approval")
+			}
 			if tc.reject {
 				// A refused approval is never a usable dry start, armed or
 				// not (ADR 0030 §2).

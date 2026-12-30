@@ -295,7 +295,7 @@
   "TestEverySystemctlArgumentIsAUnit": 0.00,
   "TestFirstState": 8.72,
   "TestFirstStateDetectsRefusedStartingCash": 0.05,
-  "TestFirstStateUnarmedAcceptance": 0.02,
+  "TestFirstStateUnarmedApprovalOutcome": 0.02,
   "TestFlexCollision": 0.17,
   "TestFlexConflictKeepsEarlierRecords": 0.03,
   "TestForeignRunStampsStopBeforeRecording": 0.14,

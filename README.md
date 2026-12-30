@@ -83,7 +83,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   a writer records whether Boost or Momentum accepted the owner's approval.
   If the strategy refuses it, the log keeps the approval and records the
   start as unusable. The engine stops before listening for
-  the adapter. Only tests enable this writer and the recorder checks below.
+  the adapter. Any input the writer is given after an unusable start is
+  refused before the strategy sees it, so nothing more is recorded.
+  Only tests enable this writer and the recorder checks below.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -104,11 +106,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   every request, even the earlier one that released an order, with the stop.
   Over the socket, a clearance under the adapter's name is refused by
   the identity check whether its payload is clean or repeats a key. In
-  the operator inbox, a clearance that repeats a top-level field cannot be
-  decoded. Either way the run stops before it is applied: nothing is
-  recorded or delivered, and the log reads clean. A nested repeat or a
-  key outside ASCII in an inbox clearance is not yet tested at this
-  boundary.
+  the operator inbox, a clearance cannot be decoded if it repeats a
+  field (also in escaped spelling), adds a field in other letter case or
+  with a key outside ASCII, or nests an object with a repeated key in a
+  field. Either way the run stops before it is applied: nothing is
+  recorded or delivered, and the log reads clean.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any

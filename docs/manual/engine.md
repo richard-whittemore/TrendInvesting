@@ -1045,6 +1045,13 @@ The same checks apply on replay.
   The engine returns the original error before
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
+  The same holds when a run that requires approval is first given some
+  other input: the strategy refuses it and the start is unusable. After
+  an unusable start the writer refuses every later input, even an
+  approval, before the strategy applies it. It adds no decision and no
+  state, so the recorder stops the run and commits nothing more.
+  A builder or stamp error never reads as a processing failure, even when
+  the builder returns one, and its other causes stay inspectable.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
@@ -1259,15 +1266,18 @@ the mark is on disk. The connection then ends, the next input gets no
 answer, and the run stops by itself with no clean stop marker. Before the
 guard closes, it answers the earlier session close that released an order,
 the same fill sent again, and the next snapshot with the stop alone. None of
-them is applied or written. Three clearances never reach the strategy: one sent
+them is applied or written. None of these clearances reaches the strategy: one sent
 over the socket under the adapter's name with `account_id` repeated, the same
-clearance sent there clean, and one in the operator inbox that repeats
-`decision_id`. On the socket the identity check refuses both, so the tests
-show that no clearance under the adapter's name is admitted there. None of
-the three is recorded, the pending instruction behind it is not delivered or
-noted, and the log reads clean to its previous commit. In the inbox, only a
-top-level repeat is tested so far; a nested repeat or a key outside ASCII is
-not.
+clearance sent there clean, and operator inbox clearances that repeat
+`decision_id` plainly or with an escape (`decision\u005fid`), add
+`Decision_id` or `decision_ıd` (a key outside ASCII that `encoding/json`
+would match) beside it, or nest an object with a repeated key in
+`client_order_ids`. On the socket the identity check refuses both, so the
+tests show that no clearance under the adapter's name is admitted there. In
+the inbox the operator record's decoder refuses each file before delivery,
+naming the repeated or unknown field or the type error. None of them is
+recorded, the pending instruction behind it is not delivered or noted, and
+the log reads clean to its previous commit.
 
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
