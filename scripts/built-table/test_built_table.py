@@ -160,12 +160,13 @@ class BuiltTableTest(unittest.TestCase):
                      b"| \\*\\*Piece\\*\\* | Built today | Not built yet |",
                      b"  |  Piece   |  Built today  |  Not built yet   |  ",
                      b"PIECE | Built\t today | NOT   BUILT yet"):
-            table = line + b"\n" + divider + LAST
-            for data in (table + b"\n" + CURRENT, CURRENT + b"\n\n" + table):
-                for args in ((), ("--check",)):
-                    with self.subTest(line=line, before=data.startswith(table), args=args):
-                        self.readme.write_bytes(data)
-                        self.assert_refused("a status table header stands outside the built-table markers", *args)
+            for rule in (divider, b"|:---|:---:|---:|\n", b"--- | --- | ---\n", b"|  ---  | --- |  ---  |\r\n"):
+                table = line + b"\n" + rule + LAST
+                for data in (table + b"\n" + CURRENT, CURRENT + b"\n\n" + table):
+                    for args in ((), ("--check",)):
+                        with self.subTest(line=line, rule=rule, before=data.startswith(table), args=args):
+                            self.readme.write_bytes(data)
+                            self.assert_refused("a status table header stands outside the built-table markers", *args)
 
     def test_an_emphasised_header_between_the_markers_is_refused(self):
         bold = b"| **Piece** | Built today | Not built yet |\n"
