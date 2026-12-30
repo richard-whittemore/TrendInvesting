@@ -186,7 +186,7 @@ func TestAPayloadTheSocketAdmitsButNoJournalCanHoldStopsWithNoJournal(t *testing
 	}
 	_ = conn.Close()
 	const recording = "engine: recording failed, so the run stops; recover the log to see where it ends"
-	unwritten := "the journal was not written; the durable log " + opts.logPath + " still holds this run's decisions"
+	unwritten := "the journal was not written; the durable log " + opts.logPath + " holds the decisions committed before the failure"
 	if err := stop(); err == nil || !strings.Contains(err.Error(), recording) || !strings.Contains(err.Error(), unwritten) {
 		t.Fatalf("run = %v, want it stopped with %q and %q", err, recording, unwritten)
 	}

@@ -10,23 +10,27 @@ import (
 	"testing"
 )
 
-// A missing end-of-run journal names the durable log and sends the operator
-// to the manual's choice between a resume and a fresh run, never to a resume
-// on its own (docs/manual/engine.md; docs/manual/restart.md, the stop sentence).
+// A missing journal proves neither a crash nor where recording ended
+// (ADR 0027, amended 2026-10-17; docs/manual/restart.md, the stop sentence).
 func TestMissingJournalNamesTheDurableLogAndRecovery(t *testing.T) {
 	cause := errors.New("disk full")
 	err := journalWriteFailure(false, "runs/example.log", cause)
 	if !errors.Is(err, cause) {
 		t.Fatalf("missing journal write failure in %v", err)
 	}
-	requireBriefText(t, err, "engine: the journal was not written; the durable log runs/example.log still holds this run's decisions",
-		"Fix the cause (often a full disk)", "as docs/manual/engine.md says for this message", "the stop sentence (docs/manual/restart.md) first")
+	requireBriefText(t, err, "engine: the journal was not written; the durable log runs/example.log holds the decisions committed before the failure",
+		"Read the stop sentence (docs/manual/restart.md) first",
+		"Fix the cause (often a full disk) and recover the log to see where it ends",
+		"Follow docs/manual/engine.md for any earlier failure or adapter timeout",
+		"A deliberate stop (SIGTERM or normal reboot) requires a fresh approved run",
+		"Resume only if you independently confirm a resumable crash")
 	if strings.Contains(err.Error(), "treat it as a crash") {
 		t.Fatalf("the message advises a resume on its own: %v", err)
 	}
 }
 
 // A failed directory flush leaves the journal installed (ADR 0018).
+// Real IRA journals must stay private (docs/manual/glide-path.md).
 func TestUnflushedJournalGivesPreservationSteps(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("directory permissions cannot force a flush failure here")
@@ -45,8 +49,8 @@ func TestUnflushedJournalGivesPreservationSteps(t *testing.T) {
 	if !installed {
 		t.Fatalf("journal was not installed: %v", err)
 	}
-	const want = "name may not survive a power loss; keep the journal, check it reads with journal-query, and copy or commit it"
-	if err == nil || !strings.Contains(err.Error(), want) {
+	const want = "name may not survive a power loss; keep the journal in private server storage and check it reads with journal-query"
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "commit it") {
 		t.Fatalf("writeJournal = %v, want %q", err, want)
 	}
 }

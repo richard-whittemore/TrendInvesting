@@ -124,10 +124,13 @@ approval**: the account's first run with `operator approve -first-run`
 cash you checked in IBKR; [operator](operator.md), "An approval"), a fresh
 run after an earlier one with `operator approve -log` naming the latest
 earlier log. The engine is started with `-approval` and records the approval
-in its log before it opens its socket (its log says "recorded the owner's
-approval of a fresh run after ..."); without one it refuses to start (for a
-first run: "decides nothing until the owner's approval states the starting
-book"). Then start the adapter. The adapter connects to the engine's socket before it reads the
+in its log before it opens its socket. Look for "recorded the owner's
+approval of the account's first run" or "recorded the owner's approval of
+a fresh run after ...". Without approval it refuses to start (for a first
+run, "decides nothing until the owner's approval states the starting book").
+Confirm the engine is active and listening. For a first or fresh run,
+complete the [market-data warm-up](market-data.md) before starting the adapter.
+The adapter connects to the engine's socket before it reads the
 log or anything at IBKR, and stops ("cannot connect to the engine's
 socket") if the engine is not listening yet, so it never reads a fresh
 run's log before its approval is in it: read that way, the earlier run's

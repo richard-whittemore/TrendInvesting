@@ -610,15 +610,11 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return errors.Join(serveErr, fmt.Errorf("engine: %w", headerErr))
 	}
 	writeRecorded := func(w io.Writer) error { return recorder.WriteJournal(w, header) }
-	// Fail closed (docs/development.md principle 4: "Fail closed on
-	// unknown schemas, missing sequences, stale data, or uncertain
-	// brokerage state"; applied here to a journal write): a journal that
-	// fails to write is reported as a failure of this command, never
-	// folded into a nil error. This exit code is the only signal an
-	// operator has that the journal is missing (the durable log still
-	// holds the run's decisions, ADR 0027) or, when the journal was
-	// installed and only the flush of its directory failed, that its name
-	// may not survive a power loss. Any earlier stop reason stays first.
+	// Fail closed on a missing journal or an unflushed directory, keeping
+	// any earlier stop reason first (docs/development.md, principle 4).
+	// The recorder can hold a group whose append failed. The durable log
+	// holds the decisions committed before the failure, and recovery
+	// establishes where it ends (ADR 0027, sections 4 and 5).
 	if installed, writeErr := writeJournal(opts.outPath, writeRecorded); writeErr != nil {
 		return errors.Join(serveErr, journalWriteFailure(installed, opts.logPath, writeErr))
 	}
@@ -708,12 +704,16 @@ func journalExistsError(path string) error {
 // that was installed and whose directory then failed to flush is written and
 // readable; only its name's durability is in doubt, so it is never reported
 // as not written — a rerun to the same path is refused because it exists
-// (ADR 0018).
+// (ADR 0018). A failed install also skips MarkStopped, so an unmarked
+// log alone cannot justify a resume (ADR 0027, amended 2026-10-17).
 func journalWriteFailure(installed bool, logPath string, err error) error {
 	if installed {
 		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
 	}
-	return fmt.Errorf("engine: the journal was not written; the durable log %s still holds this run's decisions. Fix the cause (often a full disk), then choose between a resume and a fresh run as docs/manual/engine.md says for this message, reading the stop sentence (docs/manual/restart.md) first: %w", logPath, err)
+	return fmt.Errorf("engine: the journal was not written; the durable log %s holds the decisions committed before the failure. "+
+		"Read the stop sentence (docs/manual/restart.md) first. Fix the cause (often a full disk) and recover the log to see where it ends. "+
+		"Follow docs/manual/engine.md for any earlier failure or adapter timeout. "+
+		"A deliberate stop (SIGTERM or normal reboot) requires a fresh approved run. Resume only if you independently confirm a resumable crash: %w", logPath, err)
 }
 
 // writeJournal installs the run's journal
@@ -764,7 +764,7 @@ func writeJournal(path string, write func(io.Writer) error) (installed bool, err
 		return false, fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
 	if err := syncDir(directory); err != nil {
-		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; keep the journal, check it reads with journal-query, and copy or commit it: %w", path, directory, err)
+		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; keep the journal in private server storage and check it reads with journal-query: %w", path, directory, err)
 	}
 	return true, nil
 }

@@ -138,7 +138,7 @@ func TestAJournalInstalledButNotFlushedIsReportedAsWritten(t *testing.T) {
 		t.Fatalf("run reports %q, want the journal reported written but its name not yet durable", reported)
 	}
 	lost := journalWriteFailure(false, "run.log", errors.New("disk full")).Error()
-	if !strings.Contains(lost, "the journal was not written; the durable log run.log still holds this run's decisions") {
+	if !strings.Contains(lost, "the journal was not written; the durable log run.log holds the decisions committed before the failure") {
 		t.Fatalf("run reports %q for a journal never installed, want it reported not written with the surviving log named", lost)
 	}
 }
