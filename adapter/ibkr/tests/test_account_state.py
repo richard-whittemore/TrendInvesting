@@ -1,4 +1,4 @@
-"""Read the synthetic switch groups checked by Go (ADR 0030 §§1–2, 4–5)."""
+"""Read the synthetic groups checked by Go (ADR 0030 §§1–5)."""
 import hashlib
 import json
 from pathlib import Path
@@ -123,6 +123,29 @@ class AccountStateTests(unittest.TestCase):
                             with self.assertRaises(relay.ResolveRefused) as caught:
                                 self.read_state(path, recording_format, 3)
                             self.assertIn(f"{path}: record {at + 1}: {reason}", str(caught.exception))
+
+    def test_group_refusals(self):
+        cases = (
+            ("missing-final", 3, 4, "missing account state"),
+            ("missing-earlier", 3, 2, "missing account state"),
+            ("missing-mark", 3, 3, "refusal mark mismatch"),
+            ("two-marks", 3, 2, "more than one mark"),
+            ("misplaced-mark", 3, 3, "immediately before account state"),
+            ("failed-stop", 2, 2, "state needs investigation"),
+            ("failed-with-state", 3, 2, "state needs investigation"),
+            ("stopping-mark", 2, 2, "stopping refusal: state needs investigation"),
+            ("stop-with-state", 3, 2, "stopping refusal: state needs investigation"),
+            ("link-account", 3, 5, "account mismatch"),
+            ("foreign-start", 3, 3, "start mismatch"),
+        )
+        for recording_format in ("log", "journal"):
+            for name, sequence, record, reason in cases:
+                path = self.directory / f"{name}.{recording_format}"
+                with self.subTest(path=path):
+                    with self.assertRaises(relay.ResolveRefused) as caught:
+                        self.read_state(path, recording_format, sequence)
+                    self.assertIn(f"{path}: record {record}: ", str(caught.exception))
+                    self.assertIn(reason, str(caught.exception))
 
     def test_unknown_state_version_refused(self):
         for version in (2, 2**32 - 1):

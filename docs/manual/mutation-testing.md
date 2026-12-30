@@ -188,6 +188,12 @@ and every survivor among them would be reported as new:
 Turning one on means refreshing the baseline in the same change: remove its
 flag, run `make mutation` and record the new survivors.
 
+gremlins 0.10 also runs, by default, only the tests that reach a mutant's
+line, and sets its timeout from those tests. The baseline was recorded with
+each mutant run against the package's whole suite, so the run passes
+`--test-selection=false` (`GO_WHOLE_SUITE` in `scripts/mutation/run.py`).
+Turning test selection on is a baseline refresh like the kinds above.
+
 `switch` `case` lines cannot be turned off. gremlins 0.6.0 read no coverage
 for a case's condition and reported each such mutant as not covered without
 running it; the baseline lists those as `not-run`. gremlins 0.9.2 runs them
@@ -240,8 +246,9 @@ each survivor:
 2. **If yes, it is an untested check.** Write the test first: a test that
    fails against the mutated code and passes against the real code (AGENTS.md
    rule 1). Run `make mutation` again (or the one package:
-   `go tool gremlins unleash --invert-assignments=false --invert-bwassign=false --remove-self-assignments=false --timeout-coefficient 50 ./internal/<package>`,
-   the same kinds as the run) and see the survivor gone. No production code changes for a survivor: if the test shows the
+   `go tool gremlins unleash --invert-logical --invert-assignments=false --invert-bwassign=false --remove-self-assignments=false --test-selection=false --timeout-coefficient 50 ./internal/<package>`,
+   the same kinds as the run; for momentum add
+   `--exclude-files 'backtest\.go$' --exclude-files 'history\.go$'`, the files the run skips) and see the survivor gone. No production code changes for a survivor: if the test shows the
    real code is wrong, that is a bug, with its own issue.
 3. **If no input can tell the two apart, it is equivalent.** Add its line
    to the baseline with `equivalent:` and the one-line reason (for example:

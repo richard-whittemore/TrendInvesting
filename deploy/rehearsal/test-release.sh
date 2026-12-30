@@ -206,11 +206,26 @@ for a in "\$@"; do
 done
 "$real_rm" "\$@" || exit
 for a in "\$@"; do
+  if test "\${TAKEOVER_AT:-}" = snapshot-removed && test "\$a" = "\$TI_PREFIX/releases/.engine-before/initial"; then
+    "$work/paused/takeover"
+  fi
   if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]] && ! grep -q " \$a\$" "\$FAKE_RM_PLANT_LOG"; then
     kind=\${FAKE_RM_PLANT_KIND:-link}
     if test "\$kind" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi && echo "\$kind \$a" >>"\$FAKE_RM_PLANT_LOG"
   fi
 done
+STUB
+# The stand-in cp fails for a destination matching FAKE_CP_FAIL (a pattern),
+# as a full disk would; otherwise it is the real one.
+real_cp=$(command -v cp)
+cat >"$work/path/cp" <<STUB
+#!/bin/bash
+last=\${*: -1}
+if test -n "\${FAKE_CP_FAIL:-}" && [[ "\$last" == \$FAKE_CP_FAIL ]]; then
+  echo "cp: No space left on device" >&2
+  exit 1
+fi
+exec "$real_cp" "\$@"
 STUB
 # The stand-in sleep fails when FAKE_SLEEP_FAIL is set, as a sleep cut short
 # by a signal does; otherwise it is the real one.
@@ -220,7 +235,7 @@ cat >"$work/path/sleep" <<STUB
 if test -n "\${FAKE_SLEEP_FAIL:-}"; then echo "sleep: interrupted" >&2; exit 1; fi
 exec "$real_sleep" "\$@"
 STUB
-chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
+chmod +x "$work/stub/systemctl" "$work/stub/gh" "$work/path/curl" "$work/path/cp" "$work/path/mv" "$work/path/rm" "$work/path/sleep"
 export PATH="$work/path:$PATH"
 # The installers need flock(1); a machine without it (the Mac the tests run
 # on) gets the stand-in beside this file.
@@ -367,6 +382,8 @@ all_are() { # description build: every program in bin is that build's
 }
 
 says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
+# tree_sums DIR: each file under DIR with its digest, sorted.
+tree_sums() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do echo "$f $(sha "$f")"; done); }
 # engine_set DIR: the engine-set record keep_engine writes last, for what DIR holds.
 engine_set() {
   local f
@@ -682,18 +699,150 @@ says "a failed install over an invalid BUILD" 'the engine and BUILD from before 
 expect "an invalid BUILD put back as it was" "$build_before" "$(sha "$TI_PREFIX/bin/BUILD")"
 expect "the engine put back beside an invalid BUILD" 'echo ti-engine hand' "$(installed ti-engine)"
 grep -qx "BUILD $build_before" "$TI_PREFIX/releases/.engine-before/initial/engine-set" || fail 'engine-set does not record the invalid BUILD by digest'
-# --status names the engine before only when engine-set vouches for its BUILD.
-for damage in none set-deleted build-retagged; do
+# A surviving BUILD must not mask a partly removed snapshot in --status
+# (docs/manual/server.md, "If a release fails part way").
+for damage in none set-deleted build-retagged engine-deleted operator-unlisted; do
   snap_setup
   rm "$TI_PREFIX/releases/.engine-before/pending"
   case $damage in
     set-deleted) rm "$snap/engine-set" ;;
     build-retagged) printf 'v1.1.0\n' >"$snap/BUILD" ;;
+    engine-deleted) rm "$snap/ti-engine" ;;
+    operator-unlisted) grep -v operator "$snap/checksums.txt" >"$work/list" && mv "$work/list" "$snap/checksums.txt" ;;
   esac
   expect "status with a snapshot ($damage)" 0 "$(run --status)"
   if test "$damage" = none; then want=hand-build; else want=invalid; fi
   grep -qx "engine before last --engine: $want" "$work/out" || fail "status with a snapshot ($damage) does not say $want: $(cat "$work/out")"
 done
+
+# keep_engine builds its new copy in initial.new and swaps it in only when it
+# is whole, so a copy that fails leaves the snapshot from before as it was
+# (docs/manual/server.md, "If a release fails part way").
+# bin_sums: the digests of the engine, its operator and BUILD.
+bin_sums() { for f in ti-engine operator BUILD; do echo "$f $(sha "$TI_PREFIX/bin/$f")"; done; }
+for path in install rollback; do
+  fresh_server
+  before_dir=$TI_PREFIX/releases/.engine-before
+  run --engine v1.0.0 >/dev/null
+  if test "$path" = install; then args=(--engine v1.1.0); else run --engine v1.1.0 >/dev/null; args=(--engine --rollback); fi
+  snap_sums=$(tree_sums "$before_dir/initial")
+  bin_was=$(bin_sums)
+  expect "a failed copy ($path)" nonzero "$(nonzero "$(FAKE_CP_FAIL='*/.engine-before/initial*/operator' run "${args[@]}")")"
+  says "a failed copy ($path)" 'could not keep a copy of the installed engine; nothing installed'
+  expect "a failed copy ($path) keeps the snapshot from before" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+  expect "a failed copy ($path) leaves bin" "$bin_was" "$(bin_sums)"
+  test ! -e "$before_dir/pending" || fail "a failed copy ($path) left pending"
+done
+# A leftover initial.new is ignored by --status and removed by the next run.
+mkdir -p "$before_dir/initial.new"
+printf 'stray\n' >"$before_dir/initial.new/stray"
+expect "status beside initial.new" 0 "$(run --status)"
+grep -qx 'engine before last --engine: v1.0.0' "$work/out" || fail "status beside initial.new does not name the snapshot: $(cat "$work/out")"
+expect "an install over a leftover initial.new" 0 "$(run --engine v1.0.0)"
+test ! -e "$before_dir/initial.new" || fail 'an install left initial.new behind'
+test ! -e "$before_dir/initial/stray" || fail 'an install kept a stray from initial.new'
+expect "the snapshot after a leftover initial.new" "$(sha "$work/rel/v1.1.0/ti-engine")" "$(sha "$before_dir/initial/ti-engine")"
+# Fail only the first digest of the staged engine, or truncate the list
+# after engine-set is written. Neither snapshot is fit for recovery
+# (docs/manual/server.md, "If a release fails part way").
+mkdir "$work/digest"
+cat >"$work/digest/sha256sum" <<'STUB'
+#!/bin/bash
+d=$TI_PREFIX/releases/.engine-before/initial.new
+if test "$1" = "$d/ti-engine"; then
+  if test "$FAULT" = digest && test ! -e "$FAKE_CTL_LOG.digest"; then
+    : >"$FAKE_CTL_LOG.digest"
+    exit 1
+  fi
+  if test "$FAULT" = list && test -f "$d/engine-set"; then : >"$d/checksums.txt"; fi
+  # Hash the staged engine once, then hide it until BUILD is hashed: a lookup
+  # of the staged engine in between then fails.
+  if test "$FAULT" = hide && test ! -e "$FAKE_CTL_LOG.hide"; then
+    : >"$FAKE_CTL_LOG.hide"
+    out=$(PATH=${PATH#*:} sha256sum "$1" 2>/dev/null || PATH=${PATH#*:} shasum -a 256 "$1") || exit 1
+    mv "$d/ti-engine" "$d/.hidden-engine" || exit 1
+    printf '%s\n' "$out"
+    exit 0
+  fi
+fi
+if test "$FAULT" = hide && test "$1" = "$d/BUILD" && test -e "$d/.hidden-engine"; then mv "$d/.hidden-engine" "$d/ti-engine"; fi
+PATH=${PATH#*:}
+if command -v sha256sum >/dev/null 2>&1; then exec sha256sum "$@"; else exec shasum -a 256 "$@"; fi
+STUB
+chmod +x "$work/digest/sha256sum"
+for fault in digest list removal build-directory; do
+  fresh_server
+  before_dir=$TI_PREFIX/releases/.engine-before
+  expect "setup for a failed snapshot $fault" 0 "$(run --engine v1.0.0)"
+  snap_sums=$(tree_sums "$before_dir/initial")
+  if test "$fault" = build-directory; then
+    rm "$TI_PREFIX/bin/BUILD"
+    mkdir "$TI_PREFIX/bin/BUILD"
+  fi
+  bin_was=$(tree_sums "$TI_PREFIX/bin")
+  what="a failed snapshot $fault"
+  if test "$fault" = removal; then
+    expect "$what" 1 "$(FAKE_RM_FAIL=$before_dir/initial run --engine v1.1.0)"
+  else
+    expect "$what" 1 "$(PATH=$work/digest:$PATH FAULT=$fault run --engine v1.1.0)"
+  fi
+  says "$what" 'could not keep a copy of the installed engine; nothing installed'
+  if test "$fault" = list; then
+    says "$what" 'nothing installed. The staged engine snapshot has a missing or damaged checksums.txt'
+  elif test "$fault" = build-directory; then
+    test -d "$TI_PREFIX/bin/BUILD" || fail "$what removed the BUILD directory"
+  fi
+  expect "$what keeps the snapshot from before" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+  expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+  test ! -e "$before_dir/pending" || fail "$what left pending"
+  test ! -e "$before_dir/initial/initial.new" || fail "$what nested the new copy in the old snapshot"
+done
+# The operator is kept whenever its engine was copied and hashed, never
+# decided by a second lookup of the staged engine (docs/manual/server.md,
+# "If a release fails part way").
+fresh_server
+before_dir=$TI_PREFIX/releases/.engine-before
+run --engine v1.0.0 >/dev/null
+operator_was=$(sha "$TI_PREFIX/bin/operator")
+expect "a staged engine lookup that fails" 0 "$(PATH=$work/digest:$PATH FAULT=hide run --engine v1.1.0)"
+grep -qx "operator $operator_was" "$before_dir/initial/engine-set" || fail "a failed staged engine lookup dropped the operator: $(cat "$before_dir/initial/engine-set")"
+expect "the operator kept after a failed staged engine lookup" "$operator_was" "$(sha "$before_dir/initial/operator")"
+# On a retry of an unfinished install the installed engine, operator and
+# BUILD are still checked as regular files: a BUILD directory stops the run
+# and the pending snapshot and its mark stay as they were (AGENTS.md rule 5).
+fresh_server
+before_dir=$TI_PREFIX/releases/.engine-before
+run --engine v1.0.0 >/dev/null
+: >"$before_dir/pending"
+snap_sums=$(tree_sums "$before_dir/initial")
+rm "$TI_PREFIX/bin/BUILD"
+mkdir "$TI_PREFIX/bin/BUILD"
+bin_was=$(tree_sums "$TI_PREFIX/bin")
+what="a retry beside a BUILD directory"
+expect "$what" 1 "$(run --engine v1.1.0)"
+says "$what" 'could not keep a copy of the installed engine; nothing installed'
+test -d "$TI_PREFIX/bin/BUILD" || fail "$what removed the BUILD directory"
+expect "$what keeps the pending snapshot" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+test -e "$before_dir/pending" || fail "$what removed pending"
+# A failure between the removal of the old snapshot and the rename of the new
+# one leaves no pending, so nothing trusts either name, and bin unchanged; the
+# next run rebuilds the snapshot from bin.
+fresh_server
+before_dir=$TI_PREFIX/releases/.engine-before
+run --engine v1.0.0 >/dev/null
+bin_was=$(bin_sums)
+expect "a failed snapshot rename" nonzero "$(nonzero "$(FAKE_MV_FAIL=$before_dir/initial run --engine v1.1.0)")"
+says "a failed snapshot rename" 'could not keep a copy of the installed engine; nothing installed'
+expect "a failed snapshot rename leaves bin" "$bin_was" "$(bin_sums)"
+test ! -e "$before_dir/pending" || fail 'a failed snapshot rename left pending'
+test ! -e "$before_dir/initial" || fail 'a failed snapshot rename left a snapshot'
+expect "status after a failed snapshot rename" 0 "$(run --status)"
+grep -qx 'engine before last --engine: invalid' "$work/out" || fail "status after a failed snapshot rename does not say invalid: $(cat "$work/out")"
+rm -f "$before_dir/initial.failed-once"
+expect "a retry after a failed snapshot rename" 0 "$(run --engine v1.1.0)"
+test ! -e "$before_dir/initial.new" || fail 'a retry after a failed snapshot rename left initial.new'
+expect "the snapshot rebuilt from bin" "$(sha "$work/rel/v1.0.0/ti-engine")" "$(sha "$before_dir/initial/ti-engine")"
 
 fresh_server
 expect "engine install and recovery both fail" nonzero "$(nonzero "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-engine FAKE_MV_FAIL_N=2 run --engine v1.0.0)")"
@@ -1123,7 +1272,9 @@ done
 # and another holder's pid is recorded. The paused command then returns, and
 # the run changes nothing more in bin or the release state, leaving every
 # marker as it is (server.md, Installing a build). TAKEOVER_AT names the pause:
-# the staging of a program or BUILD (just before its rename), the wait for a
+# the flush of the staged or renamed engine snapshot, removal of the old
+# snapshot, the staging of a
+# program or BUILD (just before its rename), the wait for a
 # maintenance window (before any release record is written), or the
 # dashboard's first settle check (after the last rename, before the release
 # state is written); PAUSE_FAIL=1 then fails that check, as a dashboard that
@@ -1169,7 +1320,12 @@ cat >"$work/paused/mv" <<STUB
 "$work/path/mv" "\$@" || exit
 if test "\${TAKEOVER_AT:-}" = last-program && test "\${*: -1}" = "\$TI_PREFIX/bin/$last_program"; then "$work/paused/takeover"; fi
 STUB
-chmod +x "$work/paused/takeover" "$work/paused/tree" "$work/paused/install" "$work/paused/sleep" "$work/paused/mv"
+cat >"$work/paused/sync" <<STUB
+#!/bin/bash
+if test "\${1:-}" = --help; then echo 'Usage: sync [FILE]...'; exit 0; fi
+if test "\${*: -1}" = "\$TI_PREFIX/releases/\${TAKEOVER_AT:-}"; then "$work/paused/takeover"; fi
+STUB
+chmod +x "$work/paused/takeover" "$work/paused/tree" "$work/paused/install" "$work/paused/sleep" "$work/paused/mv" "$work/paused/sync"
 # paused_release DESCRIPTION NAME ARGS...: a takeover at the pause named by
 # TAKEOVER_AT changed nothing after it, and the run said NAME is unchanged.
 paused_release() {
@@ -1187,6 +1343,22 @@ paused_release() {
   diff "$work/paused-tree" "$work/paused-after" >"$work/paused-diff" || fail "$what: the run changed the tree after the takeover: $(cat "$work/paused-diff")"
   grep -qx 999999 "$TI_PREFIX/releases/.lock/pid" || fail "$what: the paused release disturbed the new holder's lock"
 }
+for pause in .engine-before/initial.new snapshot-removed .engine-before; do
+  fresh_server
+  expect "setup for takeover at $pause" 0 "$(run --engine v1.0.0)"
+  before_dir=$TI_PREFIX/releases/.engine-before
+  snap_sums=$(tree_sums "$before_dir/initial")
+  bin_was=$(tree_sums "$TI_PREFIX/bin")
+  TAKEOVER_AT=$pause paused_release "lost the lock at $pause" releases/.engine-before --engine v1.1.0
+  if test "$pause" = .engine-before/initial.new; then
+    expect "takeover before the swap keeps the old snapshot" "$snap_sums" "$(tree_sums "$before_dir/initial")"
+  elif test "$pause" = snapshot-removed; then
+    test -f "$before_dir/initial.new/engine-set" || fail "takeover after removal lost the staged snapshot"
+    test ! -e "$before_dir/initial" || fail "takeover after removal published the staged snapshot"
+  fi
+  expect "takeover at $pause leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+  test ! -e "$before_dir/pending" || fail "takeover at $pause left pending"
+done
 fresh_server
 TAKEOVER_AT=.ti-reporter.new paused_release "a release that lost the lock before a program" ti-reporter --auto-only v1.0.0
 all_are "a release that lost the lock before a program" hand
@@ -2624,15 +2796,31 @@ no_owner_alert "$work/out" "a lock folder that cannot be removed"
 expect "a lock folder left behind refuses the next run" 1 "$(run --engine v1.0.0)"
 says "a lock folder left behind refuses the next run" "another ti-release is running"
 expect "a lock folder left behind: nothing installed" "echo ti-dashboard hand" "$(installed ti-dashboard)"
-# Broken streams after the put-back: a wrapper breaks stdout or stderr when
-# the exit trap is cleared, and logs STREAM; no signal is sent by the test.
+# Break output on entry, after the first application rename, or when the exit
+# trap is cleared (docs/manual/server.md, "If a release fails part way").
 # A pipe with no reader is fd 7 of a launcher that first checks SIGPIPE is not
 # ignored (a canary), so the case cannot pass vacuously.
 cat >"$work/stream-release" <<'WRAP'
 #!/bin/bash
-/bin/bash -c '
+exec /bin/bash -c '
+  case $FAKE_STREAM in
+    start-closed) exec 1>&- ;;
+    start-readonly) exec 1</dev/null ;;
+    start-nopipe) exec 1>&7 ;;
+    swap-nopipe|put-back-nopipe)
+      mv() {
+        command mv "$@" || return 1
+        if test "${*: -1}" = "$TI_PREFIX/bin/ti-reporter"; then
+          unset -f mv
+          echo "STREAM $FAKE_STREAM" >>"$FAKE_CTL_LOG"
+          exec 1>&7
+          # A log as the last command must leave the rename successful.
+          if test "$FAKE_STREAM" = swap-nopipe; then log "reporter installed"; fi
+        fi
+      } ;;
+  esac
   trap() {
-    if test "$#" = 2 && test "$1" = - && test "$2" = EXIT; then
+    if test "$#" = 2 && test "$1" = - && test "$2" = EXIT && [[ $FAKE_STREAM == std* ]]; then
       echo "STREAM $FAKE_STREAM" >>"$FAKE_CTL_LOG"
       case $FAKE_STREAM in
         stdout-closed) exec 1>&- ;;
@@ -2651,7 +2839,7 @@ stream_run() { # MODE ARGS...: the status; stdout in out.1, stderr in out.2
   local mode=$1 s=0
   shift
   case $mode in
-    *nopipe) FAKE_STREAM=$mode python3 -I -c '
+    *nopipe) FAKE_STREAM=$mode timeout --foreground -k 5 60 python3 -I -c '
 import os, signal, subprocess, sys
 r, w = os.pipe()
 os.close(r)
@@ -2663,12 +2851,88 @@ if c.returncode != -13:
     sys.exit("SIGPIPE is ignored here; the case would pass vacuously")
 os.execv(sys.argv[1], sys.argv[1:])
 ' "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
-    *) FAKE_STREAM=$mode "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
+    *) FAKE_STREAM=$mode timeout --foreground -k 5 60 "$work/stream-release" "$script" "$@" >"$work/out.1" 2>"$work/out.2" || s=$? ;;
   esac
   if grep -Fq "SIGPIPE is ignored here" "$work/out.2"; then fail "SIGPIPE is ignored here; the case would pass vacuously"; fi
   echo "$s"
 }
 streamed() { grep -Fxq "STREAM $1" "$work/ctl.log" || fail "$2: the case did not break the stream"; }
+# A real rollback target, even at a quiet mark when there is no wait to log.
+# Each copy starts without the persistent flock file so even a lock taken
+# and released before the refusal is visible.
+fresh_server
+expect "stdout setup" 0 "$(run --engine v1.0.0)"
+mv "$TI_PREFIX" "$work/baseline"
+rm "$work/baseline/releases/.install.flock"
+stdout_refused() {
+  local stream=$1 s what="$1 at ${TI_RELEASE_NOW}s: ${*:2}"
+  shift
+  fresh_server
+  cp -R "$work/baseline/." "$TI_PREFIX/"
+  s=$(stream_run "$stream" "$@")
+  expect "$what" 1 "$s"
+  grep -Fq "nothing replaced" "$work/out.2" || fail "$what: missing refusal: $(cat "$work/out.2")"
+  diff -r "$work/baseline/releases" "$TI_PREFIX/releases" || fail "$what: changed locks, marks or records"
+  diff -r "$work/baseline/bin" "$TI_PREFIX/bin" || fail "$what: replaced programs"
+  if grep -q '^MAINT' "$work/ctl.log"; then fail "$what: reached maintenance"; fi
+}
+for past in 0 120; do
+  for stream in start-closed start-nopipe; do
+    TI_RELEASE_NOW=$past stdout_refused "$stream" v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --engine v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --auto-only v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --confirm "$work/stub/sleep" v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --auto-only --confirm "$work/stub/sleep" v1.1.0
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --rollback
+    TI_RELEASE_NOW=$past stdout_refused "$stream" --engine --rollback
+  done
+done
+stdout_refused start-readonly --engine v1.1.0
+
+fresh_server
+expect "reader lost before put-back" 1 "$(TI_RELEASE_WAIT=1 stream_run put-back-nopipe --engine v1.2.0)"
+streamed put-back-nopipe "reader lost before put-back"
+last_is "reader lost before put-back" "$out_line" "$work/out.2"
+all_are "reader lost before put-back" hand
+test ! -e "$TI_PREFIX/releases/.engine-before/pending" || fail "put-back left pending"
+test ! -e "$TI_PREFIX/releases/installing" || fail "put-back left installing"
+expect "put-back: lock" removed "$(lockd)"
+expect "put-back: closed" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+
+fresh_server
+cp -R "$work/baseline/." "$TI_PREFIX/"
+fake_program "$TI_PREFIX/bin/operator" "echo wrong"
+expect "reader lost before match_operator" 0 "$(stream_run swap-nopipe v1.1.0)"
+streamed swap-nopipe "reader lost before match_operator"
+expect "operator repaired" "echo operator v1.0.0" "$(installed operator)"
+expect "reporter installed" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+expect "swap: current" v1.1.0 "$(state current)"
+expect "swap: previous" v1.0.0 "$(state previous)"
+test ! -e "$TI_PREFIX/releases/installing" || fail "swap left installing"
+expect "swap: lock" removed "$(lockd)"
+expect "swap: closed" "MAINT end --id 0123456789abcdef;" "$(lines_of '^MAINT end')"
+
+# After reader loss the operator still needs the close ALERT on success and
+# the names of retained copies on failure (server.md, "If a release fails part way").
+fresh_server
+expect "reader lost before failed close" 0 "$(FAKE_MAINT_FAIL=end stream_run swap-nopipe --engine v1.0.0)"
+streamed swap-nopipe "reader lost before failed close"
+grep -Fq "ALERT: the maintenance window could not be closed; it ends" "$work/out.2" || fail "reader lost: no close ALERT on stderr"
+if grep -Fq "reporter installed" "$work/out.2"; then fail "reader lost: progress went to stderr"; fi
+expect "reader lost before failed close: lock" removed "$(lockd)"
+
+fresh_server
+cp -R "$work/baseline/." "$TI_PREFIX/"
+expect "prepare kept copies" 0 "$(run --auto-only v1.1.0)"
+kept=$TI_PREFIX/releases/v1.1.0/.starter-installed
+expect "reader lost before unfinished recovery" 1 "$(TI_RELEASE_WAIT=1 FAKE_RM_FAIL="@($TI_PREFIX/releases/installing|$kept?(.sha256))" stream_run put-back-nopipe v1.2.0)"
+streamed put-back-nopipe "reader lost before unfinished recovery"
+test -f "$kept" && test -f "$kept.sha256" && test -f "$TI_PREFIX/releases/installing" || fail "reader lost: missing retained copy, checksum or mark"
+grep -Fq "WARNING: could not remove $TI_PREFIX/releases/installing" "$work/out.2" || fail "reader lost: no mark WARNING on stderr"
+grep -Fq "ALERT: these copies kept with v1.1.0 could not be removed, nor their checksums: $kept;" "$work/out.2" || fail "reader lost: no retained copy ALERT on stderr"
+tail -1 "$work/out.2" | grep -Fq "recovery is unfinished" || fail "reader lost: missing final recovery outcome"
+expect "reader lost before unfinished recovery: lock" removed "$(lockd)"
+
 fresh_server
 expect "closed stdout: cleanup still runs and the outcome names the close" 1 "$(FAKE_MAINT_FAIL=end stream_run stdout-closed --engine v1.2.0)"
 streamed stdout-closed "closed stdout"
@@ -2710,19 +2974,47 @@ fresh_server
 expect "a close that honours TERM is stopped at the wait" 1 "$(TI_RELEASE_CLOSE_WAIT=1 FAKE_MAINT_HANG=term run --engine v1.2.0)"
 if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 4; then fail "a close that honours TERM ran past TI_RELEASE_CLOSE_WAIT=1 to the KILL"; fi
 last_is "a close that honours TERM" "$out_line$w_alert" "$work/out"
-# A TERM or HUP during a stalled close does not cut the cleanup or the final
-# line; the test signals only the pid of the run it started. INT is not sent:
-# a background job of a non-interactive shell starts with INT ignored, so the
-# case would pass whatever release.sh does.
-for sig in TERM HUP; do
+# Start in a separate session with the signal enabled, including INT, which
+# a background shell job can inherit ignored. Signal only the child we hold.
+for sig in TERM HUP INT; do
   fresh_server
-  TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 "$script" --engine v1.2.0 >"$work/out" 2>&1 &
-  pid=$!
-  for _ in $(seq 200); do test -e "$work/ctl.log.hang" && break; sleep 0.1; done
-  test -e "$work/ctl.log.hang" || fail "$sig during a stalled close: the close never stalled"
-  kill -"$sig" "$pid" 2>/dev/null || true
   s=0
-  wait "$pid" || s=$?
+  TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 python3 -I -c '
+import os, signal, subprocess, sys, time
+sig = getattr(signal, "SIG" + sys.argv[1])
+signal.signal(sig, signal.SIG_DFL)
+run = subprocess.Popen(sys.argv[3:], start_new_session=True)
+try:
+    for _ in range(200):
+        if os.path.exists(sys.argv[2]):
+            run.send_signal(sig)
+            break
+        if run.poll() is not None:
+            break
+        time.sleep(0.1)
+    else:
+        sys.exit("the close never stalled")
+    sys.exit(run.wait(timeout=20))
+finally:
+    if run.poll() is None:
+        run.kill()
+        run.wait()
+' "$sig" "$work/ctl.log.hang" /bin/bash -s "$sig" "$script" --engine v1.2.0 >"$work/out" 2>&1 <<'WRAP' || s=$?
+# Bash cannot set a trap for a signal ignored on entry.
+trap : "$1"
+[[ $(trap -p "$1") == *:* ]] || { echo "$1 ignored on entry"; exit 2; }
+trap - "$1"
+# Bash can defer INT while waiting for timeout. Record the release shell's
+# disposition at the close (server.md, "If a release fails part way").
+sig=$1
+timeout() {
+  trap -p "$sig" >>"$FAKE_CTL_LOG"
+  command timeout "$@"
+}
+source "$2" "${@:3}"
+WRAP
+  test -e "$work/ctl.log.hang" || fail "$sig during a stalled close: the close never stalled"
+  grep -Fxq "trap -- '' SIG$sig" "$work/ctl.log" || fail "$sig is not ignored at the start of the close"
   expect "$sig during a stalled close: exit 1" 1 "$s"
   last_is "$sig during a stalled close" "$out_line$w_alert" "$work/out"
   expect "$sig during a stalled close: the lock" removed "$(lockd)"
@@ -3296,7 +3588,8 @@ fi
 # leaves replaced programs without it (docs/manual/server.md, "Installing by
 # class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
 # the installed reporter's build, whether the mark is there, and the current
-# build at that moment. It fails for a line matching FAKE_SYNC_FAIL, and, when
+# build at that moment. A flush of .engine-before adds "pending" when the
+# engine mark is present. It fails for a line matching FAKE_SYNC_FAIL, and, when
 # FAKE_SYNC_GONE names a file, only once that file is gone.
 mkdir -p "$work/shim3"
 cat >"$work/shim3/sync" <<'SHIM'
@@ -3309,6 +3602,7 @@ for a in "$@"; do
   now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
   if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
   line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
+  if test "$a" = "$TI_PREFIX/releases/.engine-before" && test -e "$a/pending"; then line+=" pending"; fi
   echo "$line" >>"$FAKE_SYNC_LOG"
   # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
   if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]] && { test -z "${FAKE_SYNC_GONE:-}" || test ! -e "$FAKE_SYNC_GONE"; }; then echo "sync: error syncing $a" >&2; s=1; fi
@@ -3647,8 +3941,10 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
       # The engine snapshot put back after an unfinished install is never
       # reached through a link, nor taken from a file in its place.
       mkdir -p "$TI_PREFIX/foreign/initial"
-      cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/foreign/initial/"
+      cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/foreign/initial/"
+      echo foreign-build >"$TI_PREFIX/foreign/initial/BUILD"
       printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/foreign/initial/checksums.txt"
+      engine_set "$TI_PREFIX/foreign/initial"
       : >"$TI_PREFIX/foreign/pending"
       reason="malformed $release_dir/.engine-before/initial"
       case $bad in
@@ -3678,6 +3974,13 @@ for bad in linked-current linked-previous stat-current stat-previous orphan-move
   says "$what" "Check"
   expect "$what: --status" 0 "$(run --status)"
   says "$what: --status" "$reason"
+  if test "$bad" = engine-snapshot-link || test "$bad" = engine-before-link; then
+    expect "$what: saved engine" 'engine before last --engine: invalid' "$(grep '^engine before last --engine:' "$work/out")"
+    if grep -Fq foreign-build "$work/out"; then fail "$what: --status showed the linked engine identity"; fi
+    # A mark that cannot be inspected is never read as a finished install.
+    grep -q '^engine install: UNFINISHED' "$work/out" || fail "$what: --status did not report the engine install as unfinished: $(cat "$work/out")"
+    grep -q '^operator: WARNING: an --engine install did not finish' "$work/out" || fail "$what: --status did not warn on the operator line: $(cat "$work/out")"
+  fi
   if [[ $bad == *-previous ]] && grep -q 'operator: held back, not .*installed by hand' "$work/out"; then
     fail "$what: --status used the rejected initial folder"
   fi
@@ -4635,9 +4938,10 @@ fresh_server
 expect "a flushed first install" 0 "$(synced --engine v1.0.0)"
 for f in $programs BUILD checksums.txt; do flushed "a first install, before the first program" "releases/initial/$f hand unmarked "; done
 for f in releases/initial releases releases/current.new; do flushed "a first install, before the first program" "$f hand unmarked "; done
-for f in /initial/ti-engine /initial/operator /initial/BUILD /initial/checksums.txt /initial ''; do
+for f in /initial.new/ti-engine /initial.new/operator /initial.new/BUILD /initial.new/checksums.txt /initial.new/engine-set /initial.new ''; do
   flushed "an --engine install, before the first program" "releases/.engine-before$f hand unmarked initial"
 done
+flushed "an --engine install, after marking the snapshot" "releases/.engine-before hand unmarked initial pending"
 for at in releases/initial/ti-engine releases/initial releases/current.new; do
   fresh_server
   expect "a first install, $at not flushed" 1 "$(FAKE_SYNC_FAIL="$at *" synced v1.0.0)"
@@ -4648,12 +4952,28 @@ for at in releases/initial/ti-engine releases/initial releases/current.new; do
   says "the retry after $at not flushed" "current and previous are missing but a saved build exists"
   on "the retry after $at not flushed" hand hand
 done
-for at in /initial/ti-engine /initial ''; do
+for at in /initial.new/ti-engine /initial.new swap pending; do
   fresh_server
-  run v1.0.0 >/dev/null
-  expect "an engine snapshot, '$at' not flushed" 1 "$(FAKE_SYNC_FAIL="releases/.engine-before$at *" synced --engine v1.1.0)"
-  says "an engine snapshot, '$at' not flushed" "nothing installed"
-  on "an engine snapshot, '$at' not flushed" v1.0.0 v1.0.0
+  expect "setup for snapshot flush at $at" 0 "$(synced --engine v1.0.0)"
+  snap=$TI_PREFIX/releases/.engine-before/initial
+  snap_sums=$(tree_sums "$snap")
+  bin_was=$(tree_sums "$TI_PREFIX/bin")
+  what="an engine snapshot, '$at' not flushed"
+  reason="could not keep a copy of the installed engine; nothing installed"
+  case $at in
+    swap) line="releases/.engine-before v1.0.0 unmarked v1.0.0" ;;
+    pending) line="releases/.engine-before v1.0.0 unmarked v1.0.0 pending"; reason="could not mark the engine copy; nothing installed" ;;
+    *) line="releases/.engine-before$at v1.0.0 unmarked v1.0.0" ;;
+  esac
+  expect "$what" 1 "$(FAKE_SYNC_FAIL="$line" synced --engine v1.1.0)"
+  flushed "$what" "$line"
+  says "$what" "$reason"
+  expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+  case $at in
+    swap | pending)
+      for f in ti-engine operator BUILD; do cmp -s "$snap/$f" "$TI_PREFIX/bin/$f" || fail "$what: snapshot differs from bin/$f"; done ;;
+    *) expect "$what keeps the old snapshot" "$snap_sums" "$(tree_sums "$snap")" ;;
+  esac
   expect "the engine's mark, '$at' not flushed" "done" "$(pending)"
   expect "the programs' mark, '$at' not flushed" unmarked "$(marked)"
   expect "the retry after '$at' not flushed" 0 "$(synced --engine v1.1.0)"

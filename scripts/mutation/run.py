@@ -145,6 +145,10 @@ GO_SCHEMA_VERSION = 1
 # baseline was not recorded with them (docs/manual/mutation-testing.md,
 # "Reading the report").
 GO_DISABLED = ["--invert-assignments=false", "--invert-bwassign=false", "--remove-self-assignments=false"]
+# gremlins 0.10 runs only the tests that reach a mutant's line by default;
+# the baseline was recorded with each mutant run against the package's whole
+# suite, so that stays (docs/manual/mutation-testing.md, "Reading the report").
+GO_WHOLE_SUITE = ["--test-selection=false"]
 PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
 # mutmut statuses that are neither killed nor survived: counted, and each
 # mutant named in the report so a person can look at it.
@@ -417,7 +421,7 @@ def message_only(survivor):
 
 def go_command(package, excluded, workers, target):
     """The gremlins command that mutates one package and writes its JSON report to target."""
-    cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical"] + GO_DISABLED
+    cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical"] + GO_DISABLED + GO_WHOLE_SUITE
     cmd += ["--workers", str(workers), "--timeout-coefficient", "50", "--output", str(target)]
     for name in excluded:
         cmd += ["--exclude-files", re.escape(name) + "$"]

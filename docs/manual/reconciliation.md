@@ -600,6 +600,39 @@ word. Dividends and withholding tax are written only with the dividends
 switch on (below, "The dividends file"); with it off, as on the server
 today, they are read but not written.
 
+**Account Capabilities (built, pending installation).** To see what IBKR
+reports, add **Account Information** with **Account Capabilities** to each
+account's **Activity Flex Query** (step 1 below). Look beside the cash
+ledger in `cash-movements.jsonl.account-capabilities.json`. The reader
+records the observation under the ledger lock only after accepting the
+cash statement and finishing the costs, any enabled dividends, the final
+cash status and the executions proof. If it refuses the cash statement or
+cannot write the final cash status, it leaves any previous observation
+in place.
+
+Match `checked_at` to `checked_at` in `cash-movements.jsonl.status.json`
+to identify the same reading. Check that the cash status says `read` to
+confirm acceptance. The costs, dividends or executions proof can still
+fail independently. If the reader cannot confirm the observation, it logs
+`flex: account capabilities: could not be recorded` when possible. If the
+directory sync fails after replacement, the new file is visible but may
+not survive a crash. The reading's usual closing message stays last.
+
+Only when `state` is `present` does the file include `capability`, one of
+`Cash`, `Margin` or `Portfolio Margin`. The unit logs one line such as
+`flex: account capabilities: present (Margin)`. Otherwise it logs the state
+alone. Look for `absent` if the section is missing, `missing` if the field
+is missing, `repeated` for multiple sections anywhere in the selected
+statement or a section with child elements, and `other-account` if the
+section names another account. For any other value the reader records
+`unrecognised` and discards the value. Neither the observation file nor
+its log line includes free text or an account number.
+
+This is for observation only. It changes neither the reading's result nor
+trading or sizing. The check that would refuse an order before sending it
+when IBKR's report disagrees with the configured `account_type` is not built.
+First confirm that both accounts show `present` after installation.
+
 **The dividends file (built 2026-12-12, switched off).** Run with
 `--dividends`, the reader also writes each dividend, payment in lieu of a
 dividend and withholding-tax row to a file of its own,
@@ -1317,7 +1350,8 @@ developer.
    Flex Query → +**. Give it a name, tick the **Cash Transactions** section
    and, inside it, select all fields (or at least Account ID, Currency, Type,
    Date/Time, Amount, Transaction ID, Level of Detail, Symbol: the dividends
-   reader refuses a dividend with no symbol). Set **Format** to
+   reader refuses a dividend with no symbol). In **Account Information**,
+   select **Account Capabilities** for each account's query. Set **Format** to
    XML, **Period** to *Last 30 Calendar Days*, and leave the date
    format (`yyyyMMdd`), the time format (`HHmmss`) and the date/time
    separator (`;`) at their defaults: the reader refuses any other. Save it

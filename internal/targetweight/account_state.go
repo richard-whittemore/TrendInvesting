@@ -25,8 +25,9 @@ func (h *Handler) awaitingApproval() bool { return h.awaiting }
 
 // StateResult gives the builder the completed outer Apply result before
 // recorder stamping (ADR 0030 §§1–3). Treat envelopes and decisions as
-// read-only. ApprovalDisposition is set only for the first state. The
-// writer owns the start and both approval references.
+// read-only. ApprovalDisposition is set only for the first state. On the
+// first state the writer owns the start and both approval references; on a
+// later state the builder states the standing's approval reference.
 type StateResult struct {
 	Opening, Input      event.Envelope
 	Decisions           []event.Envelope
@@ -38,6 +39,10 @@ type stateWriter struct {
 	inner   StateHandler
 	build   func(StateResult) (event.AccountStatePayload, error)
 	opening event.Envelope
+	// unaccepted stays set after an unaccepted start, a processing
+	// failure or run-stopping refusal at input 2, or a failure to build
+	// or stamp the first state (ADR 0030 §§2–3).
+	unaccepted bool
 }
 
 // WithAccountState opts one run into account state recording (ADR 0030 §§1–3).
@@ -58,7 +63,15 @@ func (w *stateWriter) AwaitApproval() {
 // Apply concludes a completed group after the handler has classified it
 // (ADR 0030 §§1, 3). Leave the original prefix and both causes for the
 // recorder if construction fails. Only the recorder can commit the group.
+// At input 2, an unaccepted start, a processing failure, a refusal
+// that stops the run or a failure to build or stamp the first state
+// leaves the run without a usable starting state (ADR 0030 §§2–3).
+// The writer refuses every later input before the handler applies it and
+// emits no state, which stops the recorder before commit (ADR 0030 §1).
 func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	if w.unaccepted {
+		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start that left this run with no usable starting state, so it decides nothing (ADR 0030 §§2–3)", in.ID, in.Sequence)
+	}
 	out, applyErr := w.inner.Apply(ctx, in)
 	if in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
 		w.opening = in
@@ -66,6 +79,9 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	}
 	var failed *event.ProcessingFailedError
 	if applyErr != nil && (errors.As(applyErr, &failed) || event.RefusalStopsRun(in.Type)) {
+		if in.Sequence == 2 {
+			w.unaccepted = true
+		}
 		return out, applyErr
 	}
 	result := StateResult{Opening: w.opening, Input: in, Decisions: out, Err: applyErr}
@@ -82,9 +98,13 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 			start.ApprovalDisposition = "required-approval-not-accepted"
 		}
 		result.ApprovalDisposition = start.ApprovalDisposition
+		w.unaccepted = start.ApprovalDisposition == "required-approval-not-accepted"
 	}
 	p, err := w.build(result)
 	if err != nil {
+		if in.Sequence == 2 {
+			w.unaccepted = true
+		}
 		return out, stateConstructionError(applyErr, fmt.Errorf("targetweight: build account state for %s: %w", in.ID, err))
 	}
 	p.Start = start
@@ -93,17 +113,56 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	}
 	state, err := w.inner.stamp(fmt.Sprintf("account-state:%d", in.Sequence), event.AccountStateEventType, event.AccountStateSchemaVersion, in.EventTime, in, p)
 	if err != nil {
+		if in.Sequence == 2 {
+			w.unaccepted = true
+		}
 		return out, stateConstructionError(applyErr, err)
 	}
 	return append(out, state), applyErr
 }
 
 // Only the handler can report a processing failure that exempts a group
-// from state (ADR 0030 §§1, 3). Keep such a builder or stamp error as text.
+// from state (ADR 0030 §§1, 3). A builder or stamp error keeps its text
+// without that classification.
 func stateConstructionError(applyErr, cause error) error {
-	var failed *event.ProcessingFailedError
-	if errors.As(cause, &failed) {
-		cause = errors.New(cause.Error())
-	}
-	return errors.Join(applyErr, cause)
+	return errors.Join(applyErr, hideProcessingFailure(cause))
 }
+
+// hideProcessingFailure returns err unchanged unless its chain holds a
+// ProcessingFailedError, a typed nil included (ADR 0030 §3). Each failure
+// and each wrapper on a path to it keeps its text but loses its identity
+// and type. errors.Is and errors.As still reach causes off those paths,
+// including the failure's own cause if it wraps no further failure.
+func hideProcessingFailure(err error) error {
+	var failed *event.ProcessingFailedError
+	if err == nil || !errors.As(err, &failed) {
+		return err
+	}
+	// Each error's own unwrap method is read, not its chain, so the walk
+	// visits every node.
+	var next []error
+	var node any = err
+	switch e := node.(type) {
+	case interface{ Unwrap() []error }:
+		next = e.Unwrap()
+	case interface{ Unwrap() error }:
+		next = []error{e.Unwrap()}
+	}
+	hidden := &failureHidden{text: err.Error()}
+	for _, c := range next {
+		if c = hideProcessingFailure(c); c != nil {
+			hidden.causes = append(hidden.causes, c)
+		}
+	}
+	return hidden
+}
+
+// failureHidden is a construction error with any processing-failure
+// classification removed from its chain.
+type failureHidden struct {
+	text   string
+	causes []error
+}
+
+func (e *failureHidden) Error() string   { return e.text }
+func (e *failureHidden) Unwrap() []error { return e.causes }

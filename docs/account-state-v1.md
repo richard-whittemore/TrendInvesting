@@ -119,7 +119,8 @@ Position
   order has zero remaining units. An applied fill records exactly one
   execution from this input. Its fill ID matches the report's execution ID
   when stated. No other report credits this input. Earlier fills retain
-  their input ID and sequence.
+  their input ID and sequence. The codec refuses two entries in the
+  same record's `fills` list that share an `input_id` or `input_sequence`.
 - After the start, empty replacement lists change nothing. Keys increase
   strictly by client order ID for orders and releases, instrument for working sells
   and positions, (account, fill ID) for fills, account for standing and
@@ -134,21 +135,19 @@ Position
   skipped buys, both fill histories and budget commitments in recorded order.
 - The gate, daily comparison and cumulative comparison use separate
   `gate`, `daily` and `cumulative` entries. Each fill reference points
-  to the counted execution with its original time. A run's fill ID can
-  appear only once within each history. Same-run fills and references
-  cannot name a future input. A match on the current input's ID or
-  sequence requires a match on both.
-  A same-run reference to the current input must match the fill ID
-  of that input's applied execution in `fills`.
-  If a same-run reference in `window_fills` or `fills_through_basis`
-  names a fill ID in this record's `fills`, its `input_id` and
-  `input_sequence` must match that fill. A reference may name an
-  unchanged fill omitted from `fills`. The codec refuses such a same-run
-  reference if it reuses any recorded fill's `input_id`, even at a different
-  sequence, because one input counts only one execution (ADR 0030 §2).
-  A matching sequence alone does not trigger this check.
-  A cross-run reference names both the approval link and the earlier
-  committed group and uses that run's sequences.
+  to the counted execution with its original time. The same reference
+  may appear in several histories, but only once per history.
+- The codec checks `fills`, `window_fills` and `fills_through_basis`
+  together across all book bases in one record. Within one log, each
+  `fill_id` must always name the same `input_id` and `input_sequence`.
+  Neither input field may identify a second fill, even when unchanged
+  fills are absent from `fills` (ADR 0030 §2). A cross-run reference
+  names both the approval link and the earlier committed group. The
+  codec checks each earlier `follow_approval.earlier_group.log_id`
+  separately. Different runs may reuse IDs and sequences.
+- Fills and references from this run cannot name a future input. A match
+  on the current input's ID or sequence requires a match on both. A
+  reference to this input must match its applied execution in `fills`.
 - Quantities count whole shares at scale 0 or ten-thousandths at scale
   10000. Fields ending in `_cents` are integer cents. Other monetary
   figures retain the engine's finite dollar values. When both are present,

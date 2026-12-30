@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // A page is never withheld for the unit-failure record's lock: when the lock
@@ -775,4 +778,142 @@ func TestTheUnitRecordReadRefusesAFIFOHeldOpenByAWriter(t *testing.T) {
 		t.Errorf("the read returned %v; want the FIFO refused as not a regular file", err)
 	}
 	checkStillFIFO(t, path)
+}
+
+// pushoverMessages returns the message field of every Pushover form the relay
+// took.
+func pushoverMessages(t *testing.T, r *relay) []string {
+	t.Helper()
+	var messages []string
+	for _, m := range r.to("api.pushover.net") {
+		_, body, _ := strings.Cut(m, "\n")
+		form, err := url.ParseQuery(body)
+		if err != nil {
+			t.Fatalf("a Pushover post is not a form: %v", err)
+		}
+		messages = append(messages, form.Get("message"))
+	}
+	return messages
+}
+
+// A page sent without the unit-failure record says so on Pushover too, in
+// what to do, which is never cut: Pushover sends no body, so a Pushover-only
+// delivery would otherwise carry no warning to acknowledge it by hand
+// (alerts-and-dashboard.md, "Pushover details"; ADR 0019, "Alerting").
+func TestAPushoverOnlyUnrecordedPageSaysToAcknowledgeItByHand(t *testing.T) {
+	for _, kind := range []string{"held", "unreadable"} {
+		t.Run(kind, func(t *testing.T) {
+			shortUnitLockWait(t)
+			systemd := newStandInSystemd(t)
+			var path string
+			if kind == "unreadable" {
+				path, _ = unreadableRecord(t)
+			} else {
+				path, _ = lockCase(t, kind)
+			}
+			dir := t.TempDir()
+			settings := map[string]string{"TI_ESCALATE_AFTER": "session", "TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
+			get := func(k string) string {
+				if v := settings[k]; v != "" {
+					return v
+				}
+				if v := monitored(lockUnit, firstRun)(k); v != "" {
+					return v
+				}
+				return withPushover(k)
+			}
+			r := &relay{sent: map[string][]string{}}
+			err := notifyUnitFailed([]string{"-state", path, "-channel", "pushover", "-maintenance", filepath.Join(dir, "maintenance.json"), "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), lockUnit}, get, func() time.Time { return lockSaturday }, io.Discard, &http.Client{Transport: r})
+			if err == nil {
+				t.Error("the record failed and the hook returned no error")
+			}
+			messages := pushoverMessages(t, r)
+			if len(messages) != 1 {
+				t.Fatalf("Pushover took %d pages, want 1", len(messages))
+			}
+			want := pushoverUnrecordedWarning
+			if kind == "unreadable" {
+				want = pushoverUnreadableWarning
+			}
+			if !strings.Contains(messages[0], want) {
+				t.Errorf("the Pushover page does not say %q:\n%s", want, messages[0])
+			}
+			if !strings.Contains(messages[0], "acknowledge it by hand") {
+				t.Errorf("the Pushover page does not say to acknowledge it by hand:\n%s", messages[0])
+			}
+		})
+	}
+}
+
+// The unrecorded warning on Pushover is part of what to do, so a long title
+// (a long host name) or key is cut and the warning is not, the unit's own
+// instruction is kept whole beside it, and the message stays within
+// Pushover's 1024 characters.
+func TestThePushoverUnrecordedWarningSurvivesALongPage(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	senders, _, err := buildSenders("pushover", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", 2000)
+	for note, want := range map[string]string{unrecordedNote: pushoverUnrecordedWarning, unreadableNote: pushoverUnreadableWarning} {
+		a := report.UnitFailedAlert("host"+long, lockUnit, firstRun, long, lockSaturday)
+		a.Key += long
+		a.Body += note
+		if err := senders[0].send(a, 0); err != nil {
+			t.Fatal(err)
+		}
+		messages := pushoverMessages(t, r)
+		got := messages[len(messages)-1]
+		if !strings.Contains(got, want) {
+			t.Errorf("the long Pushover page lost its warning %q:\n%s", want, got)
+		}
+		if do := report.WhatToDoAbout(a); !strings.Contains(got, do) {
+			t.Errorf("the long Pushover page lost the unit's instruction %q:\n%s", do, got)
+		}
+		if n := utf8.RuneCountInString(got); n > pushoverMessageLimit {
+			t.Errorf("the message is %d characters, Pushover refuses over %d", n, pushoverMessageLimit)
+		}
+	}
+}
+
+// Only a failed-unit page ending in the note from pageUnrecorded gets the
+// warning (alerts-and-dashboard.md, "Pushover details").
+func TestPushoverUnrecordedRequiresUnitFailureAndNoteSuffix(t *testing.T) {
+	for _, note := range []string{unrecordedNote, unreadableNote} {
+		sale := report.Alert{Kind: report.KindSaleFailed, Body: "Venue message" + note}
+		if got := pushoverUnrecorded(sale); got != "" {
+			t.Errorf("sale failure ending in the note gained a warning: %q", got)
+		}
+		unit := report.Alert{Kind: report.KindUnitFailed, Body: "Diagnostic" + note + "\nMore details"}
+		if got := pushoverUnrecorded(unit); got != "" {
+			t.Errorf("unit failure quoting the note mid-body gained a warning: %q", got)
+		}
+	}
+}
+
+// A page sent with the unit-failure record carries no unrecorded warning on
+// Pushover: only a page that could not be recorded may say it can repeat and
+// must be acknowledged by hand (alerts-and-dashboard.md, "Pushover
+// details").
+func TestARecordedPushoverPageCarriesNoUnrecordedWarning(t *testing.T) {
+	r := &relay{sent: map[string][]string{}}
+	senders, _, err := buildSenders("pushover", withPushover, &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := report.UnitFailedAlert("host", lockUnit, firstRun, "a reason", lockSaturday)
+	if err := senders[0].send(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	messages := pushoverMessages(t, r)
+	got := messages[len(messages)-1]
+	for _, warning := range []string{pushoverUnrecordedWarning, pushoverUnreadableWarning, "Not recorded"} {
+		if strings.Contains(got, warning) {
+			t.Errorf("a recorded Pushover page says %q:\n%s", warning, got)
+		}
+	}
+	if pushoverUnrecorded(a) != "" {
+		t.Errorf("a recorded page gains a Pushover warning: %q", pushoverUnrecorded(a))
+	}
 }

@@ -1045,6 +1045,24 @@ The same checks apply on replay.
   The engine returns the original error before
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
+  The writer also classifies the start as `required-approval-not-accepted`
+  if the strategy refuses an approval on a run that did not require one,
+  or refuses a bar while waiting for a required approval. The writer
+  refuses every later input before the strategy applies it, even if
+  building or stamping the first state failed. Tests send a later
+  approval, bar or broker snapshot through the writer after the durable
+  recorder commits a refused approval. In each case the recorder stops,
+  releases no decisions and leaves the log unchanged.
+  A builder or stamp error never counts as a processing failure. If it
+  contains one, the writer preserves the text of the failure and its
+  wrappers, but drops their types and identities. `errors.Is` and
+  `errors.As` can still find causes off those paths.
+- **Input 2 is the first input after configuration.** If processing it
+  fails or a refusal stops the run, there is no first account state.
+  The same is true if the writer cannot build or record that state,
+  even on a dry run or after the strategy accepts approval. In all
+  these cases the writer refuses every later input before the strategy
+  sees it, even a valid approval.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
@@ -1105,9 +1123,10 @@ one account state decision. An engine state decision alone does not
 count. The account state must come last, after any order release or
 engine state change. Before writing the group, the recorder rejects a
 second account state even if both states are valid and their contents
-differ. Through the requested input, the read-only helper rejects
-duplicate states and any decision after a state in the same group.
-It does not check whether preceding groups contain every required state
+differ. Through the requested input, the read-only helper requires
+every group after configuration to end with exactly one account state.
+A missing state in an earlier group blocks the read even if the
+requested group is complete
 ([ADR 0030 §§1, 3–4](../adr/0030-engine-written-state.md#1-one-more-decision-in-the-same-group)).
 
 Before writing a group that needs a final state, the recorder reads each
@@ -1276,15 +1295,19 @@ the mark is on disk. The connection then ends, the next input gets no
 answer, and the run stops by itself with no clean stop marker. Before the
 guard closes, it answers the earlier session close that released an order,
 the same fill sent again, and the next snapshot with the stop alone. None of
-them is applied or written. Three clearances never reach the strategy: one sent
+them is applied or written. None of these clearances reaches the strategy: one sent
 over the socket under the adapter's name with `account_id` repeated, the same
-clearance sent there clean, and one in the operator inbox that repeats
-`decision_id`. On the socket the identity check refuses both, so the tests
-show that no clearance under the adapter's name is admitted there. None of
-the three is recorded, the pending instruction behind it is not delivered or
-noted, and the log reads clean to its previous commit. In the inbox, only a
-top-level repeat is tested so far; a nested repeat or a key outside ASCII is
-not.
+clearance sent there clean, and operator inbox clearances that repeat
+`decision_id` plainly or with an escape (`decision\u005fid`), add
+`Decision_id` or `deciſion_id` beside it, or repeat `client_order_id`
+inside an object in `client_order_ids`. Go's `encoding/json` matches
+the long s (`ſ`) in `deciſion_id` to the s in `decision_id`. The socket
+identity check refuses both clearances under the adapter's name. In the
+inbox the operator record's decoder refuses each file before delivery,
+naming the repeated or unknown field. It detects the nested repeat before
+checking that each order ID is a string. In each case the engine records
+no clearance and leaves the next instruction pending without a note.
+The log reads cleanly to its previous commit.
 
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
@@ -1395,6 +1418,15 @@ even when its payload and hash match
 When the new recorder opts out and both runs omit the mark, the group
 commits and the original processing failure still stops replay.
 
+The v1 codec checks a state record's `fills` list and both cash histories
+(`window_fills` and `fills_through_basis`) across all book bases. Within
+one run, a fill ID must always point to the same input ID and sequence
+number. Two fills cannot share either, even if both are absent from
+`fills`. The same reference can appear in several histories, but only
+once in each. For references linked by `follow_approval`, the codec
+applies these checks separately for each earlier group's `log_id`.
+Different runs may reuse IDs and sequence numbers (ADR 0030 §2).
+
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through
 `adapter/ibkr/tests/account_state.py`. Both are test-only. Neither is used to
@@ -1402,24 +1434,45 @@ restart an account or send an order.
 
 The helper recovers committed groups from a log or verifies an end-of-run
 journal. Across the whole recording it refuses any repeated or decreasing
-input sequence, any account state filed as an input, and any decision
-before the first input.
+input sequence, any account state or refusal mark filed as an input,
+and any decision before the first input. Decisions have their own sequence
+starting at 1 and increasing by one across groups, including refusal marks
+and account states. Every input and decision must carry the opening
+configuration's hash and full strategy version, which must match the header.
 
-Each input starts a new group. Up to and including the requested group,
-the helper decodes each account state and refuses a second state or any
-other record after the state in the same group. A later valid state cannot
-hide an earlier state with an unsupported version. Python raises
-`ResolveRefused` with the file, record number and reason. It returns no
-state on refusal.
+The configuration must stand alone at input sequence 1. The helper
+validates it without applying defaults. Both `account_id` and `strategy_id`
+must be present and nonempty strings. The helper is stricter than the
+recorder about a later configuration: a configuration input at any
+sequence after 1 blocks the read from that input on, even when the
+engine rejected it as an ordinary error and recorded it with its account
+state.
 
-The helper's own version check refuses only a non-v1
-`strategy.account.state` payload. Existing recording and envelope checks
-still apply. The version allowlist for marks, other decisions, inputs,
-strategy, recording and envelope is left to the first restart reader
-that calls the helper ([ADR 0030 §6](../adr/0030-engine-written-state.md#6-slices)).
-The helper does not yet check that every group through the requested input
-has its required state, that marks agree with their groups, or that each
-state's input identity and predecessor match the recording.
+From input 2 through the requested input, each group must end with exactly
+one version 1 account state from `target-weight` naming the configured
+account and strategy. The first state must name the opening configuration
+in `start` and have a null `previous_state_id`. Each replacement must name
+the preceding state. The helper does not check later group conclusions,
+marks or state links.
+
+The helper checks the state ID and the input's ID, type and sequence.
+The state's event and recording times must match the input's. Its
+causation ID must be the input ID. It inherits the input's correlation ID
+or, if the input has none, the input ID
+([ADR 0030 §§2, 4](../adr/0030-engine-written-state.md#2-what-version-1-states)).
+
+An ordinary refusal needs one matching version 1 mark immediately before
+the state. Its ID must be `input-refused:` followed by the input ID.
+The report in that state must name the mark. A damaged, misplaced or
+duplicate mark blocks the read. A version 2 processing failure mark or
+a refusal that stops the run gives “state needs investigation” even if
+a state follows. Python raises `ResolveRefused` and returns no state.
+
+Existing recording and envelope checks still apply. Matching the
+recorded strategy version does not establish that a restart reader
+supports it. The first restart reader still needs the full version
+allowlist for marks, other decisions, decoded inputs, strategy, recording
+and envelope ([ADR 0030 §§5–6](../adr/0030-engine-written-state.md#5-who-reads-the-state)).
 
 ## Try it
 
