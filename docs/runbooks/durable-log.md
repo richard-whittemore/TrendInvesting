@@ -163,19 +163,18 @@ Before anything here, read the stop sentence in [restart](../manual/restart.md#t
 
 systemd never restarts an engine (`Restart=no`), and a reboot leaves every
 engine stopped. Every start is this owner step. First decide which case it is
-(ADR 0027, amendment of 2026-10-17):
+(ADR 0027, amended 2026-10-17 and 2026-12-15):
 
-- **A crash**: the engine process ended without printing its own stop. It
-  was killed without being asked to stop (`SIGKILL`, an out-of-memory kill),
-  the server lost power, or the program panicked. The evidence is the
-  service journal (`sudo journalctl -u ti-engine@<instance>`) for that run
-  ending without any of the engine's stop lines: no `wrote <journal>: N
-  record(s)` line and no `engine: ...` stop error. Only then **resume**,
-  after checking the adapter's log against the
-  [engine manual](../manual/engine.md#while-it-runs), including the timeout
-  row. A run you asked to stop is not a crash even if systemd then killed it
-  for overrunning its stop timeout. The engine refuses to resume a marked log
-  (ADR 0027, amended 2026-12-15).
+- **A crash** means the engine died without being asked to stop or stopping
+  itself, for example in a panic or an out-of-memory kill. Check the complete
+  service journal for that run (`sudo journalctl -u ti-engine@<instance>`).
+  It must show no stop request from systemd (`Stopping ti-engine@...`), no
+  `wrote <journal>: N record(s)` line and no `engine: ...` stop error.
+  A failed unit alone does not prove a crash. A stop that overran
+  systemd's timeout is still a deliberate stop even if systemd killed the
+  engine. Only **resume** a confirmed crash, after checking the adapter's
+  log against the [engine manual](../manual/engine.md#while-it-runs),
+  including the timeout row. The engine refuses to resume a marked log.
 - **Anything else** (you stopped it, a reboot, leaving Halted, a build
   upgrade, a cleared rebalance): a **fresh run**, which starts only after your
   recorded approval, even if the journal write failed. The engine prints `the
@@ -183,8 +182,10 @@ engine stopped. Every start is this owner step. First decide which case it is
   crash. Never resume this run (ADR 0027, amended 2026-10-17 and 2026-12-15).
   Use an earlier error's [manual row](../manual/engine.md#while-it-runs)
   only to investigate and preserve evidence.
-- **You cannot tell**: it is not a crash. Keep both programs stopped until
-  you can, or start a fresh run.
+- **If you cannot tell**, treat it as **not a crash**. This includes an
+  incomplete or lost service journal, for example after a power cut. Keep
+  both programs stopped until all stop conditions are resolved, then start
+  a fresh run with the owner's approval (ADR 0027, amended 2026-12-15).
 
 The engine reads its settings from
 `/var/lib/trend-investing/engines/<instance>/run.env` (the example is
