@@ -251,7 +251,7 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 // recorder before any input reaches the handler or any decision can be released.
 func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) *Recorder {
 	r := &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true}
-	if nilHandler(handler) {
+	if IsNilHandler(handler) {
 		r.failed = errNoHandler
 	} else if _, ok := handler.(AccountStateWriter); ok {
 		r.failed = ErrAccountStateRecorderRequired
@@ -270,13 +270,15 @@ func NewAccountStateRecorder(handler AccountStateWriter, log *LogWriter, maxReco
 	r := &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true, writesAccountState: true}
 	if log == nil {
 		r.failed = errNoDurableLog
-	} else if nilHandler(handler) {
+	} else if IsNilHandler(handler) {
 		r.failed = errNoHandler
 	}
 	return r
 }
 
-func nilHandler(handler replay.Handler) bool {
+// IsNilHandler reports whether a handler is nil, including a typed nil,
+// so the engine can refuse it before creating the durable log (ADR 0027 §4).
+func IsNilHandler(handler replay.Handler) bool {
 	v := reflect.ValueOf(handler)
 	switch v.Kind() {
 	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:

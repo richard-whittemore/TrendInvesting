@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
 // TestTheRegistryListsExactlyTheLiveStrategies: the engine selects from one
@@ -129,15 +132,24 @@ func refusedStart(t *testing.T, opts options, want string) {
 }
 
 func TestRunRefusesMissingRecorderBeforeCreatingLog(t *testing.T) {
+	type writer struct{ journal.AccountStateWriter }
+	plain, err := compose(boostConfigPath, "test-build", mustTestAsOf(t))
+	startCheck(t, err)
 	for _, tc := range []struct {
-		kind recorderKind
-		want string
+		name    string
+		kind    recorderKind
+		handler replay.Handler
+		want    string
 	}{
-		{0, "composition chose no recorder"},
-		{255, "composition chose no recorder"},
-		{accountStateRecorder, "requires an account-state writer"},
+		{"unset", 0, plain.handler, "composition chose no recorder"},
+		{"unknown", 255, plain.handler, "composition chose no recorder"},
+		{"missing writer", accountStateRecorder, plain.handler, "requires an account-state writer"},
+		{"nil handler", plainDurableRecorder, nil, "requires a handler"},
+		{"typed nil handler", plainDurableRecorder, replay.HandlerFunc(nil), "requires a handler"},
+		{"promoted writer", plainDurableRecorder, writer{}, journal.ErrAccountStateRecorderRequired.Error()},
+		{"typed nil writer", accountStateRecorder, (*writer)(nil), "requires a handler"},
 	} {
-		t.Run(fmt.Sprintf("choice %d", tc.kind), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			original := liveStrategies
 			defer func() { liveStrategies = original }()
 			liveStrategies = slices.Clone(original)
@@ -145,6 +157,7 @@ func TestRunRefusesMissingRecorderBeforeCreatingLog(t *testing.T) {
 				liveStrategies[i].compose = func(path string, raw []byte, build string, at time.Time) (composition, error) {
 					c, err := strategy.compose(path, raw, build, at)
 					c.recorder = tc.kind
+					c.handler = tc.handler
 					return c, err
 				}
 			}

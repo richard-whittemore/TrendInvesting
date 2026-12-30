@@ -90,10 +90,16 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   writer refuses every later input before the strategy sees it.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
+  Before creating a log, the engine refuses a missing handler or a
+  recorder choice that disagrees with the handler's `WritesAccountState`
+  declaration.
   In dry Boost and paper Momentum tests, turning on the writer keeps
   the first reply byte for byte the same. The log and journal keep
   account state. The adapter still sees the original decision numbers,
-  including on orders and changes to engine state.
+  including on orders and changes to engine state. After a simulated
+  Boost crash, repeating the request reproduces the original adapter
+  reply byte for byte. The durable log still numbers every decision,
+  including account states.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
   refusal without another log entry. In paper tests for both strategies,

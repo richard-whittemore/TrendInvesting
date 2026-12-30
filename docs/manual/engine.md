@@ -1135,8 +1135,9 @@ the same order comes back without another release.
 
 With the writer enabled, [`TestAccountStateResumeRedeliversCommittedRelease`](../../cmd/engine/state_redelivery_test.go)
 resumes a Boost log with no clean stop marker. Repeating the request
-returns the committed release byte for byte. After replay, only the next
-new observation reaches the handler and adds a group to the log.
+reproduces the original adapter reply byte for byte. The durable log
+keeps its full decision numbering, including account states. After replay,
+only the next new observation reaches the handler and adds a group to the log.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
@@ -1492,11 +1493,12 @@ Follow the [restart instructions](restart.md).
 
 On both a fresh start and a resume, the strategy composition declares one
 of two durable recorders. Boost and Momentum use the plain recorder.
-Only tests select the account state recorder. The engine refuses an unset
-or unknown choice before creating the log. It binds either recorder to
-the run's own log so every decision is flushed before delivery (ADR 0027 §4).
-Both constructors refuse a missing handler, including a typed nil.
-Resume reports the cause if recorder construction fails.
+Only tests select the account state recorder. Before creating the log,
+the engine refuses an unset or unknown choice, a missing handler (including
+a typed nil), or a mismatch between the recorder and the handler's
+`WritesAccountState` declaration. It binds either recorder to the run's
+own log so every decision is flushed before delivery (ADR 0027 §4).
+If construction fails, resume reports the cause even when the log is missing.
 
 `NewAccountStateRecorder` enables the account state
 and refusal mark checks. The outer handler must declare `WritesAccountState`.

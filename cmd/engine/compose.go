@@ -48,14 +48,20 @@ const (
 // constructor resolves the choice before log creation. Both choices bind
 // the handler to the run's durable log before any input (ADR 0027 §4).
 func (kind recorderKind) constructor(handler replay.Handler) (func(*journal.LogWriter) *journal.Recorder, error) {
+	if journal.IsNilHandler(handler) {
+		return nil, errors.New("engine: the recorder requires a handler")
+	}
+	writer, writesState := handler.(journal.AccountStateWriter)
 	switch kind {
 	case plainDurableRecorder:
+		if writesState {
+			return nil, journal.ErrAccountStateRecorderRequired
+		}
 		return func(log *journal.LogWriter) *journal.Recorder {
 			return journal.NewDurableRecorder(handler, log, durableRecordLimit)
 		}, nil
 	case accountStateRecorder:
-		writer, ok := handler.(journal.AccountStateWriter)
-		if !ok {
+		if !writesState {
 			return nil, errors.New("engine: the account-state recorder requires an account-state writer")
 		}
 		return func(log *journal.LogWriter) *journal.Recorder {
