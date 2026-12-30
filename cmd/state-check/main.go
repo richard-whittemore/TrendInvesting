@@ -117,8 +117,11 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 	return nil, fmt.Errorf("no state for input %d", want)
 }
 
-// Every predecessor has already matched the same opening account and
-// strategy. Only its state ID changes between groups (ADR 0030 §§1–2, 4).
+// stateLinks holds the run identity read from the configuration record
+// (its ID, hash, strategy version, account and strategy) and the state ID
+// of the previous group. Every predecessor has already matched the same
+// opening account and strategy, so only the state ID changes between
+// groups (ADR 0030 §§1–2, 4).
 type stateLinks struct {
 	configurationID, hash, version string
 	account, strategy, previous    string
