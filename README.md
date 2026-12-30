@@ -93,7 +93,7 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the first reply byte for byte the same. The log and journal keep
   account state. The adapter still sees the original decision numbers,
   including on orders and changes to engine state.
-  If the engine cannot number the committed decisions for a first or
+  If the engine cannot number or encode the committed decisions for a first or
   repeated reply, it refuses every later input before applying it.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
