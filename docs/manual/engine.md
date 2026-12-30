@@ -1130,8 +1130,28 @@ Without the account state writer, [the operator resume test](../../cmd/engine/op
 both ends of that range and rejects numbers outside it.
 [The Boost resume test](../../cmd/engine/redelivery_test.go)
 (`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
-the same order comes back without another release. Repeating requests
-after a crash with the account state writer enabled is still untested here.
+the same order comes back without another release.
+
+[The crash replay tests](../../cmd/engine/state_crash_replay_test.go)
+run with the account state writer off and on. They copy the log just
+after the engine flushes a group, before the reply returns. With the
+same build, configuration and start, a fresh engine recreates the copy
+byte for byte, including any account states. A client that sends no
+request gets no reply. Asking again at the original number returns the
+original bytes, including the Halted decision or the refusal text.
+
+The recovered close recorded at 7 now answers at 5, 6 and 7. The
+refusal recorded at 5 gives the same explanation and `sequence` at
+3 and 4, and omits both at 5. Changed content or a number outside
+the recovered range gets only an ID conflict. Neither a repeat nor
+a conflict applies the input again or delivers the next clearance and
+transfer. A fresh request delivers both. It can repeat only at the number
+sent or the number recorded. When the clearance and transfer are already
+waiting as the engine resumes, nothing is delivered at resume or to a
+silent client either. In the paper fill tests, each accepted
+execution still counts once and the refused fill earns no credit.
+The final Momentum sale releases buys once. Repeating its reply says
+nothing about whether a broker received those orders.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
@@ -1411,9 +1431,11 @@ custom `As` method as well as those in the error tree, even without
 account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
-path, or panics during unwrapping, formatting or matching. It reports
-a diagnostic in place of a typed nil or an unsafe branch and keeps
-other causes it can inspect safely.
+path, or panics during unwrapping, formatting or matching. The recorder
+allows up to 1024 errors in the whole tree. If the same error appears
+more than once, the recorder inspects it each time and counts each
+occurrence toward that limit. It reports a diagnostic in place of a
+typed nil or an unsafe branch and keeps other causes it can inspect safely.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs
@@ -1513,9 +1535,21 @@ stays unchanged.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
-stamp or state error. It identifies the first difference by decision ID
-and group position, counting the input as position 1. For example, if
-replay changes a valid state after an order release to one with
+stamp or state error. Replay checks the handler's returned error under
+the same depth and size limits as recording, plus eight more errors and
+eight more levels for the wrappers its own path adds (the replay engine
+adds one), even when a group is missing. A refusal recording accepted at
+either limit therefore replays; an error beyond that allowance stops
+resume. A disk failure while recording a replayed group is reported ahead
+of the handler's error, so the limits never hide it.
+Replay reports the recorder's failure first and the handler's separate
+error second, even if the handler reports a different mismatch. If replay
+cannot safely inspect the handler's error, it stops and reports the
+inspection problem in that error's place.
+
+The recorder identifies the first difference by decision ID and group
+position, counting the input as position 1. For example, if replay
+changes a valid state after an order release to one with
 `"orders": null`, the recorder reports both the invalid list and the
 changed state at position 3. A missing sole mark is at position 2. A
 release at that position also differs if only its recording time changed,
