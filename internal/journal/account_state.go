@@ -371,19 +371,36 @@ func walkProcessingFailures(err error, check func(*event.ProcessingFailedError) 
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil):
 			return fmt.Errorf("journal: nil %T in Apply error", node)
 		}
-		switch e := any(node).(type) {
-		case *event.ProcessingFailedError:
+		if e, ok := any(node).(*event.ProcessingFailedError); ok {
 			if mismatch := check(e); mismatch != nil {
 				return mismatch
 			}
-			pending = append(pending, e.Unwrap())
-		case interface{ Unwrap() error }:
-			pending = append(pending, e.Unwrap())
-		case interface{ Unwrap() []error }:
-			pending = append(pending, e.Unwrap()...)
 		}
+		next, err := unwrapNode(node)
+		if err != nil {
+			return err
+		}
+		pending = append(pending, next...)
 	}
 	return nil
+}
+
+// unwrapNode stops recording when a wrapper's Unwrap panics, for example
+// on a nil receiver: an error tree that cannot be walked cannot prove a
+// valid failure chain (ADR 0030 §3). It never formats the wrapper itself.
+func unwrapNode(node error) (next []error, err error) {
+	defer func() {
+		if recover() != nil {
+			next, err = nil, fmt.Errorf("journal: %T in the Apply error cannot be unwrapped", node)
+		}
+	}()
+	switch e := any(node).(type) {
+	case interface{ Unwrap() error }:
+		return []error{e.Unwrap()}, nil
+	case interface{ Unwrap() []error }:
+		return e.Unwrap(), nil
+	}
+	return nil, nil
 }
 
 // checkFatalGroup rejects a group unless its only mark is the input's

@@ -2,6 +2,7 @@ package journal_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -279,6 +280,32 @@ func TestRecordingFailureAsFirstRunInputReturnsNil(t *testing.T) {
 				t.Errorf("Run released %d decisions, err=%v", len(got), err)
 			}
 			assertCommitted(t, "candidate", r, testEnvelope(1), false)
+		})
+	}
+}
+
+// A foreign wrapper whose Unwrap panics on a nil receiver stops recording
+// on every recorder instead of panicking (ADR 0030 §3).
+func TestRecorderRejectsPanickingNilWrapper(t *testing.T) {
+	for _, mode := range []string{"memory", "durable"} {
+		t.Run(mode, func(t *testing.T) {
+			applyErr := fmt.Errorf("encode: %w", (*json.MarshalerError)(nil))
+			handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(1, 0)}, applyErr
+			})
+			r := journal.NewRecorder(handler)
+			d := &disk{}
+			if mode == "durable" {
+				r = durableRecorder(t, handler, d)
+			}
+			before := len(d.calls)
+			out, err := r.Apply(t.Context(), testEnvelope(1))
+			_, committed := r.Committed("evt-1")
+			if out != nil || !r.Failed() || committed || len(d.calls) != before || err == nil ||
+				!strings.Contains(err.Error(), "cannot be unwrapped") {
+				t.Fatalf("released=%d failed=%t committed=%t log calls=%d err=%v",
+					len(out), r.Failed(), committed, len(d.calls)-before, err)
+			}
 		})
 	}
 }
