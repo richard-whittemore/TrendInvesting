@@ -580,8 +580,10 @@ the copies against `bin/`, checks the files and `checksums.txt` against
 the install stopped.
 
 - `bin/ti-engine`, `bin/operator` and `bin/BUILD` must each be absent or a
-  regular file. This applies to an engine rollback before it reads BUILD
-  and to every `--engine` retry, even when the same tag already matches.
+  regular file. Every `--engine` install, retry and rollback checks them
+  before hashing programs, finishing interrupted records or saving the
+  hand-installed build as `initial`. It checks again after the maintenance
+  wait before copying or replacing programs.
   A link, another file type or an inspection error stops the run. On a
   retry the message names the entry and says `engine install is still
   unfinished`. The original snapshot and `pending` stay in place. Check
@@ -607,11 +609,11 @@ the install stopped.
 - Once the rename succeeds, a failure to flush the directory or to write
   or flush `pending` leaves the new snapshot in place. The older snapshot
   is gone. The new one holds the engine still installed in `bin/`, so the
-  copy needed for recovery is intact. If marking fails, `ti-release` checks
-  that it still owns the lock before trying to remove `pending`. If it
-  does, it reports `could not mark the engine copy; nothing installed`.
-  If another run took over, the old run reports the lost lock and leaves
-  the mark to the new holder.
+  copy needed for recovery is intact. If an entry appears at `pending`
+  before creation, `ti-release` leaves it alone and stops. Have the owner
+  inspect the mark and snapshot. If the installer created the mark but
+  could not force it to disk, it tries to remove its mark and reports
+  `could not mark the engine copy; nothing installed` after cleanup.
 
 None of these failures changes `bin/`. With no `pending` mark, the next
 `--engine` run that replaces programs removes any leftover `initial.new`
@@ -622,6 +624,14 @@ check passes and BUILD is a valid identity. Status takes no lock. It
 checks the digest and identity of the same BUILD bytes it reports, so a
 concurrent swap can show the checked tag or `invalid`. A symbolic link at
 `.engine-before` or `.engine-before/initial` gives `invalid`.
+
+Before removing `pending`, including during cleanup, `ti-release` checks
+that it still owns the install lock. If another run took over, it leaves
+the mark to the new holder. After removal it forces `.engine-before/` to
+disk. If removal or that flush fails, **the engine install counts as
+unfinished**, even if the mark is gone from `--status`. A crash could
+bring it back. Stop and have the owner check the disk, release records
+and installed programs before retrying or approving a fresh run.
 
 **What recovery checks.** Recovery checks `engine-set` and the saved
 files before reading `checksums.txt`. If any check fails, it names the
@@ -645,7 +655,19 @@ keeps `pending` and says the build `could NOT be put back`.
 - `there was no engine before this install` means the record says
   `ti-engine absent`, the list is empty and the snapshot holds neither
   program. It may hold a BUILD. A nonempty list means damage
-  (`has no ti-engine but its checksums.txt is not empty`).
+  (`has no ti-engine but its checksums.txt is not empty`). With no saved
+  engine, recovery can leave the new pair in place. Both installed
+  programs must match the target release's checksums. A hand-installed
+  rollback target cannot prove the pair. If either program is missing
+  or the match is unproved, recovery reports `recovery is unfinished`
+  and keeps `pending`. Do not approve a fresh run until
+  `sudo ti-release --engine <tag>` completes.
+
+Immediately before restoring files, recovery compares `engine-set` and
+`checksums.txt` again with the record and exact list it validated.
+If either changed or cannot be checked again, it stops before restoring
+any programs and keeps `pending`. Leave the snapshot in place for the
+owner to inspect. The dashboard may still be down.
 
 Recovery puts back the exact bytes of a saved BUILD even if the identity
 was invalid. A later `--engine` install replaces it. Recovery never removes
@@ -662,10 +684,14 @@ from a snapshot without `engine-set`. Roll forward with
 retry clears `pending` without reading the old snapshot. The snapshot
 stays until the next engine install that takes a new one.
 
-**Finishing an interrupted engine install.** While the mark exists or
-cannot be inspected, `ti-release --status` says `engine install: UNFINISHED`.
-The `operator:` line warns if the mark cannot be inspected or the engine,
-`operator` or BUILD differs from the snapshot. BUILD is replaced last,
+**Finishing an interrupted engine install.** `ti-release --status` checks
+the mark before and after reading the program identities. If either check
+finds the mark or fails, it says `engine install: UNFINISHED`. The
+`operator:` line warns if the checks disagree or fail, or if an unfinished
+install's engine, `operator` or BUILD differs from the snapshot or cannot
+be compared safely. Links and named pipes on either side count as unsafe.
+An installed engine program reached through a link has tag `unknown`,
+and a linked BUILD gives `engine: invalid`. BUILD is replaced last,
 so `engine:` can still name the old build. Only a completed engine install
 or engine recovery clears the mark after programs have moved.
 
