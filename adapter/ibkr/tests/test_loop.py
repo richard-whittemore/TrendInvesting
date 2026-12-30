@@ -46,6 +46,10 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
                    main as relay_main, read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import loop as loop_module
 import relay as relay_module
+import outbox_guard
+from outbox_guard import WhileRunningRefused
+from relay import OUTBOX_FIELDS, RUN_ENDED
+from delivery import DELIVERED_SUFFIX, run_name
 from masking import mask_account_numbers
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
 from urgent_snapshot import ID_SUFFIX
@@ -5901,6 +5905,320 @@ class LoopTests(unittest.TestCase):
             restarted.step()
         self.assertIn("session:1", str(caught.exception))
         self.assertEqual(restarted.outbox.load(), [changed], "the entry is kept for a person")
+
+    # A type no start rule judges: no margin, close, report-version,
+    # retirement or extra-snapshot rule reads an account.cost, so a copy of
+    # one reaches the drain (each case's start() proves it).
+    UNJUDGED = "account.cost"
+
+    def unjudged_copy(self, ident="cost:1", **fields):
+        """An ordinary outbox entry of a type no start rule judges, its synthetic payload holding false, 1 and null."""
+        entry = {"id": ident, "event_type": self.UNJUDGED, "schema_version": 1, "event_time": "2026-10-16T20:00:00Z",
+                 "payload": {"amount": 1, "waived": False, "note": None}}
+        entry.update(fields)
+        return entry
+
+    def envelope_of(self, loop, entry, *dropped, **stated):
+        """The input the loop builds for entry (_envelope), as a pending file saves it and a settlement keeps it,
+        less the fields dropped and with those stated."""
+        envelope = loop._envelope({k: entry[k] for k in OUTBOX_FIELDS}, read_engine_log(self.engine_log))
+        for name in dropped:
+            del envelope[name]
+        envelope.update(stated)
+        return envelope
+
+    def settle_as_resolve_does(self, settled_input, listed=()):
+        """One .run-ended line in the shape resolve --run-ended writes, settling settled_input with listed behind it."""
+        PendingInput(self.pending).record_run_ended({
+            "input": settled_input, "refused": RUN_ENDED, "reason": "a fresh run", "run": "run-0",
+            "unsent": [], "outbox": list(listed), "at": "2026-10-17T13:30:00+00:00", "session_date": "2026-10-17"})
+
+    def started_behind(self, loop, settled_inputs, queued, ahead=(), listed=()):
+        """Fixture B: a line per settled input (and, with listed, one more listing those copies behind an input of
+        another ID), ahead then queued in the outbox; then loop is started, which no start rule refuses."""
+        for settled in settled_inputs:
+            self.settle_as_resolve_does(settled)
+        if listed:
+            self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy("cost:ahead")), listed)
+        for entry in (*ahead, queued):
+            loop.outbox.append(entry)
+        loop.start()
+        return loop
+
+    @contextlib.contextmanager
+    def removals_watched(self):
+        """Wrapping spies on every way the drain removes, records, settles or sends an entry; each still acts."""
+        from delivery import Deliverer
+        from relay import Relay
+        spies = {}
+        with contextlib.ExitStack() as stack:
+            for owner, name in ((Outbox, "strike"), (Outbox, "strike_all"), (PendingInput, "record_run"),
+                                (Relay, "exchange"), (AdapterLoop, "_settled"), (Deliverer, "dropped")):
+                spies[name] = stack.enter_context(mock.patch.object(owner, name, autospec=True,
+                                                                    side_effect=getattr(owner, name)))
+            yield spies
+
+    def assert_kept_unsent(self, loop, ident, engine=None, watched=()):
+        """step() stops for a person at the copy under ident: one line naming it masked and the files, nothing written,
+        struck, settled, recorded or sent."""
+        engine = engine or self.engine
+        files = [self.pending + OUTBOX_SUFFIX, self.pending + ".run-ended", self.pending, loop.pending.run_path,
+                 *watched]
+        before = {p: Path(p).read_bytes() if os.path.exists(p) else None for p in files}
+        received, placed = list(engine.received), len(self.fake.placed)
+        with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
+            loop.step()
+        for name, spy in spies.items():
+            self.assertEqual(spy.call_args_list, [], name)
+        self.assertEqual({p: Path(p).read_bytes() if os.path.exists(p) else None for p in files}, before)
+        self.assertEqual(engine.received, received)
+        self.assertEqual(len(self.fake.placed), placed)
+        message = str(caught.exception)
+        self.assertNotIsInstance(caught.exception, WhileRunningRefused)
+        self.assertNotIn("\n", message)
+        stop = outbox_guard._do_not_edit(loop.pending, loop.outbox, loop.delivery)
+        self.assertTrue(message.endswith(stop), message)
+        self.assertIn(".run-ended", stop)
+        summary = message[:-len(stop)]
+        if outbox_guard._CHECK_PENDING in summary:
+            summary = summary[:summary.index(outbox_guard._CHECK_PENDING)]
+        self.assertIn(relay_module._shown_id(ident), summary)
+        self.assertIn("differs from .run-ended", summary)
+        self.assertLessEqual(len(summary), 120, summary)
+        self.assertNotIn("resolve --run-ended", message)
+        return message
+
+    def test_a_changed_copy_under_a_settled_input_id_stops_the_adapter_and_is_neither_struck_nor_sent(self):
+        # An ordinary or batch copy is struck unsent under a settled input's
+        # ID only when it is that input as the adapter sent it; any other
+        # content stops for a person, nothing written (ADR 0025 point 3; ADR
+        # 0027, the restart model; docs/manual/redelivery.md, "What can go
+        # wrong").
+        base = self.unjudged_copy()
+        changed = dict(base, payload={"amount": 2, "waived": False, "note": None})
+
+        # Fixture A: a real settlement by resolve --run-ended, then a changed
+        # session close under its ID that still passes the close rule.
+        for name, copy in (("instrument", {"payload": {"period_end": SESSION_CLOSED, "instrument_ids": ["TLT"]}}),
+                           ("type", {"event_type": self.UNJUDGED})):
+            with self.subTest(fixture="A", variant=name):
+                self.setUp()
+                second = self.left_waiting_by_the_first_run("session:1", commits=True)
+                self.assertEqual(relay_main(["resolve", "--run-ended", self.pending, "session:1", "--journal",
+                                             str(second.path), "--reason", "a fresh run after a reboot"]), 0)
+                Outbox(self.pending + OUTBOX_SUFFIX).append(dict(
+                    {"id": "session:1", "event_type": "market.session.closed", "schema_version": 1,
+                     "event_time": SESSION_CLOSED, "payload": {"period_end": SESSION_CLOSED,
+                                                               "instrument_ids": ["SPY"]}}, **copy))
+                loop = self.loop(engine=second, engine_log=second.path)
+                self.fake.on_place = self.fake.accept
+                loop.start()
+                self.assertEqual(PendingInput(self.pending).run_ended()[0]["input"]["id"], "session:1")
+                self.assert_kept_unsent(loop, "session:1", engine=second)
+                self.assertEqual([e["type"] for e in second.received], ["operator.run.approved"])
+
+        # Fixture B: a line as resolve writes one, its input built by the
+        # loop's own _envelope, then mutated. Each is (name, the copy the
+        # input is built from, fields dropped, fields stated, the queued copy).
+        def payload(**fields):
+            return dict(base["payload"], **fields)
+        no_note = {k: v for k, v in base["payload"].items() if k != "note"}
+        variants = [
+            ("payload value", base, (), {}, changed),
+            ("false is not 0", base, (), {}, dict(base, payload=payload(waived=0))),
+            ("1 is not 1.0", base, (), {}, dict(base, payload=payload(amount=1.0))),
+            ("a missing key is not null", dict(base, payload=no_note), (), {}, base),
+            ("event_time", base, (), {}, dict(base, event_time="2026-10-16T20:00:01Z")),
+            ("schema_version", base, (), {}, dict(base, schema_version=2)),
+            ("type", base, (), {"type": "account.cash-movement"}, base),
+            ("source missing", base, ("source",), {}, base),
+            ("source another program's", base, (), {"source": "marketdata"}, base),
+            ("source null", base, (), {"source": None}, base),
+            ("type missing", base, ("type",), {}, base),
+            ("payload missing", dict(base, payload={}), ("payload",), {}, dict(base, payload={})),
+            ("event_time null against absent", dict(base, event_time=None), ("event_time",), {},
+             dict(base, event_time=None)),
+            ("schema_version null against absent", dict(base, schema_version=None), ("schema_version",), {},
+             dict(base, schema_version=None)),
+        ]
+        for name, built_from, dropped, stated, queued in variants:
+            with self.subTest(fixture="B", variant=name):
+                self.setUp()
+                loop = self.loop()
+                self.started_behind(loop, [self.envelope_of(loop, built_from, *dropped, **stated)], queued)
+                self.assert_kept_unsent(loop, queued["id"])
+                self.assertEqual(self.engine.received, [])
+        for name, settled in (("bare ID", {"id": base["id"]}),
+                              ("ID and type", {"id": base["id"], "type": self.UNJUDGED})):
+            with self.subTest(fixture="B", variant=name):
+                self.setUp()
+                loop = self.started_behind(self.loop(), [settled], base)
+                self.assert_kept_unsent(loop, base["id"])
+
+        with self.subTest("the ID is masked, escaped and cut, and the summary is short"):
+            self.setUp()
+            ident = "cost:" + ACCOUNT + "\nsecond line " + "x" * 80
+            loop = self.loop()
+            queued = dict(changed, id=ident)
+            self.started_behind(loop, [self.envelope_of(loop, dict(base, id=ident))], queued)
+            message = self.assert_kept_unsent(loop, ident)
+            self.assertNotIn(ACCOUNT, message)
+
+        with self.subTest("a pending file there adds the check-IBKR line first"):
+            self.setUp()
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)], changed)
+            # Only the drain's own lookup is told a pending file is there.
+            with mock.patch.object(loop_module, "_pending_there", return_value=True, create=True):
+                message = self.assert_kept_unsent(loop, base["id"])
+            self.assertIn(" differs from .run-ended, kept unsent: " + outbox_guard._CHECK_PENDING + " ", message)
+
+        with self.subTest("the selected entry is judged: a stream entry goes first, the changed copy second"):
+            self.setUp()
+            from test_delivery import FRIDAY, session_envelopes
+            stale = session_envelopes([FRIDAY], run="run-earlier")[0]
+            stream = {"id": stale["id"], "event_type": stale["type"], "schema_version": stale["schema_version"],
+                      "event_time": stale["event_time"], "payload": stale["payload"], "envelope": stale}
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)], changed, ahead=[stream])
+            self.assertEqual([e["id"] for e in loop.outbox.load()], [stream["id"], base["id"]])
+            self.assert_kept_unsent(loop, base["id"])
+
+        with self.subTest("a settled input outranks an equal commit in the running log"):
+            self.setUp()
+            from test_delivery import commit
+            commit(self.engine, base["id"], kind=self.UNJUDGED, payload=changed["payload"])
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)], changed)
+            self.assert_kept_unsent(loop, base["id"])
+
+        # A batch copy (its run's adapter entry), struck singly today ahead of
+        # the earlier-run batch drop: refused ahead of it, its run not compared.
+        for batch in ("running", "earlier"):
+            with self.subTest(batch=batch):
+                self.setUp()
+                loop = self.loop()
+                run = run_name(self.engine_log) if batch == "running" else "run-earlier"
+                self.started_behind(loop, [self.envelope_of(loop, base)], dict(changed, run=run))
+                self.assert_kept_unsent(loop, base["id"])
+        with self.subTest(batch="tracked by the delivery"):
+            self.setUp()
+            from delivery import DeliveryRecord
+            record = DeliveryRecord(self.pending + DELIVERED_SUFFIX)
+            record.begin({"run": run_name(self.engine_log), "snapshot": "cost:snapshot",
+                          "files": [{"name": "boost-2026-10-16.jsonl", "sha256": "0" * 64, "lines": 1}]})
+            record.mark_queued()
+            streams = Path(self.dir.name) / "streams"
+            (streams / run_name(self.engine_log)).mkdir(parents=True)
+            loop = self.loop(streams=str(streams))
+            self.started_behind(loop, [self.envelope_of(loop, base)], dict(changed, run=run_name(self.engine_log)))
+            tracking = dict(loop.delivery._tracking)
+            self.assert_kept_unsent(loop, base["id"], watched=[record.path])
+            self.assertEqual(loop.delivery._tracking, tracking)
+
+        # Every line settling the ID as its input must match, in any order.
+        for differing in ("first", "last"):
+            with self.subTest(differing=differing):
+                self.setUp()
+                loop = self.loop()
+                # base's line differs from the queued copy; changed's matches it.
+                lines = [self.envelope_of(loop, base), self.envelope_of(loop, changed)]
+                self.started_behind(loop, lines if differing == "first" else lines[::-1], changed)
+                self.assert_kept_unsent(loop, base["id"])
+
+        with self.subTest("also listed: the input line differs, the listed copy is the same"):
+            self.setUp()
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)], changed, listed=[changed])
+            self.assert_kept_unsent(loop, base["id"])
+
+        # A restart keeps it: the next selection of the unchanged copy is
+        # refused again, nothing struck between.
+        with self.subTest("restart"):
+            self.setUp()
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)], changed)
+            self.assert_kept_unsent(loop, base["id"])
+            kept = Path(self.pending + OUTBOX_SUFFIX).read_bytes()
+            loop.close()
+            again = self.loop()
+            again.start()
+            self.assert_kept_unsent(again, base["id"])
+            self.assertEqual(Path(self.pending + OUTBOX_SUFFIX).read_bytes(), kept)
+
+        with self.subTest("a close copy at another version queued while running, refused by the close rule at restart"):
+            self.setUp()
+            second = self.left_waiting_by_the_first_run("session:1", commits=True)
+            self.assertEqual(relay_main(["resolve", "--run-ended", self.pending, "session:1", "--journal",
+                                         str(second.path), "--reason", "a fresh run after a reboot"]), 0)
+            loop = self.loop(engine=second, engine_log=second.path)
+            loop.start()
+            Outbox(self.pending + OUTBOX_SUFFIX).append({
+                "id": "session:1", "event_type": "market.session.closed", "schema_version": 2,
+                "event_time": SESSION_CLOSED, "payload": {"period_end": SESSION_CLOSED, "instrument_ids": ["SPY"]}})
+            self.assert_kept_unsent(loop, "session:1", engine=second)
+            loop.close()
+            again = self.loop(engine=second, engine_log=second.path)
+            with self.assertRaises(OutboxInvalid) as caught:
+                again.start()
+            self.assertIn("Saved inputs refused at start", str(caught.exception))
+            self.assertNotIn("differs from .run-ended", str(caught.exception))
+
+    def test_an_exact_copy_under_a_settled_input_id_is_struck_unsent(self):
+        # The copy the settled input was built from, an exact repeat, is
+        # struck unsent as before: settled as an earlier run's, never sent to
+        # this one (ADR 0027, the restart model; docs/manual/redelivery.md).
+        for batch in (False, True):
+            with self.subTest(fixture="A", batch=batch):
+                self.setUp()
+                second = self.left_waiting_by_the_first_run("session:1", commits=True)
+                self.assertEqual(relay_main(["resolve", "--run-ended", self.pending, "session:1", "--journal",
+                                             str(second.path), "--reason", "a fresh run after a reboot"]), 0)
+                self.assertIsNone(PendingInput(self.pending).load())
+                settled = PendingInput(self.pending).run_ended()[0]["input"]
+                copy = {"id": settled["id"], "event_type": settled["type"], "schema_version": settled["schema_version"],
+                        "event_time": settled["event_time"], "payload": settled["payload"]}
+                if batch:
+                    copy["run"] = run_name(str(second.path))
+                Outbox(self.pending + OUTBOX_SUFFIX).append(copy)
+                loop = self.loop(engine=second, engine_log=second.path)
+                loop.start()
+                with self.removals_watched() as spies:
+                    self.settle(loop)
+                self.assertIn(mock.call(loop, "session:1", answered=False), spies["_settled"].call_args_list)
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertEqual([e["type"] for e in second.received], ["operator.run.approved"])
+                self.assertEqual(self.fake.placed, [])
+        base = self.unjudged_copy()
+        changed = dict(base, payload={"amount": 2, "waived": False, "note": None})
+        for name, listed in (("two matching input lines", None), ("a matching input, a differing listed copy",
+                                                                  [changed])):
+            with self.subTest(fixture="B", case=name):
+                self.setUp()
+                loop = self.loop()
+                inputs = [self.envelope_of(loop, base)] * (1 if listed else 2)
+                self.started_behind(loop, inputs, base, listed=listed or ())
+                with self.removals_watched() as spies:
+                    loop.step()
+                self.assertEqual([c.args[1:] for c in spies["strike"].call_args_list], [(base["id"],)])
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertEqual(spies["exchange"].call_args_list, [])
+
+    def test_a_zero_margin_reading_under_a_settled_input_id_is_refused_at_start_before_any_drain(self):
+        # The start's margin rules come first (docs/manual/ibkr-adapter.md,
+        # "The margin ratio"): the drain never sees a reading they refuse,
+        # settled or not.
+        from test_outbox_guard import snapshot
+        reading = {k: v for k, v in snapshot(ident="settled:zero", excess=0).items() if k != "run"}
+        loop = self.loop()
+        self.settle_as_resolve_does(self.envelope_of(loop, dict(reading, payload=dict(reading["payload"],
+                                                                                         excess_liquidity=40))))
+        loop.outbox.append(reading)
+        with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
+            loop.start()
+        self.assertIn("zero", str(caught.exception))
+        self.assertEqual([s for s in spies.values() if s.call_args_list], [])
+        self.assertEqual(loop.outbox.load(), [reading])
 
     def test_the_outbox_is_changed_only_under_its_exclusive_lock(self):
         # A producer in another process takes the same lock (Outbox.append).
