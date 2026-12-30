@@ -562,8 +562,11 @@ the copies against `bin/`, checks the files and `checksums.txt` against
 the install stopped.
 
 - Each source in `bin/` must be absent or a regular file. A link, another
-  file type or an inspection error stops the install, on a retry of an
-  unfinished install too. On a fresh snapshot, as with a failed copy,
+  file type or an inspection error stops the install, and also a retry of an
+  unfinished install with a different tag. A retry with the same tag does
+  not check these entries yet: it finds nothing to install and clears
+  `pending`, so check `bin/` by hand before such a retry. On a fresh
+  snapshot, as with a failed copy,
   digest, record write, check or flush of `initial.new`, the old snapshot
   stays intact with no `pending` mark. On a retry, the original `pending`
   mark and the snapshot it marks are kept as they were. The error says
