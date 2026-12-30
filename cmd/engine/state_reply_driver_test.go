@@ -109,6 +109,11 @@ type replySink struct {
 	size       int
 	completed  atomic.Uint64
 	beforeSync func()
+	// recordOnly keeps the Write and Sync calls in order and counted but
+	// skips the kernel flush. The run reads its log back from the page cache
+	// either way, so a test whose checks are the recorded call order and
+	// counts loses nothing (ADR 0027 §4).
+	recordOnly bool
 }
 
 func (s *replySink) Write(b []byte) (int, error) {
@@ -123,8 +128,10 @@ func (s *replySink) Sync() error {
 	if s.beforeSync != nil {
 		s.beforeSync()
 	}
-	if err := s.SyncWriter.Sync(); err != nil {
-		return err
+	if !s.recordOnly {
+		if err := s.SyncWriter.Sync(); err != nil {
+			return err
+		}
 	}
 	s.calls = append(s.calls, "sync")
 	s.ends = append(s.ends, s.size)
@@ -308,6 +315,17 @@ type replyRun struct {
 	engine *replay.Engine
 	guard  wireGuard
 	inbox  *operatorInbox
+	// parsed, when set, keeps the last durable log read by snapshot.
+	parsed *parsedLog
+}
+
+// parsedLog is one durable log already recovered and matched against the
+// recorder's entries. Recovery is a pure function of the log bytes, so
+// identical bytes and identical entries need neither step again.
+type parsedLog struct {
+	raw      []byte
+	entries  []journal.Entry
+	recovery journal.Recovery
 }
 
 func (q *replyProbe) direct(t *testing.T, o options, projection bool) [][]byte {
@@ -466,11 +484,10 @@ func (r *replyRun) snapshot(t *testing.T, c journal.Committed) replySnapshot {
 		}
 	}
 	raw := readFile(t, r.opts.logPath)
-	recovery := readStart(t, raw, false, false)
+	recovery := r.recover(t, raw, entries)
 	if r.log.FinalRecordHash() != recovery.FinalRecordHash {
 		t.Fatal("wrong recorder hash")
 	}
-	compareStartEntries(t, entries, recovery.Entries)
 	next, ok := r.engine.Next()
 	if !ok {
 		t.Fatal("no input cursor")
@@ -478,6 +495,21 @@ func (r *replyRun) snapshot(t *testing.T, c journal.Committed) replySnapshot {
 	return replySnapshot{passed: c, groups: groups, entries: entries, calls: slices.Clone(r.sink.calls), builds: slices.Clone(r.builds),
 		ends: slices.Clone(r.sink.ends), raw: raw, writes: bytes.Join(r.sink.writes, nil), hash: r.log.FinalRecordHash(), recovery: recovery,
 		next: next, completed: r.sink.completed.Load(), applies: len(r.results)}
+}
+
+// recover reads the durable log and checks it holds the recorder's entries
+// (ADR 0027 §§2 and 5). With parsed set, an unchanged log and unchanged entries
+// reuse the last recovery: the result of both steps is already known.
+func (r *replyRun) recover(t *testing.T, raw []byte, entries []journal.Entry) journal.Recovery {
+	if m := r.parsed; m != nil && m.raw != nil && bytes.Equal(m.raw, raw) && reflect.DeepEqual(m.entries, entries) {
+		return m.recovery
+	}
+	recovery := readStart(t, raw, false, false)
+	compareStartEntries(t, entries, recovery.Entries)
+	if r.parsed != nil {
+		*r.parsed = parsedLog{raw: raw, entries: entries, recovery: recovery}
+	}
+	return recovery
 }
 
 func (r *replyRun) project(t *testing.T, req replyRequest) (event.Envelope, error) {

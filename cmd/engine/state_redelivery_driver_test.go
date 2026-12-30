@@ -46,7 +46,8 @@ func (p *redeliveryPlan) runRedelivery(t *testing.T, socket, enabled bool) [][]b
 		}
 	}
 	q := &replyProbe{plan: p.replyPlan, enabled: enabled}
-	r := &redeliveryRun{replyRun: &replyRun{replyProbe: q, opts: o}, p: p, want: p.predicted(t, enabled), sent: map[string]uint64{}}
+	r := &redeliveryRun{replyRun: &replyRun{replyProbe: q, opts: o, parsed: &parsedLog{}}, p: p, want: p.predicted(t, enabled), sent: map[string]uint64{}}
+	r.sink.recordOnly = true
 	for _, req := range p.requests {
 		r.sent[req.sent.ID] = req.sent.Sequence
 	}
@@ -423,6 +424,16 @@ func (r *redeliveryRun) installRun() func() {
 	return func() { liveStrategies, durableLogSink = original, factory }
 }
 
+// recovered reads the finished log. The direct driver's last snapshot
+// already recovered these exact bytes, and recovery depends on the bytes
+// alone, so that result stands for an unchanged log (ADR 0027 §§2 and 5).
+func (r *redeliveryRun) recovered(t *testing.T, raw []byte, stopped bool) journal.Recovery {
+	if m := r.parsed; !stopped && m != nil && m.raw != nil && bytes.Equal(m.raw, raw) {
+		return m.recovery
+	}
+	return readStart(t, raw, stopped, false)
+}
+
 func (r *redeliveryRun) checkRun(t *testing.T, stopped bool) {
 	p, s := r.p, &r.sink
 	startCheck(t, r.defect)
@@ -439,7 +450,7 @@ func (r *redeliveryRun) checkRun(t *testing.T, stopped bool) {
 		t.Fatal("wrong state builder calls")
 	}
 	raw := readFile(t, r.opts.logPath)
-	history := readStart(t, raw, stopped, false)
+	history := r.recovered(t, raw, stopped)
 	switch {
 	case p.dual:
 		compareStartEntries(t, history.Entries, r.want)
