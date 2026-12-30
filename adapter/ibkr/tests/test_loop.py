@@ -50,7 +50,7 @@ import outbox_guard
 from outbox_guard import WhileRunningRefused
 from relay import OUTBOX_FIELDS, RUN_ENDED
 from delivery import DELIVERED_SUFFIX, run_name
-from masking import mask_account_numbers
+from masking import mask_account_numbers, mask_accounts
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
 from urgent_snapshot import ID_SUFFIX
 from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport, UnrecognisedOrderReport
@@ -3263,8 +3263,8 @@ class LoopTests(unittest.TestCase):
                     loop.close()
                 self.assertTrue(loop.conn is None or loop.conn.needs_reconciliation)
 
-    def left_waiting_by_the_first_run(self, input_id, commits):
-        """The first run (engine.log) stops before the adapter has its reply to input_id; then a fresh run is approved."""
+    def crash_awaiting_reply(self, input_id, commits):
+        """The first run (engine.log) stops before the adapter has its reply to input_id."""
         loop = self.loop(engine=Unanswered(self.engine, commits=commits))
         self.fake.on_place = self.fake.accept
         loop.start()
@@ -3274,7 +3274,98 @@ class LoopTests(unittest.TestCase):
             loop.step()
         loop.close()
         self.assertEqual(PendingInput(self.pending).load()["id"], input_id)
+
+    def left_waiting_by_the_first_run(self, input_id, commits):
+        """A fresh run is approved while the first run's input still awaits its reply."""
+        self.crash_awaiting_reply(input_id, commits)
         return self.fresh_run("engine.log", "run-2.log")
+
+    def test_a_pending_input_a_settlement_names_is_never_replayed_to_the_run_now_running(self):
+        # Inject contradictory evidence, not a supported restart: a resume
+        # can only continue the latest run (ADR 0027, the restart model).
+        for case in ("run-record", "committed", "listed-entry", "drain-after-hold", "damaged-refused"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "drain-after-hold":
+                    self.left_awaiting_after_a_stop()
+                    fake, loop = self.restarted_with_a_withheld_order_due_read(1)
+                    engine = self.engine
+                    received = len(engine.received)
+                    loop.start()
+                    self.assertEqual(len(engine.received), received + 1)
+                    self.assertFalse(loop.ready())
+                    self.assertEqual(fake.placed, [])
+                else:
+                    self.crash_awaiting_reply("session:" + ACCOUNT + ":" + "x" * 64, commits=case == "committed")
+                    engine = LoggedEngine.resumed(self.engine_log, Path(self.dir.name) / "resumed.log")
+                    fake = self.fake
+                    loop = self.loop(engine=engine, engine_log=str(engine.path))
+
+                pending = loop.pending
+                waiting = pending.load()
+                ident = waiting["id"]
+                [queued] = [e for e in loop.outbox.load() if e["id"] == ident]
+                if case == "listed-entry":
+                    self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy()), [queued])
+                else:
+                    self.settle_as_resolve_does(waiting)
+                files = [pending.path, pending.run_path, pending.run_ended_path]
+                if case == "damaged-refused":
+                    Path(pending.refused_path).write_bytes(b"not JSON")
+                    files.append(pending.refused_path)
+
+                # The held start already asked once. Only the replay after
+                # the settlement appeared must be stopped (docs/manual/redelivery.md).
+                before = {p: Path(p).read_bytes() for p in files}
+                received, placed = len(engine.received), len(fake.placed)
+                with self.removals_watched() as spies, self.assertRaises(HandoverRecordInvalid) as caught:
+                    if case == "drain-after-hold":
+                        self.settle(loop)
+                    else:
+                        loop.start()
+                message = str(caught.exception)
+                shown = relay_module._shown_id(ident)
+                if case == "run-record":
+                    self.assertEqual(len(shown), 64)
+                summary = "input {} is in .run-ended: replay stopped.".format(shown)
+                warning = summary + " " + outbox_guard._CHECK_PENDING
+                stop = outbox_guard._do_not_edit(pending, loop.outbox, loop.delivery)
+                self.assertEqual(message, warning + " " + stop + ", " + pending.run_path)
+                self.assertNotIn("\n", message)
+                self.assertNotIn(ACCOUNT, message)
+                self.assertNotIn("resolve --run-ended", message)
+                self.assertNotIn(".refused", message)
+                line = "adapter stopped: {}: {}".format(type(caught.exception).__name__, mask_accounts(message, ACCOUNT))
+                self.assertIn(warning, line[:300])
+                spies["exchange"].assert_not_called()
+                self.assertEqual({p: Path(p).read_bytes() for p in files}, before)
+                self.assertIn(queued, loop.outbox.load())
+                self.assertEqual(len(engine.received), received)
+                self.assertEqual(len(fake.placed), placed)
+                loop.close()
+
+    def test_an_interrupted_settlement_under_a_fresh_run_still_stops_as_an_earlier_runs_input(self):
+        second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        pending = PendingInput(self.pending)
+        received, placed = len(second.received), len(self.fake.placed)
+
+        def settle():
+            relay_module.resolve_run_ended(pending, "session:1", "a fresh run", str(second.path), today=SESSION)
+
+        with mock.patch.object(Outbox, "strike_all", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                settle()
+        self.assertEqual([s["input"]["id"] for s in pending.run_ended()], ["session:1"])
+        self.assertEqual(pending.load()["id"], "session:1")
+        loop = self.loop(engine=second, engine_log=second.path)
+        with self.assertRaisesRegex(EarlierRunInput, "resolve --run-ended"):
+            loop.start()
+        loop.close()
+        settle()
+        self.assertIsNone(pending.load())
+        self.assertEqual(len(pending.run_ended()), 1)
+        self.assertEqual(len(second.received), received)
+        self.assertEqual(len(self.fake.placed), placed)
 
     def test_an_earlier_runs_uncommitted_input_stops_a_fresh_run_for_a_person_and_is_never_sent_to_it(self):
         self.filled_under_the_first_run()

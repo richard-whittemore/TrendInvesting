@@ -344,6 +344,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   IBKR for orders it may already have released. At startup an unreadable
   delivery record can stop the adapter before that warning. Check IBKR
   for any orders a pending input may have released even then.
+  If `.run-ended` names the ID of a pending input awaiting the current
+  run's reply, the adapter stops for a person before replaying that input.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any

@@ -208,7 +208,8 @@ from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pe
                           check_while_running)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
-                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
+                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
+                   Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
                    _stated_twice, released_orders, released_quantity, run_logs)
@@ -3098,7 +3099,9 @@ class AdapterLoop:
         Only this run's input is asked for again (ADR 0027, the restart
         model: a crash resumes the same run; any other restart is a fresh
         run): one an earlier run left stops the adapter for a person
-        (EarlierRunInput), and nothing of it is sent.
+        (EarlierRunInput), and nothing of it is sent. A settlement naming
+        this run's pending ID contradicts the replay even if the copies
+        match (docs/manual/redelivery.md, "What can go wrong").
         """
         waiting = self.pending.load()
         if waiting is None:
@@ -3106,6 +3109,12 @@ class AdapterLoop:
         ended = earlier_run(self.pending, self._engine_log_path)
         if ended is not None:
             raise EarlierRunInput(ended, self._pending_path, self._engine_log_path)
+        input_id = waiting.get("id")
+        settled = self.pending.run_ended()
+        if input_id in {e["input"]["id"] for e in settled} | {o["id"] for e in settled for o in e["outbox"]}:
+            raise HandoverRecordInvalid("input {} is in .run-ended: replay stopped. {} {}, {}".format(
+                _shown_id(input_id), _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery),
+                self.pending.run_path))
         self._exchange(waiting)
 
     def _exchange(self, envelope):
