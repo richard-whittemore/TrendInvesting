@@ -17,8 +17,9 @@ HEADER = b"| Piece | Built today | Not built yet |\n| --- | --- | --- |\n"
 
 def read_row(path):
     """Read one three-cell Markdown row, counting escaped pipes as cell text."""
-    lines = path.read_bytes().splitlines()
-    if len(lines) != 1:
+    data = path.read_bytes()
+    lines = data.splitlines()
+    if len(lines) != 1 or not data.endswith(b"\n"):
         raise ValueError(f"{path}: expected exactly one line")
     row = lines[0]
     if not (row.startswith(b"| ") and row.endswith(b" |")
@@ -28,8 +29,11 @@ def read_row(path):
 
 
 def row_files():
-    """List the row files in table order, refusing any other name so no row drops out unseen."""
-    paths = sorted(path for path in (MANUAL / "built").iterdir() if path.name != "README.md")
+    """List the row files in table order, refusing any other name so no row drops out unseen.
+
+    A Finder .DS_Store, which git ignores, is skipped; any other hidden file is refused.
+    """
+    paths = sorted(path for path in (MANUAL / "built").iterdir() if path.name not in ("README.md", ".DS_Store"))
     for path in paths:
         if not ROW_NAME.fullmatch(path.name):
             raise ValueError(f"{path}: not a row file; name it NN-piece-name.md (two digits, lowercase, hyphens)")
@@ -41,12 +45,16 @@ def row_files():
 def generate(original):
     """Replace only the table between a single ordered pair of marker lines."""
     lines = original.splitlines(keepends=True)
-    markers = [(i, line.rstrip(b"\r\n")) for i, line in enumerate(lines)
-               if line.rstrip(b"\r\n") in (START, END)]
+    markers = [(i, line.rstrip(b"\r\n")) for i, line in enumerate(lines) if b"built-table:" in line]
     if [marker for _, marker in markers] != [START, END]:
-        raise ValueError(f"{README}: expected one built-table start marker followed by one end marker")
+        raise ValueError(f"{README}: expected one built-table start marker followed by one end marker, "
+                         "each exactly as written, and no other line naming built-table:")
 
     start, end = markers[0][0], markers[1][0]
+    # A second copy of the table outside the markers would stand stale beside the generated one.
+    if any(line.rstrip(b"\r\n") == HEADER.split(b"\n")[0]
+           for i, line in enumerate(lines) if not start < i < end):
+        raise ValueError(f"{README}: a status table header stands outside the built-table markers")
     rows = [read_row(path) for path in row_files()]
     lines[start + 1:end] = [HEADER, *rows]
     return b"".join(lines)

@@ -100,3 +100,30 @@ class BuiltTableTest(unittest.TestCase):
         (self.rows / "README.md").write_text("Instructions\n")
         self.assert_refused("no row files", "--check")
         self.assert_refused("no row files")
+
+    def test_a_second_status_table_outside_the_markers_is_refused(self):
+        self.readme.write_bytes(b"Intro\n\n" + HEADER + LAST + b"\n" + CURRENT)
+        self.assert_refused("header", "--check")
+        self.assert_refused("header")
+
+    def test_a_marker_line_altered_in_any_way_is_refused(self):
+        for data in (CURRENT.replace(END, END + b" ") + b"\n" + END,
+                     CURRENT.replace(START.rstrip(b"\n"), b" " + START.rstrip(b"\n")),
+                     CURRENT + b"\n<!-- built-table:end-->"):
+            with self.subTest(data=data):
+                self.readme.write_bytes(data)
+                self.assert_refused("marker", "--check")
+                self.assert_refused("marker")
+
+    def test_a_row_without_its_newline_is_refused(self):
+        self.first.write_bytes(FIRST.rstrip(b"\n"))
+        self.assert_refused(self.first.name, "--check")
+
+    def test_a_hidden_row_file_is_refused(self):
+        (self.rows / ".30-x.md").write_bytes(LAST)
+        self.assert_refused(".30-x.md", "--check")
+
+    def test_finder_metadata_is_skipped(self):
+        (self.rows / ".DS_Store").write_bytes(b"\x00\x01")
+        result = self.generate("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
