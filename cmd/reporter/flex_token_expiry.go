@@ -29,8 +29,9 @@ func flexExpiryDates(getenv func(string) string) map[string]string {
 // flexTokenStep delivers the Flex reminder independently of the journal's
 // standing (reconciliation.md, "Flex token expiry"). Only the urgent stage
 // can page. Escalation retires the same date's weekly warning even if the
-// setting is missing or invalid. Only a new valid date retires the urgent
-// alert and its outstanding emergency (alerts-and-dashboard.md, "Paging invariant").
+// setting is missing or invalid. Only a new valid date resolves the urgent
+// alert; its outstanding emergency still follows the operational paging
+// policy, such as a quiet IBKR window (alerts-and-dashboard.md, "Paging invariant").
 func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error) []error {
 	date, enabled := p.flexExpiry[instance]
 	if !enabled {
