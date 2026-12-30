@@ -287,6 +287,48 @@ class OwnerLinkTests(unittest.TestCase):
             relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
         self.assertEqual(self.files(), before)
 
+    def unmarked_order(self):
+        journal = self.folder / "engine.log"
+        journal.write_text(test_relay.chained([test_relay.log_header()] + test_relay.log_group(1, [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"}),
+            ("decision", relay.RELEASED, 3, test_relay.go_release("tw-1")["payload"])])))
+        (self.folder / relay.ENGINE_LOCK).touch()
+        Path(self.pending.lock_path).touch()
+        self.pending.record_run("e:1", relay.run_identity(str(journal)), journal.name)
+        stamp = "2026-10-16T20:00:00Z"
+        self.pending.save(dict(test_relay.envelope(0), id="e:1", event_time=stamp, recorded_at=stamp))
+        return str(journal)
+
+    def test_owner_commands_refuse_nonfinite_pending_numbers_before_acting(self):
+        for command in ("--resend", "--run-ended", "settle-ended-run"):
+            for token in ("1e400", "NaN", "Infinity", "-Infinity"):
+                with self.subTest(command=command, token=token):
+                    self.pending = relay.PendingInput(str(self.folder / f"{command}-{token}"))
+                    pending = self.pending
+                    if command == "--resend":
+                        self.unmarked_order()
+                        pending.mark("tw-1", relay.HANDING_OVER)
+                        args = ["resolve", pending.path, "tw-1", command]
+                    elif command == "--run-ended":
+                        original, fresh = self.earlier_input_and_fresh_log()
+                        Path(pending.lock_path).touch()
+                        args = ["resolve", pending.path, original["id"], command, "--journal", fresh]
+                    else:
+                        args = [command, pending.path, "--journal", self.unmarked_order(), "--by", "owner"]
+                    data = {"payload": {"rows": [{"amount": "TOKEN"}]}, **pending.load()}
+                    Path(pending.path).write_text(json.dumps(data).replace('"TOKEN"', token))
+                    before = self.files()
+                    with mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                            mock.patch.object(relay, "_earlier_run", wraps=relay._earlier_run) as earlier:
+                        code = relay.main(args + ["--reason", "checked IBKR"], today=self.today)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"refused: cannot encode {pending.path}: it holds or would hold NaN or an infinity",
+                                  err.getvalue())
+                    self.assertIn(data["id"], err.getvalue())
+                    self.assertEqual(len(err.getvalue().splitlines()), 1)
+                    earlier.assert_not_called()
+                    self.assertEqual(self.files(), before)
+
     def test_run_ended_refuses_repeated_pending_fields_before_recording(self):
         for field in ("id", "session"):
             with self.subTest(field=field):
@@ -312,6 +354,19 @@ class OwnerLinkTests(unittest.TestCase):
         outbox = relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX)
         [entry] = outbox.load()
         return original, journal, outbox, entry
+
+    def test_run_ended_refuses_non_string_pending_type_before_recording_or_striking(self):
+        for index, kind in enumerate((None, False, 1, [], {})):
+            with self.subTest(kind=kind):
+                self.pending = relay.PendingInput(str(self.folder / f"pending-{index}"))
+                original, journal, _, _ = self.queued_retirement()
+                self.pending.save(dict(original, type=kind))
+                Path(self.pending.lock_path).touch()
+                before = self.files()
+                with self.assertRaisesRegex(relay.ResolveRefused, "type") as caught:
+                    relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+                self.assertIn(self.pending.path, str(caught.exception))
+                self.assertEqual(self.files(), before)
 
     def test_run_ended_refuses_outbox_lock_symlink_to_pending_lock(self):
         original, journal, outbox, _ = self.queued_retirement()
@@ -423,6 +478,54 @@ class OwnerLinkTests(unittest.TestCase):
         with mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner):
             self.check_pending_decode_refused("[" * depth + "]" * depth)
 
+    def test_run_ended_refuses_deeply_nested_settlement_and_outbox_evidence(self):
+        depth = sys.getrecursionlimit() + 1
+        nested = "[" * depth + "]" * depth
+        for location in ("settlement", "embedded text", "outbox", "set-aside"):
+            with self.subTest(location=location):
+                self.pending = relay.PendingInput(str(self.folder / location))
+                original, journal, box, entry = self.malformed_retirement()
+                Path(self.pending.lock_path).touch()
+                entry["payload"]["pad"] = "TOKEN"
+                text = json.dumps(entry).replace('"TOKEN"', nested)
+                if location in ("settlement", "embedded text"):
+                    path = self.pending.run_ended_path
+                    record = dict(input={"id": "other"}, outbox=[], unsent=[], refused=relay.RUN_ENDED,
+                                  run="earlier", reason="fresh", at=original["recorded_at"],
+                                  session_date=self.today.isoformat())
+                    if location == "embedded text":
+                        record["set_aside"] = [text]
+                    else:
+                        record["input"]["payload"] = "TOKEN"
+                    Path(path).write_text("\n" + json.dumps(record).replace('"TOKEN"', nested) + "\n")
+                    where = f"{path} line 2"
+                else:
+                    where = box.path if location == "outbox" else box.set_aside_path
+                    Path(where).write_text("[" + text + "]")
+                before = self.files()
+                with mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                    code = relay.main(["resolve", "--run-ended", self.pending.path, original["id"],
+                                       "--journal", journal, "--reason", "run ended", "--set-aside-malformed"],
+                                      today=self.today)
+                self.assertEqual(code, 1)
+                self.assertTrue(err.getvalue().startswith("refused: "), err.getvalue())
+                self.assertIn(where, err.getvalue())
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+                self.assertEqual(self.files(), before)
+
+    def test_outbox_names_the_file_if_the_entry_text_decoder_exceeds_its_depth(self):
+        _, _, box, _ = self.queued_retirement()
+        Path(box.set_aside_path).write_bytes(Path(box.path).read_bytes())
+        before = self.files()
+        for path, read in ((box.path, box.load_texts), (box.set_aside_path, box.set_aside_texts)):
+            with self.subTest(path=path), mock.patch.object(relay._JSON_DECODER, "raw_decode",
+                                                          side_effect=RecursionError("maximum recursion depth")):
+                with self.assertRaises(relay.OutboxInvalid) as caught:
+                    read()
+                self.assertIn(path, str(caught.exception))
+                self.assertEqual(self.files(), before)
+
     def stop_before_strike(self):
         original, journal, outbox, entry = self.queued_retirement()
         with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
@@ -463,10 +566,14 @@ class OwnerLinkTests(unittest.TestCase):
             relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
         self.assertEqual(self.files(), before)
 
-    def malformed_retirement_and_replacement(self, rewrite=None):
+    def malformed_retirement(self):
         original, journal, outbox, entry = self.queued_retirement()
         entry["schema_version"] = True
         outbox._write([entry])
+        return original, journal, outbox, entry
+
+    def malformed_retirement_and_replacement(self, rewrite=None):
+        original, journal, outbox, _ = self.malformed_retirement()
         [(_, text)] = outbox.load_texts()
         strike_all = relay.Outbox.strike_all
 
@@ -478,6 +585,25 @@ class OwnerLinkTests(unittest.TestCase):
                 Path(self.pending.path).write_bytes(rewrite)
 
         return journal, text, mock.patch.object(relay.Outbox, "strike_all", strike_then_replace)
+
+    def test_run_ended_rechecks_pending_under_lock_before_setting_aside(self):
+        _, journal, _, _ = self.malformed_retirement()
+        flock = relay.fcntl.flock
+        replaced = []
+
+        def replace_on_lock(fd, flags):
+            flock(fd, flags)
+            if flags == relay.fcntl.LOCK_EX and not replaced:
+                self.pending.save(test_relay.envelope(1))
+                replaced.append(self.files())
+
+        guard_against_self_lock(self)
+        with mock.patch.object(relay.fcntl, "flock", replace_on_lock):
+            with self.assertRaisesRegex(relay.ResolveRefused, "pending file .* changed") as caught:
+                relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today,
+                                        set_aside_malformed=True)
+        self.assertNotIsInstance(caught.exception, relay.SettledNotCleared)
+        self.assertEqual(self.files(), replaced[0])
 
     def test_run_ended_reports_settlement_on_a_failed_final_read(self):
         for case, data, failure in (
@@ -634,6 +760,57 @@ class OwnerLinkTests(unittest.TestCase):
         (self.folder / relay.ENGINE_LOCK).touch()
         self.pending.record_decision({"client_order_id": "tw-1", "decision": "sent",
                                       "run": relay.run_identity(journal)})
+
+    def test_settle_refuses_unsafe_outbox_lock_before_any_evidence_changes(self):
+        for kind in ("symlink", "hard link", "directory"):
+            with self.subTest(kind=kind):
+                self.pending = relay.PendingInput(str(self.folder / kind))
+                self.unmarked_order()
+                lock = Path(self.pending.outbox.lock_path)
+                if kind == "symlink":
+                    lock.symlink_to(self.pending.lock_path)
+                elif kind == "hard link":
+                    lock.touch()
+                    os.link(lock, self.folder / "other-name")
+                else:
+                    lock.mkdir()
+                before = test_relay.saved_evidence(self.pending, self.pending.outbox)
+                with self.assertRaises(relay.ResolveRefused) as caught:
+                    self.settle()
+                self.assertIn(str(lock), str(caught.exception))
+                self.assertEqual(test_relay.saved_evidence(self.pending, self.pending.outbox), before)
+
+    def test_settle_refuses_symbolic_engine_lock(self):
+        self.unmarked_order()
+        engine = self.folder / relay.ENGINE_LOCK
+        engine.rename(self.pending.outbox.lock_path)
+        engine.symlink_to(self.pending.outbox.lock_path)
+        before = self.files()
+        guard_against_self_lock(self)
+        with self.assertRaises(relay.ResolveRefused) as caught:
+            self.settle()
+        self.assertIn(str(engine), str(caught.exception))
+        self.assertEqual(self.files(), before)
+
+    def test_settle_refuses_held_lock_renamed_to_outbox_lock_before_waiting(self):
+        flock = relay.fcntl.flock
+        for held in (self.folder / relay.ENGINE_LOCK, Path(self.pending.lock_path)):
+            with self.subTest(held=held):
+                self.unmarked_order()
+                moved = []
+
+                def move_after_engine_lock(fd, flags):
+                    self.assertTrue(flags & relay.fcntl.LOCK_NB, "would block on a lock already held")
+                    flock(fd, flags)
+                    if flags & relay.fcntl.LOCK_SH:
+                        held.replace(self.pending.outbox.lock_path)
+                        moved.append(self.files())
+
+                with mock.patch.object(relay.fcntl, "flock", move_after_engine_lock):
+                    with self.assertRaises(relay.ResolveRefused) as caught:
+                        self.settle()
+                self.assertIn(self.pending.outbox.lock_path, str(caught.exception))
+                self.assertEqual(self.files(), moved[0])
 
     def test_settle_refuses_decisions_replaced_with_a_link_or_regular_file(self):
         self.decisions_without_pending_input()

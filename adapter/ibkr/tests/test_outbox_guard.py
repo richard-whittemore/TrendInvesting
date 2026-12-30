@@ -2172,6 +2172,23 @@ class RawNumberGuardTests(unittest.TestCase):
         return dict(input=dict(id="session:9", payload=payload or {}), refused=relay.RUN_ENDED, reason="fresh run",
                     run="run-0", unsent=[], outbox=outbox or [], at=AT, session_date="2027-01-14")
 
+    def test_start_refuses_deeply_nested_settlement_and_outbox_before_resume(self):
+        depth = sys.getrecursionlimit() + 1
+        nested = "[" * depth + "]" * depth
+        for location in ("settlement", "outbox"):
+            with self.subTest(location=location):
+                loop = self.fresh()
+                if location == "settlement":
+                    path = loop.pending.run_ended_path
+                    Path(path).write_text(with_token(self.settlement(payload={"amount": "TOKEN"}), nested) + "\n")
+                    where, error = f"{path} line 1", relay.HandoverRecordInvalid
+                else:
+                    where = self.write("outbox", reading(excess="TOKEN"), nested)
+                    error = relay.OutboxInvalid
+                with mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner):
+                    self.refused(where, "is not JSON", exception=error)
+                loop.close()
+
     def test_settlement_keeps_malformed_numbers_in_set_aside_text(self):
         pending = self.fresh().pending
         texts = [with_token(reading(excess="TOKEN"), token) for token in ("1e-400", "NaN", "1e400")]

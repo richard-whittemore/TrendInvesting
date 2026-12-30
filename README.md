@@ -323,13 +323,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   and the outbox.** Each lock must be a regular file with exactly one hard
   link. Both programs refuse symbolic links and check that each path still
   names the file they locked. Before waiting for the outbox lock, they
-  check that it differs from the pending lock they hold.
+  check that it differs from the pending lock and any engine instance
+  lock they hold. `settle-ended-run` refuses a symbolic link at `engine.lock`
+  and takes the outbox lock before recording any never-sent decision.
   Before resuming delivery, the adapter checks `.run-ended` settlements for
-  non-finite numbers and nonzero values that read as zero. Either stops
-  the adapter. A
+  non-finite numbers, integers outside the finite float range and nonzero
+  values that read as zero. Any of these stops the adapter. Owner commands
+  apply the same number checks to the pending input. A
   [`resolve --run-ended` retry](docs/manual/redelivery.md#who-runs-the-commands)
   can reprint notices without settling an input only if the pending file is
-  absent. A file holding `null` or any other non-object stops the command.
+  absent. The command requires an input object with a string `type` and
+  rechecks it under the outbox lock before setting entries aside or
+  recording a settlement.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

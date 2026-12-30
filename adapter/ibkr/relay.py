@@ -823,7 +823,7 @@ def _handover_json(text, location, **options):
         raise HandoverRecordInvalid(_reads_as_zero(location, err)) from None
     except _IntegerOutOfRange as err:
         raise HandoverRecordInvalid("{} holds {}".format(location, err)) from None
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         raise HandoverRecordInvalid("{} is not JSON: {}".format(location, err)) from None
 
 
@@ -855,7 +855,7 @@ class Outbox:
         "\r" included (fail closed, AGENTS.md).
         """
         entries, text = self._read()
-        return list(zip(entries, _element_texts(text))) if entries else []
+        return list(zip(entries, _element_texts(text, self.path))) if entries else []
 
     def _read(self):
         try:
@@ -870,7 +870,7 @@ class Outbox:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except _ReadsAsZero as err:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
-        except ValueError as err:
+        except (ValueError, RecursionError) as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.path, err)) from None
         if not isinstance(entries, list) or not all(_is_outbox_entry(e) for e in entries):
             raise OutboxInvalid("{} is not a list of inputs as the adapter records them".format(self.path))
@@ -936,12 +936,16 @@ class Outbox:
         JSON writer of the adapter writes (NaN, an exponent past a float's
         range) never makes the strike raise (fail closed, AGENTS.md).
         """
-        gone = set(input_ids)
         with self._locked():
-            texts = self.load_texts()
-            kept = [t for e, t in texts if e["id"] not in gone]
-            if len(kept) != len(texts):
-                self._write_text("[" + ",".join(kept) + "]", self.path)
+            self._strike_all_locked(input_ids)
+
+    def _strike_all_locked(self, input_ids):
+        """Strike entries while the caller holds the outbox lock (docs/manual/redelivery.md)."""
+        gone = set(input_ids)
+        texts = self.load_texts()
+        kept = [t for e, t in texts if e["id"] not in gone]
+        if len(kept) != len(texts):
+            self._write_text("[" + ",".join(kept) + "]", self.path)
 
     def set_aside_texts(self):
         """The text of each entry set aside (set_aside), oldest first; a file that is not a list of entries raises OutboxInvalid."""
@@ -955,11 +959,11 @@ class Outbox:
             entries = _strict_loads(text)
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.set_aside_path, err)) from None
-        except ValueError as err:
+        except (ValueError, RecursionError) as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.set_aside_path, err)) from None
         if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
             raise OutboxInvalid("{} is not a list of entries set aside".format(self.set_aside_path))
-        return _element_texts(text)
+        return _element_texts(text, self.set_aside_path)
 
     def set_aside(self, texts):
         """Copy each entry's own text (load_texts) into the set-aside file behind those already there, each once.
@@ -975,21 +979,25 @@ class Outbox:
         here (fail closed, AGENTS.md). The caller strikes each entry off the
         outbox only after this.
         """
+        with self._locked():
+            self._set_aside_locked(texts)
+
+    def _set_aside_locked(self, texts):
+        """Set aside entries while the caller holds the outbox lock (docs/manual/redelivery.md)."""
         texts = list(texts)
         if not all(_is_entry_text(t) for t in texts):
             # Checked before anything is written: a text that is not one
             # entry, or states a name twice, is never set aside (fail closed).
             raise OutboxInvalid("a text to set aside in {} is not one input as the adapter records it; nothing was "
                                 "set aside".format(self.set_aside_path))
-        with self._locked():
-            kept = self.set_aside_texts()
-            added = [t for t in texts if t not in kept]
-            if added:
-                self._write_text("[" + ",".join(kept + added) + "]", self.set_aside_path)
+        kept = self.set_aside_texts()
+        added = [t for t in texts if t not in kept]
+        if added:
+            self._write_text("[" + ",".join(kept + added) + "]", self.set_aside_path)
 
     @contextlib.contextmanager
-    def _locked(self):
-        fd = _lock(self.lock_path, wait=True, pending_fd=self._pending_fd)
+    def _locked(self, *, engine_fd=None):
+        fd = _lock(self.lock_path, wait=True, pending_fd=self._pending_fd, engine_fd=engine_fd)
         try:
             yield
         finally:
@@ -1083,21 +1091,36 @@ class PendingInput:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
     def _read_input_strict(self, f):
-        """Owner commands also refuse repeated fields and integers outside the finite float range at any depth.
+        """Owner commands also refuse repeated fields and numbers outside the finite float range at any depth.
 
         An owner command settles only an input it can read one way
         (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
         AGENTS.md rule 5). The adapter's own start read keeps its own rules
         (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
+        # Finish decoding to name the input even when its ID follows the
+        # bad number (docs/manual/ibkr-adapter.md, "Every stop").
+        nonfinite = False
+
+        def owner_float(text):
+            nonlocal nonfinite
+            value = _stated_float(text)
+            if not math.isfinite(value):
+                nonfinite = True
+            return value
+
         try:
-            return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float, parse_int=_settlement_int)
+            entry = json.load(f, object_pairs_hook=_stated_once, parse_float=owner_float,
+                              parse_constant=owner_float, parse_int=_settlement_int)
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except _ReadsAsZero as err:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
         except (ValueError, RecursionError) as err:
             raise OutboxInvalid("cannot decode the pending file {}: {}".format(self.path, err)) from err
+        if nonfinite:
+            raise FileNotEncodable(self.path, entry.get("id") if isinstance(entry, dict) else None)
+        return entry
 
     def save(self, envelope):
         # No fallback encoder: the input is asked for again exactly as it was
@@ -2037,7 +2060,7 @@ def _session_today():
     return datetime.now(SESSION_ZONE).date()
 
 
-def _lock(path, *, owner=None, inspected=None, wait=False, pending_fd=None):
+def _lock(path, *, owner=None, inspected=None, wait=False, pending_fd=None, engine_fd=None):
     """Return None on pending lock contention. Outbox writers wait for each other.
 
     Raises ResolveRefused, with the descriptor closed, when the lock cannot
@@ -2067,8 +2090,9 @@ def _lock(path, *, owner=None, inspected=None, wait=False, pending_fd=None):
             raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
         # A rename can leave a single link to the lock we already hold
         # (docs/manual/redelivery.md, "Who runs the commands").
-        if pending_fd is not None and os.path.samestat(opened, os.fstat(pending_fd)):
-            raise ResolveRefused("the lock {} is the held pending lock; check the adapter's folder".format(path))
+        for name, held in (("pending", pending_fd), ("engine instance", engine_fd)):
+            if held is not None and os.path.samestat(opened, os.fstat(held)):
+                raise ResolveRefused("the lock {} is the held {} lock; check the adapter's folder".format(path, name))
         fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         # flock protects only the opened inode. The other side could
         # already hold a replacement at the path (AGENTS.md rule 5).
@@ -3031,6 +3055,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             raise ResolveRefused("no input awaits its reply in {}, so there is nothing to settle".format(pending.path))
         if not isinstance(waiting, dict):
             raise ResolveRefused("the content of the pending file {} is not an input object".format(pending.path))
+        if not isinstance(waiting.get("type"), str):
+            raise ResolveRefused("the input type in the pending file {} is not a string".format(pending.path))
         if waiting.get("id") != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
                                  "names".format(waiting.get("id"), input_id))
@@ -3168,14 +3194,15 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
         unchanged()
-        if malformed:
-            outbox.set_aside(malformed_texts)
-        if settlement is not None:
-            # Refuse an unsafe outbox lock before recording the settlement.
-            # The strike takes and checks it again (AGENTS.md rule 5).
+        if malformed or settlement is not None:
+            # Waiting for a writer may outlast the input we checked. Recheck
+            # before either write (docs/manual/redelivery.md, "Who runs the commands").
             with outbox._locked():
                 unchanged()
-                pending.record_run_ended(settlement)
+                if malformed:
+                    outbox._set_aside_locked(malformed_texts)
+                if settlement is not None:
+                    pending.record_run_ended(settlement)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
@@ -3285,7 +3312,8 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     try:
         ended = _ended_instance(engine_log_path)
         try:
-            return _settle_ended_run(pending, inspected, decisions, engine_log_path, by, reason, (now or _utc_now)())
+            return _settle_ended_run(pending, inspected, decisions, engine_log_path, by, reason, (now or _utc_now)(),
+                                     engine_fd=ended)
         finally:
             os.close(ended)
     finally:
@@ -3307,7 +3335,7 @@ def _ended_instance(engine_log_path):
     """
     path = os.path.join(os.path.dirname(engine_log_path), ENGINE_LOCK)
     try:
-        fd = os.open(path, os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
         raise ResolveRefused(
             "the engine's instance lock {} does not exist: every engine of this build creates it beside its "
@@ -3333,7 +3361,7 @@ def _ended_instance(engine_log_path):
     return fd
 
 
-def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, by, reason, now):
+def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, by, reason, now, *, engine_fd):
     log = os.path.basename(engine_log_path)
     run = run_identity(engine_log_path)
     waiting = pending.load_for_owner(inspected)
@@ -3434,24 +3462,26 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
     withdrawn = [(cid, why_not.get(cid, "its order is no longer one the ended run's records show never sent"))
                  for cid in mine if cid not in still]
     struck = {cid: _retirements_of(queued, cid) for cid in still}
-    # The decision first: a stop before the file leaves an order settled
-    # again on the next run from the same evidence, never one marked never
-    # sent with no decision behind it.
-    for cid in sorted(still):
-        d = last.get(cid)
-        if not (d is not None and d.get("decision") == DECIDE_NEVER_SENT and d.get("log") == log):
-            pending.record_decision({"client_order_id": cid, "decision": DECIDE_NEVER_SENT, "reason": reason,
-                                     "settled_by": by, "log": log, "run": run,
-                                     "input_id": new[cid]["input_id"] if cid in new
-                                     else mine[cid]["input_id"], "at": stamp, "session_date": today.isoformat(),
-                                     "outbox": struck[cid]})
-    if torn is not None or new or withdrawn:
-        pending.write_never_sent([e for e in entries if e["log"] != log or e["retirement"]["client_order_id"] in still]
-                                 + [new[cid] for cid in settled])
-    for cid in sorted(still):
-        if marks.get(cid) is None:
-            pending.mark(cid, NEVER_SENT)
-    outbox.strike_all([e["id"] for cid in sorted(still) for e in struck[cid]])
+    # Refuse an unsafe lock before the first decision (docs/manual/redelivery.md,
+    # "Who runs the commands"). Keep the decision first so a stop before the
+    # file leaves an order settled again on the next run from the same
+    # evidence, never one marked never sent with no decision behind it.
+    with outbox._locked(engine_fd=engine_fd):
+        for cid in sorted(still):
+            d = last.get(cid)
+            if not (d is not None and d.get("decision") == DECIDE_NEVER_SENT and d.get("log") == log):
+                pending.record_decision({"client_order_id": cid, "decision": DECIDE_NEVER_SENT, "reason": reason,
+                                         "settled_by": by, "log": log, "run": run,
+                                         "input_id": new[cid]["input_id"] if cid in new
+                                         else mine[cid]["input_id"], "at": stamp, "session_date": today.isoformat(),
+                                         "outbox": struck[cid]})
+        if torn is not None or new or withdrawn:
+            pending.write_never_sent([e for e in entries if e["log"] != log or e["retirement"]["client_order_id"] in still]
+                                     + [new[cid] for cid in settled])
+        for cid in sorted(still):
+            if marks.get(cid) is None:
+                pending.mark(cid, NEVER_SENT)
+        outbox._strike_all_locked([e["id"] for cid in sorted(still) for e in struck[cid]])
     return EndedRunSettlement(tuple(settled), tuple(kept), tuple(withdrawn), tuple(refused), tuple(sent), torn)
 
 
@@ -4301,7 +4331,7 @@ def _is_entry_text(text):
         return False
     try:
         return _is_outbox_entry(_strict_loads(text))
-    except ValueError:  # _StatedTwice included: a text stating a name twice is not an entry
+    except (ValueError, RecursionError):  # _StatedTwice included: a text stating a name twice is not an entry
         return False
 
 
@@ -4323,7 +4353,7 @@ _JSON_SPACE = re.compile(r"[ \t\n\r]*")
 _JSON_DECODER = json.JSONDecoder()
 
 
-def _element_texts(text):
+def _element_texts(text, path):
     """The text of each element of text, a JSON list json.loads reads, exactly as written there, in order."""
     at = _JSON_SPACE.match(text).end()
     if text[at:at + 1] != "[":
@@ -4333,7 +4363,10 @@ def _element_texts(text):
     if text[at:at + 1] == "]":
         return texts
     while True:
-        _, end = _JSON_DECODER.raw_decode(text, at)
+        try:
+            _, end = _JSON_DECODER.raw_decode(text, at)
+        except (ValueError, RecursionError) as err:
+            raise OutboxInvalid("{} is not JSON: {}".format(path, err)) from None
         texts.append(text[at:end])
         at = _JSON_SPACE.match(text, end).end()
         if text[at:at + 1] == "]":
