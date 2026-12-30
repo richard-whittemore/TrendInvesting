@@ -125,7 +125,6 @@ class RelayLockTests(unittest.TestCase):
 
         self.check_change(change, self.owner, relay.ResolveRefused)
 
-    @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
     def test_relay_refuses_lock_whose_owner_changed_during_flock(self):
         lstat = relay._owner_stat
 
