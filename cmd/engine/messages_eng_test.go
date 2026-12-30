@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-// A missing journal proves neither a crash nor where recording ended
-// (ADR 0027, amended 2026-10-17; docs/manual/restart.md, the stop sentence).
+// A missing journal is reported only after serving ends, so it never offers
+// a resume and does not say where recording ended (ADR 0027, amended
+// 2026-10-17 and 2026-12-15; docs/manual/restart.md, the stop sentence).
 func TestMissingJournalNamesTheDurableLogAndRecovery(t *testing.T) {
 	cause := errors.New("disk full")
 	err := journalWriteFailure(false, "runs/example.log", cause)
@@ -21,11 +22,15 @@ func TestMissingJournalNamesTheDurableLogAndRecovery(t *testing.T) {
 	requireBriefText(t, err, "engine: the journal was not written; the durable log runs/example.log holds the decisions committed before the failure",
 		"Read the stop sentence (docs/manual/restart.md) first",
 		"Fix the cause (often a full disk) and recover the log to see where it ends",
-		"Follow docs/manual/engine.md for any earlier failure or adapter timeout",
-		"A deliberate stop (SIGTERM or normal reboot) requires a fresh approved run",
-		"Resume only if you independently confirm a resumable crash")
-	if strings.Contains(err.Error(), "treat it as a crash") {
-		t.Fatalf("the message advises a resume on its own: %v", err)
+		"The engine reports this only after it stops serving, never after a crash",
+		"If no earlier stop reason precedes this message, the run was asked to stop: the next start is a fresh run with the owner's approval (ADR 0027, amended 2026-10-17 and 2026-12-15)",
+		"If an earlier stop reason precedes it, follow docs/manual/engine.md for that reason")
+	// The message can print only once serving has ended, so it never offers
+	// a resume (ADR 0027, amended 2026-12-15).
+	for _, offer := range []string{"Resume", "resume", "treat it as a crash"} {
+		if strings.Contains(err.Error(), offer) {
+			t.Fatalf("the message offers a resume (%q): %v", offer, err)
+		}
 	}
 }
 
@@ -49,7 +54,7 @@ func TestUnflushedJournalGivesPreservationSteps(t *testing.T) {
 	if !installed {
 		t.Fatalf("journal was not installed: %v", err)
 	}
-	const want = "name may not survive a power loss; keep the journal in private server storage and check it reads with journal-query"
+	const want = "name may not survive a power loss; keep a copy of the journal in private server storage, never committed, and check the copy reads with journal-query"
 	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "commit it") {
 		t.Fatalf("writeJournal = %v, want %q", err, want)
 	}

@@ -165,15 +165,27 @@ systemd never restarts an engine (`Restart=no`), and a reboot leaves every
 engine stopped. Every start is this owner step. First decide which case it is
 (ADR 0027, amendment of 2026-10-17):
 
-- **A crash**. **Resume** only after independently confirming a resumable
-  crash. Check the service journal and the adapter's log against the
+- **A crash**: the engine process ended without printing its own stop. It
+  was killed without being asked to stop (`SIGKILL`, an out-of-memory kill),
+  the server lost power, or the program panicked. The evidence is the
+  service journal (`sudo journalctl -u ti-engine@<instance>`) for that run
+  ending without any of the engine's stop lines: no `wrote <journal>: N
+  record(s)` line and no `engine: ...` stop error. Only then **resume**,
+  after checking the adapter's log against the
   [engine manual](../manual/engine.md#while-it-runs), including the timeout
-  row. A failed unit, missing journal and missing "stopped" mark can all
-  result from a journal write failure during a deliberate stop. The engine
-  refuses to resume a marked log (ADR 0027, amended 2026-12-15).
+  row. A run you asked to stop is not a crash even if systemd then killed it
+  for overrunning its stop timeout. The engine refuses to resume a marked log
+  (ADR 0027, amended 2026-12-15).
 - **Anything else** (you stopped it, a reboot, leaving Halted, a build
   upgrade, a cleared rebalance): a **fresh run**, which starts only after your
-  recorded approval, even if the journal write failed.
+  recorded approval, even if the journal write failed. The engine prints `the
+  journal was not written; ...` only after it stops serving, never after a
+  crash: when that message stands alone in the service journal, the run was
+  asked to stop, so the next start is a fresh run (ADR 0027, amended
+  2026-10-17 and 2026-12-15). When an earlier stop reason precedes it, follow
+  the [engine manual](../manual/engine.md#while-it-runs) for that reason.
+- **You cannot tell**: it is not a crash. Keep both programs stopped until
+  you can, or start a fresh run.
 
 The engine reads its settings from
 `/var/lib/trend-investing/engines/<instance>/run.env` (the example is
@@ -503,12 +515,12 @@ whether it is the crashed run. The message says which case it is.
    ```sh
    sudo journalctl -u ti-engine@<instance> \
      --since "$(date -r /var/lib/trend-investing/engines/<instance>/<name>.log '+%F %T')" \
-     | grep -E "resumed [0-9]+ record\(s\) from|recorded the owner's approval of a fresh run after"
+     | grep -E "resumed [0-9]+ record\(s\) from|recorded the owner's approval of (a fresh run after|the account's first run)"
    ```
 
    A line here comes from a start that completed its copy (`resumed`) or
-   began a fresh run (`recorded the owner's approval`) after the log was last
-   written, so a later run supersedes it. With such a line, follow "An
+   began a fresh run or the account's first run (`recorded the owner's
+   approval`) after the log was last written, so a later run supersedes it. With such a line, follow "An
    unrecoverable log" step 2 to move it, unchanged, into the quarantine
    folder (a move needs no read), then on to an evidence folder outside the
    state directory, since a Boost start and a later `-resume`, Boost or IRA,

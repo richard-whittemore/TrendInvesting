@@ -831,7 +831,7 @@ this procedure when a stopping refusal is held or suspected.
 | `... already exists: a durable log is recorded evidence and is never appended to or overwritten` | Refuses: `TI_RUN` names an existing log. The message says whether that log's run can be resumed or was stopped cleanly; for a log that repeats a key it gives the repeated-key refusal instead and never offers `-resume` over it. | Set `TI_RUN` to a new name. For a log that repeats a key, stop for a person and keep the log unchanged (`docs/runbooks/durable-log.md`, "A log that repeats a key"). |
 | `-log ... does not end in .log` or `-resume ... does not end in .log: a later start finds the latest run only among the files ending in .log in the folder of -log` | Refuses before anything is created: no log, no instance lock, no journal. Every restart check finds the latest run by reading the files whose names end in `.log` (lower case) in the root of the `-log` folder, so a log under any other name, `B.data` or `B.LOG`, would hold releases or a refusal that no later start reads, and a later start would resume or approve from older state (ADR 0027). | Name the log `<run>.log`. For `-resume`, pass the latest crashed run's log under the name the folder lists it by; never rename a recorded log (ADR 0018). The deployed unit builds `-log` itself, as `${TI_STATE_DIR}/${TI_RUN}.log`, but passes `-resume` from the owner-written `TI_RESTART_ARGS` unchanged, so a mistyped `-resume` there reaches this refusal: check it against the latest run the folder lists. Leave any log already written under another name exactly as it is, as evidence, and stop for a person. |
 | `-out ... ends in .log, the durable log's suffix` | Refuses before anything is created. The journal is never named like a durable log, in any case: in the `-log` folder a later start would read it as one, and on a disk that folds case it could share a name with `-log` (ADR 0027). | Name the journal `<run>.journal`, as the deployed unit does. |
-| `recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3` | The engine recorded the starting book you approved before opening its socket. | Confirm the engine is `active` and reports `listening on <socket>` for this start. Then complete the account's first-run prerequisites before starting the adapter. For Boost, run the market-data warm-up and wait for it to finish ([first dry-run day](../runbooks/first-dry-run-day.md), steps 4–6). For the Traditional IRA, follow steps I-4 through I-7. |
+| `recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3` | The engine recorded the starting book you approved before opening its socket. | Confirm the engine is `active` and reports `listening on <socket>` for this start. Then complete the steps that come after the engine's start and before the adapter's. For a dry run, those are in [first dry-run day](../runbooks/first-dry-run-day.md): for Boost, step 5 (the one-time warm-up, and wait for it to finish); for the Traditional IRA, steps I-5 (its one-time warm-up) and I-6 (turn on its Flex reader). For a paper first run, follow [first paper order](../runbooks/first-paper-order.md), B4 steps 8 (the run's warm-up) and 9 (check the run's stream). |
 | `recorded the owner's approval of a fresh run after ... at sequence 2; the adapter's first input carries sequence 3` | Accepted: the approval is the run's second input, following the configuration. When the latest log holds nothing past its configuration (a start cut short), the approval still names that log and its fingerprint, but the latch and incident are checked against the latest earlier log that holds more. | Confirm the engine is `active` and reports `listening on <socket>` for this start. Complete the fresh run's [market-data warm-up](market-data.md) before starting the adapter. |
 | `... arrived before the owner's approval; a fresh run after an earlier one reads nothing but its configuration until the approval is recorded` | Refuses the input (a bar, a snapshot, a mark, a state, a kill switch, a fill or order report): nothing, not even a sale back to 98%, happens before the approval. A refused input can appear in the log before the approval the IRA accepted. For Boost, which records nothing when it refuses, a refused input recorded before the approval moves the approval off its place as the second input, so every later reading of that log refuses it. A log holding an approval whose configuration names neither Boost nor Momentum, or cannot be read, also refuses every reading. | Nothing in normal running: the engine records the approval before it opens its socket. If you see it, open an issue. |
 
@@ -1133,8 +1133,12 @@ The other way round it cannot tell. A log with no mark is usually a crash,
 but these leave none either:
 
 - a run stopped by a build older than the mark;
-- a deliberate stop whose journal write failed before the engine could
-  mark the log;
+- a stop whose journal write failed before the engine could mark the log
+  (`the journal was not written; ...`): the engine prints this only after
+  it stops serving, never after a crash, so on its own it means the run was
+  asked to stop and the next start is a fresh run (ADR 0027, amended
+  2026-10-17 and 2026-12-15); after an earlier stop reason, follow the
+  [engine manual](engine.md#while-it-runs) for that reason;
 - a stop whose mark could not be written (`the journal was written, but the
   durable log ... may not be marked as stopped cleanly`), or that overran
   systemd's stop timeout and was killed;
@@ -1145,9 +1149,13 @@ but these leave none either:
 Without a clean-stop mark the engine goes on to its other resume checks;
 they can still refuse the log, as for an input it failed to record or
 process, or a replay that diverges (see the table above). Even if they pass,
-resume only if you independently confirm a resumable crash. Check the
-service journal and the adapter's log. A failed unit alone cannot tell you
-whether the journal write failed during a deliberate stop.
+resume only a crash: the engine process ended without printing its own stop
+(killed without being asked to stop, a power loss, a panic), so the service
+journal for that run ends without any of the engine's stop lines, no `wrote
+<journal>: N record(s)` line and no `engine: ...` stop error (durable log
+runbook, "Restarting an engine"). A failed unit alone is not that evidence.
+If you cannot tell, it is not a crash: keep both programs stopped or start a
+fresh run.
 
 The mark is not part of the record: it changes neither the final record hash
 an approval names nor the journal. A program older than the mark reports it as

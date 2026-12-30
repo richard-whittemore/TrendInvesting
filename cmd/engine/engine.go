@@ -704,16 +704,22 @@ func journalExistsError(path string) error {
 // that was installed and whose directory then failed to flush is written and
 // readable; only its name's durability is in doubt, so it is never reported
 // as not written — a rerun to the same path is refused because it exists
-// (ADR 0018). A failed install also skips MarkStopped, so an unmarked
-// log alone cannot justify a resume (ADR 0027, amended 2026-10-17).
+// (ADR 0018). Both a failed install and an installed journal whose directory
+// did not flush return before MarkStopped, so the durable log carries no
+// stopped mark (ADR 0027, amended 2026-12-15) and an unmarked log alone
+// cannot justify a resume (ADR 0027, amended 2026-10-17). run reaches this
+// only after serving ends — asked to stop, or stopped on an earlier error
+// that errors.Join puts first — so a crash never prints it, and the message
+// offers no resume.
 func journalWriteFailure(installed bool, logPath string, err error) error {
 	if installed {
 		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
 	}
 	return fmt.Errorf("engine: the journal was not written; the durable log %s holds the decisions committed before the failure. "+
 		"Read the stop sentence (docs/manual/restart.md) first. Fix the cause (often a full disk) and recover the log to see where it ends. "+
-		"Follow docs/manual/engine.md for any earlier failure or adapter timeout. "+
-		"A deliberate stop (SIGTERM or normal reboot) requires a fresh approved run. Resume only if you independently confirm a resumable crash: %w", logPath, err)
+		"The engine reports this only after it stops serving, never after a crash. "+
+		"If no earlier stop reason precedes this message, the run was asked to stop: the next start is a fresh run with the owner's approval (ADR 0027, amended 2026-10-17 and 2026-12-15). "+
+		"If an earlier stop reason precedes it, follow docs/manual/engine.md for that reason: %w", logPath, err)
 }
 
 // writeJournal installs the run's journal
@@ -764,7 +770,7 @@ func writeJournal(path string, write func(io.Writer) error) (installed bool, err
 		return false, fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
 	if err := syncDir(directory); err != nil {
-		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; keep the journal in private server storage and check it reads with journal-query: %w", path, directory, err)
+		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; keep a copy of the journal in private server storage, never committed, and check the copy reads with journal-query (an IRA journal holds private data, docs/manual/glide-path.md): %w", path, directory, err)
 	}
 	return true, nil
 }
