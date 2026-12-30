@@ -489,12 +489,13 @@ Two things it never does. It never stops or starts an engine. And nothing is eve
 
 **Release state.** Before an install or rollback, `ti-release` checks `current` and `previous` in `/opt/trend-investing/releases/`. Each file that exists must be a readable, regular file with one line naming a release tag or `initial` (the build installed by hand). Each named build folder that exists must be a real directory. The move lists `moved` and `moved.next` and the `installing` mark, if present, must be regular files that can be read to the end, and `.engine-before/pending`, if present, must be a regular file. `.engine-before` and the engine snapshot `.engine-before/initial`, if present, must be real directories, never symbolic links, because an unfinished `--engine` install puts the engine back from that snapshot. No entry directly in `releases/` may be a symbolic link, whatever its name, even one made only of newlines (the refusal shows such a name escaped, for example `\n`). A first install saves the programs in `bin/` as `initial` only when `current`, `previous`, `installing` and `moved` are all absent and there is no `initial/` or release-tag folder.
 
-For malformed or inconsistent state, the run stops with the programs, records and saved builds unchanged. `sudo ti-release --status` names the problem and still exits zero. `ti-release --installed` writes the reason to standard error and still prints one line per program on standard output, with every tag `unknown`.
+For malformed or inconsistent state, the run stops with the programs, records and saved builds unchanged, unless the row below says otherwise. `sudo ti-release --status` names the problem and still exits zero. `ti-release --installed` writes the reason to standard error and still prints one line per program on standard output, with every tag `unknown`.
 
 | What you see | What to check |
 | --- | --- |
 | `releases is not a directory` or `releases is a symbolic link` | Leave the lock and the link target alone. Even a working link is refused before locking or reading records. Have the owner verify and restore the real release directory. |
 | `cannot check saved builds` | Check the disk and permissions. The run could not list the folder or inspect an entry, so it cannot establish that this is a first install. |
+| `could not write <path>.new` | Check the disk and permissions. If the error says `File exists`, an entry appeared after the temporary file was removed, and the run refused to write through it. This can happen after the programs were replaced, so the records may not yet name what is installed. Leave the entry and any link target alone and have the owner inspect it before anyone retries: a retry removes an entry that is not a symbolic link without reporting it. Then run `sudo ti-release --status` before retrying, since programs may already have changed. |
 | `malformed` followed by `current` or `previous` | Check the disk, file permissions and contents. A link, directory, empty file, extra line or invalid name stops the run. |
 | `malformed` followed by a build folder | Check the disk and permissions. Leave the entry and any link target alone for the owner. Even a working link could redirect reads or writes outside the release directory. |
 | `current is missing but previous exists` | Check which build is installed and which one was kept for rollback. |
@@ -554,12 +555,51 @@ the only previous engine on disk. Its `pending` file marks an unfinished
 engine install. A retry that needs to replace programs keeps the original
 snapshot and says so.
 
-Before replacing programs on an `--engine` install or rollback,
-`ti-release` checks `pending` again after the wait for a maintenance window.
-The run stops if it cannot inspect the mark, if the mark has appeared
-or disappeared, or if its file type is wrong. Even if the mark
-came from an earlier run, the installer forces both `.engine-before/` and
-`releases/` to disk first. A crash may have left the mark visible before
+At the start of an `--engine` install or rollback, `ti-release` records
+the device and inode of both `.engine-before/` and `.engine-before/initial/`,
+the exact `engine-set` record and the SHA-256 of `checksums.txt` in
+`initial/`, and the device, inode and SHA-256 of `pending`. It also records
+which entries are absent. After the wait for a maintenance window it
+checks them again before keeping or replacing the snapshot. If an entry
+appears, disappears, becomes a symbolic link or the wrong type, fails
+inspection or differs from what was recorded, the run installs nothing
+and leaves any `pending` mark in place.
+
+When the installer takes a new snapshot, it tracks the new copy and the
+mark it creates. For either a new or an inherited snapshot, it repeats
+the checks before removing `pending`, including on a same-tag retry.
+A mismatch or failed check leaves the mark in place, and the engine
+install is still unfinished. When it comes after a finished install or
+rollback, the run first prints its usual summary, then ends with a line
+saying the release (or the rollback) `is installed and recorded` but the
+pending mark was kept.
+
+If the install or rollback fails, `ti-release` also repeats the checks
+at the start of recovery. If that check fails, it prints an `ALERT`,
+leaves the engine, `operator` and BUILD as they are and keeps `pending`.
+It still tries to put back the kept build's other programs. The final
+line names the original failure and says the build `could NOT be put back`.
+The dashboard is not restarted during this recovery. Check it as described
+under “If a release fails part way” above. If the checks pass there but
+fail just before `pending` would be removed at the end of recovery, the
+mark is kept, the `ALERT` names the changed path, and the final line
+names the original failure and says recovery is unfinished.
+
+Whenever a run sees one of these changes, it names no retry, because the
+next run would take the changed entry as its own starting point. Its lines
+say `Do not retry` or `before any retry` instead. Run only
+`sudo ti-release --status`, then have the owner check `.engine-before/`
+against the installed engine before any further `ti-release` run.
+
+Only root can make these substitutions on the server. The checks cover
+one invocation. Each use looks up the path again, so a change between
+check and use can still go undetected (TOCTOU). A later invocation reads
+the identities afresh and cannot detect a substitution between runs.
+Both limits remain for follow-up.
+
+Before replacing programs, the installer forces both `.engine-before/`
+and `releases/` to disk even if the mark came from an earlier run.
+A crash may have left the mark visible before
 it reached disk. If the installer cannot confirm the mark or the flush
 fails, it leaves `bin/` and the snapshot alone. Check the disk, permissions
 and `sudo ti-release --status`. Resolve any malformed entries as in
@@ -571,7 +611,15 @@ three lines, in order, are `ti-engine <sha256|absent>`,
 `operator <sha256|absent>` and `BUILD <sha256|absent>`. Here `absent`
 means the file was not kept. There may have been no engine, no BUILD
 or no operator beside the engine. A missing or incomplete `engine-set`
-prevents recovery from that snapshot but does not block a fresh install.
+prevents recovery from that snapshot. An absent record or a short,
+readable record still permits a fresh install. An `engine-set` containing
+a NUL byte or longer than 256 bytes stops the run. A symbolic link, a
+non-regular file or a read error at either `engine-set` or `checksums.txt`
+also stops the run, even when rolling forward to a good tag. Before
+retrying, have the owner restore the real file or, if there is no
+`pending` mark, remove the damaged snapshot. With `pending` present,
+keep the snapshot and mark. Do not approve a fresh run until the problem
+is resolved and the engine install has finished.
 
 `ti-release` builds the new snapshot in `.engine-before/initial.new`. It checks
 the copies against `bin/`, checks the files and `checksums.txt` against
@@ -627,16 +675,17 @@ replaces a snapshot file just before status opens it, status reports
 `invalid` without waiting for a writer. A symbolic link at `.engine-before`
 or `.engine-before/initial` also gives `invalid`.
 
-Before removing `pending`, including during cleanup, `ti-release` checks
-that it still owns the install lock. If another run took over, it leaves
+Before removing `pending`, including during cleanup, `ti-release` also
+checks that it still owns the install lock. If another run took over, it leaves
 the mark to the new holder. After removal it forces `.engine-before/` to
 disk. If removal or that flush fails, **the engine install counts as
 unfinished**, even if the mark is gone from `--status`. A crash could
 bring it back. Stop and have the owner check the disk, release records
 and installed programs before retrying or approving a fresh run.
 
-**What recovery checks.** Recovery checks `engine-set` and the saved
-files before reading `checksums.txt`. If any check fails, it names the
+**What recovery checks.** After the identity checks, recovery checks
+`engine-set` and the saved files before validating the contents of
+`checksums.txt`. If any check fails, it names the
 damage, leaves the installed engine, `operator` and BUILD as they are,
 keeps `pending` and says the build `could NOT be put back`.
 
@@ -684,8 +733,10 @@ it and `--status` reports `engine before last --engine: invalid` until a
 new snapshot replaces it. Never restore by hand from `initial.new` or
 from a snapshot without `engine-set`. Roll forward with
 `sudo ti-release --engine <tag>` at the approved fresh run. A successful
-retry clears `pending` without reading the old snapshot. The snapshot
-stays until the next engine install that takes a new one.
+retry clears `pending` without restoring the old snapshot, provided the
+entries checked for identity remain inspectable and unchanged throughout
+the retry. The snapshot stays until the next engine install that takes a
+new one.
 
 **Finishing an interrupted engine install.** `ti-release --status` checks
 the mark before and after reading the program identities. If either check

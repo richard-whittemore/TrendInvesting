@@ -547,6 +547,15 @@ whole and on disk, so a copy that fails leaves the old snapshot as it was and
 installs nothing; never restore by hand from `initial.new`
 ([server](docs/manual/server.md), "If a release fails part way").
 
+**`--engine` rechecks the engine snapshot after the maintenance wait (built,
+not yet installed on the server).** An `--engine` install or rollback records
+which `.engine-before/` entries it found, and their identities, when it
+starts. It checks them again after the wait for a window, before removing
+`pending` and at the start of recovery. A change found before the install
+installs nothing; any change keeps `pending`, and the run names no retry: run only `sudo ti-release --status`
+and have the owner check `.engine-before/` against the installed engine
+([server](docs/manual/server.md), "The engine snapshot").
+
 **The heartbeat ping needs fresh clock evidence (built, not yet installed on
 the server).** The Boost reporter pings Healthchecks only after reading a
 passing clock check under 150 seconds old from the host clock record, under

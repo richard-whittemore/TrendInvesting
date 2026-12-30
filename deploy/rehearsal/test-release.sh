@@ -550,7 +550,7 @@ expect "retry with a lost snapshot engine fails" nonzero "$(nonzero "$(run --eng
 test -e "$saved_engine/pending" || fail 'a lost snapshot engine dropped the pending marker'
 if grep -q 'there was no engine before this install' "$work/out"; then fail 'a lost snapshot engine reads as no engine before'; fi
 grep -Fq 'could NOT be put back' "$work/out" || fail 'a lost snapshot engine does not say recovery failed'
-# The same for a snapshot whose checksums.txt is gone, is a link, or does not
+# The same for a snapshot whose checksums.txt is gone or does not
 # list the engine it holds: each is damaged, says why, keeps the mark, and
 # leaves the installed engine and BUILD as they are, even when the snapshot
 # holds no BUILD (docs/manual/server.md, "Release state").
@@ -558,7 +558,7 @@ grep -Fq 'could NOT be put back' "$work/out" || fail 'a lost snapshot engine doe
 # is damaged too: keep_engine keeps an operator, and lists anything, only beside
 # an engine. So is one whose ti-engine or operator is a symbolic link, since
 # keep_engine copies only regular files.
-for damage in no-list linked-list unlisted-engine listed-operator stray-operator linked-engine linked-operator; do
+for damage in no-list unlisted-engine listed-operator stray-operator linked-engine linked-operator; do
   fresh_server
   run v1.0.0 >/dev/null
   saved_engine=$TI_PREFIX/releases/.engine-before
@@ -567,7 +567,6 @@ for damage in no-list linked-list unlisted-engine listed-operator stray-operator
   printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$work/engine-list"
   case $damage in
     no-list) why='has no readable checksums.txt' ;;
-    linked-list) ln -s "$work/engine-list" "$saved_engine/initial/checksums.txt"; why='has no readable checksums.txt' ;;
     unlisted-engine) : >"$saved_engine/initial/checksums.txt"; why='holds a ti-engine its checksums.txt does not list' ;;
     listed-operator | stray-operator)
       rm "$saved_engine/initial/ti-engine"
@@ -677,18 +676,51 @@ for side in left right; do
   fi
 done
 expect "both comparisons were intercepted" 2 "$(grep -cx cmp "$work/attempted")"
-for damage in fifo-list bad-record; do
+# An unreadable identity stops the retry before any program moves
+# (docs/manual/server.md, "The engine snapshot").
+for damage in fifo-list linked-list set-linked set-unreadable; do
   snap_setup
-  if test "$damage" = fifo-list; then
-    rm "$snap/checksums.txt"
-    mkfifo "$snap/checksums.txt"
-  else
-    rm "$snap/engine-set"
-  fi
+  case $damage in
+    *-list) entry=$snap/checksums.txt ;;
+    *) entry=$snap/engine-set ;;
+  esac
+  case $damage in
+    fifo-list) rm "$entry"; mkfifo "$entry" ;;
+    linked-list | set-linked) mv "$entry" "$entry.saved"; ln -s "$entry.saved" "$entry" ;;
+    set-unreadable)
+      # Root reads a mode-0000 file, so the case cannot be made as root.
+      if test "$(id -u)" = 0; then echo "test-release: skipping the set-unreadable case: running as root"; continue; fi
+      chmod 0000 "$entry" ;;
+  esac
+  what="retry with $damage"
+  bin_was=$(tree_sums "$TI_PREFIX/bin")
   : >"$work/attempted"
-  RELEASE_TIMEOUT=90 PATH=$work/guard:$PATH FORBIDDEN=$snap/checksums.txt refused "recovery with $damage"
-  test ! -s "$work/attempted" || fail "recovery with $damage opened checksums.txt"
+  expect "$what" 1 "$(RELEASE_TIMEOUT=90 PATH=$work/guard:$PATH FORBIDDEN=$entry run --engine v1.2.0)"
+  test ! -s "$work/attempted" || fail "$what opened $entry"
+  says "$what" "$entry"
+  says "$what" "The engine install is still unfinished"
+  test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
+  expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
 done
+# Identity checks hash the list even without an engine-set. Recovery must
+# reject the missing record before validating the inventory (server.md,
+# "The engine snapshot"). Allow only the Python digest read of this list.
+snap_setup
+rm "$snap/engine-set"
+cat >"$work/guard/python3" <<STUB
+#!/bin/bash
+if test "\${4:-}" = "$snap/checksums.txt" && test "\${6:-}" != digest; then
+  echo python3 >>"$work/attempted"
+  exit 1
+fi
+exec "$(command -v python3)" "\$@"
+STUB
+chmod +x "$work/guard/python3"
+: >"$work/attempted"
+RELEASE_TIMEOUT=90 PATH=$work/guard:$PATH FORBIDDEN=$snap/checksums.txt refused "recovery with bad-record"
+says "recovery with bad-record" "has no whole, readable engine-set record"
+test ! -s "$work/attempted" || fail "recovery with bad-record tried to validate the inventory with $(cat "$work/attempted")"
+rm "$work/guard/python3"
 fresh_server
 expect "prepare engine rollback with a FIFO BUILD" 0 "$(run --engine v1.0.0)"
 rm "$TI_PREFIX/bin/BUILD"
@@ -709,7 +741,10 @@ mkdir "$work/during-hash"
 cat >"$work/during-hash/sha256sum" <<'STUB'
 #!/bin/bash
 if test "$1" = "$TI_PREFIX/bin/ti-engine"; then
-  if test "${LINK_BUILD:-}" = yes; then
+  if test "${SWAP_INITIAL:-}" = yes; then
+    d=$TI_PREFIX/releases/.engine-before/initial
+    if test ! -e "$TI_PREFIX/original"; then mv "$d" "$TI_PREFIX/original" && cp -R "$TI_PREFIX/original" "$d"; fi
+  elif test "${LINK_BUILD:-}" = yes; then
     mv "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/original"
     ln -s "$TI_PREFIX/original" "$TI_PREFIX/bin/BUILD"
   else
@@ -733,6 +768,16 @@ expect "$what" 1 "$(LINK_BUILD=yes PATH=$work/during-hash:$PATH run --engine v1.
 test -L "$TI_PREFIX/bin/BUILD" || fail "$what missed the injection"
 test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what dropped pending"
 says "$what" "engine install is still unfinished"
+
+# Even an identical copy in a new directory cannot finish a same-tag
+# retry (docs/manual/server.md, "The engine snapshot").
+snap_setup
+what="initial replaced during the same-tag retry"
+expect "$what" 1 "$(SWAP_INITIAL=yes PATH=$work/during-hash:$PATH run --engine v1.0.0)"
+test -d "$TI_PREFIX/original" || fail "$what missed the swap"
+says "$what" "Refusing to clear pending"
+says "$what" "The engine install is still unfinished"
+test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
 
 # A pending comparison must reach the operator warning and the lock even
 # with a pipe or link on either side (server.md, "If a release fails part way").
@@ -850,7 +895,8 @@ exec "$(command -v python3)" "\$@"
 STUB
 chmod +x "$work/inspect/python3"
 fresh_server
-expect "prepare engine mark checks" 0 "$(run --engine v1.0.0)"
+expect "prepare engine mark checks after a wait" 0 "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 run --engine v1.0.0)"
+grep -qx 'SLEEP 31' "$work/ctl.log" || fail "the engine install did not wait for the short window to end"
 before_dir=$TI_PREFIX/releases/.engine-before
 for bad in parent-file parent-stat mark-stat directory fifo dangling; do
   entry=$before_dir/pending
@@ -880,14 +926,171 @@ done
 fake_program "$TI_PREFIX/bin/ti-engine" torn
 snap_sums=$(tree_sums "$before_dir")
 bin_was=$(tree_sums "$TI_PREFIX/bin")
-: >"$work/lookups"
-: >"$work/curl.log"
-what="failed pending lookup after download"
-expect "$what" 1 "$(PATH=$work/inspect:$PATH FAIL_ENTRY=$before_dir/pending FAIL_LATE=yes run --engine v1.1.0)"
-test "$(wc -l <"$work/lookups")" -ge 2 || fail "$what skipped the second lookup"
-says "$what" "$before_dir/pending"
-expect "$what keeps the snapshot and mark" "$snap_sums" "$(tree_sums "$before_dir")"
-expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+for entry in "$before_dir" "$before_dir/initial" "$before_dir/pending"; do
+  : >"$work/lookups"
+  : >"$work/curl.log"
+  what="failed $entry lookup after download"
+  expect "$what" 1 "$(PATH=$work/inspect:$PATH FAIL_ENTRY=$entry FAIL_LATE=yes run --engine v1.1.0)"
+  test "$(wc -l <"$work/lookups")" -ge 2 || fail "$what skipped the second lookup"
+  says "$what" "$entry changed or could not be checked. Nothing installed."
+  expect "$what keeps the snapshot and mark" "$snap_sums" "$(tree_sums "$before_dir")"
+  expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+done
+
+# Reject a changed snapshot or mark before keeping or using a recovery
+# copy (docs/manual/server.md, "The engine snapshot").
+foreign_snapshot() {
+  mkdir "$1"
+  cp "$work/rel/v1.3.0/ti-engine" "$work/rel/v1.3.0/operator" "$1/"
+  echo v1.3.0 >"$1/BUILD"
+  grep -E '  (ti-engine|operator)$' "$work/rel/v1.3.0/checksums.txt" >"$1/checksums.txt"
+  engine_set "$1"
+}
+cat >"$work/stub/swap-snapshot" <<'STUB'
+#!/bin/bash
+set -eu
+cd "$TI_PREFIX/releases"
+case $SWAP in
+  delete-initial) rm -r .engine-before/initial ;;
+  delete-pending) rm .engine-before/pending ;;
+  create-parent) mkdir .engine-before; echo other >.engine-before/pending ;;
+  parent-link) mv .engine-before ../original; ln -s ../foreign .engine-before ;;
+  initial-link) mv .engine-before/initial ../original; ln -s ../../foreign .engine-before/initial ;;
+  initial-dir) mv .engine-before/initial ../original; cp -R ../foreign .engine-before/initial ;;
+  contents) cp ../foreign/* .engine-before/initial/ ;;
+  engine-set | checksums.txt) cp "../foreign/$SWAP" .engine-before/initial/ ;;
+  pending-file) mv .engine-before/pending ../original; : >.engine-before/pending ;;
+  pending-content) echo other >.engine-before/pending ;;
+  parent-dir)
+    mv .engine-before ../original
+    mkdir .engine-before
+    mv ../original/pending ../original/initial .engine-before/
+    ;;
+esac
+echo "swapped $SWAP during the wait"
+STUB
+chmod +x "$work/stub/swap-snapshot"
+for swap in parent-link initial-link parent-dir initial-dir contents engine-set checksums.txt pending-file pending-content \
+  delete-initial delete-pending create-parent; do
+  snap_setup
+  what="snapshot swap during the wait ($swap)"
+  target=v1.1.0
+  if test "$swap" = contents; then target=--rollback; fi
+  foreign=$TI_PREFIX/foreign
+  expected=$snap
+  case $swap in
+    create-parent) rm -r "$before_dir"; expected= ;;
+    delete-initial) expected= ;;
+    parent-link) rm "$before_dir/pending"; cp -R "$before_dir" "$foreign" ;;
+    initial-* | contents) foreign_snapshot "$foreign"; expected=$foreign ;;
+    engine-set | checksums.txt)
+      foreign_snapshot "$foreign"
+      expected=$TI_PREFIX/expected
+      cp -R "$snap" "$expected"
+      cp "$foreign/$swap" "$expected/"
+      ;;
+  esac
+  if test -n "$expected"; then snap_sums=$(tree_sums "$expected"); fi
+  bin_was=$(tree_sums "$TI_PREFIX/bin")
+  expect "$what" 1 "$(TI_RELEASE_SLEEP=$work/stub/swap-snapshot SWAP=$swap FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 run --engine "$target")"
+  says "$what" "swapped $swap during the wait"
+  says "$what" "Nothing installed"
+  if test -n "$expected"; then
+    expect "$what keeps the snapshot" "$snap_sums" "$(tree_sums "$snap")"
+  else
+    test ! -e "$snap" || fail "$what created initial"
+  fi
+  test "$bin_was" = "$(tree_sums "$TI_PREFIX/bin")" || fail "$what changed bin"
+  case $swap in
+    parent-link | delete-pending) test ! -e "$before_dir/pending" || fail "$what created pending" ;;
+    create-parent) expect "$what keeps the new mark" other "$(state .engine-before/pending)" ;;
+    *)
+      says "$what" "The engine install is still unfinished"
+      test -f "$before_dir/pending" || fail "$what removed pending" ;;
+  esac
+done
+
+# A foreign snapshot blocks engine recovery after the dashboard fails.
+# The kept build's other programs still come back (server.md, "The engine snapshot").
+snap_setup
+rm "$before_dir/pending"
+foreign_snapshot "$TI_PREFIX/foreign"
+cat >"$work/stub/swap-on-restart" <<'STUB'
+#!/bin/bash
+if test "$1" = restart; then
+  echo restart >>"$TI_PREFIX/restarts"
+  if test "$SWAP" = pending-recovery; then
+    # The install's restart fails; recovery's restart changes the mark.
+    n=$(wc -l <"$TI_PREFIX/restarts")
+    if test "$((n))" = 1; then echo "dashboard failed" >&2; exit 1; fi
+    echo other >"$TI_PREFIX/releases/.engine-before/pending" || exit 1
+  elif test "$SWAP" = pending; then
+    echo other >"$TI_PREFIX/releases/.engine-before/pending" || exit 1
+  else
+    cp "$TI_PREFIX/foreign/"* "$TI_PREFIX/releases/.engine-before/initial/" || exit 1
+    echo "swapped before recovery" >&2
+    exit 1
+  fi
+fi
+exec "$(dirname "$0")/systemctl" "$@"
+STUB
+chmod +x "$work/stub/swap-on-restart"
+what="snapshot changed before recovery"
+TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=contents refused "$what"
+says "$what" "swapped before recovery"
+says "$what" "ALERT: the engine snapshot could NOT be put back"
+says "$what" "The engine install is still unfinished"
+for p in $programs; do
+  case $p in ti-engine | operator) continue ;; esac
+  expect "$what restores $p" "echo $p v1.0.0" "$(installed "$p")"
+done
+expect "$what restarts the dashboard once" 1 "$(wc -l <"$TI_PREFIX/restarts" | tr -d ' ')"
+# The run that saw the change never names a retry that would adopt it.
+if grep -Fq 'ti-release --engine <a good tag>' "$work/out"; then fail "$what names a retry: $(cat "$work/out")"; fi
+expect "$what names the original failure and stops for the owner" \
+  "ti-release: release v1.2.0 not installed; the previous build (v1.0.0) could NOT be put back; the programs in $TI_PREFIX/bin may be a mix of builds, and $snap/engine-set changed or could not be checked. See the ALERT above. Do not retry: stop for the owner to check $before_dir against the installed engine" \
+  "$(tail -1 "$work/out")"
+
+# A mark changed during recovery's own dashboard restart is kept, and the
+# final line still names the original failure (server.md, "The engine snapshot").
+fresh_server
+expect "pending changed during recovery setup" 0 "$(run --engine v1.0.0)"
+what="pending changed during recovery"
+expect "$what" 1 "$(TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending-recovery run --engine v1.1.0)"
+says "$what" "dashboard failed"
+expect "$what restarts the dashboard twice" 2 "$(wc -l <"$TI_PREFIX/restarts" | tr -d ' ')"
+all_are "$what" v1.0.0
+expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
+if grep -Fq 'ti-release --engine <a good tag>' "$work/out"; then fail "$what names a retry: $(cat "$work/out")"; fi
+expect "$what names the original failure" \
+  "ti-release: release v1.1.0 not installed; the previous build (v1.0.0) was not fully put back: recovery is unfinished: $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept; the programs in $TI_PREFIX/bin may not all be the previous build's. See the WARNING or ALERT above" \
+  "$(tail -1 "$work/out")"
+
+# A successful swap cannot clear a changed mark, and says what is installed
+# (server.md, "The engine snapshot").
+fresh_server
+what="pending changed during a successful install"
+expect "$what" 1 "$(TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine v1.1.0)"
+all_are "$what" v1.1.0
+expect "$what records the build" v1.1.0 "$(state current)"
+says "$what" "the engine build and its operator were installed"
+expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
+expect "$what says the build is installed" \
+  "ti-release: release v1.1.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
+  "$(tail -1 "$work/out")"
+
+fresh_server
+expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.0.0)"
+expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.1.0)"
+what="pending changed during a successful rollback"
+expect "$what" 1 "$(TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine --rollback)"
+all_are "$what" v1.0.0
+expect "$what records the build" v1.0.0 "$(state current)"
+says "$what" "the engine build and its operator were installed"
+expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
+expect "$what says the build is installed" \
+  "ti-release: the rollback to v1.0.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
+  "$(tail -1 "$work/out")"
 
 # The failed flush cannot give the old holder permission to remove the
 # new holder's mark (docs/manual/server.md, "Installing a build").
@@ -911,7 +1114,7 @@ expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
 expect "$what keeps the new holder" 999999 "$(state .lock/pid)"
 test -f "$before_dir/pending" || fail "$what removed pending"
 
-for damage in operator-deleted operator-changed set-deleted set-linked set-short set-malformed set-extra set-unreadable \
+for damage in operator-deleted operator-changed set-deleted set-short set-malformed set-extra \
   build-deleted build-retagged build-unrecorded build-linked engine-gone-no-operator operator-unlisted engine-unlisted \
   operator-listed-absent extra-program; do
   snap_setup
@@ -919,15 +1122,9 @@ for damage in operator-deleted operator-changed set-deleted set-linked set-short
     operator-deleted) rm "$snap/operator" ;;
     operator-changed) fake_program "$snap/operator" "echo operator other" ;;
     set-deleted) rm "$snap/engine-set" ;;
-    set-linked) mv "$snap/engine-set" "$work/set-target"; ln -s "$work/set-target" "$snap/engine-set" ;;
     set-short) sed -i.bak '3d' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
     set-malformed) sed -i.bak '1s/ .*/ 1234/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
     set-extra) echo 'ti-engine absent' >>"$snap/engine-set" ;;
-    set-unreadable)
-      # Root reads a mode-0000 file, so the case cannot be made as root.
-      if test "$(id -u)" = 0; then echo "test-release: skipping the set-unreadable case: running as root"; continue; fi
-      chmod 0000 "$snap/engine-set"
-      ;;
     build-deleted) rm "$snap/BUILD" ;;
     build-retagged) printf 'v1.1.0\n' >"$snap/BUILD" ;;
     build-unrecorded) sed -i.bak '3s/ .*/ absent/' "$snap/engine-set"; rm -f "$snap/engine-set.bak" ;;
@@ -954,7 +1151,7 @@ for damage in operator-deleted operator-changed set-deleted set-linked set-short
   esac
 done
 # A pending snapshot from an older ti-release has no engine-set: recovery
-# refuses and names the roll-forward, which clears pending without reading it.
+# refuses and names the roll-forward, which clears pending without restoring it.
 snap_setup
 rm "$snap/engine-set"
 refused "a retry over a snapshot with no engine-set"
@@ -4877,6 +5074,16 @@ for f in moved.next.new installing.new; do
   grep -q "^releases/$f " "$FAKE_SYNC_LOG" || fail "linked lists: $f never reached its flush"
 done
 
+# A refusal at creation names the path once and never reaches the flush
+# (docs/manual/server.md, "Release state").
+refused_plant() { # FILE KIND
+  local path=$TI_PREFIX/releases/$1 what="$1 $2 planted after removal"
+  grep -Fxq "$2 $path" "$FAKE_RM_PLANT_LOG" || fail "$what: the entry was never planted"
+  if grep -q "^releases/$1 " "$FAKE_SYNC_LOG"; then fail "$what: written and flushed, not refused at creation"; fi
+  expect "$what: diagnostic lines" 1 "$(grep -Fc "could not write $path:" "$work/out")"
+  if grep -q 'Traceback' "$work/out"; then fail "$what: printed a traceback"; fi
+}
+
 # An entry planted between a temporary list's removal and its creation, a link
 # to a device or a hard link to a record, is refused at creation, never written
 # through, so it never reaches its flush (docs/manual/server.md, "Release state").
@@ -4887,14 +5094,42 @@ for kind in link hard; do
     cp "$TI_PREFIX/releases/moved" "$work/moved"
     expect "$f $kind planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" FAKE_RM_PLANT_KIND=$kind synced v1.1.0)"
     says "$f $kind planted after removal" "could not record what this run is about to replace; nothing installed"
-    grep -qx "$kind $TI_PREFIX/releases/$f" "$FAKE_RM_PLANT_LOG" || fail "$f $kind planted after removal: the entry was never planted"
-    if grep -q "^releases/$f " "$FAKE_SYNC_LOG"; then fail "$f $kind planted after removal: written and flushed, not refused at creation"; fi
+    refused_plant "$f" "$kind"
     for g in moved installing moved.next; do
       test ! -L "$TI_PREFIX/releases/$g" || fail "$f $kind planted after removal: $g became a link"
     done
     cmp -s "$work/moved" "$TI_PREFIX/releases/moved" || fail "$f $kind planted after removal: moved changed"
     on "$f $kind planted after removal" v1.0.0 v1.0.0
   done
+done
+
+# A link to a device planted after removal must never become a record.
+# Completing the same tag writes only current, so neither case has a prior
+# change to previous (docs/manual/server.md, "Release state").
+for f in current.new previous.new; do
+  fresh_server
+  expect "prepare $f link planted" 0 "$(run --auto-only v1.0.0)"
+  cp "$TI_PREFIX/releases/current" "$TI_PREFIX/releases/previous" "$work/"
+  arg=v1.1.0
+  if test "$f" = current.new; then arg=v1.0.0; fi
+  expect "$f link planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" synced "$arg")"
+  refused_plant "$f" link
+  says "$f link planted after removal" "could not record"
+  for g in current previous; do
+    test ! -L "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g became a link"
+    cmp -s "$work/$g" "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g changed"
+  done
+  # previous is written after the programs are replaced, so the mark must stay
+  # for the next run, which finishes the install once the entry is cleared
+  # (docs/manual/server.md, "Installing by class").
+  if test "$f" = previous.new; then
+    test -f "$TI_PREFIX/releases/installing" || fail "$f link planted after removal: the installing mark was removed"
+    rm -f "$TI_PREFIX/releases/$f"
+    expect "$f cleared: the next run" 0 "$(synced v1.1.0)"
+    expect "$f cleared: current" v1.1.0 "$(cat "$TI_PREFIX/releases/current")"
+    expect "$f cleared: previous" v1.0.0 "$(cat "$TI_PREFIX/releases/previous")"
+    test ! -e "$TI_PREFIX/releases/installing" || fail "$f cleared: the next run left the installing mark"
+  fi
 done
 
 # Each record reaches disk before its rename and the directory before the
