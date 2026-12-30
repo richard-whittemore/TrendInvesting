@@ -989,6 +989,9 @@ disk) peaked above that budget at about 190 MB of Python memory because
 the job still holds all the parsed rows until the write and cannot yet save
 each page to disk as it arrives. Retrying the eleventh page after a 429
 gave the same peak, well within the extra page (10 MiB) the test allows.
+The peak grows with the answer, at about 3.7 times its size on disk, so
+fetching the server's two-year dividend recording (96 MB, above) would peak
+at roughly 350 MB of Python memory.
 The 477 MB measured on the server on 2026-12-01 was before the job read those
 recordings a row at a time. The batch jobs are still the kernel's first
 victims when memory runs out ([the
