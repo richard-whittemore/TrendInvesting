@@ -201,7 +201,14 @@ section 5; ADR 0026, point 2):
    correction of 2026-11-29). Under plan decision D5 it is to become an IRA
    Margin account before live, the owner's pending step: a cash account
    needs settled cash for its stock purchases, so until the switch IBKR
-   refuses a buy funded by unsettled proceeds. A paper fill cannot show
+   refuses a buy funded by unsettled proceeds. Buying with unsettled sale
+   proceeds and selling before they settle can be a free-riding violation
+   (IBKR's cash-account documentation, cited in ADR 0026, amendment of
+   2026-12-25). For a Cash-type IRA the decided budget source is
+   `cash-account` (below): built, but configured nowhere yet, so the paper
+   IRA stays on `total-cash` until its remaining slices land. Before live
+   the IRA needs either those slices and its configuration switched to
+   `cash-account`, or the switch to IRA Margin. A paper fill cannot show
    which type the real account is.
    Anything a newer account snapshot shows has gone is subtracted; a later
    cash increase does not enlarge this rebalance's budget. Cash already in
@@ -484,8 +491,10 @@ The owner recorded the real Traditional IRA as a **Cash** account with
 fractional trading enabled ([drill checklist](../runbooks/ira-drill-checklist-trad-ira.md),
 correction of 2026-11-29). The shipped planner uses `total-cash` for buys
 (`deploy/etc/engines/trad-ira.config`, ADR 0026, point 2, "Budget"), which
-needs the IRA Margin account plan decision D5 chose; switching the account
-is the owner's pending step before live (step 8 above).
+assumes the IRA Margin account plan decision D5 chose. Before live the IRA
+needs either the account switched to IRA Margin, the owner's pending step
+under D5, or the `cash-account` budget source finished and configured
+(ADR 0026, amendment of 2026-12-25; step 8 above).
 It uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
 amendment of 2026-11-29). Only D7-F is accepted at start. The engine
 refuses `"minimum-lot"` (D7-L) and keeps that rule only to replay

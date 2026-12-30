@@ -1691,8 +1691,11 @@ it sells again, sized from the 14 shares held.
   adapter, and its first month-end rebalance filled on 2026-12-01
   ([momentum](momentum.md), "Where this stands"). Still open for it:
   fractional orders (IBKR's API refuses them, so orders are whole shares)
-  and the owner's decision on buys from unsettled proceeds in the real
-  IRA, a cash account, before it goes live.
+  and, because the real IRA is a cash account, the rest of the
+  `cash-account` budget source before it goes live: covering sales the run
+  cannot see, the recorded settlement calendar and the adapter's cash
+  limit, then switching its configuration to it (ADR 0026, amendment of
+  2026-12-25).
 
 Re-delivery of released orders after a restart is built: see
 [re-delivery](redelivery.md). The README's
