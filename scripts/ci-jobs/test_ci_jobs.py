@@ -176,6 +176,16 @@ def deploy_targets(found):
     return set(SHARDS)
 
 
+PROFILE_PATH = "${{ runner.temp }}/profiles"
+
+
+def artifact_step(step, action, inputs, condition=None):
+    """Check the action and all its inputs, including the extraction layout (docs/development.md, "What CI runs")."""
+    return (step.keys() <= {"name", "uses", "with", "if"}
+            and re.fullmatch(f"actions/{action}-artifact@[0-9a-f]{{40}}", step.get("uses", ""))
+            and step.get("if") == condition and step.get("with") == inputs)
+
+
 def engine_coverage(found):
     """Count the split tests only with four runners and the current attempt's gate and floor."""
     shard = found["go-amd64-engine-shard"]
@@ -188,6 +198,16 @@ def engine_coverage(found):
     test = "./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}"
     if [step.get("run") for step in make_steps(shard)] != ["./scripts/go-mod-download.sh", test]:
         return False
+    prefix = "go-profile-${{ github.run_attempt }}-"
+    engine = "engine-${{ matrix.shard }}"
+    upload = {"if-no-files-found": "error", "retention-days": "1"}
+    if not artifact_step(found["go-amd64"]["steps"][-1], "upload",
+                         {**upload, "name": prefix + "rest", "path": "rest.out"}, FULL_SET):
+        return False
+    if not artifact_step(shard["steps"][-1], "upload",
+                         {**upload, "name": prefix + engine, "path": f"{engine}.out\n{engine}.json\n"}):
+        return False
+    fetch = {"name": "Download Go modules", "run": "./scripts/go-mod-download.sh"}
     listing = expected_deploy_gate()["steps"][-2].copy()
     listing["run"] = listing["run"].replace("deploy-jobs.json", "engine-jobs.json")
     require = {"name": "Require every engine shard",
@@ -197,7 +217,11 @@ def engine_coverage(found):
                       'python3 scripts/ci-jobs/check_shards.py engine < "$RUNNER_TEMP/engine-jobs.json"\n'}
     merge = {"name": "Merge profiles and check the coverage floor",
              "run": "./scripts/isolated-tmp/run.sh make coverage-merge"}
-    return make_steps(gate, FULL_SET_SUMMARY) == [listing, require, merge]
+    if make_steps(gate, FULL_SET_SUMMARY) != [fetch, listing, require, merge]:
+        return False
+    steps = gate["steps"]
+    download = steps[steps.index(merge) - 1]
+    return artifact_step(download, "download", {"pattern": prefix + "*", "path": PROFILE_PATH})
 
 
 # Make's flag and makefile variables, and the file a step writes to set any variable for later steps, under
@@ -260,6 +284,10 @@ def globs_env_file(text):
 def names_make_variable(node):
     """Whether any parsed key or scalar, as decoded, matches MAKE_VARIABLE (docs/development.md, "What CI runs")."""
     if isinstance(node, dict):
+        # Only the download input may use this exact runner.temp expression.
+        if (str(node.get("uses", "")).startswith("actions/download-artifact@")
+                and isinstance(node.get("with"), dict) and node["with"].get("path") == PROFILE_PATH):
+            node = {**node, "with": {**node["with"], "path": ""}}
         return any(names_make_variable(key) or names_make_variable(value) for key, value in node.items())
     if isinstance(node, list):
         return any(names_make_variable(item) for item in node)
@@ -275,8 +303,9 @@ def unrun(makefile, workflow):
     # Make reads its flags and extra makefiles from several variables, and a step can set any variable for
     # later steps through GITHUB_ENV; any of these names in the raw text or in a decoded value counts as no
     # check run (docs/development.md, "What CI runs").
+    raw = workflow.replace("\n          path: " + PROFILE_PATH + "\n", "\n", 1)
     if ("defaults" not in document and not unsafe_make_scope(document)
-            and not MAKE_VARIABLE.search(workflow) and not globs_env_file(workflow)
+            and not MAKE_VARIABLE.search(raw) and not globs_env_file(workflow)
             and not names_make_variable(document)):
         for name in required:
             run.update(targets_run(found[name]))
@@ -511,6 +540,36 @@ class CIJobsTest(unittest.TestCase):
             with self.subTest(old=old):
                 self.assertIn("coverage", unrun(self.makefile, self.changed(self.workflow, old, "")))
 
+    def test_coverage_requires_attempt_scoped_artifacts(self):
+        for job, action, fields in (
+                ("go-amd64", "upload", ("name", "path", "if-no-files-found")),
+                ("go-amd64-engine-shard", "upload", ("name", "path", "if-no-files-found")),
+                ("go-amd64-coverage", "download", ("pattern", "path", "merge-multiple"))):
+            for field in fields:
+                with self.subTest(job=job, field=field):
+                    found = jobs(self.workflow)
+                    step = next(s for s in found[job]["steps"]
+                                if s.get("uses", "").startswith(f"actions/{action}-artifact@"))
+                    if field == "merge-multiple":
+                        step["with"][field] = "true"
+                    else:
+                        del step["with"][field]
+                    self.assertFalse(engine_coverage(found))
+
+    def test_coverage_prefetches_modules_before_any_commands(self):
+        found = jobs(self.workflow)
+        gate = found["go-amd64-coverage"]
+        self.assertEqual(gate["steps"][2], {"name": "Download Go modules", "run": "./scripts/go-mod-download.sh"})
+        del gate["steps"][2]
+        self.assertFalse(engine_coverage(found))
+
+    def test_runner_temp_exception_is_only_for_the_profile_download_path(self):
+        path = "${{ runner.temp }}/profiles"
+        self.assertFalse(names_make_variable({"uses": "actions/download-artifact@" + "a" * 40,
+                                              "with": {"path": path}}))
+        self.assertTrue(names_make_variable({"run": "cd " + path}))
+        self.assertTrue(names_make_variable({"with": {"path": path + "/.."}}))
+
     def test_only_success_passes_the_engine_summary(self):
         found = jobs(self.workflow)
         self.assertIn("go-amd64-coverage", found)
@@ -560,7 +619,8 @@ class CIJobsTest(unittest.TestCase):
         merged = commands("coverage-merge")
         self.assertEqual(merged[1:], local[1:])
         self.assertEqual(shlex.split(merged[0]), ["python3", "scripts/go-test-shards/run.py", "--shards", "4",
-                                                  "--merge", "profiles", "--profile", "coverage.out"])
+                                                  "--merge", "$RUNNER_TEMP/profiles", "--attempt", "$GITHUB_RUN_ATTEMPT",
+                                                  "--profile", "coverage.out"])
 
     def test_go_arm64_runs_the_engine_tests_in_shards(self):
         # One unsplit run of cmd/engine under one 20-minute timeout is the risk the shard runner removes

@@ -17,10 +17,11 @@ after GRACE seconds), prints what each had written, and exits non-zero
 (docs/development.md, "Ending processes").
 
 CI can run just the other packages (--select rest) or one shard (--select K).
-The coverage job requires every runner's atomic profile (docs/development.md, "What CI runs").
+The coverage job requires every runner's atomic profile and matching shard
+partitions (docs/development.md, "What CI runs").
 
 Usage: run.py --shards N [--select all|rest|K] --shard-package ./cmd/engine [--times FILE] --profile coverage.out -- <go test flags>
-       run.py --shards N --merge DIR --profile coverage.out
+       run.py --shards N --merge DIR --attempt A --profile coverage.out
 """
 import argparse
 from decimal import Decimal, InvalidOperation
@@ -152,17 +153,57 @@ def merge_profiles(paths, out, *, required_mode=None):
     Path(out).write_text(mode + "\n" + "".join(f"{b} {c}\n" for b, c in blocks.items()))
 
 
-def merge_directory(directory, shards, out):
-    """Require exactly the profiles produced by this matrix and the other packages."""
-    names = ["rest.out", *(f"engine-{i}.out" for i in range(1, shards + 1))]
-    if not directory.is_dir():
+def require_entries(directory, expected):
+    if directory.is_symlink() or not directory.is_dir():
         raise ShardError(f"missing profile directory {directory}")
     actual = {path.name for path in directory.iterdir()}
-    expected = set(names)
     if actual != expected:
-        raise ShardError(f"expected {len(names)} profiles in {directory}, "
-                         f"missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
-    merge_profiles([directory / name for name in names], out, required_mode="mode: atomic")
+        raise ShardError(f"{directory}: missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
+
+
+def read_partition(path, shards, selected):
+    """The full partition used by the runner assigned to this artifact."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ShardError(f"cannot read {path}: {e}") from e
+    if (not isinstance(data, dict)
+            or type(data.get("shards")) is not int or data["shards"] != shards
+            or type(data.get("selected")) is not int or data["selected"] != selected):
+        raise ShardError(f"{path}: invalid manifest for shard {selected}/{shards}")
+    groups = data.get("partition")
+    if not isinstance(groups, list) or len(groups) != shards:
+        raise ShardError(f"{path}: expected {shards} groups")
+    for group in groups:
+        if (not isinstance(group, list) or not group
+                or not all(isinstance(name, str) and NAME.fullmatch(name) for name in group)):
+            raise ShardError(f"{path}: expected a non-empty list of test names per shard")
+    return groups
+
+
+def merge_directory(directory, shards, attempt, out):
+    """Require one separate artifact per runner from this attempt (docs/development.md, "What CI runs")."""
+    names = ["rest", *(f"engine-{i}" for i in range(1, shards + 1))]
+    prefix = f"go-profile-{attempt}-"
+    require_entries(directory, {prefix + name for name in names})
+    profiles = []
+    partition = None
+    for k, name in enumerate(names):
+        folder = directory / (prefix + name)
+        profile = folder / f"{name}.out"
+        manifest = folder / f"{name}.json"
+        files = [profile, manifest] if k else [profile]
+        require_entries(folder, {path.name for path in files})
+        for path in files:
+            if path.is_symlink() or not path.is_file():
+                raise ShardError(f"expected a regular file at {path}")
+        if k:
+            groups = read_partition(manifest, shards, k)
+            if partition is not None and groups != partition:
+                raise ShardError(f"{manifest}: partition differs from shard 1")
+            partition = groups
+        profiles.append(profile)
+    merge_profiles(profiles, out, required_mode="mode: atomic")
 
 
 def rest_parallelism(cpus, shards):
@@ -298,6 +339,7 @@ def main(argv):
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--select", default="all", metavar="all|rest|K")
     mode.add_argument("--merge", type=Path, metavar="DIR")
+    p.add_argument("--attempt", type=int)
     p.add_argument("--shard-package")
     p.add_argument("--profile", required=True)
     p.add_argument("--times", type=Path, metavar="FILE")
@@ -307,10 +349,14 @@ def main(argv):
     if a.shards < 1:
         raise ShardError("--shards must be at least 1")
     if a.merge is not None:
+        if a.attempt is None or a.attempt < 1:
+            raise ShardError("--merge requires a positive --attempt")
         if flags or a.shard_package or a.times:
-            p.error("--merge takes only --profile and --shards")
-        merge_directory(a.merge, a.shards, a.profile)
+            p.error("--merge takes only --profile, --shards and --attempt")
+        merge_directory(a.merge, a.shards, a.attempt, a.profile)
         return 0
+    if a.attempt is not None:
+        p.error("--attempt requires --merge")
     if not a.shard_package:
         p.error("--shard-package is required for tests")
     selected = None
@@ -360,6 +406,10 @@ def main(argv):
             print("FAIL: " + "; ".join(failed), file=sys.stderr)
             return 1
         merge_profiles([job.profile for job in jobs], a.profile)
+        if selected is not None:
+            manifest = {"shards": a.shards, "selected": selected, "partition": shards}
+            path = Path(a.profile).with_name(f"engine-{selected}.json")
+            path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
     if a.select == "all":
         print(f"{a.shard_package}: {len(names)} tests in {len(shards)} shards, each run once", flush=True)
     return 0

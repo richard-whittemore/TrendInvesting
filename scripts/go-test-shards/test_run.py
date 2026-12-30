@@ -71,6 +71,18 @@ class RecordTimesTest(unittest.TestCase):
 
 
 class EngineTimesTest(unittest.TestCase):
+    def test_ci_recipes_keep_the_literal_test_flags_used_by_isolated_tmp(self):
+        makefile = (RUN.parents[2] / "Makefile").read_text()
+
+        def flags(target):
+            recipe = makefile.split(f"\n{target}:\n\t", 1)[1].splitlines()[0]
+            return recipe.split(" -- ", 1)[1].split()
+
+        local = flags("test")
+        self.assertEqual(local, FLAGS)
+        for target in ("rest-test", "engine-shard-test"):
+            self.assertEqual(flags(target), local)
+
     def test_make_and_ci_pass_the_engine_timings_to_the_runner(self):
         root = RUN.parents[2]
         timings = "scripts/go-test-shards/engine-times.json"
@@ -211,12 +223,22 @@ class MergeDirectoryTest(unittest.TestCase):
         self.directory.mkdir()
         self.out = Path(folder.name) / "merged.out"
         for name in ("rest", "engine-1", "engine-2"):
-            (self.directory / f"{name}.out").write_text(
+            self.artifact(name).mkdir()
+            (self.artifact(name) / f"{name}.out").write_text(
                 f"mode: atomic\n{name.split('-')[0]}.go:1.1,2.2 1 1\n")
+        for k in (1, 2):
+            self.manifest(k).write_text(json.dumps(
+                {"shards": 2, "selected": k, "partition": [["TestA"], ["TestB"]]}))
+
+    def artifact(self, name):
+        return self.directory / f"go-profile-7-{name}"
+
+    def manifest(self, k):
+        return self.artifact(f"engine-{k}") / f"engine-{k}.json"
 
     def merge(self):
         return subprocess.run([sys.executable, RUN, "--shards", "2", "--merge", self.directory,
-                               "--profile", self.out], capture_output=True, text=True, timeout=10)
+                               "--attempt", "7", "--profile", self.out], capture_output=True, text=True, timeout=10)
 
     def refused(self, message):
         result = self.merge()
@@ -229,23 +251,57 @@ class MergeDirectoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.out.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\nengine.go:1.1,2.2 1 2\n")
 
-    def test_merge_requires_the_exact_profile_set(self):
-        extra = self.directory / "engine-3.out"
-        extra.write_text((self.directory / "engine-1.out").read_text())
-        self.refused("engine-3.out")
-        (self.directory / "engine-2.out").unlink()
-        self.refused("engine-2.out")
-        extra.unlink()
+    def test_extra_artifact_cannot_overwrite_an_expected_profile(self):
+        self.artifact("extra").mkdir()
+        (self.artifact("extra") / "engine-2.out").write_text("mode: atomic\nx.go:1.1,2.2 1 9\n")
+        self.refused("go-profile-7-extra")
+
+    def test_missing_artifact_cannot_be_supplied_by_another_attempt(self):
+        self.artifact("rest").rename(self.directory / "go-profile-6-rest")
+        self.refused("go-profile-7-rest")
+
+    def test_merge_requires_an_attempt_even_with_complete_flat_profiles(self):
+        flat = self.directory.parent / "flat"
+        flat.mkdir()
+        for path in self.directory.glob("*/*.out"):
+            path.rename(flat / path.name)
+        with self.assertRaisesRegex(run.ShardError, "--attempt"):
+            run.main(["--shards", "2", "--merge", str(flat), "--profile", str(self.out)])
+        self.assertFalse(self.out.exists())
+
+    def test_merge_requires_matching_partitions_and_one_selection_per_folder(self):
+        path = self.manifest(2)
+        manifest = json.loads(path.read_text())
+        for change in ({"partition": [["TestA", "TestC"], ["TestB"]]},
+                       {"selected": 1}, {"shards": 3}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps(dict(manifest, **change)))
+                self.refused("engine-2.json")
+
+    def test_merge_requires_every_manifest(self):
+        self.manifest(2).unlink()
+        self.refused("engine-2.json")
+
+    def test_extra_file_in_an_artifact_is_refused(self):
+        (self.artifact("rest") / "extra").touch()
+        self.refused("extra")
+
+    def test_profile_in_the_wrong_artifact_is_refused(self):
+        (self.artifact("rest") / "rest.out").rename(self.artifact("engine-1") / "rest.out")
+        self.refused("rest.out")
+
+    def test_missing_profile_is_refused(self):
+        (self.artifact("engine-2") / "engine-2.out").unlink()
         self.refused("engine-2.out")
 
     def test_merge_refuses_empty_and_header_only_profiles(self):
         for contents in ("", "mode: atomic\n", "mode: atomic\n  \n"):
             with self.subTest(contents=contents):
-                (self.directory / "rest.out").write_text(contents)
+                (self.artifact("rest") / "rest.out").write_text(contents)
                 self.refused("rest.out")
 
     def test_merge_refuses_wrong_mode_even_when_all_agree(self):
-        for path in self.directory.iterdir():
+        for path in self.directory.glob("*/*.out"):
             path.write_text("mode: set\nx.go:1.1,2.2 1 1\n")
         self.refused("atomic")
 
@@ -416,6 +472,8 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(tests[0][-3:], ["-run", pattern, "./cmd/engine"])
                 self.assertIn(f"shard {k}/2", result.stdout)
                 self.assertEqual(self.profile.read_text(), "mode: atomic\nengine.go:1.1,2.2 1 1\n")
+                self.assertEqual(json.loads((self.profile.parent / f"engine-{k}.json").read_text()),
+                                 {"shards": 2, "selected": k, "partition": [["TestC"], ["TestB", "TestA"]]})
 
     def test_invalid_selection_fails_before_starting_go(self):
         for k in (0, -1, 3, "bad"):

@@ -50,9 +50,8 @@ fmt-check-test:
 # the timeout on CI's amd64 runner.
 ENGINE_TEST_SHARDS ?= 4
 GO_TEST_SHARDS = python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --shard-package ./cmd/engine --times scripts/go-test-shards/engine-times.json
-GO_TEST_FLAGS := -race -timeout 20m -covermode=atomic
 test:
-	$(GO_TEST_SHARDS) --profile $(COVERAGE_PROFILE) -- $(GO_TEST_FLAGS)
+	$(GO_TEST_SHARDS) --profile $(COVERAGE_PROFILE) -- -race -timeout 20m -covermode=atomic
 
 coverage: test
 	go tool cover -func=$(COVERAGE_PROFILE) | tee coverage.txt
@@ -62,13 +61,13 @@ coverage: test
 # counters can be checked against the floor (docs/development.md, "What CI runs").
 .PHONY: rest-test engine-shard-test coverage-merge
 rest-test:
-	$(GO_TEST_SHARDS) --select rest --profile rest.out -- $(GO_TEST_FLAGS)
+	$(GO_TEST_SHARDS) --select rest --profile rest.out -- -race -timeout 20m -covermode=atomic
 
 engine-shard-test:
-	$(GO_TEST_SHARDS) --select "$(SHARD)" --profile "engine-$(SHARD).out" -- $(GO_TEST_FLAGS)
+	$(GO_TEST_SHARDS) --select "$(SHARD)" --profile "engine-$(SHARD).out" -- -race -timeout 20m -covermode=atomic
 
 coverage-merge:
-	python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --merge profiles --profile $(COVERAGE_PROFILE)
+	python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --merge "$$RUNNER_TEMP/profiles" --attempt "$$GITHUB_RUN_ATTEMPT" --profile $(COVERAGE_PROFILE)
 	go tool cover -func=$(COVERAGE_PROFILE) | tee coverage.txt
 	COVERAGE_MIN=$(COVERAGE_MIN) ./scripts/check-coverage.sh $(COVERAGE_PROFILE)
 

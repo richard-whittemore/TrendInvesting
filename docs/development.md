@@ -296,7 +296,7 @@ nothing there.
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main-ci` runs the same checks as local `check-main` with `rest-test` in place of `coverage`. It uploads `rest.out` on full runs. |
-| `go-amd64-engine-shard` | Four runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out`. |
+| `go-amd64-engine-shard` | Four runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
 | `go-amd64-coverage` | Requires `go-amd64` and all four engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
@@ -310,9 +310,14 @@ once with a completed success. This catches a cancelled shard even if the
 matrix reports success. Re-run all jobs after a failure. A partial rerun
 that omits a shard cannot pass the summary.
 
-The intermediate coverage artifacts include the attempt number in their
-names. The merge requires exactly `rest.out` and `engine-1.out` through
-`engine-4.out` in `profiles/`, each with an atomic header and counters.
+The coverage job downloads each artifact into its own folder under
+`$RUNNER_TEMP/profiles`, outside the checkout. For attempt A, `make coverage-merge`
+passes `--attempt "$GITHUB_RUN_ATTEMPT"` to the runner. It requires exactly
+`go-profile-A-rest` with only `rest.out` and `go-profile-A-engine-K` for K
+from 1 through 4, each with only `engine-K.out` and its `engine-K.json`
+manifest. A missing, extra or misplaced file or folder fails the merge.
+Each profile must have an atomic header and counters. The manifests must
+agree on the full partition and select each shard once ("Sharded Go tests").
 The job adds `coverage.txt` to its summary and keeps it and `coverage.out`
 in `go-coverage` for 14 days, including when the floor fails.
 
@@ -335,8 +340,8 @@ the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs directly or through the deploy summary, when a check in
 the test's own list is gone from `check-run`, when a step that runs one has
 a condition or may fail unnoticed, when a full-set job's condition is not the
-full set's, when the engine matrix, its attempt check or its merge is
-missing, when a deploy shard's job has any key or its
+full set's, when the engine matrix, its attempt check, artifact uploads,
+download, module prefetch or merge is missing, when a deploy shard's job has any key or its
 test step any line the test does not expect, when `adapter-test` no longer runs both
 adapter suites, when `go` differs in any line but a comment from the job the
 test expects, or when a job is missing from its `needs`. So a new shared check is added to `check-common` and to
@@ -375,7 +380,8 @@ and `"$RUNNER_TEMP/engine-jobs.json"`
 that `ci.yml` uses, followed by a space or the line end and not straight
 after `=` (so `"$RUNNER_TEMP";`, `"$RUNNER_TEMP/bin"/..` and
 `t="$RUNNER_TEMP"` all count); `_temp` and `RUNNER_WORKSPACE`; the
-`runner` context as `runner.temp`, `runner.*` or any `runner[...]` index;
+`runner` context as `runner.temp`, `runner.*` or any `runner[...]` index
+except the coverage download's exact `path: ${{ runner.temp }}/profiles` input;
 a `github` index that is not one quoted literal, or `github.*`; the words
 `printenv` and `eval`; any `fromJSON`, `toJSON` or `format` call (`join(runner.*, ' ')`
 fails as `runner.*`); the `github` context used whole, before `)`, `]`, a comma, `||` or
@@ -505,7 +511,7 @@ does not fail a run. The versions and checksums are unchanged by this.
   The URL ends the curl command so the shell cannot exit successfully between
   the fetch and the check.
 - The Go tools (golangci-lint, staticcheck, govulncheck, gremlins): the
-  `go-amd64` job, each engine shard and the weekly mutation workflow first run
+  `go-amd64` job, each engine shard, `go-amd64-coverage` and the weekly mutation workflow first run
   `./scripts/go-mod-download.sh` in an unconditional step with only `run`
   and an optional `name`. Run all Go commands, make targets (including
   `deps`) and other repository scripts after the fetch.
@@ -659,7 +665,13 @@ runs the other packages without building the engine test listing. Each
 engine runner uses `--select K` to compute the full partition and run only
 its own group, numbered from 1. This gives each shard its own processors
 so contention with other tests cannot consume its timeout. A single-shard
-run fails if the partition has fewer groups than requested.
+run fails if the partition has fewer groups than requested. After a successful
+run, the runner writes the shard count (`shards`), K (`selected`) and all
+groups as ordered lists of test names (`partition`) beside the profile in
+`engine-K.json`. Before summing counters, the merge checks that every
+manifest reports the configured count, selects the shard named by its
+folder and has the same partition as every other runner. This catches
+different listings that would otherwise leave tests out of the combined run.
 
 Slow tests can cluster in one shard and exhaust its timeout. All test runs
 pass `--times scripts/go-test-shards/engine-times.json` to balance the
