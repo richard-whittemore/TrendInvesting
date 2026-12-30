@@ -22,8 +22,8 @@ import glob
 import os
 
 from . import massive, nyse_calendar, record
-from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_recording, fetch_context,
-                    grouped_bars, require_settled)
+from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_header, check_bar_recording,
+                    check_listing, fetch_context, grouped_bars, raw_bar_problem, require_settled)
 
 KINDS = ("splits", "dividends")
 
@@ -91,7 +91,7 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
             raise MissingData("found {} of {} sessions in {} weekdays up to {}".format(have, sessions, max_weekdays, asof))
         path = _path(directory, day)
         if os.path.exists(path):
-            read_grouped(path, day)
+            verify_grouped(path, day)
             have += 1
             continue
         rec = fetch_grouped(client, day, now, settle)
@@ -102,7 +102,7 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
             # recorded the session between the check above and this write: a
             # recording is written once, so that one stands (record.py), and
             # it is checked as one found on disk is.
-            read_grouped(path, day)
+            verify_grouped(path, day)
             have += 1
             continue
         fetched += 1
@@ -115,6 +115,35 @@ def read_grouped(path, day):
     rec = record.read(path)
     check_bar_recording(rec, path, "grouped", day, Gap)
     return rec
+
+
+def verify_grouped(path, day):
+    """Checks the grouped recording at ``path`` for ``day`` as read_grouped does, holding one bar and
+    CHUNK characters, never the whole file: it accepts and refuses exactly what read_grouped does, with
+    the same exception and message. Used where a backfill finds a session recorded and does not use its
+    bars (docs/manual/market-data.md, "Memory the data job needs").
+
+    A file that fails its digest is Corrupt whatever else is wrong with it, as read_grouped reads before
+    it checks: iter_rows raises Corrupt after the last bar and gives the other fields only then, so the
+    first refused bar is remembered and raised only after the stream completes and the record's own
+    checks have run, in check_bar_recording's order. Any refusal of
+    iter_rows (a file not in write's layout that read accepts, a record that is not an object, or one with
+    no list of bars) is decided by read_grouped itself, as record.verify decides it by read."""
+    header, count, problem, refused = {}, 0, None, False
+    try:
+        for row in record.iter_rows(path, header, "bars"):
+            if problem is None:
+                problem = raw_bar_problem(row, count, day, path)
+            count += 1
+    except (record.Corrupt, ValueError, RecursionError, AttributeError):
+        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
+    if refused:
+        read_grouped(path, day)
+        return
+    check_bar_header(header, path, "grouped", day, Gap, count > 0)
+    check_listing(header.get("adjusted"), True, path)
+    if problem is not None:
+        raise MissingData(problem)
 
 
 def record_actions(client, first, last, directory, now=_now, settle=SETTLE):

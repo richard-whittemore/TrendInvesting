@@ -594,5 +594,54 @@ class RecordedWindowCheckMemoryTest(unittest.TestCase):
         self.assertLess(peak, CHECK_ALLOWANCE, "collision check peak {:.1f} MB".format(peak / 1e6))
 
 
+# A grouped session a backfill finds recorded, on disk or written by another
+# job first, is checked a bar at a time, so its peak stays under
+# CHECK_ALLOWANCE whatever the recording's size (read whole, the parsed
+# record and the canonical text's copies peaked at several times the file).
+GROUPED_DAY = dt.date(2026, 3, 26)
+
+
+def grouped_session(bars):
+    ms = midnight_ms(GROUPED_DAY)
+    return {"kind": "grouped", "source": "massive", "session": GROUPED_DAY.isoformat(),
+            "fetched_at": "2026-03-26T21:05:00Z", "adjusted": False,
+            "bars": [{"T": "X{:06d}".format(n), "o": 10.0 + n, "h": 11.0 + n, "l": 9.0 + n, "c": 10.5 + n,
+                      "v": 1000 + n, "vw": 10.4 + n, "n": 50, "t": ms} for n in range(bars)]}
+
+
+class RecordedGroupedCheckMemoryTest(unittest.TestCase):
+    def test_a_backfill_checks_a_recorded_session_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, grouped_session(WRITE_ROWS))
+            size = os.path.getsize(path)
+            self.assertGreater(size, 20 * 1000 * 1000)
+            got = []
+            peak = traced(lambda: got.append(history.backfill(None, d, asof=GROUPED_DAY, sessions=1)))
+        self.assertEqual(got, [{"sessions": 1, "fetched": 0}])
+        print("a backfill's grouped check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, CHECK_ALLOWANCE, "grouped check peak {:.1f} MB".format(peak / 1e6))
+
+    def test_a_session_another_job_records_first_is_checked_without_reading_it_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            rec = grouped_session(WRITE_ROWS)
+            client, _, _ = make_client({"status": "OK", "adjusted": False, "resultsCount": 1,
+                                        "results": rec["bars"][:1]})
+            fetch = client.grouped
+
+            def racing_fetch(session):
+                body = fetch(session)
+                record.write(d, rec)   # the other job's recording lands first
+                rec["bars"].clear()
+                return body
+            client.grouped = racing_fetch
+            got = []
+            peak = traced(lambda: got.append(history.backfill(client, d, asof=GROUPED_DAY, sessions=1,
+                                                              now=lambda: NOW)))
+            size = os.path.getsize(os.path.join(d, "grouped_2026-03-26.json"))
+        self.assertEqual(got, [{"sessions": 1, "fetched": 0}])
+        print("a collision's grouped check: {:.2f} MB for a {:.1f} MB recording".format(peak / 1e6, size / 1e6))
+        self.assertLess(peak, CHECK_ALLOWANCE, "collision grouped check peak {:.1f} MB".format(peak / 1e6))
+
+
 if __name__ == "__main__":
     unittest.main()

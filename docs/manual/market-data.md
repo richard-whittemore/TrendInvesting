@@ -961,7 +961,11 @@ one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
 0.5 MB (read whole, as before 2026-12-26, about 144 MB). The sectors job's
 rerun check of the screener recording is a row at a time too (the iShares
-recording is one text with no list of rows, so it is always read whole). Of
+recording is one text with no list of rows, so it is always read whole). A
+backfill that finds a session's grouped bars already recorded, on disk or
+written first by another job, checks them a bar at a time too: checking a
+synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
+148 MB). Of
 the recordings checked a row at a time, only one that fails that check is
 read whole, so it is accepted or refused exactly as before, with the same
 message. A valid recording not laid out as the job
