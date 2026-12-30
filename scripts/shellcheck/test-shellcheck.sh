@@ -8,7 +8,7 @@
 # - a workflow with no pin fails, never skips;
 # - the install advice links the pinned release and never suggests brew;
 # - the pin is set once, at workflow level, and the job that runs make
-#   check-main installs the checksum-verified release;
+#   check-main-ci installs the checksum-verified release;
 # - the same workflow cancels only the jobs of a pull request's replaced head;
 #   on main it never cancels a run that has started, only a waiting one that a
 #   newer one replaces (docs/development.md, "Local checks").
@@ -97,24 +97,24 @@ if grep -q "brew install shellcheck\|brew upgrade shellcheck" "$work/out"; then
 fi
 
 # One pin for every job: SHELLCHECK_VERSION and SHELLCHECK_SHA256 are set once,
-# in the workflow-level env, and the job that runs make check-main (which runs this
+# in the workflow-level env, and the job that runs make check-main-ci (which runs this
 # lint) installs the verified release before it.
 ci="$root/.github/workflows/ci.yml"
 [ "$(grep -c '^ *SHELLCHECK_VERSION:' "$ci")" -eq 1 ] || fail "SHELLCHECK_VERSION is not set exactly once"
 grep -q '^  SHELLCHECK_VERSION:' "$ci" || fail "SHELLCHECK_VERSION is not in the workflow-level env"
 grep -q '^  SHELLCHECK_SHA256:' "$ci" || fail "SHELLCHECK_SHA256 is not in the workflow-level env"
 job=$(awk '/^  [a-z0-9-]+:$/ { in_job = ($0 == "  go-amd64:") } in_job' "$ci")
-printf '%s\n' "$job" | grep -q 'make check-main' || fail "the go-amd64 job no longer runs make check-main"
-printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check-main"
+printf '%s\n' "$job" | grep -q 'make check-main-ci' || fail "the go-amd64 job no longer runs make check-main-ci"
+printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check-main-ci"
 printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
 # The install comes before the check that needs it; comment lines don't count.
 steps=$(printf '%s\n' "$job" | grep -v '^ *#')
 install_line=$(printf '%s\n' "$steps" | grep -n 'sha256sum -c' | head -n 1 | cut -d: -f1)
-check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main' | head -n 1 | cut -d: -f1)
+check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main-ci' | head -n 1 | cut -d: -f1)
 [ -n "$install_line" ] || fail "the go-amd64 job has no step that verifies a checksum"
-[ -n "$check_line" ] || fail "the go-amd64 job has no step that runs make check-main"
+[ -n "$check_line" ] || fail "the go-amd64 job has no step that runs make check-main-ci"
 [ "$install_line" -lt "$check_line" ] \
-  || fail "the go-amd64 job installs the verified shellcheck after the step that runs make check-main"
+  || fail "the go-amd64 job installs the verified shellcheck after the step that runs make check-main-ci"
 
 # A push to a pull request cancels the unfinished jobs of the head it replaced,
 # and marking a draft ready cancels its light-set jobs, which the full run
@@ -146,7 +146,7 @@ needed=$(needed_jobs "$ci")
 for name in $needed; do
   job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")
   group=ci-$name
-  if [ "$name" = deploy-amd64-shard ]; then group="$group-\${{ matrix.shard }}"; fi
+  if [ "$name" = deploy-amd64-shard ] || [ "$name" = go-amd64-engine-shard ]; then group="$group-\${{ matrix.shard }}"; fi
   printf '%s\n' "$job" | grep -qxF "      group: $group-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
     || fail "ci.yml's $name has no group per pull request, or shares one with a reopened run or a run on main"
   printf '%s\n' "$job" | grep -qxF "      cancel-in-progress: \${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}" \

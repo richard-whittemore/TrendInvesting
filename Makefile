@@ -49,12 +49,25 @@ fmt-check-test:
 # merged (docs/development.md, "Sharded Go tests"); one process took most of
 # the timeout on CI's amd64 runner.
 ENGINE_TEST_SHARDS ?= 4
+GO_TEST_SHARDS = python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --shard-package ./cmd/engine --times scripts/go-test-shards/engine-times.json
 test:
-	python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --shard-package ./cmd/engine \
-		--times scripts/go-test-shards/engine-times.json \
-		--profile $(COVERAGE_PROFILE) -- -race -timeout 20m -covermode=atomic
+	$(GO_TEST_SHARDS) --profile $(COVERAGE_PROFILE) -- -race -timeout 20m -covermode=atomic
 
 coverage: test
+	go tool cover -func=$(COVERAGE_PROFILE) | tee coverage.txt
+	COVERAGE_MIN=$(COVERAGE_MIN) ./scripts/check-coverage.sh $(COVERAGE_PROFILE)
+
+# On amd64 CI each runner writes its own profile. Only the combined
+# counters can be checked against the floor (docs/development.md, "What CI runs").
+.PHONY: rest-test engine-shard-test coverage-merge
+rest-test:
+	$(GO_TEST_SHARDS) --select rest --profile rest.out -- -race -timeout 20m -covermode=atomic
+
+engine-shard-test:
+	$(GO_TEST_SHARDS) --select "$(SHARD)" --profile "engine-$(SHARD).out" -- -race -timeout 20m -covermode=atomic
+
+coverage-merge:
+	python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --merge "$$RUNNER_TEMP/profiles" --attempt "$$GITHUB_RUN_ATTEMPT" --profile $(COVERAGE_PROFILE)
 	go tool cover -func=$(COVERAGE_PROFILE) | tee coverage.txt
 	COVERAGE_MIN=$(COVERAGE_MIN) ./scripts/check-coverage.sh $(COVERAGE_PROFILE)
 
@@ -283,7 +296,7 @@ ci-jobs-test:
 # of the first has ended), and a later run there keeps go test's cached
 # results (docs/development.md, "Local checks", which also lists the inputs
 # that cache does not see).
-.PHONY: check-run check-main
+.PHONY: check-run check-main check-main-ci check-setup check-common
 check:
 	./scripts/isolated-tmp/run.sh $(MAKE) check-run
 
@@ -297,5 +310,8 @@ check:
 # check-run is everything; CI runs its three parts in parallel
 # (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test rule-surface-test shadow-replay-test isolated-tmp-test parallel-tests-test go-test-shards-test ci-jobs-test
+check-main: check-setup coverage check-common
+check-main-ci: check-setup rest-test check-common
+check-setup: deps lint
+check-common: vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test rule-surface-test shadow-replay-test isolated-tmp-test parallel-tests-test go-test-shards-test ci-jobs-test
 check-run: check-main marketdata-full-test deploy-test

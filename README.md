@@ -634,9 +634,11 @@ CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
-A draft runs `make check-main` on amd64, workflow and shell
-lint and the rule-surface check. Marking it ready for
-review runs the rest (`docs/development.md`, "What CI runs").
+On amd64 each shard has its own runner. CI merges their coverage with
+the other packages before checking the floor. A draft runs `make check-main-ci`
+on amd64, workflow and shell lint and the rule-surface check. The engine
+shards and coverage floor wait until the pull request is ready for
+review, along with the rest of the full set (`docs/development.md`, "What CI runs").
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
