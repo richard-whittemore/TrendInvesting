@@ -8,9 +8,12 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
 func main() {
@@ -80,7 +83,7 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 		input = e.Sequence
 	}
 
-	var previous string
+	var links stateLinks
 	for start := 0; start < len(entries) && entries[start].Envelope.Sequence <= want; {
 		end := start + 1
 		for end < len(entries) && entries[end].Kind != journal.KindInput {
@@ -94,24 +97,72 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 			if end != 1 {
 				return nil, fmt.Errorf("record 2: configuration must stand alone")
 			}
+			var err error
+			links, err = openingLinks(in)
+			if err != nil {
+				return nil, fmt.Errorf("record 1: %w", err)
+			}
 		} else {
-			state, err := groupState(entries[start:end], start+1, entries[0].Envelope.ID, previous)
+			state, err := groupState(entries[start:end], start+1, links)
 			if err != nil {
 				return nil, err
 			}
 			if in.Sequence == want {
 				return state, nil
 			}
-			previous = entries[end-1].Envelope.ID
+			links.previous = entries[end-1].Envelope.ID
 		}
 		start = end
 	}
 	return nil, fmt.Errorf("no state for input %d", want)
 }
 
+// Every predecessor has already matched the same opening account and
+// strategy. Only its state ID changes between groups (ADR 0030 §§1–2, 4).
+type stateLinks struct {
+	configurationID, hash, version string
+	account, strategy, previous    string
+}
+
+// openingLinks derives the run identity without load-time defaults
+// (ADR 0016, ADR 0030 §1). readEntries has checked the header stamp.
+func openingLinks(in event.Envelope) (stateLinks, error) {
+	if in.Source != "engine" {
+		return stateLinks{}, fmt.Errorf("configuration source mismatch")
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := event.DecodeStrict(in.Payload, &cfg); err != nil {
+		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
+	}
+	if err := cfg.ValidateSchema(in.SchemaVersion); err != nil {
+		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
+	}
+	// The file readers already reject repeated keys. Struct decoding
+	// still folds case and repairs broken text (ADR 0030 §1, engine manual).
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(in.Payload, &fields); err != nil {
+		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
+	}
+	if fields["account_id"] == nil || fields["strategy_id"] == nil ||
+		strings.TrimSpace(cfg.AccountID) != cfg.AccountID || strings.ContainsRune(cfg.AccountID, utf8.RuneError) {
+		return stateLinks{}, fmt.Errorf("invalid configuration identity")
+	}
+	if event.TargetWeightConfigurationHash(cfg) != in.ConfigurationHash {
+		return stateLinks{}, fmt.Errorf("configuration hash mismatch")
+	}
+	id, _, _, err := event.DecomposeStrategyVersion(in.StrategyVersion)
+	if err != nil || id != cfg.StrategyID {
+		return stateLinks{}, fmt.Errorf("strategy version mismatch")
+	}
+	return stateLinks{
+		configurationID: in.ID, hash: in.ConfigurationHash, version: in.StrategyVersion,
+		account: cfg.AccountID, strategy: cfg.StrategyID,
+	}, nil
+}
+
 // groupState requires one concluding replacement. A stopping mark blocks
 // even a seemingly complete replacement (ADR 0030 §§1, 3–4).
-func groupState(group []journal.Entry, record int, configuration, previous string) (*event.AccountStatePayload, error) {
+func groupState(group []journal.Entry, record int, links stateLinks) (*event.AccountStatePayload, error) {
 	in := group[0].Envelope
 	if in.Type == event.TargetWeightConfigurationEventType {
 		return nil, fmt.Errorf("record %d: repeated configuration", record)
@@ -147,7 +198,7 @@ func groupState(group []journal.Entry, record int, configuration, previous strin
 			if err != nil {
 				return nil, fmt.Errorf("record %d: %w", record+i, err)
 			}
-			if field := linkMismatch(in, d, &state, configuration, previous, markID); field != "" {
+			if field := linkMismatch(in, d, &state, links, markID); field != "" {
 				return nil, fmt.Errorf("record %d: %s mismatch", record+i, field)
 			}
 			return &state, nil
@@ -159,7 +210,8 @@ func groupState(group []journal.Entry, record int, configuration, previous strin
 // linkMismatch checks the decoded replacement against recorded evidence.
 // The codec requires exactly one of start and predecessor, and a refusal
 // reference exactly for a refused report (ADR 0030 §§2–4).
-func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, configuration, previous, markID string) string {
+func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, links stateLinks, markID string) string {
+	stamp := replay.Stamp(in, d, d.Sequence)
 	switch {
 	case state.InputID != in.ID:
 		return "input ID"
@@ -167,13 +219,29 @@ func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, config
 		return "input type"
 	case state.InputSequence != in.Sequence:
 		return "input sequence"
-	case d.CausationID != in.ID:
+	case d.CausationID != stamp.CausationID:
 		return "causation"
+	case d.CorrelationID != stamp.CorrelationID:
+		return "correlation"
+	case d.Source != "target-weight":
+		return "source"
+	case !d.EventTime.Equal(in.EventTime):
+		return "event time"
+	case !d.RecordedAt.Equal(in.RecordedAt):
+		return "recorded at"
+	case d.ConfigurationHash != links.hash:
+		return "configuration hash"
+	case d.StrategyVersion != links.version:
+		return "strategy version"
+	case state.AccountID != links.account:
+		return "account"
+	case state.StrategyID != links.strategy:
+		return "strategy"
 	case d.ID != fmt.Sprintf("account-state:%d", in.Sequence):
 		return "state ID"
-	case state.Start != nil && (previous != "" || state.Start.ConfigurationInputID != configuration):
+	case state.Start != nil && (links.previous != "" || state.Start.ConfigurationInputID != links.configurationID):
 		return "start"
-	case state.PreviousStateID != nil && *state.PreviousStateID != previous:
+	case state.PreviousStateID != nil && *state.PreviousStateID != links.previous:
 		return "predecessor"
 	}
 	var reference string
@@ -189,10 +257,16 @@ func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, config
 // readEntries keeps the interleaved order and record kinds in both formats
 // (ADR 0030 §4). Only a durable log has commits.
 func readEntries(format string, f io.Reader) ([]journal.Entry, error) {
+	var entries []journal.Entry
+	var hash, version string
 	switch format {
 	case "log":
 		recovery, err := journal.RecoverLog(f)
-		return recovery.Entries, err
+		if err != nil {
+			return nil, err
+		}
+		entries = recovery.Entries
+		hash, version = recovery.Header.ConfigurationHash, recovery.Header.StrategyVersion
 	case "journal":
 		header, records, err := journal.Read(f)
 		if err != nil {
@@ -201,12 +275,22 @@ func readEntries(format string, f io.Reader) ([]journal.Entry, error) {
 		if _, err := journal.VerifyRecords(header, records); err != nil {
 			return nil, err
 		}
-		entries := make([]journal.Entry, len(records))
+		hash, version = header.ConfigurationHash, header.StrategyVersion
+		entries = make([]journal.Entry, len(records))
 		for i, r := range records {
 			entries[i] = journal.Entry{Kind: r.Kind, Envelope: r.Envelope}
 		}
-		return entries, nil
 	default:
 		return nil, fmt.Errorf("unknown recording format %q", format)
 	}
+	if len(entries) > 0 {
+		first := entries[0].Envelope
+		if first.ConfigurationHash != hash {
+			return nil, fmt.Errorf("record 1: header configuration hash mismatch")
+		}
+		if first.StrategyVersion != version {
+			return nil, fmt.Errorf("record 1: header strategy version mismatch")
+		}
+	}
+	return entries, nil
 }

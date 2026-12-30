@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -39,6 +41,16 @@ func setPayload(t *testing.T, e *event.Envelope, p any) {
 	e.Payload, e.PayloadHash = raw, event.HashPayload(raw)
 }
 
+func changeState(t *testing.T, d *event.Envelope, change func(*event.AccountStatePayload)) {
+	t.Helper()
+	p, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+	check(t, err)
+	change(&p)
+	setPayload(t, d, p)
+	_, err = event.DecodeAccountState(d.Payload, d.SchemaVersion)
+	check(t, err)
+}
+
 func TestStateLinks(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -48,17 +60,105 @@ func TestStateLinks(t *testing.T) {
 		{"input type", func(p *event.AccountStatePayload, _ *event.Envelope) { p.InputType = event.BrokerSnapshotEventType }},
 		{"input sequence", func(p *event.AccountStatePayload, _ *event.Envelope) { p.InputSequence++ }},
 		{"causation", func(_ *event.AccountStatePayload, d *event.Envelope) { d.CausationID = "other" }},
+		{"correlation", func(_ *event.AccountStatePayload, d *event.Envelope) { d.CorrelationID = "other" }},
+		{"source", func(_ *event.AccountStatePayload, d *event.Envelope) { d.Source = "adapter" }},
+		{"event time", func(_ *event.AccountStatePayload, d *event.Envelope) { d.EventTime = d.EventTime.Add(time.Hour) }},
+		{"recorded at", func(_ *event.AccountStatePayload, d *event.Envelope) { d.RecordedAt = d.RecordedAt.Add(time.Hour) }},
+		{"configuration hash", func(_ *event.AccountStatePayload, d *event.Envelope) { d.ConfigurationHash = "other" }},
+		{"strategy version", func(_ *event.AccountStatePayload, d *event.Envelope) { d.StrategyVersion += "-other" }},
+		{"account", func(p *event.AccountStatePayload, _ *event.Envelope) {
+			p.AccountID, p.Standing[0].AccountID = "other", "other"
+		}},
+		{"strategy", func(p *event.AccountStatePayload, _ *event.Envelope) {
+			p.StrategyID = event.TargetWeightStrategyBoost
+			p.Strategy.Momentum, p.CashAccount, p.Releases = nil, nil, nil
+			p.Strategy.Boost = &event.StateBoost{UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}
+		}},
 		{"state ID", func(_ *event.AccountStatePayload, d *event.Envelope) { d.ID = "other" }},
 		{"predecessor", func(p *event.AccountStatePayload, _ *event.Envelope) { p.PreviousStateID = new("other") }},
 	} {
 		e := recording(t, "momentum")
 		d := &e[4].Envelope
-		p, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
-		check(t, err)
-		tc.change(&p, d)
-		setPayload(t, d, p)
+		changeState(t, d, func(p *event.AccountStatePayload) { tc.change(p, d) })
 		groupRefusal(t, "link-"+tc.name, e, 3, "record 5: "+tc.name+" mismatch")
 	}
+}
+
+func TestFirstStateAccount(t *testing.T) {
+	e := recording(t, "boost")
+	changeState(t, &e[2].Envelope, func(p *event.AccountStatePayload) {
+		p.AccountID, p.Standing[0].AccountID = "other", "other"
+	})
+	groupRefusal(t, "foreign-first-account", e, 3, "record 3: account mismatch")
+}
+
+func TestOpeningIdentity(t *testing.T) {
+	e := recording(t, "boost")
+	e[0].Envelope.Source = "adapter"
+	groupRefusal(t, "configuration-source", e, 3, "record 1: configuration source mismatch")
+	e = recording(t, "boost")
+	setPayload(t, &e[0].Envelope, []string{"invalid"})
+	groupRefusal(t, "configuration-payload", e, 3, "record 1: invalid configuration")
+	e = recording(t, "boost")
+	e[0].Envelope.SchemaVersion++
+	groupRefusal(t, "configuration-schema", e, 3, "record 1: invalid configuration")
+	e = recording(t, "boost")
+	e[0].Envelope.ConfigurationHash = "other"
+	groupRefusal(t, "configuration-stamp", e, 3, "record 1: configuration hash mismatch")
+	e = recording(t, "boost")
+	e[0].Envelope.StrategyVersion = recording(t, "momentum")[0].Envelope.StrategyVersion
+	groupRefusal(t, "configuration-strategy", e, 3, "record 1: strategy version mismatch")
+}
+
+func TestOpeningMatchesHeader(t *testing.T) {
+	e := recording(t, "boost")
+	first := e[0].Envelope
+	for _, format := range []string{"log", "journal"} {
+		t.Run(format+"/hash", func(t *testing.T) {
+			data := controlWithIdentity(t, format, e, "other", first.StrategyVersion)
+			checkRefusal(t, "header-hash", format, data, 3, "record 1: header configuration hash mismatch")
+		})
+		t.Run(format+"/version", func(t *testing.T) {
+			data := controlWithIdentity(t, format, e, first.ConfigurationHash, first.StrategyVersion+"-other")
+			checkRefusal(t, "header-version", format, data, 3, "record 1: header strategy version mismatch")
+		})
+	}
+}
+
+func TestOpeningIdentityFields(t *testing.T) {
+	for _, key := range []string{"account_id", "strategy_id"} {
+		e := recording(t, "boost")
+		in := &e[0].Envelope
+		setPayload(t, in, json.RawMessage(strings.Replace(string(in.Payload), key, strings.ToUpper(key), 1)))
+		groupRefusal(t, "case-"+key, e, 3, "record 1: invalid configuration identity")
+	}
+	for _, tc := range []struct{ name, account string }{
+		{"padded", " synthetic-boost"},
+		{"replacement", "synthetic-\uFFFD"},
+	} {
+		e := recording(t, "boost")
+		var cfg event.TargetWeightConfigurationPayload
+		check(t, event.DecodeStrict(e[0].Envelope.Payload, &cfg))
+		cfg.AccountID = tc.account
+		setPayload(t, &e[0].Envelope, cfg)
+		hash := event.TargetWeightConfigurationHash(cfg)
+		for i := range e {
+			e[i].Envelope.ConfigurationHash = hash
+		}
+		changeState(t, &e[2].Envelope, func(p *event.AccountStatePayload) {
+			p.AccountID, p.Standing[0].AccountID = tc.account, tc.account
+		})
+		groupRefusal(t, tc.name+"-account", e, 2, "record 1: invalid configuration identity")
+	}
+}
+
+func TestInheritedCorrelation(t *testing.T) {
+	e := recording(t, "boost")
+	e[3].Envelope.CorrelationID = "operator-request"
+	groupRefusal(t, "lost-correlation", e, 3, "record 5: correlation mismatch")
+	e[4].Envelope.CorrelationID = e[3].Envelope.CorrelationID
+	_, err := stateAt(e, 3)
+	check(t, err)
 }
 
 // Model an ordinary refused lifecycle report and its replacement (ADR 0030 §3).
@@ -89,6 +189,12 @@ func TestRefusalGroups(t *testing.T) {
 		}
 	}
 	groupRefusal(t, "missing-mark", slices.Delete(ordinary(), 2, 3), 3, "refusal mark mismatch")
+	renamed := ordinary()
+	renamed[2].Envelope.ID = "other"
+	changeState(t, &renamed[3].Envelope, func(p *event.AccountStatePayload) {
+		p.Report.RefusalDecisionID = new(renamed[2].Envelope.ID)
+	})
+	groupRefusal(t, "renamed-mark", renamed, 3, "record 4: refusal mark mismatch")
 	groupRefusal(t, "two-marks", slices.Insert(ordinary(), 3, e[2]), 3, "more than one mark")
 	groupRefusal(t, "misplaced-mark", slices.Insert(ordinary(), 3, ordinaryBeforeState(t, "boost")[2]), 3, "immediately before")
 	e[2].Kind = journal.KindInput
@@ -115,17 +221,39 @@ func TestConfigurationLinks(t *testing.T) {
 	e[0].Envelope.ID = "other"
 	groupRefusal(t, "foreign-start", e, 3, "record 3: start mismatch")
 	e = recording(t, "boost")
-	d := &e[4].Envelope
-	p, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+	first, err := event.DecodeAccountState(e[2].Envelope.Payload, e[2].Envelope.SchemaVersion)
 	check(t, err)
+	changeState(t, &e[4].Envelope, func(p *event.AccountStatePayload) {
+		p.PreviousStateID = nil
+		p.Start, p.Book = first.Start, first.Book
+	})
+	groupRefusal(t, "second-start", e, 3, "record 5: start mismatch")
+	// Keep just the start at input 3 after a configuration at 2, so
+	// the input order and the predecessor chain are valid (ADR 0030 §1).
+	late := []journal.Entry{e[0], e[3], e[4]}
+	late[0].Envelope.Sequence, late[2].Envelope.Sequence = 2, 1
+	groupRefusal(t, "late-configuration", late, 3, "record 1: expected configuration at sequence 1")
+	e = recording(t, "boost")
+	changeState(t, &e[2].Envelope, func(p *event.AccountStatePayload) {
+		p.Start, p.PreviousStateID = nil, new("account-state:1")
+	})
+	groupRefusal(t, "missing-start", e, 3, "record 3: predecessor mismatch")
+	e = recording(t, "boost")
 	e[3].Envelope.Type = event.TargetWeightConfigurationEventType
-	p.InputType = e[3].Envelope.Type
-	setPayload(t, d, p)
+	changeState(t, &e[4].Envelope, func(p *event.AccountStatePayload) {
+		p.InputType = e[3].Envelope.Type
+	})
 	groupRefusal(t, "another-configuration", e, 3, "record 4: repeated configuration")
 }
 
 func TestAmbiguousRefusalStops(t *testing.T) {
 	e := markedGroup(t, event.OrderLifecycleEventType)
 	setPayload(t, &e[1].Envelope, json.RawMessage(`{"a":1,"A":2}`))
+	// Check the stopping rule directly (ADR 0030 §3). Both file readers
+	// reject the repeated key before grouping (ADR 0027).
+	state, err := stateAt(e, 3)
+	if state != nil || err == nil || err.Error() != "record 2: stopping refusal: state needs investigation" {
+		t.Fatalf("want a stopping refusal without state, got state present %t, error %v", state != nil, err)
+	}
 	groupRefusal(t, "ambiguous-refusal", e, 3, "states a key twice")
 }

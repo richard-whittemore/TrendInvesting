@@ -132,9 +132,13 @@ func (*logBuffer) Sync() error { return nil }
 
 func control(t *testing.T, format string, entries []journal.Entry) []byte {
 	first := entries[0].Envelope
+	return controlWithIdentity(t, format, entries, first.ConfigurationHash, first.StrategyVersion)
+}
+
+func controlWithIdentity(t *testing.T, format string, entries []journal.Entry, hash, version string) []byte {
 	var b logBuffer
 	if format == "log" {
-		log, err := journal.CreateLog(&b, journal.NewLogHeader(first.ConfigurationHash, first.StrategyVersion))
+		log, err := journal.CreateLog(&b, journal.NewLogHeader(hash, version))
 		check(t, err)
 		start := 0
 		for i := 1; i < len(entries); i++ {
@@ -145,13 +149,14 @@ func control(t *testing.T, format string, entries []journal.Entry) []byte {
 		}
 		check(t, log.Append(entries[start:]))
 	} else {
+		first := entries[0].Envelope
 		end := first.EventTime
 		for _, entry := range entries {
 			if entry.Kind == journal.KindInput && entry.Envelope.EventTime.After(end) {
 				end = entry.Envelope.EventTime
 			}
 		}
-		h := journal.NewHeader(first.ConfigurationHash, first.StrategyVersion, first.EventTime, end)
+		h := journal.NewHeader(hash, version, first.EventTime, end)
 		check(t, journal.Write(&b, h, entries))
 	}
 	return b.Bytes()
