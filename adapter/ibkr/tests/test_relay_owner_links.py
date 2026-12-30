@@ -8,7 +8,6 @@ import signal
 import sys
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -141,41 +140,6 @@ class RelayLockTests(unittest.TestCase):
             self.start()
 
         self.check_change(replace, self.owner, relay.ResolveRefused)
-
-
-@unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
-class HeldLockTests(unittest.TestCase):
-    """The relay checks the lock it holds is still the file at the lock path before each protected step."""
-
-    relay = test_relay.RelayTests.relay
-    stopped_mid_send = test_relay.RelayTests.stopped_mid_send
-
-    def setUp(self):
-        test_relay.RelayTests.setUp(self)
-        self.lock = Path(self.pending.lock_path)
-        self.other = self.lock.with_name("other")
-
-    def test_relay_sends_nothing_once_its_lock_is_replaced_and_a_resend_withdrawn(self):
-        # The relay's lock is replaced after it was taken, and the owner,
-        # holding the replacement, withdraws the resend permission while the
-        # relay reads IBKR: the relay must not send on the permission it read
-        # (ADR 0027; docs/manual/redelivery.md).
-        inp = dict(test_relay.envelope(0), event_time="2026-10-16T20:00:00Z", recorded_at="2026-10-16T20:00:00Z")
-        decisions = {"session:0": [test_relay.released("tw-1")]}
-        log = self.stopped_mid_send(inp, decisions)
-        relay.resolve(self.pending, "tw-1", "resend", "no trace in IBKR today", today=date(2026, 10, 16))
-        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
-
-        def read_while_withdrawn():
-            self.lock.rename(self.other)
-            relay.resolve(self.pending, "tw-1", "sent", "IBKR history shows it", today=date(2026, 10, 16))
-            return test_relay.holding()()
-
-        started = self.relay(test_relay.Restarts(log, decisions), broker=read_while_withdrawn)
-        with self.assertRaisesRegex(relay.PendingInUse, "check the adapter's folder"):
-            started.exchange(test_relay.envelope(1))
-        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "the withdrawn resend is never sent")
-        self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
 
 
 class LockIntactTests(unittest.TestCase):

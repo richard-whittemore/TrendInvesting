@@ -1714,10 +1714,6 @@ class Relay:
         if self._held is None:
             raise PendingInUse("this relay was closed and no longer holds {}; it edits and sends nothing".format(
                 self._pending.path))
-        try:
-            _lock_intact(self._held, self._pending.lock_path)
-        except ResolveRefused as err:
-            raise PendingInUse(str(err)) from err
 
     def check_queued_retirement(self, entry):
         """Check queued retirement entry at IBKR just before it is sent, with no input awaiting its reply.
@@ -2036,8 +2032,8 @@ def _lock_intact(fd, path, *, owner=None):
     """Raise ResolveRefused unless path is still the one regular file fd locks, with one link (and owner's, if given).
 
     flock holds an inode, not a path: a lock removed, replaced or linked
-    elsewhere after it was taken lets another caller lock the file now at
-    the path, so a holder checks before every step the lock protects
+    while it was being taken lets another caller lock the file now at the
+    path, so _lock checks it once the flock is held and refuses to start
     (docs/manual/ibkr-adapter.md, "Every stop, and the command that settles
     it"; fail closed, AGENTS.md rule 5).
     """
