@@ -1228,6 +1228,30 @@ class EndToEndTest(unittest.TestCase):
                 self.assertNotIn(KEY, f.read())
 
 
+def depth_boundary_document(rec, key):
+    """One row that decodes alone, but not inside the document, record and row list."""
+    low, high = 0, 1000000   # the excessive nesting used in RecordTest
+    while high - low > 1:
+        depth = (low + high) // 2
+        try:
+            json.loads("[" * depth + "]" * depth)
+        except RecursionError:
+            high = depth
+        else:
+            low = depth
+
+    # The row object and its three enclosing containers bring the document to
+    # the first refused depth. Insert the arrays as text because the encoder
+    # can reach its own recursion limit before the decoder does.
+    arrays = "[" * (high - 4) + "0" + "]" * (high - 4)
+    row = rec[key][0]
+    row["extra"] = None
+    json.loads(record.canonical(row).replace('"extra":null', '"extra":' + arrays))
+    body = record.canonical(rec).replace('"extra":null', '"extra":' + arrays)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    return '{"record":' + body + ',"sha256":"' + digest + '"}'
+
+
 class RecordVerifyTest(unittest.TestCase):
     """record.verify checks a recording a row at a time and accepts or refuses exactly what record.read does,
     with the same exception and message."""
@@ -1238,6 +1262,29 @@ class RecordVerifyTest(unittest.TestCase):
         except Exception as e:   # the refusal, compared by type and message
             return type(e), str(e)
         return None
+
+    def test_verify_defers_to_read_at_the_decoder_depth_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "dividends.json")
+            with open(path, "w") as f:
+                f.write(depth_boundary_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows"))
+            with self.assertRaises(record.Corrupt) as refused:
+                record.read(path)
+            self.assertIsInstance(refused.exception.__cause__, RecursionError)
+            self.assertEqual(self.outcome(record.verify, path), (type(refused.exception), str(refused.exception)))
+
+    def test_verify_streams_64_levels_and_reads_the_whole_file_at_65(self):
+        for depth, whole_reads in ((64, 0), (65, 1)):
+            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as d:
+                value = 0
+                for _ in range(depth - 1):   # the row object counts as one level
+                    value = [value]
+                rec = {"kind": "dividends", "session": "2026-03-27", "rows": [{"extra": value}]}
+                path = record.write(d, rec)
+                self.assertEqual(record.read(path), rec)
+                with mock.patch.object(record, "read", wraps=record.read) as read:
+                    self.assertIsNone(record.verify(path))
+                    self.assertEqual(read.call_count, whole_reads)
 
     def test_verify_accepts_and_refuses_exactly_what_read_does(self):
         rec = {"kind": "dividends", "source": "massive", "session": "2026-03-27", "from": "2026-03-02",

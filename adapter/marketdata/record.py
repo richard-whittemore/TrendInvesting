@@ -324,26 +324,50 @@ def iter_rows(path, header, key="rows"):
     header.update(fields)
 
 
+def too_deep_to_stream(value):
+    """Whether a decoded row exceeds 64 levels of nested JSON objects and arrays.
+
+    No real Massive bar or recording row comes near 64 levels. Beyond that,
+    let the whole reader count the enclosing containers toward the decoder's
+    recursion limit (docs/manual/market-data.md, "Memory the data job needs").
+    """
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, dict):
+            children = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if depth > 64:
+            return True
+        for child in children:
+            if isinstance(child, (dict, list)):
+                pending.append((child, depth + 1))
+    return False
+
+
 def verify(path, key="rows"):
-    """Checks the recording at ``path`` against its digest, as read does, holding one row of its ``key`` list
-    and CHUNK characters, never the whole file: it accepts and refuses exactly what read does, with the same
+    """Checks the recording at ``path`` against its digest, normally holding one row of its ``key`` list
+    and CHUNK characters. It accepts and refuses exactly what read does, with the same
     exception and message. Used where a recording is checked and not used, as when a rerun or another job's
     write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
 
-    iter_rows refuses some files read accepts (a repeated field, say), stops on some text read reports as
-    Corrupt (text that is not UTF-8, or nested too deeply) and stops on a digest-valid record that is not an
-    object (a list, a string or null), so any refusal of iter_rows is decided by read itself. A valid
-    recording not laid out as write lays it out is read whole once, inside iter_rows, and accepted, except
-    one whose record comes first with its fields out of order and a rows list that is not empty: iter_rows
-    streams its rows, refuses it as Corrupt once it finds the order, and it is read whole once, here. A
-    recording is read whole a second time, here, only when the read inside iter_rows refuses it, it holds no
-    rows list, or its record is not an object. The second read follows the first once its exception is
-    dropped, so where iter_rows refused the peak is about one whole read; where a record in write's layout
-    has no rows list it is more, as iter_rows holds the other fields while it reads the file whole."""
+    read decides any refusal of iter_rows, including layouts read accepts and text it reports as Corrupt.
+    A row deeper than 64 levels also stops streaming for read to decide, since decoding the row alone
+    omits the enclosing objects and list from the decoder's recursion depth.
+
+    If iter_rows has already read a different layout whole, a second read here is needed only if that
+    read failed, the record is not an object with a rows list, or a row exceeds the depth bound. Dropping
+    the exception before reading again keeps the peak near one whole read. A record in write's layout
+    with no rows list can peak higher as iter_rows holds the other fields while reading the file whole."""
     refused = False
     try:
-        for _ in iter_rows(path, {}, key):
-            pass
+        for row in iter_rows(path, {}, key):
+            if too_deep_to_stream(row):
+                refused = True
+                break
     except (Corrupt, ValueError, RecursionError, AttributeError):
         refused = True   # read after the except block, so the exception, and what its frames hold, is freed
     if refused:

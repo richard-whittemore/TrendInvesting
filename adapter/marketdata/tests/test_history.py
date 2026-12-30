@@ -9,7 +9,7 @@ import unittest
 
 from marketdata import adjust, history, massive, record, steps
 from marketdata.tests import backward_adjust
-from marketdata.tests.test_marketdata import LATER, NOW, bar, grouped, make_client, ny
+from marketdata.tests.test_marketdata import LATER, NOW, bar, depth_boundary_document, grouped, make_client, ny
 
 D = dt.date
 
@@ -161,6 +161,8 @@ OTHER_DAY = bar("B", day=D(2026, 3, 25))
 GROUPED_FILES = {
     "good": lambda d: placed(d, grouped_rec()),
     "good, one bar": lambda d: placed(d, grouped_rec(bars=[bar("A", day=REUSED)])),
+    "bar at decoder depth limit": lambda d: raw(d, depth_boundary_document(
+        grouped_rec(bars=[bar("A", day=REUSED)]), "bars")),
     "wrong kind": lambda d: placed(d, grouped_rec(kind="universe")),
     "wrong session": lambda d: placed(d, grouped_rec(session="2026-03-25")),
     "no kind": lambda d: raw(d, document(grouped_rec(kind=DROP), sort=True)),
@@ -225,11 +227,12 @@ class GroupedReuseCheckTest(unittest.TestCase):
         return (kind, None) if kind == "accepted" else (kind, value)
 
     def test_the_cases_cover_acceptance_and_every_refusal(self):
-        kinds = set()
-        for make in GROUPED_FILES.values():
+        kinds = {}
+        for name, make in GROUPED_FILES.items():
             with tempfile.TemporaryDirectory() as d:
-                kinds.add(self.expected(d, make)[0])
-        self.assertEqual(kinds, {"accepted", record.Corrupt, steps.MissingData, history.Gap})
+                kinds[name] = self.expected(d, make)[0]
+        self.assertIs(kinds["bar at decoder depth limit"], record.Corrupt)
+        self.assertEqual(set(kinds.values()), {"accepted", record.Corrupt, steps.MissingData, history.Gap})
 
     def test_verify_grouped_decides_as_read_grouped(self):
         for name, make in GROUPED_FILES.items():

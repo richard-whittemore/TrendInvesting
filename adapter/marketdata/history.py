@@ -118,8 +118,8 @@ def read_grouped(path, day):
 
 
 def verify_grouped(path, day):
-    """Checks the grouped recording at ``path`` for ``day`` as read_grouped does, holding one bar and
-    CHUNK characters, never the whole file: it accepts and refuses exactly what read_grouped does, with
+    """Checks the grouped recording at ``path`` for ``day``, normally holding one bar and
+    CHUNK characters. It accepts and refuses exactly what read_grouped does, with
     the same exception and message. Used where a backfill finds a session recorded and does not use its
     bars (docs/manual/market-data.md, "Memory the data job needs").
 
@@ -128,10 +128,15 @@ def verify_grouped(path, day):
     first refused bar is remembered and raised only after the stream completes and the record's own
     checks have run, in check_bar_recording's order. Any refusal of
     iter_rows (a file not in write's layout that read accepts, a record that is not an object, or one with
-    no list of bars) is decided by read_grouped itself, as record.verify decides it by read."""
+    no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A bar
+    deeper than 64 levels also stops streaming for read_grouped to decide, since decoding the bar
+    alone omits the enclosing objects and list from the decoder's recursion depth."""
     header, count, problem, refused = {}, 0, None, False
     try:
         for row in record.iter_rows(path, header, "bars"):
+            if record.too_deep_to_stream(row):
+                refused = True
+                break
             if problem is None:
                 problem = raw_bar_problem(row, count, day, path)
             count += 1
