@@ -2,6 +2,7 @@ package journal_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,6 +17,124 @@ func invalidGroup(k int) []event.Envelope {
 	out := []event.Envelope{decisionFor(2, 0), decisionFor(2, 1), decisionFor(2, 2)}
 	out[k].Source = ""
 	return out
+}
+
+type processingFailureAs struct {
+	error
+	failure *event.ProcessingFailedError
+}
+
+func (e processingFailureAs) Unwrap() error { return e.error }
+
+func (e processingFailureAs) As(target any) bool {
+	failed, ok := target.(**event.ProcessingFailedError)
+	if !ok {
+		return false
+	}
+	*failed = e.failure
+	return true
+}
+
+// A custom As match must name the marked input even when the unwrapped
+// failure and its refusal mark agree (ADR 0030 §3).
+func TestRecorderRejectsInvalidProcessingFailureAs(t *testing.T) {
+	steps := fatalSteps(t, "fill", "first", "counted")
+	step := &steps[len(steps)-1]
+	in := step.in
+	var original *event.ProcessingFailedError
+	if !errors.As(step.err, &original) {
+		t.Fatalf("step error %v is not a processing failure", step.err)
+	}
+	other := *original
+	other.InputID += "-other"
+	for _, tc := range []struct {
+		name    string
+		failure *event.ProcessingFailedError
+		fault   stateFault
+		want    string
+	}{
+		{"nil", nil, intact, "has a nil processing failure"},
+		{"outside_tree", &other, wrongFailureInput, fmt.Sprintf("has type %s but the processing failure names %s of type %s",
+			in.Type, other.InputID, other.InputType)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step.err = processingFailureAs{original, tc.failure}
+			safe := *step
+			if tc.failure == nil {
+				safe.err = original
+			}
+			r := newStateRun(t, steps, true, intact)
+			r.commit(t, steps[:len(steps)-1], intact)
+			before, prior := r.snapshot(t), r.Entries()
+			out, err := r.Apply(t.Context(), in)
+			want := fmt.Sprintf("journal: event %s at input %d %s", in.ID, in.Sequence, tc.want)
+			diagnostic := func(err error) bool {
+				var got *event.ProcessingFailedError
+				return err != nil && strings.Contains(err.Error(), want) &&
+					(tc.failure != nil || errors.As(err, &got) && got == original)
+			}
+			if out != nil || !r.Failed() || !diagnostic(err) {
+				t.Fatalf("released=%d failed=%t err=%v, want %q", len(out), r.Failed(), err, want)
+			}
+			held := joined(prior, expectedGroup(*step, prior, step.prefix))
+			r.checkRejectionEvidence(t, safe, before, held, tc.fault, diagnostic)
+		})
+	}
+}
+
+func TestRecorderRejectsNilProcessingFailure(t *testing.T) {
+	var failure *event.ProcessingFailedError
+	for _, tc := range []struct {
+		name     string
+		err      error
+		badStamp bool
+	}{
+		{"direct", failure, false},
+		{"joined", errors.Join(errors.New("context"), failure), false},
+		{"bad_stamp", failure, true},
+	} {
+		for _, mode := range []string{"memory", "durable"} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				calls := 0
+				handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					calls++
+					if tc.badStamp {
+						return invalidGroup(1), tc.err
+					}
+					return []event.Envelope{decisionFor(2, 0)}, tc.err
+				})
+				r := journal.NewRecorder(handler)
+				d := &disk{}
+				if mode == "durable" {
+					r = durableRecorder(t, handler, d)
+				}
+				before := len(d.calls)
+				for _, in := range testInputs(2) {
+					out, err := r.Apply(t.Context(), in)
+					c, committed := r.Committed(in.ID)
+					var got *event.ProcessingFailedError
+					if err == nil || errors.As(err, &got) || !strings.Contains(err.Error(), "nil processing failure") {
+						t.Fatalf("want diagnostic without a nil processing failure: %v", err)
+					}
+					// A plain durable recorder keeps a stamp failure's input and
+					// valid prefix as evidence, as for any stamp failure (ADR 0027).
+					if keep := mode == "durable" && tc.badStamp && in.ID == "evt-1"; keep {
+						if out != nil || !r.Failed() || !committed || len(c.Decisions) != 1 || len(d.calls) == before {
+							t.Fatalf("stamp-failure evidence: released=%d failed=%t commit=%+v,%t log calls=%d err=%v",
+								len(out), r.Failed(), c, committed, len(d.calls)-before, err)
+						}
+						before = len(d.calls)
+						continue
+					}
+					if out != nil || !r.Failed() || calls != 1 || committed || (r.Len() != 0 && !tc.badStamp) || len(d.calls) != before ||
+						strings.Contains(err.Error(), "cannot be journalled") != tc.badStamp {
+						t.Fatalf("released=%d failed=%t calls=%d committed=%t records=%d log calls=%d err=%v",
+							len(out), r.Failed(), calls, committed, r.Len(), len(d.calls)-before, err)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestRecordingFailureKeepsDurableEvidenceAndStops(t *testing.T) {
@@ -160,8 +279,21 @@ func TestRecordingFailureReleasesNoDecisionsThroughReplay(t *testing.T) {
 }
 
 func TestRecordingFailureOnResumeIsDivergence(t *testing.T) {
-	for _, name := range []string{"matching prefix", "complete input only", "ceiling", "different prefix"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		handlerErr error
+	}{
+		{"matching prefix", errors.New("handler failed")},
+		{"complete input only", errors.New("handler failed")},
+		{"ceiling", errors.New("handler failed")},
+		{"different prefix", errors.New("handler failed")},
+		{"matching prefix", (*journal.DurabilityError)(nil)},
+		{"different prefix", (*journal.DurabilityError)(nil)},
+		{"matching prefix", fmt.Errorf("handler: %w", &journal.DurabilityError{Input: "evt-2", Err: errors.New("failed")})},
+		{"different prefix", fmt.Errorf("handler: %w", &journal.DurabilityError{Input: "evt-2", Err: errors.New("failed")})},
+	} {
+		name, handlerErr := tc.name, tc.handlerErr
+		t.Run(fmt.Sprintf("%s/%T", name, handlerErr), func(t *testing.T) {
 			old := &disk{}
 			log := createLog(t, old)
 			for _, in := range testInputs(3) {
@@ -175,7 +307,6 @@ func TestRecordingFailureOnResumeIsDivergence(t *testing.T) {
 			}
 			recovery := recoverLog(t, old.durable)
 			d := &disk{}
-			handlerErr := errors.New("handler failed")
 			calls := 0
 			r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 				calls++
@@ -198,7 +329,11 @@ func TestRecordingFailureOnResumeIsDivergence(t *testing.T) {
 			err = journal.Resume(t.Context(), replay.HandlerFunc(engine.Apply), r, recovery)
 			var divergence *journal.ResumeDivergenceError
 			var ceiling *journal.EmissionLimitError
-			if !errors.As(err, &divergence) || divergence.Input != "evt-2" || !errors.Is(err, handlerErr) || errors.As(err, &ceiling) != (name == "ceiling") {
+			keptCause := errors.Is(err, handlerErr)
+			if errors.Is(handlerErr, (*journal.DurabilityError)(nil)) {
+				keptCause = !keptCause && err != nil && strings.Contains(err.Error(), "nil *journal.DurabilityError")
+			}
+			if !errors.As(err, &divergence) || divergence.Input != "evt-2" || !keptCause || errors.As(err, &ceiling) != (name == "ceiling") {
 				t.Errorf("resume error = %v, want divergence at evt-2 with causes", err)
 			}
 			if _, err := r.Apply(t.Context(), testEnvelope(4)); err == nil || calls != 2 {
@@ -226,6 +361,176 @@ func TestRecordingFailureAsFirstRunInputReturnsNil(t *testing.T) {
 				t.Errorf("Run released %d decisions, err=%v", len(got), err)
 			}
 			assertCommitted(t, "candidate", r, testEnvelope(1), false)
+		})
+	}
+}
+
+// A foreign wrapper whose Unwrap panics on a nil receiver stops recording
+// on every recorder instead of panicking (ADR 0030 §3).
+func TestRecorderRejectsPanickingNilWrapper(t *testing.T) {
+	for _, mode := range []string{"memory", "durable"} {
+		t.Run(mode, func(t *testing.T) {
+			applyErr := fmt.Errorf("encode: %w", (*json.MarshalerError)(nil))
+			handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(1, 0)}, applyErr
+			})
+			r := journal.NewRecorder(handler)
+			d := &disk{}
+			if mode == "durable" {
+				r = durableRecorder(t, handler, d)
+			}
+			before := len(d.calls)
+			out, err := r.Apply(t.Context(), testEnvelope(1))
+			_, committed := r.Committed("evt-1")
+			if out != nil || !r.Failed() || committed || len(d.calls) != before || err == nil ||
+				!strings.Contains(err.Error(), "cannot be unwrapped") {
+				t.Fatalf("released=%d failed=%t committed=%t log calls=%d err=%v",
+					len(out), r.Failed(), committed, len(d.calls)-before, err)
+			}
+		})
+	}
+}
+
+// Inspection must remain safe after the recorder stops, including when
+// Resume classifies the error and when a later input is refused (ADR 0027).
+func TestRecorderUninspectableApplyError(t *testing.T) {
+	var bad *json.MarshalerError
+	sibling := &event.ProcessingFailedError{InputID: "evt-1", InputType: "test.event", Err: errors.New("separate failure")}
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantSibling bool
+	}{
+		{"direct", bad, false},
+		{"wrapped", fmt.Errorf("encode: %w", bad), false},
+		{"joined", errors.Join(bad, sibling), true},
+		{"invalid_sibling", errors.Join((*journal.LogFailedError)(nil), bad, sibling), true},
+		{"nil_before_failure", errors.Join((*event.ProcessingFailedError)(nil), bad, sibling), true},
+	} {
+		for _, writer := range []bool{false, true} {
+			for _, stamp := range []bool{false, true} {
+				name := fmt.Sprintf("%s/writer=%t/stamp=%t", tc.name, writer, stamp)
+				out := invalidGroup(1)
+				if !stamp {
+					out = out[:1]
+				}
+				var handler replay.Handler = replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					return out, tc.err
+				})
+				if writer {
+					handler = stateWriter{handler}
+				}
+				check := func(t *testing.T, err error, later bool) {
+					t.Helper()
+					var failed *event.ProcessingFailedError
+					var durability *journal.DurabilityError
+					var logFailure *journal.LogFailedError
+					if err == nil || !strings.Contains(err.Error(), "cannot be unwrapped") ||
+						errors.As(err, &logFailure) || errors.Is(err, (*event.ProcessingFailedError)(nil)) ||
+						strings.Contains(err.Error(), "cannot be journalled") != stamp ||
+						errors.As(err, &durability) != later || errors.Is(err, bad) ||
+						errors.As(err, &failed) != tc.wantSibling || tc.wantSibling && failed != sibling || errors.Is(err, sibling) != tc.wantSibling {
+						t.Fatalf("unsafe wrapper or missing diagnostic: %v", err)
+					}
+				}
+				t.Run(name+"/apply", func(t *testing.T) {
+					d := &disk{}
+					r := durableRecorder(t, handler, d)
+					for _, in := range testInputs(2) {
+						got, err := r.Apply(t.Context(), in)
+						if got != nil || !r.Failed() {
+							t.Fatalf("released=%d failed=%t", len(got), r.Failed())
+						}
+						check(t, err, in.Sequence == 2)
+					}
+					c, committed := r.Committed("evt-1")
+					keep := stamp && !writer
+					if committed != keep || keep && len(c.Decisions) != 1 {
+						t.Fatalf("commit=%+v, %t", c, committed)
+					}
+					if keep {
+						assertEntries(t, recoverLog(t, d.durable).Entries, r.Entries())
+					} else {
+						assertEntries(t, recoverLog(t, d.durable).Entries, nil)
+					}
+				})
+				t.Run(name+"/resume", func(t *testing.T) {
+					d := &disk{}
+					r := durableRecorder(t, handler, d)
+					in := testEnvelope(1)
+					recovery := journal.Recovery{Header: testLogHeader(), Entries: []journal.Entry{
+						{Kind: journal.KindInput, Envelope: in},
+						{Kind: journal.KindDecision, Envelope: replay.Stamp(in, out[0], 1)},
+					}}
+					err := journal.Resume(t.Context(), r, r, recovery)
+					check(t, err, false)
+					var divergence *journal.ResumeDivergenceError
+					if !r.Failed() || errors.As(err, &divergence) != (stamp && !writer) {
+						t.Fatalf("failed=%t err=%v", r.Failed(), err)
+					}
+					assertEntries(t, recoverLog(t, d.durable).Entries, nil)
+				})
+			}
+		}
+	}
+}
+
+func TestRecorderRejectsCauselessLogReadError(t *testing.T) {
+	cause := &journal.LogReadError{}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"direct", cause},
+		{"joined", errors.Join(errors.New("context"), cause)},
+	} {
+		t.Run(tc.name+"/format", func(t *testing.T) {
+			if !strings.Contains(tc.err.Error(), "nil cause") {
+				t.Fatalf("missing cause diagnostic: %v", tc.err)
+			}
+		})
+		t.Run(tc.name+"/apply", func(t *testing.T) {
+			d := &disk{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(1, 0)}, tc.err
+			}), d)
+			before := len(d.calls)
+			out, err := r.Apply(t.Context(), testEnvelope(1))
+			if out != nil || !r.Failed() || len(d.calls) != before || r.Len() != 0 ||
+				!errors.Is(err, cause) || !strings.Contains(err.Error(), "nil cause") {
+				t.Fatalf("released=%d failed=%t log calls=%d err=%v", len(out), r.Failed(), len(d.calls)-before, err)
+			}
+		})
+	}
+}
+
+func TestRecorderRejectsUnprintableApplyError(t *testing.T) {
+	cause := errors.New("encoding failed")
+	for _, tc := range []struct {
+		name               string
+		bad                error
+		ceiling, wantCause bool
+	}{
+		{"leaf", (*json.SyntaxError)(nil), false, false},
+		{"ceiling", (*json.SyntaxError)(nil), true, false},
+		{"wrapper", &json.MarshalerError{Err: cause}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &disk{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if tc.ceiling {
+					return make([]event.Envelope, journal.MaxEmissionsPerInput+1), tc.bad
+				}
+				return nil, tc.bad
+			}), d)
+			before := len(d.calls)
+			out, err := r.Apply(t.Context(), testEnvelope(1))
+			var limit *journal.EmissionLimitError
+			if out != nil || !r.Failed() || len(d.calls) != before || err == nil ||
+				!strings.Contains(err.Error(), "cannot be inspected") || errors.Is(err, tc.bad) ||
+				errors.Is(err, cause) != tc.wantCause || errors.As(err, &limit) != tc.ceiling {
+				t.Fatalf("released=%d failed=%t log calls=%d err=%v", len(out), r.Failed(), len(d.calls)-before, err)
+			}
 		})
 	}
 }

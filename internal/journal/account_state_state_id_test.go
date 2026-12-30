@@ -35,15 +35,15 @@ func checkStateID(t *testing.T) {
 		extra    []int
 		index    int
 	}{
-		{"a", "account-state:4", release, nil, 1},
-		{"b", "account-state:03", release, nil, 1},
-		{"c", "3", release, nil, 1},
-		{"d", "account-state:30", release, nil, 1},
-		{"e", "other-account-state:3", release, nil, 1},
-		{"f", "ACCOUNT-STATE:3", release, nil, 1},
+		{"wrong_sequence", "account-state:4", release, nil, 1},
+		{"leading_zero", "account-state:03", release, nil, 1},
+		{"missing_prefix", "3", release, nil, 1},
+		{"extra_digit", "account-state:30", release, nil, 1},
+		{"wrong_prefix", "other-account-state:3", release, nil, 1},
+		{"uppercase_prefix", "ACCOUNT-STATE:3", release, nil, 1},
 		// Release, state, engine state, state, state, second release, state.
-		{"g", "account-state:4", interleaved, []int{1, 3, 4}, 3},
-		{"h", "account-state:4", quiet, nil, 0},
+		{"wrong_sequence_in_middle", "account-state:4", interleaved, []int{1, 3, 4}, 3},
+		{"wrong_sequence_without_release", "account-state:4", quiet, nil, 0},
 	} {
 		fault := stateEnvelopeFault{tc.name, "state ID", tc.steps, tc.extra, tc.index,
 			func(_, d *event.Envelope) { d.ID = tc.id }}

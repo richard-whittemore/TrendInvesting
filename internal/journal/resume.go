@@ -101,9 +101,11 @@ func compareGroup(input string, want, got []Entry) *ResumeDivergenceError {
 //
 // An ordinary refusal can be reproduced. A processing failure stops the
 // resume even when the group matches, as does an input that is not recorded
-// again or a group that differs. Decisions regenerated here are not released
-// again. What a log holds may already have been sent, and matching it against
-// the broker is reconciliation's job (ADR 0019).
+// again or a group that differs. With an AccountStateWriter, even a reproduced
+// group stops resume if it lacks its required account state (ADR 0030 §1).
+// Decisions regenerated here are not released again. What a log holds may
+// already have been sent, and matching it against the broker is reconciliation's
+// job (ADR 0019).
 func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, recovery Recovery) error {
 	if recorder.log == nil {
 		return errors.New("journal: resume requires a durable recorder, so the resumed run keeps a durable log")
@@ -123,22 +125,46 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		input := group[0].Envelope
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
-		var divergence *ResumeDivergenceError
-		var durability *DurabilityError
-		var failed *event.ProcessingFailedError
-		switch {
-		case errors.As(applyErr, &divergence), errors.As(applyErr, &durability):
-			return applyErr
-		case recorder.expected != nil:
-			recorder.expected = nil
-			recorder.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the input was not recorded again"}
-			return errors.Join(recorder.failed, applyErr)
-		case recorder.failed != nil:
-			// Even a reproduced group can lack its required state (ADR 0030 §1).
-			return recorder.failed
-		case errors.As(applyErr, &failed):
-			return applyErr
+		if err := recorder.resumeError(input.ID, applyErr); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// resumeError stops on an unreproduced input before considering a handler's
+// durability error (ADR 0027 §6). A custom As can panic even if it succeeded
+// during Apply, so guard classification separately from the handler call.
+func (r *Recorder) resumeError(input string, applyErr error) (err error) {
+	missingGroup := func(cause error) error {
+		r.expected = nil
+		r.failed = &ResumeDivergenceError{Input: input, Reason: "the input was not recorded again"}
+		return errors.Join(r.failed, cause)
+	}
+	defer func() {
+		if recover() != nil {
+			r.failed = fmt.Errorf("journal: Apply error for event %s cannot be inspected on resume", input)
+			err = r.failed
+			if r.expected != nil {
+				err = missingGroup(err)
+			}
+		}
+	}()
+	var divergence *ResumeDivergenceError
+	var durability *DurabilityError
+	var failed *event.ProcessingFailedError
+	switch {
+	case errors.As(applyErr, &divergence) && divergence != nil:
+		return applyErr
+	case r.expected != nil:
+		return missingGroup(applyErr)
+	case errors.As(applyErr, &durability) && durability != nil:
+		return applyErr
+	case r.failed != nil:
+		// Even a reproduced group can lack its required state (ADR 0030 §1).
+		return r.failed
+	case errors.As(applyErr, &failed):
+		return applyErr
 	}
 	return nil
 }
