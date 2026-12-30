@@ -240,18 +240,22 @@ stops the command without changing anything.
 
 If the final check just before removal finds a change or cannot read the
 file, the command reports **“input … is settled”** even though it exits
-with a refusal. The settlement stands in `PENDING_FILE.run-ended` even
-if some entries are still in the outbox. The command prints any entries
+with a refusal. The settlement stands in `PENDING_FILE.run-ended` and its
+entries have been struck from the outbox. The command prints any entries
 it set aside and leaves the pending file in place.
 
 If the command stopped after recording but before striking the entries,
-a retry records nothing new for those entries and strikes none of them.
-The settlement names them, so the adapter strikes them at start and
-never sends them. The waiting input and any of those entries still in
-the outbox must match the settlement as JSON, including each value's
-type. Field order can differ. An ID alone is insufficient. If anything
-differs, the retry refuses with **“does not match the settlement
-record”** and changes nothing. After either refusal, leave the adapter
+a retry records nothing new for them and finishes striking the entries
+listed in that settlement's outbox record that are still queued, so the
+fresh run starts from the same outbox as after an uninterrupted
+settlement. It strikes the waiting input and any malformed retirement as
+the first run does. The waiting input and each of those listed entries
+must match the settlement as JSON, including each value's type. Field
+order can differ. An ID alone is insufficient. If one differs, the retry
+refuses with **“does not match the settlement record”** and changes
+nothing. A listed entry changed so that it is no longer a well-formed
+retirement (a wrong schema version, say) can be refused earlier, as a
+malformed retirement, with that check's own message. After any of these refusals, leave the adapter
 stopped, keep the files intact and check the pending input and outbox
 against the settlement and the engine's logs before starting.
 
