@@ -110,10 +110,13 @@ class Clock:
         return self.at.astimezone(NEW_YORK).date()
 
     def set(self, at):
-        self.at = at.astimezone(timezone.utc)
+        at = at.astimezone(timezone.utc)
+        if at < self.at:
+            raise AssertionError(f"scenario clock cannot move backwards from {self.at.isoformat()} to {at.isoformat()}")
+        self.at = at
 
     def advance(self, seconds):
-        self.at += timedelta(seconds=seconds)
+        self.set(self.at + timedelta(seconds=seconds))
 
 
 class ClockedGateway(FakeTWS):

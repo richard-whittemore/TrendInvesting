@@ -1164,6 +1164,8 @@ class RealEngineTests(ScenarioTest):
         for urgent in (False, True):
             with self.subTest(urgent=urgent):
                 s = self.begin(monday)
+                s.at(tuesday, 5, 30)
+                s.executions_proof()
                 s.gateway.marks = {SPY_CON_ID: 650.0}
                 net = s.held * Decimal("650.00") / Decimal("1.47")
                 if urgent:
@@ -1179,9 +1181,10 @@ class RealEngineTests(ScenarioTest):
                     return steps[0] > 200 and s.outbox_empty()
                 self.assertEqual(s.adapter(until), 0, s.log_tail())
                 self.assertEqual(len(s.gateway.placed), int(urgent))
+                s.at(tuesday, 11)
+                s.data_job()
                 close = close_id(monday)
-                self.assertEqual(self.morning(tuesday, lambda: s.committed(close) and s.outbox_empty(), hour=11), 0,
-                                 s.log_tail())
+                self.assertEqual(s.adapter(lambda: s.committed(close) and s.outbox_empty()), 0, s.log_tail())
                 stamps = [i["payload"]["as_of"] for i in s.of(BROKER_SNAPSHOT_TYPE)]
                 self.assertEqual((len(stamps), stamps), (3 if urgent else 2, sorted(set(stamps))))
                 self.assertFalse(s.of(BROKER_SNAPSHOT_TYPE)[-1]["payload"]["as_of_close"])
