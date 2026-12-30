@@ -670,7 +670,7 @@ func noteLaterRun(u *unitState, unit, episode, run string, at time.Time) {
 		}
 	}
 	u.sent[failedRunKey(run, key)] = at
-	u.repeats[runsKey(key)]++
+	u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
 }
 
 // remindRun counts run, a later failed run of the episode begun by episode
@@ -732,7 +732,7 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 		for _, s := range trackersLast(due) {
 			var err error
 			if is, ok := s.(*issuesSender); ok {
-				ordinal := u.repeats[remindedKey(s.name(), key)] + 1
+				ordinal := nextCount(u.repeats[remindedKey(s.name(), key)])
 				if err = is.remind(a, ordinal); err == nil {
 					u.repeats[remindedKey(s.name(), key)] = ordinal
 				}
