@@ -1118,7 +1118,12 @@ share, refuses a fill for an unknown order and accepts the remainder.
 The tests repeat and alter all three requests for buys and the final
 fill for sales, both immediately and after a later input. The recorded
 states still credit the first share and the remainder exactly once each.
-These are synthetic requests.
+In a separate buy test for each strategy, the same one-share execution
+arrives under a new input ID. The engine records a new group. The test
+builder marks the report `repeated`, names the first input and adds no
+fill. The test checks the order separately from that report. The engine
+accepts the exact remainder and refuses one more share.
+All these requests are synthetic.
 On conflicting content in a running account,
 [stop both programs and investigate](restart.md#the-stop-sentence).
 
@@ -1126,12 +1131,23 @@ After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
 Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
-(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
-both ends of that range and rejects numbers outside it.
+(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) sends a
+request at 4 that the engine records at 5. Before the next restart,
+the test checks that 4 and 5 work and that 2, 3 and 6 are refused.
+After that restart it checks that 4 and 5 still work and that 1 and 6
+are refused. It does not try 2 or 3 again.
 [The Boost resume test](../../cmd/engine/redelivery_test.go)
 (`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
-the same order comes back without another release. Repeating requests
-after a crash with the account state writer enabled is still untested here.
+the same order comes back without another release.
+
+With the writer enabled, [the dry Boost restart test](../../cmd/engine/state_redelivery_test.go)
+resumes the log and asks again for the close recorded at input 6.
+The reply matches the original byte for byte. Its first decision is
+number 2, stored as number 6 in the log, and the account state stays
+out of the reply. Changing the content or using the wrong sequence
+under that ID gets only a conflict. After replay, neither a repeat nor
+a conflict applies the input again, builds another state, writes to the
+log or uses the next input number.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or

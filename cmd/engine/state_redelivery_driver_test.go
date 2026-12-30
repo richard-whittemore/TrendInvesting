@@ -60,7 +60,27 @@ func (p *redeliveryPlan) runRedelivery(t *testing.T, socket, enabled bool) [][]b
 	return r.frames
 }
 
+func (p *redeliveryPlan) writerRun(t *testing.T) *redeliveryRun {
+	q := &replyProbe{plan: p.replyPlan, enabled: true}
+	return &redeliveryRun{replyRun: &replyRun{replyProbe: q, opts: p.isolated(t)}, p: p}
+}
+
 func (r *redeliveryRun) directGuard(t *testing.T) {
+	r.withGuard(t, func(t *testing.T) {
+		for _, in := range r.p.inputs[:r.p.requests[0].sent.Sequence-1] {
+			_, err := r.engine.Apply(t.Context(), in)
+			startCheck(t, err)
+		}
+		r.drive(t)
+		x := r.evidence(t)
+		cp := conclusionPlan{comp: r.p.comp}
+		cp.journal(t, x.rendered, r.want)
+	})
+}
+
+// withGuard opens a fresh durable engine. The driver supplies the startup
+// inputs or resumes a recovered log before making requests (ADR 0027 §§4–5).
+func (r *redeliveryRun) withGuard(t *testing.T, drive func(*testing.T)) {
 	p, o := r.p, r.opts
 	c := p.compose(t)
 	r.guard.identity = servingIdentity(c)
@@ -89,10 +109,6 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 	}
 	r.engine, err = replay.New(r.rec)
 	startCheck(t, err)
-	for _, in := range p.inputs[:p.requests[0].sent.Sequence-1] {
-		_, err = r.engine.Apply(t.Context(), in)
-		startCheck(t, err)
-	}
 	decide := newDecider(&r.guard, r.engine, r.rec, c.strategyVersion, c.configurationHash, r.inbox)
 	r.exchange = func(t *testing.T, in event.Envelope, _ []byte, next uint64) []byte {
 		reply, cause := decide(t.Context(), in)
@@ -116,10 +132,7 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 		}
 		return append(startJSON(t, response), '\n')
 	}
-	r.drive(t)
-	x := r.evidence(t)
-	cp := conclusionPlan{comp: c}
-	cp.journal(t, x.rendered, r.want)
+	drive(t)
 }
 
 // Only the atomic completed count is read from the sink while serving.
@@ -392,9 +405,24 @@ func (r *redeliveryRun) handler(c composition) replay.Handler {
 	var h replay.Handler = r.replyProbe
 	if r.enabled {
 		probe := fsProbe{c: r.p.fill}
+		original := make(map[string]string)
 		h = targetweight.WithAccountState(r.replyProbe, func(s targetweight.StateResult) (event.AccountStatePayload, error) {
 			r.builds = append(r.builds, s.Input.ID)
-			return probe.build(s)
+			state, err := probe.build(s)
+			if err != nil || len(state.Fills) == 0 {
+				return state, err
+			}
+			// Each fixture has one account. Only accepted executions can
+			// supply the original input for a repeat (ADR 0030 §2).
+			fill := state.Fills[0]
+			if id, ok := original[fill.FillID]; ok {
+				state.Report.Outcome = "repeated"
+				state.Report.OriginalInputID = &id
+				state.Fills = []event.StateFill{}
+			} else {
+				original[fill.FillID] = fill.InputID
+			}
+			return state, nil
 		})
 	}
 	if _, ok := h.(journal.AccountStateWriter); ok != r.enabled {

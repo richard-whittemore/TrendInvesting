@@ -529,3 +529,120 @@ func validateDualClose(t *testing.T, in event.Envelope) {
 	startCheck(t, closePayload.Validate())
 	startCheck(t, calendar.Validate())
 }
+
+// TestStateRedeliveryAfterResume checks that a replayed group answers
+// repeats and conflicts without another Apply, state or write (ADR 0027
+// §§4–5 and ADR 0030 §1).
+func TestStateRedeliveryAfterResume(t *testing.T) {
+	p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: firstFixture(t, "boost", "config")}}
+	p.comp = p.compose(t)
+	p.inputs = []event.Envelope{p.comp.configEnvelope}
+	boostRelease(t, p.replyPlan)
+	p.freeze(t)
+	p.checkNumbers(t, 6, 6, 2, 6)
+	p.target = p.requests[len(p.requests)-1]
+
+	first := &replyProbe{plan: p.replyPlan, enabled: true}
+	o := p.isolated(t)
+	frames := first.direct(t, o, false)
+	first.check(t, o, false)
+	reply := frames[len(frames)-1]
+	startCheck(t, frameMismatch(p.target.frame, reply))
+	source := readFile(t, o.logPath)
+	recovery := readStart(t, source, false, false)
+
+	r := p.writerRun(t)
+	r.withGuard(t, func(t *testing.T) {
+		startCheck(t, resumeRun(t.Context(), r.engine, r.rec, recovery))
+		before := r.snapshot(t, journal.Committed{})
+		if !bytes.Equal(before.raw, source) || before.groups[len(before.groups)-1].Sent != 0 {
+			t.Fatal("resume must reproduce the original log without a sent sequence")
+		}
+		p.probe(t, func(t *testing.T, in event.Envelope, want []byte, next uint64) []byte {
+			t.Helper()
+			got := r.exchange(t, in, nil, next)
+			startCheck(t, frameMismatch(want, got))
+			if !reflect.DeepEqual(before, r.snapshot(t, journal.Committed{})) {
+				t.Fatalf("%s at %d changed the resumed recording or progress", in.ID, in.Sequence)
+			}
+			return got
+		}, before.next, reply)
+	})
+	r.check(t, r.opts, false)
+}
+
+// TestStateRepeatedExecution checks the real order's remaining quantity
+// independently of the test builder's report (ADR 0019 and ADR 0030 §2).
+func TestStateRepeatedExecution(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		t.Run(strategy, func(t *testing.T) {
+			c, order := fsReleased(t, strategy, false)
+			one := event.QuantityUnits(order.QuantityScale)
+			if order.Quantity <= one {
+				t.Fatal("need a partial fill")
+			}
+			at := c.last().EventTime.Add(time.Minute)
+			c.fill(t, order, "part", one, at)
+			first := c.last()
+			repeat := first
+			repeat.ID = "fill:repeat"
+			repeat.Sequence++
+			c.inputs = append(c.inputs, repeat)
+			c.fill(t, order, "rest", order.Quantity-one, at.Add(time.Minute))
+			c.fill(t, order, "extra", one, at.Add(2*time.Minute))
+
+			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: c.startFixture}, fill: c}
+			r := p.writerRun(t)
+			r.sink.recordOnly = true
+			r.withGuard(t, func(t *testing.T) {
+				for _, in := range c.inputs[:first.Sequence-1] {
+					_, err := r.engine.Apply(t.Context(), in)
+					startCheck(t, err)
+				}
+				// The exact remainder must fit and one more share must not.
+				// Neither verdict comes from the builder (ADR 0019).
+				for _, in := range c.inputs[first.Sequence-1:] {
+					reason := ""
+					if in.ID == "fill:extra" {
+						reason = fmt.Sprintf("targetweight: execution.fill fill:extra: risklimit: fill execution:extra takes order %s past its %s shares",
+							order.ClientOrderID, event.FormatQuantity(order.Quantity, order.QuantityScale))
+						if strategy == "momentum" {
+							reason = fmt.Sprintf("targetweight: execution.fill fill:extra reports on order %s, which is already terminal", order.ClientOrderID)
+						}
+					}
+					frame := r.exchange(t, in, nil, in.Sequence+1)
+					if err := frameMismatch(expectedFrame(t, in, in.Sequence, nil, reason), frame); err != nil {
+						t.Fatalf("%s: %v", in.ID, err)
+					}
+				}
+			})
+			startCheck(t, r.defect)
+			recorded := r.snapshot(t, journal.Committed{})
+			if len(recorded.groups) != len(c.inputs) {
+				t.Fatalf("got %d groups, want %d", len(recorded.groups), len(c.inputs))
+			}
+			for _, in := range c.inputs[first.Sequence-1:] {
+				group := recorded.groups[in.Sequence-1]
+				compareStartEnvelope(t, group.Input, in)
+				if !group.WritesAccountState || len(group.Decisions) == 0 {
+					t.Fatalf("missing state for %s", in.ID)
+				}
+				last := group.Decisions[len(group.Decisions)-1]
+				s, err := event.DecodeAccountState(last.Payload, last.SchemaVersion)
+				startCheck(t, err)
+				if last.Type != event.AccountStateEventType || s.InputID != in.ID || s.InputSequence != in.Sequence {
+					t.Fatalf("wrong state for %s", in.ID)
+				}
+				if in.ID != repeat.ID {
+					c.checkFill(t, in, s)
+					continue
+				}
+				report := s.Report
+				if report == nil || report.Outcome != "repeated" || report.OriginalInputID == nil || *report.OriginalInputID != first.ID ||
+					report.ExecutionID == nil || *report.ExecutionID != "execution:part" || len(s.Fills) != 0 {
+					t.Fatalf("want repeat of %s without credit, got %+v, fills %+v", first.ID, report, s.Fills)
+				}
+			}
+		})
+	}
+}
