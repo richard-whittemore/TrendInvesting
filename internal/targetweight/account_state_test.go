@@ -194,13 +194,26 @@ func (h *countingStateHandler) Apply(ctx context.Context, in event.Envelope) ([]
 // writer refuses every later input before the handler applies it, even an
 // approval the handler would accept (ADR 0030 §2). A dry start does not.
 func TestStateWriterRefusesAfterUnacceptedStart(t *testing.T) {
-	for _, tc := range []string{"armed bar then approval", "refused approval then bar", "dry then mark"} {
+	for _, tc := range []string{
+		"armed bar then approval", "refused approval then bar", "dry then mark",
+		"build failure then approval", "stamp failure then approval",
+		"refused snapshot then approval", "ambiguous fill then approval",
+	} {
 		t.Run(tc, func(t *testing.T) {
 			h, s := newHandler(t)
 			inner := &countingStateHandler{Handler: h}
+			buildErr := errors.New("synthetic construction failure")
 			builds := 0
 			w := targetweight.WithAccountState(inner, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
 				builds++
+				if r.Input.Sequence == 2 {
+					switch tc {
+					case "build failure then approval":
+						return event.AccountStatePayload{}, buildErr
+					case "stamp failure then approval":
+						return event.AccountStatePayload{}, nil
+					}
+				}
 				p := startPayload(r.Input)
 				if r.Input.Sequence > 2 {
 					p.PreviousStateID = new(fmt.Sprintf("account-state:%d", r.Input.Sequence-1))
@@ -208,33 +221,57 @@ func TestStateWriterRefusesAfterUnacceptedStart(t *testing.T) {
 				return p, nil
 			})
 			at := sessionEnd(0)
-			if tc == "armed bar then approval" {
-				w.AwaitApproval()
-			}
 			opening := s.envelope(t, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", at, testConfiguration())
-			if _, err := w.Apply(t.Context(), opening); err != nil {
-				t.Fatal(err)
-			}
 			var start, later event.Envelope
 			switch tc {
-			case "armed bar then approval":
-				start = s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar", at, bar(100, at))
-				later = s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", at, approval(true))
 			case "refused approval then bar":
 				start = s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", at, approval(true))
 				start.ConfigurationHash = event.HashPayload([]byte("different"))
 				later = s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar", at, bar(100, at))
-			default:
+			case "dry then mark":
 				start = s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar", at, bar(100, at))
 				later = s.envelope(t, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, "mark", at,
 					event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: 100, Source: event.AdapterIBKR})
+			default:
+				w.AwaitApproval()
+				switch tc {
+				case "refused snapshot then approval":
+					start = s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "observation", at, struct{}{})
+				case "ambiguous fill then approval":
+					start = s.envelope(t, event.FillEventType, event.FillSchemaVersion, "fill", at,
+						ambiguousReport("order", ambiguities(event.FillEventType)["nested repeat"].ext))
+				default:
+					start = s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar", at, bar(100, at))
+				}
+				later = s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", at, approval(true))
+			}
+			if _, err := w.Apply(t.Context(), opening); err != nil {
+				t.Fatal(err)
 			}
 			out, err := w.Apply(t.Context(), start)
-			if len(out) == 0 || out[len(out)-1].Type != event.AccountStateEventType || (tc == "dry then mark") != (err == nil) {
-				t.Fatalf("start: %v, %d emissions", err, len(out))
+			wantBuilds := 1
+			switch tc {
+			case "refused snapshot then approval", "ambiguous fill then approval":
+				wantBuilds = 0
+				var failure *event.ProcessingFailedError
+				if !errors.As(err, &failure) || !failure.Refused || len(out) != 1 || out[0].Type != event.InputRefusedEventType {
+					t.Fatalf("want stopping refusal and only its mark, got %v, %d emissions", err, len(out))
+				}
+			case "build failure then approval":
+				if len(out) != 0 || !errors.Is(err, buildErr) {
+					t.Fatalf("want build failure and no state, got %v, %d emissions", err, len(out))
+				}
+			case "stamp failure then approval":
+				if len(out) != 0 || err == nil || !strings.Contains(err.Error(), "account state.account_id") {
+					t.Fatalf("want stamp failure and no state, got %v, %d emissions", err, len(out))
+				}
+			default:
+				if len(out) == 0 || out[len(out)-1].Type != event.AccountStateEventType || (tc == "dry then mark") != (err == nil) {
+					t.Fatalf("start: %v, %d emissions", err, len(out))
+				}
 			}
-			if inner.calls != 2 {
-				t.Fatalf("handler saw %d inputs, want configuration and start", inner.calls)
+			if inner.calls != 2 || builds != wantBuilds {
+				t.Fatalf("configuration and start: %d handler calls, %d builds, want 2 calls and %d builds", inner.calls, builds, wantBuilds)
 			}
 			out, err = w.Apply(t.Context(), later)
 			if tc == "dry then mark" {
@@ -248,7 +285,7 @@ func TestStateWriterRefusesAfterUnacceptedStart(t *testing.T) {
 			}
 			var failed *event.ProcessingFailedError
 			if err == nil || errors.As(err, &failed) || !strings.Contains(err.Error(), "follows a start marked required-approval-not-accepted") ||
-				!strings.Contains(err.Error(), later.ID) || builds != 1 || len(out) != 0 {
+				!strings.Contains(err.Error(), later.ID) || builds != wantBuilds || len(out) != 0 {
 				t.Fatalf("later input: %v, %d builds, %d emissions; want a refusal before the handler with no state", err, builds, len(out))
 			}
 		})

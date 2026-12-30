@@ -82,9 +82,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a writer records whether Boost or Momentum accepted the owner's approval.
   If the strategy refuses it, the log keeps the approval and records the
-  start as unusable. The engine stops before listening for
-  the adapter. Any input the writer is given after an unusable start is
-  refused before the strategy sees it, so nothing more is recorded.
+  start as unusable. The engine stops before listening for the adapter.
+  The start is also unusable if processing input 2 fails or the strategy
+  refuses it in a way that stops the run. In all these cases the writer
+  refuses every later input before the strategy sees it.
   Only tests enable this writer and the recorder checks below.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither

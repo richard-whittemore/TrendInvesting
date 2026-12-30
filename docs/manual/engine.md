@@ -1057,6 +1057,9 @@ The same checks apply on replay.
   contains one, the writer preserves the text of the failure and its
   wrappers, but drops their types and identities. `errors.Is` and
   `errors.As` can still find causes off those paths.
+- **A processing failure or a refusal that stops the run at input 2**
+  leaves the run without a first account state. The writer refuses
+  every later input before the strategy sees it, even a valid approval.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or

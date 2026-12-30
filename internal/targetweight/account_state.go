@@ -39,8 +39,8 @@ type stateWriter struct {
 	inner   StateHandler
 	build   func(StateResult) (event.AccountStatePayload, error)
 	opening event.Envelope
-	// unaccepted is set when the first input after configuration is judged
-	// an unaccepted start, even if building or stamping its state fails.
+	// unaccepted records an unusable start even if the writer cannot
+	// build or stamp its state (ADR 0030 §2).
 	unaccepted bool
 }
 
@@ -62,9 +62,10 @@ func (w *stateWriter) AwaitApproval() {
 // Apply concludes a completed group after the handler has classified it
 // (ADR 0030 §§1, 3). Leave the original prefix and both causes for the
 // recorder if construction fails. Only the recorder can commit the group.
-// After an unaccepted start the run has no usable starting state, so every
-// later input is refused before the handler applies it and gets no state,
-// which stops the recorder before commit (ADR 0030 §§1–2).
+// An unaccepted start, a processing failure at input 2 or a refusal that
+// stops the run at input 2 leaves no usable starting state (ADR 0030 §2).
+// The writer refuses every later input before the handler applies it and
+// emits no state, which stops the recorder before commit (ADR 0030 §1).
 func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	if w.unaccepted {
 		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start marked required-approval-not-accepted, so this run has no usable starting state and decides nothing (ADR 0030 §2)", in.ID, in.Sequence)
@@ -76,6 +77,9 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	}
 	var failed *event.ProcessingFailedError
 	if applyErr != nil && (errors.As(applyErr, &failed) || event.RefusalStopsRun(in.Type)) {
+		if in.Sequence == 2 {
+			w.unaccepted = true
+		}
 		return out, applyErr
 	}
 	result := StateResult{Opening: w.opening, Input: in, Decisions: out, Err: applyErr}
