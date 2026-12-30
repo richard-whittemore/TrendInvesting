@@ -276,19 +276,20 @@ const (
 	pushoverUnreadableWarning = "Not recorded (the unit-failure record could not be read): it may repeat and no all-clear may follow; acknowledge it by hand, and see alerts-and-dashboard.md, troubleshooting."
 )
 
-// pushoverUnrecorded is what Pushover's page adds to what to do
-// (pushoverPage) for a page sent without the unit-failure record (its body
-// carries unrecordedNote or unreadableNote): a space and the short warning,
-// so a Pushover-only delivery still says to acknowledge it by hand. What to
-// do is never cut, so neither is the warning (alerts-and-dashboard.md,
-// "Pushover details"). Any other alert adds nothing. The warning names no
-// account, so it needs no masking (alerts-and-dashboard.md, "Account numbers
-// on the phone").
+// pushoverUnrecorded returns a space and a short warning only for a failed-unit
+// alert whose body ends with the exact note appended by pageUnrecorded.
+// Pushover never cuts the instruction, so even a Pushover-only page says to
+// acknowledge it by hand (alerts-and-dashboard.md, "Pushover details").
+// The warning names no account, so it needs no masking (alerts-and-dashboard.md,
+// "Account numbers on the phone").
 func pushoverUnrecorded(a report.Alert) string {
+	if a.Kind != report.KindUnitFailed {
+		return ""
+	}
 	switch {
-	case strings.Contains(a.Body, unreadableNote):
+	case strings.HasSuffix(a.Body, unreadableNote):
 		return " " + pushoverUnreadableWarning
-	case strings.Contains(a.Body, unrecordedNote):
+	case strings.HasSuffix(a.Body, unrecordedNote):
 		return " " + pushoverUnrecordedWarning
 	}
 	return ""

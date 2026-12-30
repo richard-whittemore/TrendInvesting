@@ -1615,16 +1615,28 @@ and within a size limit: only a 2xx answer whose whole body is one JSON object
 with `"status":1` is a delivery. Any other answer, a cut-off or oversized one,
 or none, is a failure that is retried at the next firing, and the error is a
 fixed message with the HTTP status code, or the kind of network fault (timeout,
-DNS, refused connection, TLS), never the token, the user key or the address. Pushover has no de-duplication key, so the
-rule against a second emergency is the reporter's own: an alert Pushover
-accepted is never sent again except by the repeat rule above, and a message
-Pushover did not accept opens nothing. The one exception is an answer lost
-after Pushover accepted the message (the connection dropped, or a run stopped
-between the send and the save): the next firing then sends it once more.
-An emergency's answer carries a receipt, which the reporter keeps in its state
-file (never printed or logged). When an incident ends (the clock check passing again, a Gateway logged in
-again, a failed unit seen well, a cleared notice, a tracker count no longer refused that ends the records set-aside page), the reporter cancels that alert's emergencies through Pushover's receipt API, so
-the phone stops repeating a page whose fault has cleared. A cancel that fails
+DNS, refused connection, TLS), never the token, the user key or the address.
+
+Pushover has no de-duplication key. Once the reporter records a delivery,
+it sends the alert again only under the repeat rule above. A message
+Pushover rejects opens nothing. If Pushover accepts the message but the
+connection drops or the run stops before the reporter saves the answer,
+the next firing sends it once more.
+
+For a failed unit, both the rule against sending a second emergency and
+automatic cancellation apply only to pages delivered through the unit-failure
+record. A page sent unrecorded may repeat, and the reporter cannot cancel it
+when the unit recovers. Its instruction ends with "acknowledge it by hand"
+or adds a troubleshooting reference after those words. **Acknowledge each
+such page in the Pushover app.**
+
+The reporter saves each recorded emergency's receipt in its state file
+(never printed or logged). When an incident ends (the clock check passing
+again, a Gateway logged in again, a failed unit seen well, a cleared notice,
+a tracker count no longer refused that ends the records set-aside page),
+the reporter uses the saved receipts to cancel that alert's emergencies
+through Pushover's receipt API, so the phone stops repeating a page whose
+fault has cleared. A cancel that fails
 is kept and tried again at the next firing until the emergency has run its
 30 minutes (plus 5), when Pushover has stopped it and the record is dropped.
 Every firing drops the receipts that are past that, whatever alert they were

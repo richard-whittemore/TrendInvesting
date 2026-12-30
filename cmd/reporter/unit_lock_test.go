@@ -877,6 +877,21 @@ func TestThePushoverUnrecordedWarningSurvivesALongPage(t *testing.T) {
 	}
 }
 
+// Only a failed-unit page ending in the note from pageUnrecorded gets the
+// warning (alerts-and-dashboard.md, "Pushover details").
+func TestPushoverUnrecordedRequiresUnitFailureAndNoteSuffix(t *testing.T) {
+	for _, note := range []string{unrecordedNote, unreadableNote} {
+		sale := report.Alert{Kind: report.KindSaleFailed, Body: "Venue message" + note}
+		if got := pushoverUnrecorded(sale); got != "" {
+			t.Errorf("sale failure ending in the note gained a warning: %q", got)
+		}
+		unit := report.Alert{Kind: report.KindUnitFailed, Body: "Diagnostic" + note + "\nMore details"}
+		if got := pushoverUnrecorded(unit); got != "" {
+			t.Errorf("unit failure quoting the note mid-body gained a warning: %q", got)
+		}
+	}
+}
+
 // A page sent with the unit-failure record carries no unrecorded warning on
 // Pushover: only a page that could not be recorded may say it can repeat and
 // must be acknowledged by hand (alerts-and-dashboard.md, "Pushover
