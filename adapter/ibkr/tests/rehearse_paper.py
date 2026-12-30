@@ -260,7 +260,9 @@ def fills_match(fills, expected, release):
     for fill, execution in zip(fills, expected):
         p = fill["payload"]
         if (execution.at < released_at or p.get("filled_at") != stamp(execution.at)
-                or p.get("client_order_id") != order["client_order_id"] or p.get("fill_id") != execution.fill_id
+                or any(p.get(key) != order.get(key) or key not in order
+                       for key in ("client_order_id", "account_id", "instrument_id", "side"))
+                or p.get("fill_id") != execution.fill_id
                 or p.get("quantity") != execution.quantity or p.get("price") != execution.price
                 or p.get("commission") != float(execution.commission)):
             return False

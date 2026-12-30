@@ -80,11 +80,14 @@ class ExecutionTests(unittest.TestCase):
             paper.Execution("b", 3, 100.015, "0.003", at + dt.timedelta(seconds=3)),
         ]
         self.release = {"event_time": "2026-12-17T21:00:00Z", "recorded_at": "2026-12-18T13:05:00Z",
-                        "payload": {"client_order_id": "synthetic", "quantity": 4}}
+                        "payload": {"client_order_id": "synthetic", "quantity": 4, "account_id": "synthetic-account",
+                                    "instrument_id": "SPY", "side": "buy"}}
         self.fills = [
-            {"payload": {"fill_id": "a", "client_order_id": "synthetic", "quantity": 1, "price": 100.005,
+            {"payload": {"fill_id": "a", "client_order_id": "synthetic", "account_id": "synthetic-account",
+                         "instrument_id": "SPY", "side": "buy", "quantity": 1, "price": 100.005,
                          "commission": 0.002, "filled_at": "2026-12-18T21:30:00Z"}},
-            {"payload": {"fill_id": "b", "client_order_id": "synthetic", "quantity": 3, "price": 100.015,
+            {"payload": {"fill_id": "b", "client_order_id": "synthetic", "account_id": "synthetic-account",
+                         "instrument_id": "SPY", "side": "buy", "quantity": 3, "price": 100.015,
                          "commission": 0.003, "filled_at": "2026-12-18T21:30:03Z"}},
         ]
 
@@ -95,6 +98,18 @@ class ExecutionTests(unittest.TestCase):
                 a, b = (dict(f["payload"]) for f in self.fills)
                 a[field], b[field] = b[field], a[field]
                 self.assertFalse(paper.fills_match([{"payload": a}, {"payload": b}], self.expected, self.release))
+
+    def test_a_fill_on_another_account_instrument_or_side_fails(self):
+        # Each fill must be the released order's own (ADR 0019): same account, instrument and side.
+        for field, other in (("account_id", "another-account"), ("instrument_id", "QQQ"), ("side", "sell")):
+            for drop in (False, True):
+                with self.subTest(field=field, drop=drop):
+                    a = dict(self.fills[0]["payload"])
+                    if drop:
+                        del a[field]
+                    else:
+                        a[field] = other
+                    self.assertFalse(paper.fills_match([{"payload": a}, self.fills[1]], self.expected, self.release))
 
     def test_an_execution_before_release_fails_even_if_it_matches_the_callback(self):
         self.release["recorded_at"] = "2026-12-18T21:30:01Z"

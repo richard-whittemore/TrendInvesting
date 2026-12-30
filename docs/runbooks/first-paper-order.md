@@ -331,7 +331,8 @@ rehearsal"): the warm-up, the day's reading as of the close, the engine's
 decision and its one order sent once, the reconnect and restart reconciled,
 and two fills after the close that cause the engine to withhold the day.
 The rehearsal checks each fill's time, quantity, price and commission against
-the fake gateway's callbacks. After a crash resume it checks the cash
+the fake gateway's callbacks, and that its account, instrument and side are
+the released order's own. After a crash resume it checks the cash
 difference independently, then finds a holding no order explains at the
 next start.
 
