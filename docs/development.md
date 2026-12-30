@@ -648,32 +648,50 @@ pass `--times scripts/go-test-shards/engine-times.json` to balance the
 predicted running times. The runner lists top-level tests with `go test -list .`
 and assigns the longest first, breaking ties by name. Each test goes to the
 shard with the fewest seconds assigned so far, breaking ties by lowest shard
-index. A new test gets the median time of the listed tests with measurements.
-Removed tests have no effect. If no names match, each test gets weight 1.
+index. With `--times`, the runner prints one warning to stderr naming all
+listed tests missing from the file. Each gets the longest recorded time
+among the listed tests, or 1 second if none has a positive time. This
+keeps an unmeasured slow test from being scheduled as a short one while
+letting the run proceed. Removed tests have no effect.
 Without `--times`, the runner splits tests round-robin by name. An unreadable
 file, invalid JSON or anything other than an object of finite, non-negative
 numbers stops the runner before it starts Go.
 
-Refresh the measurements from a fresh run of just this package. From the
-repository root in Bash, replace the file only if both commands succeed.
+To fill gaps, replace `TestA|TestB` with the names from the warning. Run
+just those tests from the repository root in Bash, without the race
+detector, as the full refresh below measures.
+
+```bash
+(
+  set -eo pipefail
+  GOMAXPROCS=3 GOFLAGS=-p=2 go test -count=1 -timeout 20m -json \
+    -run '^(TestA|TestB)$' ./cmd/engine |
+    python3 scripts/go-test-shards/record_times.py
+)
+```
+
+After a successful run, merge the printed entries into `engine-times.json`
+in name order, keeping the other entries and two decimal places.
+
+To refresh the entire file, run the package without the race detector
+so it fits in one invocation. Replace the file only if both commands succeed.
 
 ```bash
 (
   set -eo pipefail
   dir=scripts/go-test-shards
-  go test -count=1 -timeout 20m -json ./cmd/engine/ |
+  GOMAXPROCS=3 GOFLAGS=-p=2 go test -count=1 -timeout 20m -json ./cmd/engine/ |
     python3 "$dir/record_times.py" > "$dir/engine-times.json.new"
   mv "$dir/engine-times.json.new" "$dir/engine-times.json"
 )
 ```
 
 The recorder also accepts a saved `go test -json` log as a path argument.
-It refuses a log of more than one package, or one where a test finished
-twice (`-count` above 1). The command measures without the race detector,
-which the shards run with: the weights rank the tests by relative cost, and
-CI's shard times show whether that ranking still holds.
 It counts top-level pass, fail and skip events. Subtest time is already
-included in the parent's elapsed time.
+included in the parent's elapsed time. It refuses a log of more than one
+package, or one where a test finished twice (`-count` above 1).
+The weights rank tests by relative cost. Check CI's shard times to see
+whether that ranking holds under `-race`.
 
 Each shard runs in its own `go test -run '^(...)$'` process alongside one
 `go test` of every other package. A test that swaps a package-level hook
