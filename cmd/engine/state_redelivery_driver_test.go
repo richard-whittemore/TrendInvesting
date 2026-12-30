@@ -82,7 +82,7 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 	r.sink.SyncWriter = durableLogSink(file)
 	r.log, err = journal.CreateLog(&r.sink, logHeader(c))
 	startCheck(t, err)
-	r.rec = journal.NewDurableRecorder(h, r.log, durableRecordLimit)
+	r.rec = testRecorderConstructor(r.enabled)(h, r.log, durableRecordLimit)
 	if r.inbox != nil {
 		r.inbox.recorder = r.rec
 		r.guard.ledger.recorder = r.rec
@@ -416,6 +416,7 @@ func (r *redeliveryRun) installRun() func() {
 				c, err := strategy.compose(path, raw, build, at)
 				if err == nil {
 					c.handler = r.handler(c)
+					c.newRecorder = testRecorderConstructor(r.enabled)
 				}
 				return c, err
 			}

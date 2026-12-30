@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
@@ -17,7 +18,10 @@ import (
 // configuration: the handler every input is applied to, the run's identity
 // (ADR 0016), and the configuration input that opens its journal.
 type composition struct {
-	handler           replay.Handler
+	handler replay.Handler
+	// The composition chooses the recorder before any input, including
+	// on resume. Only tests enable account-state checks (ADR 0030 §§1, 3).
+	newRecorder       func(replay.Handler, *journal.LogWriter, int) *journal.Recorder
 	configurationHash string
 	strategyVersion   string
 	configEnvelope    event.Envelope
@@ -188,7 +192,8 @@ func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigu
 		Payload:           encoded,
 	}
 	return composition{
-		handler: handler, configurationHash: hash, strategyVersion: strategyVersion,
+		handler: handler, newRecorder: journal.NewDurableRecorder,
+		configurationHash: hash, strategyVersion: strategyVersion,
 		configEnvelope: envelope, mode: cfg.Mode, accountID: cfg.AccountID, strategyID: cfg.StrategyID, adapter: cfg.Adapter,
 	}, nil
 }

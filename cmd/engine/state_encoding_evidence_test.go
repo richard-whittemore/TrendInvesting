@@ -256,7 +256,7 @@ func (x *encodingCase) direct(t *testing.T, on bool, path encodingPath) encoding
 	r.sinkAttempts.SyncWriter = &r.sink
 	log, err := journal.CreateLog(&r.sinkAttempts, logHeader(comp))
 	startCheck(t, err)
-	r.rec = journal.NewDurableRecorder(handler, log, durableRecordLimit)
+	r.rec = testRecorderConstructor(on)(handler, log, durableRecordLimit)
 	fwd := &ambForward{Recorder: r.rec}
 	engine, err := replay.New(fwd)
 	startCheck(t, err)

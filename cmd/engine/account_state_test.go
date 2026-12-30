@@ -21,6 +21,17 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
+// Choose the recorder from the fixture's declared mode. Losing the marker
+// in a wrapper must fail an enabled test before Apply (ADR 0030 §§1, 3).
+func testRecorderConstructor(enabled bool) func(replay.Handler, *journal.LogWriter, int) *journal.Recorder {
+	if !enabled {
+		return journal.NewDurableRecorder
+	}
+	return func(h replay.Handler, log *journal.LogWriter, limit int) *journal.Recorder {
+		return journal.NewAccountStateRecorder(h.(journal.AccountStateWriter), log, limit)
+	}
+}
+
 func startCheck(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -463,7 +474,7 @@ func (r *startTrace) Write(raw []byte) (int, error) {
 
 // Serial only. The engine stops before either override is restored (ADR 0029 §2).
 func (f startFixture) install(t *testing.T, enabled, reject bool, r *startTrace) func() {
-	restore := f.installWriter(&r.sink, func(comp composition) replay.Handler {
+	restore := f.installWriter(&r.sink, enabled, func(comp composition) replay.Handler {
 		var outer replay.Handler
 		r.probe, outer = f.instrument(t, comp, enabled, reject)
 		return outer
@@ -473,7 +484,7 @@ func (f startFixture) install(t *testing.T, enabled, reject bool, r *startTrace)
 }
 
 // The caller owns restoration once the engine has stopped (ADR 0027).
-func (f startFixture) installWriter(sink *startSink, wrap func(composition) replay.Handler) func() {
+func (f startFixture) installWriter(sink *startSink, enabled bool, wrap func(composition) replay.Handler) func() {
 	original, oldSink := liveStrategies, durableLogSink
 	restore := func() { liveStrategies, durableLogSink = original, oldSink }
 	liveStrategies = slices.Clone(original)
@@ -486,6 +497,7 @@ func (f startFixture) installWriter(sink *startSink, wrap func(composition) repl
 			comp, err := s.compose(path, raw, build, at)
 			if err == nil {
 				comp.handler = wrap(comp)
+				comp.newRecorder = testRecorderConstructor(enabled)
 			}
 			return comp, err
 		}

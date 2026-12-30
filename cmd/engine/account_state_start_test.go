@@ -55,7 +55,7 @@ func TestAccountStateBuilderFailureStopsBeforeCommit(t *testing.T) {
 			var dest memoryLog
 			log, err := journal.CreateLog(&dest, logHeader(comp))
 			startCheck(t, err)
-			rec := journal.NewDurableRecorder(w, log, durableRecordLimit)
+			rec := journal.NewAccountStateRecorder(w, log, durableRecordLimit)
 			_, err = rec.Apply(t.Context(), comp.configEnvelope)
 			startCheck(t, err)
 			before := bytes.Clone(dest.Bytes())
@@ -84,7 +84,7 @@ func TestDurableRecorderStopsAfterUnacceptedStart(t *testing.T) {
 			var dest memoryLog
 			log, err := journal.CreateLog(&dest, logHeader(c.comp))
 			startCheck(t, err)
-			rec := journal.NewDurableRecorder(w, log, durableRecordLimit)
+			rec := journal.NewAccountStateRecorder(w.(journal.AccountStateWriter), log, durableRecordLimit)
 			_, err = rec.Apply(t.Context(), c.comp.configEnvelope)
 			startCheck(t, err)
 			start := c.last()
@@ -676,7 +676,7 @@ func (f startFixture) reproduce(t *testing.T, src startEvidence, reject bool) {
 	sink := &startSink{SyncWriter: &dest}
 	log, err := journal.CreateLog(sink, logHeader(comp))
 	startCheck(t, err)
-	rec := journal.NewDurableRecorder(outer, log, durableRecordLimit)
+	rec := journal.NewAccountStateRecorder(outer.(journal.AccountStateWriter), log, durableRecordLimit)
 	engine, err := replay.New(rec)
 	startCheck(t, err)
 	if reject {

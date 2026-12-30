@@ -402,7 +402,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}
-	recorder := journal.NewDurableRecorder(reducer, log, durableRecordLimit)
+	recorder := comp.newRecorder(reducer, log, durableRecordLimit)
 	if inbox != nil {
 		inbox.recorder = recorder
 	}

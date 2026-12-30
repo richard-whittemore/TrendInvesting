@@ -20,8 +20,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
-// Only the outer handler opts in. The same synthetic run without this
-// wrapper exercises the existing durable contract (ADR 0027).
+// stateWriter lets the same synthetic handler run under either durable
+// constructor (ADR 0027, ADR 0030 §§1, 3).
 type stateWriter struct{ replay.Handler }
 
 func (stateWriter) WritesAccountState() {}
@@ -308,13 +308,14 @@ func newStateRunWithHeader(t *testing.T, steps []stateStep, optIn bool, fault st
 			return out, err
 		})
 	}
-	if optIn {
-		handler = stateWriter{handler}
-	}
 	var err error
 	r.log, err = journal.CreateLog(&r.disk, header)
 	stateCheck(t, err)
-	r.Recorder = journal.NewDurableRecorder(handler, r.log, journal.DefaultMaxRecords)
+	if optIn {
+		r.Recorder = journal.NewAccountStateRecorder(stateWriter{handler}, r.log, journal.DefaultMaxRecords)
+	} else {
+		r.Recorder = journal.NewDurableRecorder(handler, r.log, journal.DefaultMaxRecords)
+	}
 	if fault == noDecisions {
 		// A repeated sequence must reach the opening check (ADR 0030 §1)
 		// before the engine can reject it as non-contiguous.

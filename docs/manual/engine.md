@@ -1485,14 +1485,19 @@ If a stopping refusal is known or suspected, keep both programs stopped
 and preserve the log, pending input, outbox and journals unchanged.
 Follow the [restart instructions](restart.md).
 
-On resume, the new recorder uses the checks it was created with. If it
-opts in, then in every group that needs a final state it reads each
-account state using the version on that decision, even when replay
-matches the source exactly. A null `orders` list, an
+The engine chooses the checks when it creates the recorder, including
+on resume. `NewAccountStateRecorder` enables the account state and refusal
+mark checks. The outer handler must declare `WritesAccountState`. Passing
+that handler to `NewDurableRecorder` stops recording before the first input
+reaches it, even if it inherited the declaration from an embedded handler.
+
+With the checks enabled, the recorder reads each account state in every
+group that needs a final state using the version on that decision, even
+when replay matches the source exactly. A null `orders` list, an
 omitted `report` field (even when its value would be `null`) or a version 2
-decision carrying valid version 1 data stops replay. If the recorder opts
-out, it can reproduce the same log byte for byte without decoding the
-account state payload.
+decision carrying valid version 1 data stops replay. With a plain handler,
+`NewDurableRecorder` can reproduce the same log byte for byte without
+decoding the account state payload.
 
 For example, suppose the source records `"input_sequence": 4` and
 `account-state:4` together on input 3. Even if replay reproduces the

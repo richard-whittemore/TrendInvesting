@@ -251,7 +251,7 @@ func (r *logIORun) driveIO(t *testing.T, path string) {
 		r.disk.file.SyncWriter = f
 		r.log, err = journal.CreateLog(&r.disk, logHeader(c))
 		startCheck(t, err)
-		r.rec = journal.NewDurableRecorder(h, r.log, durableRecordLimit)
+		r.rec = testRecorderConstructor(r.enabled)(h, r.log, durableRecordLimit)
 		if r.inbox != nil {
 			r.inbox.recorder, r.ledger.recorder = r.rec, r.rec
 		}
@@ -518,6 +518,7 @@ func (r *logIORun) socketIO(t *testing.T) {
 			c, err := s.compose(path, raw, build, at)
 			if err == nil {
 				c.handler, err = r.handler(c, r.enabled)
+				c.newRecorder = testRecorderConstructor(r.enabled)
 			}
 			return c, err
 		}
