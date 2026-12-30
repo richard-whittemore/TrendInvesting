@@ -30,7 +30,6 @@ import os
 from pathlib import Path
 import re
 import signal
-from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -95,7 +94,7 @@ def partition(names, shards, times=None):
 
     # Keep equal sums of decimal seconds tied for the lowest-index rule.
     weights = {n: Decimal(str(times[n])) for n in names if n in times}
-    default = median(weights.values()) if weights else 1
+    default = max(weights.values(), default=0) or 1
     for name in names:
         weights.setdefault(name, default)
     loads = [0] * len(groups)
@@ -338,6 +337,10 @@ def list_shards(a, flags, times, tmp):
     if lister.problem:
         raise ShardError(f"go test -list {a.shard_package} failed")
     names = parse_list(lister.output)
+    if times is not None:
+        missing = [name for name in names if name not in times]
+        if missing:
+            print("go-test-shards: warning: missing timings for " + ", ".join(missing), file=sys.stderr)
     shards = partition(names, a.shards, times)
     check_partition(names, shards)
     return names, shards

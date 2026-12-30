@@ -139,10 +139,54 @@ func stateReplacementKey(item any) ([2]string, bool) {
 	return [2]string{}, false
 }
 
-// checkStateFillHistory checks one ordered list of counted executions
-// (ADR 0030 §§2, 4). Each reference already matches the account. The same
-// fill ID in another run or in another history is independent.
-func checkStateFillHistory(refs []StateFillReference, path string) error {
+// stateFillInputs binds each execution to one input in its run. Neither
+// the input ID nor the sequence can count another fill (ADR 0030 §2).
+type stateFillInputs struct {
+	byID       map[string]string
+	bySequence map[uint64]string
+	byFill     map[string]stateFillInput
+}
+
+type stateFillInput struct {
+	id       string
+	sequence uint64
+	path     string
+}
+
+func newStateFillInputs(n int) stateFillInputs {
+	return stateFillInputs{
+		byID:       make(map[string]string, n),
+		bySequence: make(map[uint64]string, n),
+		byFill:     make(map[string]stateFillInput, n),
+	}
+}
+
+func (seen stateFillInputs) add(path, fillID, id string, sequence uint64) error {
+	if first, ok := seen.byFill[fillID]; ok {
+		if first.id != id {
+			return fmt.Errorf("%s.input_id must match %s.input_id for the same fill_id", path, first.path)
+		}
+		if first.sequence != sequence {
+			return fmt.Errorf("%s.input_sequence must match %s.input_sequence for the same fill_id", path, first.path)
+		}
+		return nil
+	}
+	if other, ok := seen.byID[id]; ok {
+		return fmt.Errorf("%[1]s.input_id matches %[2]s.input_id but %[1]s.fill_id differs", path, seen.byFill[other].path)
+	}
+	if other, ok := seen.bySequence[sequence]; ok {
+		return fmt.Errorf("%[1]s.input_sequence matches %[2]s.input_sequence but %[1]s.fill_id differs", path, seen.byFill[other].path)
+	}
+	seen.byID[id] = fillID
+	seen.bySequence[sequence] = fillID
+	seen.byFill[fillID] = stateFillInput{id: id, sequence: sequence, path: path}
+	return nil
+}
+
+// An execution may appear once per history. All histories and book bases
+// in the record must agree within each log. Earlier log IDs are nonblank,
+// so the empty key identifies this run (ADR 0030 §2).
+func (p *AccountStatePayload) checkStateFillHistory(refs []StateFillReference, path string, runs map[string]stateFillInputs) error {
 	seen := make(map[[2]string]bool, len(refs))
 	for i, ref := range refs {
 		var logID string
@@ -154,6 +198,19 @@ func checkStateFillHistory(refs []StateFillReference, path string) error {
 			return fmt.Errorf("%s[%d]: repeated execution reference", path, i)
 		}
 		seen[key] = true
+		inputs, ok := runs[logID]
+		if !ok {
+			inputs = newStateFillInputs(0)
+			runs[logID] = inputs
+		}
+		at := fmt.Sprintf("%s[%d]", path, i)
+		// Only an applied fill in fills can first credit this input (ADR 0030 §2).
+		if logID == "" && ref.InputID == p.InputID && inputs.byID[ref.InputID] != ref.FillID {
+			return fmt.Errorf("%s.fill_id may credit this input only with its applied execution", at)
+		}
+		if err := inputs.add(at, ref.FillID, ref.InputID, ref.InputSequence); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -200,12 +257,16 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 		// earlier booked cents under their original identities (ADR 0030 §§2–3).
 		applied := s.InputType == FillEventType && s.Report.Outcome == "applied"
 		counted := false
+		inputs := newStateFillInputs(len(s.Fills))
 		for i, f := range s.Fills {
+			if err := inputs.add(fmt.Sprintf("%s.fills[%d]", path, i), f.FillID, f.InputID, f.InputSequence); err != nil {
+				return err
+			}
 			if f.InputID != s.InputID {
 				continue
 			}
-			if !applied || counted {
-				return fmt.Errorf("%s.fills[%d].input_id may name this input only once for an applied fill", path, i)
+			if !applied {
+				return fmt.Errorf("%s.fills[%d].input_id may name this input only for an applied fill", path, i)
 			}
 			if s.Report.ExecutionID != nil && f.FillID != *s.Report.ExecutionID {
 				return fmt.Errorf("%s.fills[%d].fill_id must match report.execution_id", path, i)
@@ -214,6 +275,16 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 		}
 		if applied && !counted {
 			return fmt.Errorf("%s.fills must include the applied execution for this input", path)
+		}
+		runs := map[string]stateFillInputs{"": inputs}
+		for i, book := range s.Book {
+			base := fmt.Sprintf("%s.book[%d]", path, i)
+			if err := p.checkStateFillHistory(book.FillsThroughBasis, base+".fills_through_basis", runs); err != nil {
+				return err
+			}
+			if err := p.checkStateFillHistory(book.WindowFills, base+".window_fills", runs); err != nil {
+				return err
+			}
 		}
 		if (s.Strategy.Momentum != nil) != momentum || (s.Strategy.Boost != nil) == momentum {
 			return fmt.Errorf("%s.strategy.%s must be the only strategy branch", path, s.StrategyID)
@@ -272,33 +343,7 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 		return p.checkStateFillSequence(s.InputID, s.InputSequence, path)
 	case StateFillReference:
 		if s.FollowApproval == nil {
-			if err := p.checkStateFillSequence(s.InputID, s.InputSequence, path); err != nil {
-				return err
-			}
-			// Fills precede the book and are already checked for one
-			// account and strictly increasing fill IDs (ADR 0030 §§2, 4).
-			i, found := slices.BinarySearchFunc(p.Fills, s.FillID, func(f StateFill, id string) int {
-				return strings.Compare(f.FillID, id)
-			})
-			if s.InputID == p.InputID && (!found || p.Fills[i].InputID != s.InputID) {
-				return fmt.Errorf("%s.fill_id may credit this input only with its applied execution", path)
-			}
-			if !found {
-				// Unchanged fills can be absent, but one input counts
-				// only one execution in this run (ADR 0030 §2).
-				for j, f := range p.Fills {
-					if s.InputID == f.InputID {
-						return fmt.Errorf("%s.fill_id must match fills[%d].fill_id for the same input", path, j)
-					}
-				}
-				return nil
-			}
-			if s.InputID != p.Fills[i].InputID {
-				return fmt.Errorf("%s.input_id must match fills[%d].input_id for the same fill_id", path, i)
-			}
-			if s.InputSequence != p.Fills[i].InputSequence {
-				return fmt.Errorf("%s.input_sequence must match fills[%d].input_sequence for the same fill_id", path, i)
-			}
+			return p.checkStateFillSequence(s.InputID, s.InputSequence, path)
 		}
 	case StateStanding:
 		if s.KillSwitchEngaged && s.EngagementID == nil {
@@ -347,10 +392,6 @@ func (p *AccountStatePayload) checkStateRecord(record any, path string) error {
 		if s.TotalCashRead != (s.TotalCash != nil) {
 			return fmt.Errorf("%s.total_cash must agree with total_cash_read", path)
 		}
-		if err := checkStateFillHistory(s.FillsThroughBasis, path+".fills_through_basis"); err != nil {
-			return err
-		}
-		return checkStateFillHistory(s.WindowFills, path+".window_fills")
 	case StatePendingCash:
 		if s.Closed != (s.SettlementResultID != nil) {
 			return fmt.Errorf("%s.settlement_result_id must identify a closed residual", path)
