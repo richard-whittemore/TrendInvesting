@@ -1420,7 +1420,10 @@ def _checked_cost(record, restatement=False):
 
 
 def _write_whole(path, text, *, opener=None):
-    """text at path, whole or not at all: a temporary file beside it, flushed, then renamed over it."""
+    """text at path, whole or not at all: a temporary file beside it, flushed, then renamed over it.
+    A custom opener may ignore the flags open passes (O_TRUNC among them), so it must create
+    the temporary file new, as the Account Capabilities opener does with O_EXCL.
+    """
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", opener=opener) as f:
         f.write(text)

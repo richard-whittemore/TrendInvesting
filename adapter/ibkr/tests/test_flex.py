@@ -611,6 +611,13 @@ class AccountCapabilitiesTests(ReadOnceHarness):
                     tmp.unlink(missing_ok=True)
 
     def test_a_link_planted_after_unlink_cannot_redirect_the_observation(self):
+        self.assert_planted_link_refused(os.symlink, ([errno.EEXIST], [errno.ELOOP]))
+
+    def test_a_hard_link_planted_after_unlink_cannot_redirect_the_observation(self):
+        # Only exclusive creation refuses a hard link; no-follow alone opens it.
+        self.assert_planted_link_refused(os.link, ([errno.EEXIST],))
+
+    def assert_planted_link_refused(self, plant, allowed):
         self.assert_observed(self.activity(self.information("Cash")), "present", capability="Cash")
         before = self.observation.read_bytes()
         tmp = Path(str(self.observation) + ".tmp")
@@ -622,7 +629,7 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         def plant_before_open(path, *args, **kwargs):
             if path != str(tmp):
                 return open(path, *args, **kwargs)
-            os.symlink(target, tmp)
+            plant(target, tmp)
             try:
                 return open(path, *args, **kwargs)
             except OSError as exc:
@@ -636,7 +643,7 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         self.assertEqual(target.read_bytes(), b"unchanged")
         self.assertEqual(self.observation.read_bytes(), before)
         self.assertFalse(os.path.lexists(tmp))
-        self.assertIn(errors, ([errno.EEXIST], [errno.ELOOP]))
+        self.assertIn(errors, allowed)
         lines = [line for line in self.out.getvalue().splitlines() if "account capabilities" in line]
         self.assertEqual(lines, ["flex: account capabilities: could not be recorded"])
 
