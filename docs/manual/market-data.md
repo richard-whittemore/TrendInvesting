@@ -666,12 +666,13 @@ never signs in or accepts a site's terms to reach a file.
 Both sources serve only today's file, so `sectors` records the latest
 settled session only: from an hour after its close until the next session's
 close. `--asof` on a weekend or holiday means the trading day before it. A
-past session is refused before anything is fetched, because today's file
+fetch for a past session is refused before it starts, because today's file
 saved under an earlier date would let a backtest use labels it could not
 have had. Each recording's fetch time is the moment its download finished;
 if any download finishes at or after the next session's close, `sectors`
 records nothing and refuses the session the same way ("... is no longer the
-latest session"). A rerun fetches only the source not yet recorded for the session.
+latest session"). A rerun checks existing recordings and fetches only missing
+sources. If both recordings pass, the check succeeds even after the window closes.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
 
@@ -1473,7 +1474,9 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    sector labels (the sources serve only that session's files, so a morning
    when Massive fails still keeps them; a source that is down is named in a
    warning line, but a sector recording already on disk that cannot be read
-   or fails its checks stops the job, below). Then the ECB's exchange rates for dividends paid in
+   or fails its checks stops the job, below). Between the next close and
+   settlement, two verified recordings let the job continue without a fetch
+   or a missing-label warning. Then the ECB's exchange rates for dividends paid in
    another currency ("Dividend currencies", below): a failed download is a
    warning line and the job goes on, but a revised or broken rate history
    stops it. Then each session since the run's last file: the
@@ -1618,9 +1621,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   session, possibly none.
 - "the sector recording of ... is refused: ...; this stops the job for a
   person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
-  session's file is already on disk, but it cannot be looked up or read, or
-  its text is not a complete recording, or it fails its digest or layout
-  check. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
+  session's recording path cannot be looked up or does not resolve to a
+  regular file, or the job cannot read the file or verify its digest and
+  layout. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
   at once. This firing publishes nothing. The job still checks the recording
   after the next session closes, but a later firing can proceed once that
   session settles. Leave the file unchanged and show the owner the file
@@ -3079,8 +3082,8 @@ including a file whose directory sync failed after the hard link.
 - **A sector source redirects off HTTPS or off its two hosts.** Refused at
   every hop, not only the first; each recording names the URL its body was
   actually read from.
-- **Sector labels for a past session**: `sectors` refuses a session that is
-  no longer the latest one, before fetching and again once every download
+- **Sector labels for a past session**: `sectors` refuses a fetch for a session
+  that is no longer the latest one, before fetching and again once every download
   has finished, and the encoder refuses a sector recording
   fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.

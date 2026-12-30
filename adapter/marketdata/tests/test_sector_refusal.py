@@ -80,10 +80,36 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertFalse((self.data / "sectors-iwv_2026-11-27.json").exists())
         self.assert_refused(path, now=after_settle(D(2026, 11, 30), minutes=10))
 
+    def test_verified_recordings_publish_after_the_next_close_before_settlement(self):
+        sectors.record_sectors(str(self.data), DAY, get=sector_pages, now=lambda: after_settle(DAY))
+        get = mock.Mock(wraps=sector_pages)
+        job = self.job(sectors_get=get)
+        status, _, err = job.main(after_settle(D(2026, 11, 30), minutes=10), "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 0, err)
+        self.assertTrue(job.path(DAY).exists())
+        get.assert_not_called()
+        self.assertNotIn("were not recorded", err)
+
     def test_an_existing_recording_with_a_malformed_token_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"
         path.write_text('{"record": NaNa, "sha256": "00"}')
         self.assert_refused(path)
+
+    def test_recursion_during_the_digest_check_refuses_the_firing(self):
+        body, url = sector_pages(sectors.IWV_URL)
+        path = Path(record.write(str(self.data), {"kind": "sectors-iwv", "source": sectors.IWV_SOURCE,
+                                                  "session": DAY.isoformat(), "fetched_at": "2026-11-27T22:05:00Z",
+                                                  "url": url, "body": body}))
+        canonical = record.canonical
+
+        def too_deep(value):
+            if isinstance(value, dict) and value.get("kind") == "sectors-iwv":
+                raise RecursionError("maximum recursion depth exceeded")
+            return canonical(value)
+
+        with mock.patch.object(record, "canonical", too_deep):
+            err = self.assert_refused(path)
+        self.assertIn("maximum recursion depth exceeded", err)
 
     def test_an_existing_screener_recording_with_a_wrong_digest_refuses_the_firing(self):
         path = Path(self.nasdaq_recording())
@@ -114,11 +140,28 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertIn("the sector labels of 2026-11-27 were not recorded (Corrupt: a sector source answered", err)
         self.assertNotIn("refused", err)
 
+    def test_a_fifo_at_a_recording_path_refuses_the_firing_before_open(self):
+        def guarded_open(name, *args, **kwargs):
+            if Path(name).is_fifo():
+                self.fail("opening the FIFO would block waiting for a writer")
+            return open(name, *args, **kwargs)
+
+        for kind in ("sectors-iwv", "sectors-nasdaq"):
+            with self.subTest(kind=kind):
+                path = self.data / (kind + "_2026-11-27.json")
+                os.mkfifo(path)
+                try:
+                    with mock.patch.object(record, "open", guarded_open, create=True):
+                        err = self.assert_firing_refused(path)
+                    self.assertIn("{} is not a regular file".format(path), err)
+                finally:
+                    path.unlink()
+
     def test_an_existing_recording_that_cannot_be_read_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"
-        path.mkdir()   # on disk, but open() refuses it (IsADirectoryError)
+        path.mkdir()
         err = self.assert_firing_refused(path)
-        self.assertIn("{} cannot be read".format(path), err)
+        self.assertIn("{} is not a regular file".format(path), err)
 
     def test_a_dangling_symlink_at_a_recording_path_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"

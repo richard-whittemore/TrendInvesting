@@ -28,8 +28,8 @@ written unless every one fetched answered usably.
 
 Both sources serve only today's file, so a session's labels are fetched
 while that session is the latest one: after its close plus the settle delay
-(steps.SETTLE) and before the next session's close. A past session is
-refused (Backdated) before any fetch and again if a download completes
+(steps.SETTLE) and before the next session's close. A fetch for a past
+session is refused (Backdated) before it starts and again if it completes
 after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
@@ -41,6 +41,7 @@ import io
 import json
 import os
 import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -230,7 +231,6 @@ def _window(session):
     return nyse_calendar.session_close(session), nyse_calendar.session_close(nyse_calendar.sessions_after(session, 1)[0])
 
 
-
 class RefusedRecording(record.Corrupt):
     """A sector recording already on disk that cannot be looked up, read or checked. Unlike a source that is
     down, or a Corrupt raised while fetching, waiting cannot clear it, so the data job stops for a person
@@ -239,8 +239,8 @@ class RefusedRecording(record.Corrupt):
 
 def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     """Records each source not yet recorded for ``session``, fetching only
-    those; returns the paths written. ``session`` must be the latest NYSE
-    session settled by ``now`` (see above). Each recording's fetch time is
+    those; returns the paths written. Only a fetch requires ``session`` to be
+    the latest settled NYSE session (see above). Each recording's fetch time is
     the moment its download completed, not when it was asked for: a download
     that finishes at or after the next session's close may hold a later
     session's file, so the window is checked again once every download is
@@ -262,6 +262,12 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             continue
         except OSError as e:
             raise RefusedRecording("{} cannot be looked up: {}".format(path, e.strerror or e)) from None
+        try:
+            mode = os.stat(path).st_mode
+        except OSError as e:
+            raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+        if not stat.S_ISREG(mode):
+            raise RefusedRecording("{} is not a regular file".format(path))
         # Raises RefusedRecording rather than trusting a damaged file, or one that cannot be read, so the data
         # job tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
         # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
@@ -276,10 +282,14 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             if reason == path:   # the reader names only the file when its digest or layout check fails
                 reason = "{} fails its digest or layout check".format(path)
             raise RefusedRecording(reason) from None
+        except RecursionError as e:
+            raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
         except OSError as e:
             raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
     # Until the next session settles, the job still checks this session's recordings even after its
     # download window closes (docs/manual/market-data.md, "A job for the IRAs").
+    if not missing:
+        return []
     until = _window(session)[1]
     if now() >= until:
         raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
