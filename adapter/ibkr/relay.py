@@ -1714,6 +1714,10 @@ class Relay:
         if self._held is None:
             raise PendingInUse("this relay was closed and no longer holds {}; it edits and sends nothing".format(
                 self._pending.path))
+        try:
+            _lock_intact(self._held, self._pending.lock_path)
+        except ResolveRefused as err:
+            raise PendingInUse(str(err)) from err
 
     def check_queued_retirement(self, entry):
         """Check queued retirement entry at IBKR just before it is sent, with no input awaiting its reply.
@@ -2018,9 +2022,7 @@ def _lock(path, *, owner=None, inspected=None):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # flock protects only the opened inode. The other caller could
         # already hold a replacement at the path (AGENTS.md rule 5).
-        current = _owner_stat(path)
-        if current is None or not os.path.samestat(current, opened) or current.st_nlink != 1:
-            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
+        _lock_intact(fd, path, owner=owner)
     except BlockingIOError:
         os.close(fd)
         return None
@@ -2028,6 +2030,22 @@ def _lock(path, *, owner=None, inspected=None):
         os.close(fd)
         raise
     return fd
+
+
+def _lock_intact(fd, path, *, owner=None):
+    """Raise ResolveRefused unless path is still the one regular file fd locks, with one link (and owner's, if given).
+
+    flock holds an inode, not a path: a lock removed, replaced or linked
+    elsewhere after it was taken lets another caller lock the file now at
+    the path, so a holder checks before every step the lock protects
+    (docs/manual/ibkr-adapter.md, "Every stop, and the command that settles
+    it"; fail closed, AGENTS.md rule 5).
+    """
+    held = os.fstat(fd)
+    current = _owner_stat(path)
+    if (current is None or not os.path.samestat(current, held) or current.st_nlink != 1
+            or owner is not None and current.st_uid != owner):
+        raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
 
 
 def _tags(broker):
