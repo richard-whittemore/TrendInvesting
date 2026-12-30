@@ -245,21 +245,25 @@ snapshot_changed() {
   die "$1 changed or could not be checked. $2$unfinished Check the release state before retrying"
 }
 
-# Compare the parent before its children, including the records that can
-# change without a directory change (docs/manual/server.md, "The engine snapshot").
+# Fail with the first changed or uninspectable path. Check the parent
+# before its children so recovery never follows a replaced directory
+# after a failed check (docs/manual/server.md, "The engine snapshot").
 recheck_engine_snapshot() {
   local parent=$releases/.engine-before snap=$releases/.engine-before/initial got
-  if ! got=$(dir_identity "$parent") || test "$got" != "$state_before_id"; then snapshot_changed "$parent" "$1"; fi
-  if ! got=$(dir_identity "$snap") || test "$got" != "$state_initial_id"; then snapshot_changed "$snap" "$1"; fi
-  if ! got=$(state_entry "$parent/pending" file identity) || test "$got" != "$state_pending"; then
-    snapshot_changed "$parent/pending" "$1"
+  if ! got=$(dir_identity "$parent") || test "$got" != "$state_before_id"; then
+    printf '%s\n' "$parent"
+  elif ! got=$(dir_identity "$snap") || test "$got" != "$state_initial_id"; then
+    printf '%s\n' "$snap"
+  elif ! got=$(state_entry "$parent/pending" file identity) || test "$got" != "$state_pending"; then
+    printf '%s\n' "$parent/pending"
+  elif ! got=$(state_entry "$snap/engine-set" file record) || test "$got" != "$state_engine_record"; then
+    printf '%s\n' "$snap/engine-set"
+  elif ! got=$(state_entry "$snap/checksums.txt" file digest) || test "$got" != "$state_engine_checksums"; then
+    printf '%s\n' "$snap/checksums.txt"
+  else
+    return 0
   fi
-  if ! got=$(state_entry "$snap/engine-set" file record) || test "$got" != "$state_engine_record"; then
-    snapshot_changed "$snap/engine-set" "$1"
-  fi
-  if ! got=$(state_entry "$snap/checksums.txt" file digest) || test "$got" != "$state_engine_checksums"; then
-    snapshot_changed "$snap/checksums.txt" "$1"
-  fi
+  return 1
 }
 
 # check_tags DIR [TAG]: DIR/.tags, when there is one, has one well-formed line for
@@ -1977,7 +1981,8 @@ flush_engine() {
 # directory reaches disk a crash can bring the mark back and make a later
 # run reuse an old snapshot (docs/manual/server.md, "The engine snapshot").
 clear_pending() {
-  recheck_engine_snapshot "Refusing to clear pending."
+  local changed
+  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Refusing to clear pending."
   require_publish releases/.engine-before/pending
   rm -f "$releases/.engine-before/pending" || die "could not remove $releases/.engine-before/pending, so the engine install counts as unfinished. Stop and check the release state"
   flush "$releases/.engine-before" || die "the removal of $releases/.engine-before/pending could not be forced to disk, so the engine install counts as unfinished. Stop and check the disk and release state before retrying"
@@ -2263,8 +2268,6 @@ put_back() {
   local restored=1 engine_restored=1 keep_pending=0 trusted=0 remedy=$2 d=$releases/.engine-before/initial engine_problem build_kept=''
   local set_engine='' set_operator='' set_build='' set_sums f want clear_after_restore=0
   if test "$engine" = 1; then
-    recheck_engine_snapshot "ALERT: the engine snapshot could NOT be put back."
-    test ! -f "$d/BUILD" || build_kept=$d/BUILD
     # keep_engine writes engine-set last, recording each of ti-engine,
     # operator and BUILD by digest or as absent (not kept), and lists ti-engine
     # in checksums.txt exactly when it copied one, keeping and listing an
@@ -2277,7 +2280,10 @@ put_back() {
     # ti-engine or operator, is a damaged snapshot:
     # recovery fails with pending kept and touches nothing it holds, BUILD
     # included (docs/manual/server.md, "Release state").
-    if ! check_engine_set "$d" checksums; then
+    if ! engine_problem=$(recheck_engine_snapshot); then
+      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. Check the release state before retrying"
+      engine_restored=0
+    elif ! check_engine_set "$d" checksums; then
       log "ALERT: the engine snapshot $d ${engine_problem:-could not be checked}"
       engine_restored=0
     elif test "$set_engine" != absent && ! check_dir "$d"; then
@@ -2292,6 +2298,7 @@ put_back() {
         die "ALERT: the engine snapshot $d could NOT be put back. Its engine-set or checksums.txt changed or could not be checked again. The install is unfinished. Leave pending in place and stop for the owner to check the release state"
       fi
       if test "$set_engine" = absent; then log "there was no engine before this install"; fi
+      if test "$set_build" != absent; then build_kept=$d/BUILD; fi
       trusted=1
       install_from "$d" initial 1 "$build_kept" || engine_restored=0
     fi
@@ -2533,9 +2540,9 @@ keep_engine() {
   local snap=$releases/.engine-before/initial
   local d=$snap.new
   local keep_failed="could not keep a copy of the installed engine; nothing installed"
-  local f v engine_present
+  local f v engine_present changed
   check_engine_entries
-  recheck_engine_snapshot "Nothing installed."
+  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Nothing installed."
   if test -n "$state_pending"; then
     # A crash can leave the mark visible before either directory reached
     # disk. Make it durable before replacing any program (ADR 0027 §6).

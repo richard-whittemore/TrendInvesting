@@ -566,12 +566,18 @@ and leaves any `pending` mark in place.
 
 When the installer takes a new snapshot, it tracks the new copy and the
 mark it creates. For either a new or an inherited snapshot, it repeats
-the checks before recovery and before removing `pending`, including
-on a same-tag retry. A mismatch
-or failed check stops that step and leaves the mark in place. The engine
-install is still unfinished. If the swap of programs has already begun,
-`bin/` may hold a mix of builds. Stop and have the owner check the release
-state before retrying.
+the checks before removing `pending`, including on a same-tag retry.
+A mismatch or failed check stops the run and leaves the mark in place.
+The engine install is still unfinished.
+
+If the install or rollback fails, `ti-release` also repeats the checks
+at the start of recovery. If that check fails, it prints an `ALERT`,
+leaves the engine, `operator` and BUILD as they are and keeps `pending`.
+It still tries to put back the kept build's other programs. The final
+line names the original failure and says the build `could NOT be put back`.
+The dashboard is not restarted during this recovery. Check it as described
+under “If a release fails part way” above. Since `bin/` may hold a mix of
+builds, have the owner check the release state before retrying.
 
 Only root can make these substitutions on the server. The checks cover
 one invocation. Each use looks up the path again, so a change between
@@ -594,8 +600,14 @@ three lines, in order, are `ti-engine <sha256|absent>`,
 means the file was not kept. There may have been no engine, no BUILD
 or no operator beside the engine. A missing or incomplete `engine-set`
 prevents recovery from that snapshot. An absent record or a short,
-readable record still permits a fresh install. An unreadable record,
-one containing a NUL byte or one longer than 256 bytes stops the run.
+readable record still permits a fresh install. An `engine-set` containing
+a NUL byte or longer than 256 bytes stops the run. A symbolic link, a
+non-regular file or a read error at either `engine-set` or `checksums.txt`
+also stops the run, even when rolling forward to a good tag. Before
+retrying, have the owner restore the real file or, if there is no
+`pending` mark, remove the damaged snapshot. With `pending` present,
+keep the snapshot and mark. Do not approve a fresh run until the problem
+is resolved and the engine install has finished.
 
 `ti-release` builds the new snapshot in `.engine-before/initial.new`. It checks
 the copies against `bin/`, checks the files and `checksums.txt` against
@@ -709,8 +721,10 @@ it and `--status` reports `engine before last --engine: invalid` until a
 new snapshot replaces it. Never restore by hand from `initial.new` or
 from a snapshot without `engine-set`. Roll forward with
 `sudo ti-release --engine <tag>` at the approved fresh run. A successful
-retry clears `pending` without reading the old snapshot. The snapshot
-stays until the next engine install that takes a new one.
+retry clears `pending` without restoring the old snapshot, provided the
+entries checked for identity remain inspectable and unchanged throughout
+the retry. The snapshot stays until the next engine install that takes a
+new one.
 
 **Finishing an interrupted engine install.** `ti-release --status` checks
 the mark before and after reading the program identities. If either check
