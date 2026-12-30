@@ -886,8 +886,12 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 	var failures []error
 	for _, unit := range units {
 		props, err := showUnit(systemctl, unit)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("reporter: systemctl show %s failed or its answer was unreadable: %w: %s", unit, err, consequence))
+			continue
+		}
 		state, answered := props["ActiveState"]
-		if err != nil || !answered {
+		if !answered {
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s could not be run: %s", unit, consequence))
 			continue
 		}

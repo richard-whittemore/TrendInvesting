@@ -520,8 +520,8 @@ func TestAUnitCheckThatCannotRunIsAFailureNotASilence(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
 	_ = os.Remove(systemd.systemctl())
-	if err := firing(t, r, t.TempDir(), systemd, t0.Add(time.Hour), "ti-adapter-boost.service"); err == nil || !strings.Contains(err.Error(), "systemctl") {
-		t.Fatalf("err = %v, want one naming systemctl", err)
+	if err := firing(t, r, t.TempDir(), systemd, t0.Add(time.Hour), "ti-adapter-boost.service"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "systemctl") {
+		t.Fatalf("err = %v, want the missing systemctl error", err)
 	}
 }
 
@@ -704,8 +704,9 @@ func TestMalformedSystemdAnswerGivesNoUnitSampleOrInvocation(t *testing.T) {
 	dir := t.TempDir()
 	linkStandIn(t, dir, "systemctl", "#!/bin/sh\necho ActiveState=active\necho SubState\necho InvocationID="+firstRun+"\n")
 	systemctl := filepath.Join(dir, "systemctl")
-	if samples, err := sampleUnits(systemctl, []string{unit}); err == nil || len(samples) != 0 {
-		t.Errorf("samples %v, error %v, want no sample and a failed check", samples, err)
+	const want = "systemctl show " + unit + " failed or its answer was unreadable: systemctl show answer is unreadable: line 2 has no '='"
+	if samples, err := sampleUnits(systemctl, []string{unit}); err == nil || !strings.Contains(err.Error(), want) || len(samples) != 0 {
+		t.Errorf("samples %v, error %v, want no sample and an error containing %q", samples, err, want)
 	}
 	if id := unitInvocation(systemctl, unit); id != "" {
 		t.Errorf("trusted invocation %q from a malformed answer", id)

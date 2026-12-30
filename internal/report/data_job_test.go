@@ -119,7 +119,7 @@ func TestDataJobLineIsUnknownWhenSystemdsAnswerCannotBeRead(t *testing.T) {
 		err   error
 		why   string
 	}{
-		"systemctl failed":      {finished("inactive", "success", "0"), errors.New("exit status 1"), "systemctl show could not be run"},
+		"systemctl failed":      {finished("inactive", "success", "0"), errors.New("exit status 1"), "systemctl show failed or its answer could not be read"},
 		"no ActiveState":        {missing("ActiveState"), nil, `systemd answered ActiveState ""`},
 		"undefined ActiveState": {finished("broken", "success", "0"), nil, `systemd answered ActiveState "broken"`},
 		"no Result":             {missing("Result"), nil, "systemd did not answer Result and ExecMainStatus"},
@@ -187,6 +187,10 @@ func TestParseSystemdShow(t *testing.T) {
 		{"value with equals", "Status= \"a=b\"\n", map[string]string{"Status": " \"a=b\""}, ""},
 		{"bare key", "Result=success\n\nActiveState", nil, "line 3"},
 		{"repeated key", "ActiveState=\n ActiveState=active", nil, "ActiveState"},
+		{"space before equals", "ActiveState =failed\nActiveState=active", nil, "line 1"},
+		{"tab before equals", "NRestarts=0\nNRestarts\t=5", nil, "line 2"},
+		{"space inside key", "Active State=active", nil, "line 1"},
+		{"punctuation in key", "Result!=success", nil, "line 1"},
 		{"empty key", "Result=success\n  =x", nil, "line 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,7 +238,7 @@ func TestReadDataJobReadsTheRunsOwnJournalLines(t *testing.T) {
 func TestReadDataJobTakesNothingFromASystemctlThatFailed(t *testing.T) {
 	var calls []string
 	got := report.ReadDataJob(readThrough(showSuccess, "", errors.New("exit status 1"), &calls), "systemctl", "journalctl", dataUnit)
-	if got != "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success" || len(calls) != 1 {
+	if got != "Data job (ti-data.service): last run unknown (systemctl show failed or its answer could not be read); not shown as success" || len(calls) != 1 {
 		t.Errorf("line %q, calls %q", got, calls)
 	}
 }
@@ -242,7 +246,7 @@ func TestReadDataJobTakesNothingFromASystemctlThatFailed(t *testing.T) {
 func TestDataJobReadersRejectMalformedSystemdAnswer(t *testing.T) {
 	var calls []string
 	run := readThrough("Result=exit-code\n"+showSuccess, "", nil, &calls)
-	const want = "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success"
+	const want = "Data job (ti-data.service): last run unknown (systemctl show failed or its answer could not be read); not shown as success"
 	if got := report.ReadDataJob(run, "systemctl", "journalctl", dataUnit); got != want || len(calls) != 1 {
 		t.Errorf("summary line %q, calls %q", got, calls)
 	}
@@ -280,7 +284,7 @@ func TestReadDataJobStateKeepsTheFailedAndUnknownLines(t *testing.T) {
 		t.Errorf("line %q", got)
 	}
 	got = report.ReadDataJobState(readThrough(showSuccess, "", errors.New("exit status 1"), &calls), "systemctl", dataUnit)
-	if got != "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success" {
+	if got != "Data job (ti-data.service): last run unknown (systemctl show failed or its answer could not be read); not shown as success" {
 		t.Errorf("line %q", got)
 	}
 }

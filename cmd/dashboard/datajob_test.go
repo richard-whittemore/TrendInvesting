@@ -100,7 +100,7 @@ func TestTheCardShowsUnreadableDataJobStateAsUnknownNeverSuccess(t *testing.T) {
 	// systemctl failed, though it printed a success: nothing it printed is evidence.
 	f := &fakeUnits{show: dashShow("inactive", "success", "0"), showErr: errors.New("Failed to connect to bus")}
 	wantDataJob(t, dataJobHandler(dir, "ti-data@trad-ira.service", f),
-		"Data job (ti-data@trad-ira.service): last run unknown (systemctl show could not be run); not shown as success", ", succeeded")
+		"Data job (ti-data@trad-ira.service): last run unknown (systemctl show failed or its answer could not be read); not shown as success", ", succeeded")
 }
 
 func TestTheCardShowsAnotherAccountsDataJobAsUnknown(t *testing.T) {

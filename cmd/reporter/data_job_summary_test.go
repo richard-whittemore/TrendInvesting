@@ -102,7 +102,7 @@ func TestTheDailySummaryShowsAnUnreadableDataJobAsUnknownAndStillSends(t *testin
 	s := newDataJobSystemd(t, dataJobShow("inactive", "success", "0"), "/s/boost-2024-01-03.jsonl\n")
 	s.breaks()
 	out := summaryWithDataJob(t, s, "-account", "boost", "-resolve-units", "ti-data.service")
-	if want := "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success"; !strings.Contains(out, want) {
+	if want := "Data job (ti-data.service): last run unknown (systemctl show failed or its answer could not be read); not shown as success"; !strings.Contains(out, want) {
 		t.Errorf("summary lacks %q:\n%s", want, out)
 	}
 	if strings.Contains(out, "succeeded") {

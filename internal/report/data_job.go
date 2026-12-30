@@ -47,7 +47,7 @@ func DataJobLine(unit string, props map[string]string, propsErr error, lines []s
 	head := "Data job (" + unit + "): "
 	unknown := func(why string) string { return head + "last run unknown (" + why + "); not shown as success" }
 	if propsErr != nil {
-		return unknown("systemctl show could not be run")
+		return unknown("systemctl show failed or its answer could not be read")
 	}
 	load := props["LoadState"]
 	if load == "" {
@@ -153,6 +153,8 @@ func dataJobProperties(run UnitCommand, systemctl, unit string) (map[string]stri
 	return ParseSystemdShow(out)
 }
 
+var systemdPropertyName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // ParseSystemdShow reads one unit's systemctl show answer.
 // A malformed line or repeated key invalidates the entire answer, so
 // ambiguous evidence cannot clear an incident (ADR 0019, "Alerting";
@@ -170,6 +172,9 @@ func ParseSystemdShow(out string) (map[string]string, error) {
 		}
 		if key == "" {
 			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d has an empty key", i+1)
+		}
+		if !systemdPropertyName.MatchString(key) {
+			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d has an invalid property name", i+1)
 		}
 		if _, seen := props[key]; seen {
 			return nil, fmt.Errorf("systemctl show answer is unreadable: line %d repeats key %q", i+1, key)
