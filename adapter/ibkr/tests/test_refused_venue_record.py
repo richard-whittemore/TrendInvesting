@@ -377,8 +377,13 @@ class RefusedVenueRecordTests(RefusedRecords):
             self.assertIsNone(relay.PendingInput(str(s.pending)).load())
         else:
             self.assertNotEqual(status, 0)
-            for said, where in ((err.getvalue(), "run-scenario.log cannot be read at line"), (s.log_tail(1), at_start)):
-                for part in (where, refused_id, sale["client_order_id"],
+            # The start's stop at a queued fill shows its input ID masked, quoted and cut (relay._shown_id,
+            # ADR 0028): a run of four digits in the ID's hex part reads as an account number. The order ID stays
+            # whole for the lookup at IBKR.
+            stop_id = relay._shown_id(refused_id) if queued_fill else refused_id
+            for said, where, shown in ((err.getvalue(), "run-scenario.log cannot be read at line", refused_id),
+                                       (s.log_tail(1), at_start, stop_id)):
+                for part in (where, shown, sale["client_order_id"],
                              "version {}".format(UNKNOWN_VERSION), "Treat the order as sent"):
                     self.assertIn(part, said)
             self.assertEqual(relay.PendingInput(str(s.pending)).load()["id"], refused_id)
