@@ -113,7 +113,17 @@ or making any request. For example, `AAA,,BBB` fails with
 Whole-market recordings keep the original symbols. See [Encoding](#encoding)
 for how diagnostics display them.
 
-**When a file is installed.** The job writes and syncs a temporary file,
+**When a file is installed.** The job checks each temporary recording before
+it can acquire its final name. The entire file must fit in 256 MiB and nest
+at most 64 objects and arrays deep, counting the outer document and the
+`record` object. JSON escapes, spaces and the digest can put a recording
+over the byte limit even when the downloaded pages fit. Grouped bars,
+splits, dividends and Nasdaq screener rows also pass the streaming checks
+below before installation. If a limit stops a write, no new recording is
+installed. Keep any earlier recordings and report the file name and limit
+to the orchestrator.
+
+The job writes and syncs a temporary file,
 then installs it under its final name with a hard link (ADR 0018). The
 same rule applies to streams. A failure before the link leaves the final
 name unchanged. Earlier files from the same run stay in place.
@@ -970,19 +980,24 @@ These are estimates for that one recording, not timings on the server.
   recordings changed. These counts exclude the manifest's separate file
   hashes.
 
-The job fetches new recordings after the window check, so each new recording
-takes two passes on a Boost warm-up and four on a Boost daily publication.
+The job fetches new recordings after the window check. In addition to the
+check before installation, each new recording takes two passes on a Boost
+warm-up and four on a Boost daily publication.
 If the exact window the job sets out to record is already on disk,
 verifying its digest adds one pass over that recording.
 
-Writing a recording holds no whole copy of its text either. The job takes
-the digest and writes the file as the record is encoded, so writing a
-synthetic 22.9 MB recording peaks at about 0.2 MB beyond the record itself
-(holding three whole copies, as before 2026-12-26, it peaked at about
-76 MB). The price is time again:
-the file is encoded twice by Python's slower step-by-step encoder, so that
-write takes about 4 s instead of 0.7 s; a 10,000-instrument day's
-recording, about 1 MB, takes about 0.2 s. A window's split and dividend
+Writing a recording holds no whole copy of its text either. The job encodes
+the record twice, once for the digest and once for the file. It then scans
+the temporary file and, for the streamed formats, reads it back a row at a
+time before installing it. The write test allows 2 MiB beyond the synthetic
+200,000-bar record itself. Before the installation check was added, writing
+that 22.9 MB synthetic recording took about 4 s and peaked at 0.2 MB beyond
+the record itself. The earlier writer that held three whole copies before
+2026-12-26 took about 0.7 s and peaked at about 76 MB. Writing a
+10,000-instrument day (about 1 MB) took about 0.2 s with the step-by-step
+encoder before the installation check.
+
+A window's split and dividend
 recordings found already recorded, on a rerun or when another job records
 one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
@@ -1007,8 +1022,19 @@ Before yielding any rows, the job scans the UTF-8 text in chunks and
 counts nested objects and arrays, starting with the outer object. It
 refuses invalid UTF-8 or more than 64 levels anywhere in the file,
 including inside a value hidden by a repeated field. It then rewinds the
-same open file and checks one row or bar at a time. The pass that finds
-which dates an action window covers uses the same checks.
+same open file and checks one row or bar at a time. The reader compares
+the open file's size and modification time with their starting values
+at rewind and again before returning the header. A difference at either
+check invalidates the recording. The pass that finds which dates an
+action window covers uses the same checks.
+
+A single buffered JSON value, including one row, bar or field name, may
+occupy at most 1 MiB (1,048,576 UTF-8 bytes). The other fields of `record`
+together may occupy at most 64 KiB (65,536 bytes), counting the encoded
+names and values, including quotes and escapes. The reader tracks strings,
+escapes and nested containers across chunks. It stops at the value limit
+even when a string never closes or a damaged field name makes the rows
+look like a header field.
 
 Both checks refuse a recording outside the writer's layout, even with a
 valid digest. The document must contain a `record` object followed by a
@@ -2725,6 +2751,10 @@ agree. It does not check that a universe file lists at least one reference
 ticker, which the IRA's job requires of a session it encodes. It names each
 NYSE session with neither file and no recorded retraction, so an empty or
 wrong folder fails.
+
+For grouped files the command checks the same layout, ordering, size and
+nesting limits as backfill, reuse in a universe, and replay by both engines.
+Repeated fields are refused even if the digest matches the last value.
 
 It reports each failing bar file and the first failure of each independent
 check. For example, it reports the first repeated ticker and can still

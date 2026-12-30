@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from marketdata import adjust, history, massive, record, steps
+from marketdata import adjust, encode, history, massive, record, steps
 from marketdata.tests import backward_adjust
 from marketdata.tests.test_marketdata import (LATER, NOW, bar, depth_boundary_document, grouped, make_client,
                                               nested_document, ny, write_depth_boundary_dividends)
@@ -191,10 +191,10 @@ CORRUPT_GROUPED_FILES = {
         grouped_rec(bars=[bar("A", day=REUSED)]), "bars", "field")),
     "repeated bar field at decoder depth limit": lambda d: raw(d, depth_boundary_document(
         grouped_rec(bars=[bar("A", day=REUSED)]), "bars", "repeated")),
-    "null bars": lambda d: placed(d, grouped_rec(bars=None)),
-    "no bars": lambda d: placed(d, grouped_rec(bars=DROP)),
-    "bars an object": lambda d: placed(d, grouped_rec(bars={"A": 1})),
-    "bars a string": lambda d: placed(d, grouped_rec(bars="AB")),
+    "null bars": lambda d: raw(d, document(grouped_rec(bars=None), sort=True)),
+    "no bars": lambda d: raw(d, document(grouped_rec(bars=DROP), sort=True)),
+    "bars an object": lambda d: raw(d, document(grouped_rec(bars={"A": 1}), sort=True)),
+    "bars a string": lambda d: raw(d, document(grouped_rec(bars="AB"), sort=True)),
     "corrupt digest": lambda d: tampered(d, grouped_rec()),
     "corrupt digest and a bad bar": lambda d: tampered(d, grouped_rec(bars=[BAD_T])),
     "corrupt digest and wrong kind": lambda d: tampered(d, grouped_rec(kind="universe")),
@@ -227,8 +227,90 @@ def outcome(call):
 
 
 class RecordingStreamTest(unittest.TestCase):
+    def test_large_unfinished_row_and_renamed_rows_stop_at_the_value_bound(self):
+        for body in ('{"record":{"rows":["' + "x" * (4 << 20),
+                     document({"rowz": ["x" * 1024] * 4096}, sort=True)):
+            with self.subTest(prefix=body[:20]), tempfile.TemporaryDirectory() as d:
+                path = raw(d, body)
+                header = {}
+                with mock.patch.object(record._Text, "_more", autospec=True, side_effect=record._Text._more) as more:
+                    with self.assertRaisesRegex(record.Corrupt, "value.*1048576 bytes") as caught:
+                        list(record.iter_rows(path, header))
+                    self.assertLessEqual(more.call_count, (1 << 20) // record.CHUNK + 1)
+                self.assertIsInstance(caught.exception.__cause__, ValueError)
+                self.assertEqual(header, {})
+
+    def test_split_value_never_retries_the_accumulated_text_per_chunk(self):
+        row = {"a": [None, "", 'a\\"[},]' * 5000, True, -1.3e-17]}
+        body = document({"rows": [row, None, [], {}, ""]}, sort=True)
+        decode = record._DECODER.raw_decode
+        attempts = []
+
+        def count(text, idx=0):
+            attempts.append(len(text) - idx)
+            return decode(text, idx)
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(record, "CHUNK", 127), \
+                mock.patch.object(record._DECODER, "raw_decode", count):
+            self.assertEqual(list(record.iter_rows(raw(d, body), {})), [row, None, [], {}, ""])
+            self.assertLessEqual(sum(attempts), len(body) + 12 * record.CHUNK)
+
+    def test_value_and_combined_header_bounds_count_encoded_bytes(self):
+        for target in ("value", "header"):
+            for extra in ("", "x"):
+                with self.subTest(target=target, extra=extra), tempfile.TemporaryDirectory() as d:
+                    if target == "value":
+                        rec = {"rows": ["é" * ((1 << 19) - 1) + extra]}
+                    else:
+                        # Two quoted keys and their quoted values total 64 KiB before the extra byte.
+                        rec = {"a": "x" * 32763, "rows": [], "z": "y" * 32763 + extra}
+                    path = raw(d, document(rec, sort=True).replace(r"\u00e9", "é"))
+                    header = {}
+                    if extra:
+                        with self.assertRaisesRegex(record.Corrupt, target):
+                            list(record.iter_rows(path, header))
+                        self.assertEqual(header, {})
+                    else:
+                        self.assertEqual(list(record.iter_rows(path, header)), rec.pop("rows"))
+                        self.assertEqual(header, rec)
+
+    def test_changed_open_recording_never_publishes_its_header(self):
+        scan = record.nested_deeper_than_stream_depth
+        for change in ("append", "mtime", "during decode"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as d:
+                body = document({"kind": "splits", "rows": [1, 2]}, sort=True)
+                if change == "append":
+                    body = nested_document({"kind": "splits", "rows": [{}]}, "rows", 65)
+                path = raw(d, body.split('{"extra"')[0] if change == "append" else body)
+                before = os.stat(path)
+
+                def touch():
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns - 2000000000))
+
+                def change_after_scan(f):
+                    deep = scan(f)
+                    if change == "append":
+                        with open(path, "a") as out:
+                            out.write(body[before.st_size:])
+                    elif change == "mtime":
+                        touch()
+                    return deep
+
+                header, seen = {"prior": True}, []
+                with mock.patch.object(record, "nested_deeper_than_stream_depth", change_after_scan):
+                    rows = record.iter_rows(path, header)
+                    with self.assertRaisesRegex(record.Corrupt, "changed"):
+                        if change == "during decode":
+                            self.assertEqual(next(rows), 1)
+                            touch()
+                        seen.extend(rows)
+                if change == "append":
+                    self.assertEqual(seen, [])
+                self.assertEqual(header, {"prior": True})
+
     def check_refusal(self, path, reason):
         checks = (("verify", lambda: record.verify(path, "bars")),
+                  ("reuse", lambda: history.read_grouped(path, REUSED)),
                   ("grouped", lambda: history.verify_grouped(path, REUSED)),
                   ("replay", lambda: list(record.iter_rows(path, {}, "bars"))),
                   ("stream", lambda: list(record.stream_checked(path, {}, "bars"))))
@@ -382,12 +464,71 @@ class GroupedReuseCheckTest(unittest.TestCase):
             self.assertIs(kinds[name + " at decoder depth limit"], record.Corrupt)
         self.assertEqual(set(kinds.values()), {"accepted", record.Corrupt, steps.MissingData, history.Gap})
 
+    def test_both_engines_and_upgrade_check_refuse_the_same_grouped_layouts(self):
+        rec = grouped_rec(fetched_at="2026-03-26T21:05:00Z")
+        text = document(rec, sort=True)
+        identity = encode.Identity("hash", "synthetic", "run")
+        for body, reason in (
+                (text.replace('"adjusted":', '"adjusted": true, "adjusted":'), "repeated"),
+                (nested_document(rec, "bars", 65), "64"),
+                (text, "bytes")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(massive, "MAX_PAGED_BYTES", len(body) - (reason == "bytes")):
+                path = raw(d, body)
+                checks = {
+                    "backfill": lambda: history.verify_grouped(path, REUSED),
+                    "reuse": lambda: history.read_grouped(path, REUSED),
+                    "boost": lambda: encode.encode(d, REUSED, REUSED, identity, required=["A"], engine="boost"),
+                    "momentum": lambda: encode.encode(d, REUSED, REUSED, identity, required=["A"], ranker=mock.Mock()),
+                }
+                for reader, check in checks.items():
+                    with self.subTest(reader=reader), self.assertRaisesRegex(record.Corrupt, reason):
+                        check()
+                count, failed = encode.verify_recordings(d, REUSED, REUSED)
+                self.assertEqual(count, 1)
+                self.assertEqual(len(failed), 1)
+                self.assertRegex(failed[0], "Corrupt.*" + reason)
+
+    def test_valid_grouped_readers_never_use_the_whole_reader(self):
+        rec = grouped_rec(fetched_at="2026-03-26T21:05:00Z")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(record, "read_open", side_effect=AssertionError):
+            path = raw(d, document(rec, sort=True))
+            self.assertEqual(history.read_grouped(path, REUSED), rec)
+            self.assertEqual(encode.verify_recordings(d, REUSED, REUSED), (1, []))
+            for listing in (None, encode.list_recordings(d)):
+                self.assertEqual(len(list(encode.iter_sessions(d, REUSED, REUSED, listing=listing))), 1)
+
+    def test_grouped_listing_checks_the_open_file_even_when_its_name_is_replaced(self):
+        rec = grouped_rec(fetched_at="2026-03-26T21:05:00Z")
+        with tempfile.TemporaryDirectory() as d:
+            path = raw(d, document(rec, sort=True))
+            listing = encode.list_recordings(d)
+            other = os.path.join(d, "other")
+            with open(other, "w") as f:
+                f.write("null")
+            fstat = os.fstat
+
+            def replace_once(fd):
+                if os.path.exists(other):
+                    os.replace(other, path)
+                return fstat(fd)
+
+            with mock.patch.object(os, "fstat", replace_once), mock.patch.object(
+                    record, "read_open", side_effect=AssertionError("read whole")):
+                self.assertEqual(len(list(encode.iter_sessions(d, REUSED, REUSED, listing=listing))), 1)
+            with self.assertRaisesRegex(encode.Conflict, "changed"):
+                list(encode.iter_sessions(d, REUSED, REUSED, listing=listing))
+
     def test_verify_grouped_refuses_beyond_64_levels_or_a_repeated_field(self):
         for where in ("row", "field", "repeated"):
             for levels in (64, 65):
                 with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
                     path = raw(d, nested_document(grouped_rec(bars=[bar("A", day=REUSED)]), "bars", levels, where))
-                    self.assertIsNotNone(history.read_grouped(path, REUSED))
+                    if levels == 64 and where != "repeated":
+                        self.assertIsNotNone(history.read_grouped(path, REUSED))
+                    else:
+                        with self.assertRaises(record.Corrupt):
+                            history.read_grouped(path, REUSED)
                     with mock.patch.object(history, "read_grouped", wraps=history.read_grouped) as read, \
                             mock.patch.object(record, "nested_deeper_than_stream_depth",
                                               wraps=record.nested_deeper_than_stream_depth) as scan:
@@ -464,6 +605,27 @@ class LoadTest(unittest.TestCase):
 
 
 class ActionsTest(unittest.TestCase):
+    def test_depth_includes_the_document_before_install_and_on_restart(self):
+        for depth in (64, 65):
+            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as d:
+                extra = None
+                for _ in range(depth - 4):
+                    extra = [extra]
+                split = dict(id="S", ticker="A", execution_date=str(REUSED), split_from=1, split_to=2, extra=extra)
+                client, _, _ = make_client(dict(status="OK", results=[split]), dict(status="OK", results=[]))
+                if depth == 65:
+                    with mock.patch.object(os, "link", wraps=os.link) as link, self.assertRaisesRegex(
+                            record.Corrupt, "64"):
+                        history.record_actions(client, REUSED, REUSED, d, now=lambda: NOW)
+                    link.assert_not_called()
+                    self.assertEqual(os.listdir(d), [])
+                    split.pop("extra")
+                    client, _, _ = make_client(dict(status="OK", results=[split]), dict(status="OK", results=[]))
+                paths = history.record_actions(client, REUSED, REUSED, d, now=lambda: NOW)
+                self.assertEqual(list(record.iter_rows(paths[0], {})), [split])
+                with self.assertRaises(record.AlreadyRecorded):
+                    history.record_actions(None, REUSED, REUSED, d, now=lambda: NOW)
+
     def test_splits_and_dividends_are_fetched_by_date_and_paginated_and_recorded(self):
         with tempfile.TemporaryDirectory() as d:
             first = dict(id="SA", ticker="A", execution_date="2026-03-10", split_from=1, split_to=2)

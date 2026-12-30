@@ -112,7 +112,7 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
 
 def read_grouped(path, day):
     """Verify a grouped file before reuse (manual, Market data, Recording)."""
-    rec = record.read(path)
+    rec = record.read_grouped(path)
     check_bar_recording(rec, path, "grouped", day, Gap)
     return rec
 

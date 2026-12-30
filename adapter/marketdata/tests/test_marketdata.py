@@ -797,6 +797,36 @@ class UtcStampTest(unittest.TestCase):
 
 
 class RecordTest(unittest.TestCase):
+    def test_write_checks_serialized_bytes_before_linking(self):
+        for rec in (self.action_rec(1), self.rec()):
+            digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()
+            size = len(json.dumps({"sha256": digest, "record": rec}, sort_keys=True).encode())
+            with self.subTest(kind=rec["kind"]), tempfile.TemporaryDirectory() as d:
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", size - 1), \
+                        mock.patch.object(os, "link", wraps=os.link) as link:
+                    with self.assertRaisesRegex(record.Corrupt, "{} bytes".format(size - 1)):
+                        record.write(d, rec)
+                    link.assert_not_called()
+                    self.assertEqual(os.listdir(d), [])
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", size):
+                    path = record.write(d, rec)
+                    self.assertEqual(os.path.getsize(path), size)
+                    record.verify(path, "rows" if "rows" in rec else "bars")
+
+    def test_write_refuses_unreadable_values_and_headers_before_linking(self):
+        for rec, reason in (
+                (dict(self.action_rec(0), rows=["x" * (1 << 20)]), "value"),
+                (dict(self.action_rec(0), a="x" * 32768, z="y" * 32768), "header"),
+                (dict(self.rec(), kind="grouped", bars=None), "bars"),
+                (dict(self.action_rec(0), rows=None), "rows"),
+                (dict(self.rec(), bars=[json.loads("[" * 63 + "0" + "]" * 63)]), "64")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(os, "link", wraps=os.link) as link:
+                with self.assertRaisesRegex(record.Corrupt, reason):
+                    record.write(d, rec)
+                link.assert_not_called()
+                self.assertEqual(os.listdir(d), [])
+
     def rec(self):
         return {"kind": "universe", "source": "massive", "session": "2026-03-27",
                 "fetched_at": "2026-03-27T21:05:00Z", "bars": [bar("A")], "tickers": []}

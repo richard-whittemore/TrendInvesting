@@ -308,14 +308,17 @@ def list_recordings(directory):
 
 
 def _read_listed(directory, name, listing):
-    """record.read of a file in ``listing``: the file is opened first, and
+    """Read a recording (manual, Market data, Recording). With a listing,
     the open file's identity is checked against the listing before it is
     read and again after, so what is read is the listed recording or a
     Conflict, never a replacement (one that has disappeared or been replaced
     since the listing was taken)."""
     path = os.path.join(directory, name)
+    grouped = name.startswith("grouped_")
+    if listing is None:
+        return record.read_grouped(path) if grouped else record.read(path)
     try:
-        f = open(path)
+        f = open(path, "rb", buffering=0) if grouped else open(path)
     except FileNotFoundError:
         raise Conflict("{} disappeared during the encode".format(name)) from None
     with f:
@@ -324,7 +327,7 @@ def _read_listed(directory, name, listing):
             if (st.st_ino, st.st_size, st.st_mtime_ns) != listing[name]:
                 raise Conflict("{} changed during the encode".format(name))
         check()
-        rec = record.read_open(f, path)
+        rec = record.read_grouped(path, f) if grouped else record.read_open(f, path)
         check()
     return rec
 
@@ -332,7 +335,7 @@ def _read_listed(directory, name, listing):
 def _read_bar_recording(directory, name, listing, kind, day):
     """Verify each file before using any of its bars (manual, Market data, Recording)."""
     path = os.path.join(directory, name)
-    rec = record.read(path) if listing is None else _read_listed(directory, name, listing)
+    rec = _read_listed(directory, name, listing)
     steps.check_bar_recording(rec, path, kind, day, Gap)
     return rec
 
@@ -406,7 +409,7 @@ def verify_recordings(directory, first, last):
             checked += 1
             path = os.path.join(directory, name)
             try:
-                rec = record.read(path)
+                rec = _read_listed(directory, name, None)
             except Exception as e:   # any failure is reported; the check never stops at the first
                 failed.append("{}: {}: {}".format(path, type(e).__name__, e))
                 continue

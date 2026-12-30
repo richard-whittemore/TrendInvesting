@@ -16,7 +16,9 @@ once the sync succeeds that failure is raised as NotCleanedUp, which names
 the installed file (a failed sync is NotDurable, whatever the removal did).
 """
 import codecs
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -138,9 +140,17 @@ def write(directory, record):
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w+") as f:
             json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
-            f.flush()
+            # Check the serialized document before the ADR 0018 commit point.
+            # Escapes, separators and the enclosing objects count toward the limits.
+            f.seek(0)
+            if record["kind"] in ("grouped", "splits", "dividends", "sectors-nasdaq"):
+                key = "bars" if record["kind"] == "grouped" else "rows"
+                for _ in stream_checked(final, {}, key, file=f.buffer):
+                    pass
+            else:
+                _scan(f.buffer, final)
             os.fsync(f.fileno())
         try:
             os.link(tmp, final)   # fails if the recording exists
@@ -206,6 +216,8 @@ def read_open(f, path):
 # Bytes per read. Both passes use the same open file and the same byte limit
 # (docs/manual/market-data.md, "Memory the data job needs").
 CHUNK = 1 << 16
+MAX_VALUE_BYTES = 1 << 20
+MAX_HEADER_BYTES = 1 << 16
 _SPACE = " \t\n\r"
 
 
@@ -240,6 +252,7 @@ def _ordered_object(pairs):
 
 
 _DECODER = json.JSONDecoder(object_pairs_hook=_ordered_object)
+_SCALAR_END = re.compile(r"[\s,}\]]")
 _NUMBER_TAIL = re.compile(r"\.|[eE][+-]?")
 
 
@@ -263,15 +276,12 @@ class _Text:
     """Decode one JSON value at a time, retaining only the unconsumed text across reads."""
 
     def __init__(self, f):
-        self.chunks, self.buf, self.pos, self.eof = _chunks(f), "", 0, False
+        self.chunks, self.buf, self.pos = _chunks(f), "", 0
+        self.value_bytes = 0
 
     def _more(self):
-        chunk = next(self.chunks, "")
-        if not chunk:
-            self.eof = True
-            return False
-        self.buf, self.pos = self.buf[self.pos:] + chunk, 0
-        return True
+        self.buf, self.pos = next(self.chunks, ""), 0
+        return bool(self.buf)
 
     def peek(self):
         while True:
@@ -288,19 +298,72 @@ class _Text:
         self.pos += 1
 
     def value(self):
-        self.peek()
-        while True:
+        first = self.peek()
+        if not first:
+            raise ValueError("missing JSON value")
+        # The usual row fits in the current chunk. Never retry raw_decode
+        # on a growing prefix (manual, Market data, "Memory the data job needs").
+        if first not in "-0123456789":
             try:
                 value, end = _DECODER.raw_decode(self.buf, self.pos)
-                # raw_decode accepts the integer in "1." or "1e+" before the next digit arrives.
-                if self.eof or type(value) not in (int, float) or (
-                        end < len(self.buf) and not _NUMBER_TAIL.fullmatch(self.buf, end)):
-                    self.pos = end
-                    return value
             except json.JSONDecodeError as error:
-                if self.eof or not _incomplete(error):
+                if not _incomplete(error):
                     raise ValueError("invalid JSON: {}".format(error.msg)) from error
-            self._more()
+            else:
+                self.value_bytes = len(self.buf[self.pos:end].encode())
+                if self.value_bytes > MAX_VALUE_BYTES:
+                    raise ValueError("value exceeds {} bytes".format(MAX_VALUE_BYTES))
+                self.pos = end
+                return value
+        return self._buffered_value(first)
+
+    def _buffered_value(self, first):
+        """Locate the end of a split value or number across chunks (RFC 8259 §§3–7).
+        Retain quote and escape state, leaving the delimiter for the caller."""
+        parts = io.StringIO()
+        self.value_bytes = depth = 0
+        quoted = escaped = False
+        scalar = first not in '"[{'
+        while True:
+            start = self.pos
+            if scalar:
+                stop = _SCALAR_END.search(self.buf, start)
+                self.pos = stop.start() if stop else len(self.buf)
+                complete = stop is not None
+            else:
+                complete = False
+                while self.pos < len(self.buf):
+                    if escaped:
+                        self.pos += 1
+                        escaped = False
+                        continue
+                    match = (_STRING_STOP if quoted else _BRACKET).search(self.buf, self.pos)
+                    if not match:
+                        self.pos = len(self.buf)
+                        break
+                    self.pos, char = match.end(), match.group()
+                    if char == '"':
+                        quoted = not quoted
+                    elif quoted:
+                        escaped = True
+                    elif char in "[{":
+                        depth += 1
+                    else:
+                        depth -= 1
+                    if not quoted and depth == 0:
+                        complete = True
+                        break
+            piece = self.buf[start:self.pos]
+            self.value_bytes += len(piece.encode())
+            if self.value_bytes > MAX_VALUE_BYTES:
+                raise ValueError("value exceeds {} bytes".format(MAX_VALUE_BYTES))
+            parts.write(piece)
+            if complete or not self._more():
+                break
+        try:
+            return _DECODER.decode(parts.getvalue())
+        except json.JSONDecodeError as error:
+            raise ValueError("invalid JSON: {}".format(error.msg)) from error
 
 
 def iter_rows(path, header, key="rows"):
@@ -311,26 +374,51 @@ def iter_rows(path, header, key="rows"):
     yield from stream_checked(path, header, key)
 
 
-def stream_checked(path, header, key="rows"):
+def read_grouped(path, f=None):
+    """Collect one session's checked bars (manual, Market data, Recording).
+    A listed recording must use the caller's already checked binary file."""
+    rec = {}
+    rec["bars"] = list(stream_checked(path, rec, "bars", file=f))
+    return rec
+
+
+def _scan(f, path):
+    """Check the serialized size and depth (manual, Market data, "Memory the data job needs").
+    Start at byte zero and keep the descriptor open for any subsequent decoding."""
+    before = os.fstat(f.fileno())
+    if before.st_size > massive.MAX_PAGED_BYTES:
+        raise Corrupt("{} exceeds the verification limit of {} bytes".format(path, massive.MAX_PAGED_BYTES))
+    if nested_deeper_than_stream_depth(f):
+        raise Corrupt("{} nesting exceeds {} levels".format(path, STREAM_DEPTH))
+    return before
+
+
+def stream_checked(path, header, key="rows", *, file=None):
     """Scan nesting and stream rows from the same open file, without a whole-file retry
     (docs/manual/market-data.md, "Memory the data job needs"). Discard all rows on failure."""
-    with open(path, "rb", buffering=0) as f:
+    with (open(path, "rb", buffering=0) if file is None else contextlib.nullcontext(file)) as f:
         try:
-            if os.fstat(f.fileno()).st_size > massive.MAX_PAGED_BYTES:
-                raise ValueError("exceeds the verification limit of {} bytes".format(massive.MAX_PAGED_BYTES))
-            if nested_deeper_than_stream_depth(f):
-                raise ValueError("nesting exceeds {} levels".format(STREAM_DEPTH))
+            before = _scan(f, path)
+
+            def check_unchanged():
+                current = os.fstat(f.fileno())
+                if (before.st_size, before.st_mtime_ns) != (current.st_size, current.st_mtime_ns):
+                    raise ValueError("recording changed during verification")
+
             f.seek(0)
-            yield from _stream_rows(_Text(f), header, key)
+            check_unchanged()
+            fields = yield from _stream_rows(_Text(f), key)
+            check_unchanged()
+            header.update(fields)
         except UnicodeDecodeError as e:
             raise Corrupt("{} is not valid UTF-8".format(path)) from e
         except (ValueError, RecursionError) as e:
             raise Corrupt("{} is not a recording: {}".format(path, e)) from e
 
 
-def _stream_rows(text, header, key):
+def _stream_rows(text, key):
     """Check write's field order and digest, normally holding one row and the other fields
-    (docs/live-trading/lessons-2026-10.md L1). Only publish the header after the digest passes."""
+    (docs/live-trading/lessons-2026-10.md L1). Return the fields only after the digest passes."""
     text.take("{")
     if text.value() != "record":
         raise ValueError("expected record first")
@@ -340,6 +428,7 @@ def _stream_rows(text, header, key):
     text.take("{")
     digest = hashlib.sha256(b"{")
     fields, previous, seen_rows = {}, None, False
+    header_bytes = 0
     while text.peek() != "}":
         if previous is not None:
             text.take(",")
@@ -353,7 +442,7 @@ def _stream_rows(text, header, key):
         if name == key:
             seen_rows = True
             if text.peek() != "[":
-                raise ValueError("{} must be a list".format(key))
+                raise ValueError("expected a list of {}".format(key))
             text.take("[")
             digest.update(b"[")
             first = True
@@ -368,8 +457,13 @@ def _stream_rows(text, header, key):
             text.take("]")
             digest.update(b"]")
         else:
-            fields[name] = text.value()
-            digest.update(canonical(fields[name]).encode())
+            header_bytes += text.value_bytes
+            value = text.value()
+            header_bytes += text.value_bytes
+            if header_bytes > MAX_HEADER_BYTES:
+                raise ValueError("header exceeds {} bytes".format(MAX_HEADER_BYTES))
+            fields[name] = value
+            digest.update(canonical(value).encode())
     text.take("}")
     if not seen_rows:
         raise ValueError("missing {} list".format(key))
@@ -386,7 +480,7 @@ def _stream_rows(text, header, key):
         raise ValueError("trailing text after recording")
     if digest.hexdigest() != stated:
         raise ValueError("sha256 digest mismatch")
-    header.update(fields)
+    return fields
 
 
 # Count objects and arrays from the document itself, before decoding any row.
