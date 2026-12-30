@@ -300,8 +300,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   to both bases and each named order's release), and stops for a
   person before any retry or resume; that includes a first snapshot
   committed while its reconciliation is still queued. After checking
-  the outbox, the adapter checks any pending fill's own version, fields,
-  account and execution ID before resuming delivery or replaying the fill
+  the outbox, the adapter checks any pending fill for repeated fields,
+  then verifies its version, fields, account and execution ID before
+  resuming delivery or replaying the fill
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It

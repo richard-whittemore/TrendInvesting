@@ -208,7 +208,8 @@ from outbox_guard import WhileRunningRefused, check_at_start, check_while_runnin
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _is_text, _same_json, _shown_id, _shown_name, released_orders, released_quantity, run_logs)
+                   _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
+                   _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
 import report_versions
@@ -2676,6 +2677,16 @@ class AdapterLoop:
         waiting = self.pending.load()
         if not isinstance(waiting, dict) or waiting.get("type") != FILL_TYPE or not _is_text(waiting.get("id")):
             return
+        # Only a fill gets the outbox's strict read. The ordinary load loses
+        # repeated fields that replay would erase from the pending file
+        # (docs/manual/ibkr-adapter.md, "A fill awaiting a reply").
+        with open(self.pending.path, encoding="utf-8") as f:
+            text = f.read()
+        try:
+            json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
+        except _StatedTwice as err:
+            raise OutboxInvalid("{} (input {}); check it against IBKR before starting (docs/manual/redelivery.md)".format(
+                _stated_twice(self.pending.path, err), _shown_id(waiting["id"]))) from None
         self._check_saved_fill(self.pending.path, waiting["id"], waiting.get("schema_version"),
                                waiting.get("payload"), shown=_shown_pending_field)
 
