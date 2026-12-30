@@ -2,6 +2,7 @@
 test -list reports runs in exactly one shard, and the shards' coverage
 profiles merge into one whose counters are summed (docs/development.md,
 "Sharded Go tests")."""
+from decimal import Decimal
 import importlib.util
 import io
 import json
@@ -126,20 +127,58 @@ class PartitionTest(unittest.TestCase):
 
     def test_no_matching_times_balances_by_count(self):
         names = ["TestC", "TestB", "TestA"]
-        for times in ({}, {"TestRemoved": 0}):
+        for times in ({}, {"TestRemoved": 359}):
             with self.subTest(times=times):
                 self.assertEqual(run.partition(names, 2, times), [["TestA", "TestC"], ["TestB"]])
 
-    def test_new_test_weighs_as_much_as_the_heaviest_listed_test(self):
-        names = ["TestA", "TestB", "TestC", "TestNew"]
-        times = {"TestA": 10, "TestB": 2, "TestC": 1, "TestRemoved": 100}
+    def test_new_tests_tie_with_the_ninth_of_ten_listed_times_despite_an_outlier(self):
+        times = {f"Test{i}": Decimal(f"0.{i}") for i in range(1, 9)}
+        times.update(TestSlow=359, TestMiddle=Decimal("0.9"))
+        names = [*times, "TestZ", "TestA"]
+        times["TestRemoved"] = 400
         self.assertEqual(run.partition(names, 2, times),
-                         [["TestA", "TestB"], ["TestNew", "TestC"]])
+                         [["TestSlow"], ["TestA", "TestMiddle", "TestZ",
+                                         "Test8", "Test7", "Test6", "Test5",
+                                         "Test4", "Test3", "Test2", "Test1"]])
+
+    def test_p90_counts_tied_times_and_rounds_up_to_rank_ten_of_eleven(self):
+        tied = [f"TestSmall{i}" for i in range(9)]
+        times = dict.fromkeys(tied, Decimal("0.1"))
+        times.update(TestMiddle=Decimal("0.2"), TestSlow=359)
+        names = [*times, "TestA", "TestZ"]
+        for order in (names, names[::-1]):
+            self.assertEqual(run.partition(order, 2, times),
+                             [["TestSlow"], ["TestA", "TestMiddle", "TestZ", *tied]])
+
+    def test_new_tests_tie_with_rank_eighteen_of_twenty_distinct_times(self):
+        times = {f"TestMeasured{i}": i for i in range(1, 21)}
+        first, second = run.partition([*times, "TestZ", "TestA"], 2, times)
+        self.assertEqual(first[:2], ["TestMeasured20", "TestMeasured18"])
+        self.assertEqual(second[:3], ["TestMeasured19", "TestA", "TestZ"])
+
+    def test_new_tests_tie_with_the_only_measured_test(self):
+        names = ["TestZ", "TestMiddle", "TestA"]
+        self.assertEqual(run.partition(names, 2, {"TestMiddle": Decimal("0.25")}),
+                         [["TestA", "TestZ"], ["TestMiddle"]])
 
     def test_new_tests_still_split_when_all_listed_times_are_zero(self):
-        names = ["TestA", "TestNewB", "TestNewC"]
-        self.assertEqual(run.partition(names, 2, {"TestA": 0}),
-                         [["TestNewB", "TestA"], ["TestNewC"]])
+        names = ["TestA", "TestB", "TestNewB", "TestNewC"]
+        self.assertEqual(run.partition(names, 2, {"TestA": 0, "TestB": 0}),
+                         [["TestNewB", "TestA", "TestB"], ["TestNewC"]])
+
+    def test_zero_p90_defaults_to_one_second_even_with_a_positive_time(self):
+        zeros = [f"TestZero{i}" for i in range(9)]
+        times = dict.fromkeys(zeros, 0)
+        times["TestMeasured"] = Decimal("0.5")
+        self.assertEqual(run.partition([*times, "TestNew"], 2, times),
+                         [["TestNew"], ["TestMeasured", *zeros]])
+
+    def test_zero_p90_makes_new_tests_tie_with_a_one_second_measurement(self):
+        zeros = [f"TestZero{i}" for i in range(9)]
+        times = dict.fromkeys(zeros, 0)
+        times["TestMeasured"] = Decimal(1)
+        self.assertEqual(run.partition([*times, "TestZ", "TestA"], 2, times),
+                         [["TestA", "TestZ"], ["TestMeasured", *zeros]])
 
     def test_longest_first_breaks_ties_by_name_then_shard_index(self):
         times = {"TestD": 0.2, "TestB": 0.1, "TestC": 0.15, "TestA": 0.15, "TestE": 0.05}

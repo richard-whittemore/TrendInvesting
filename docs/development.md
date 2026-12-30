@@ -679,10 +679,13 @@ predicted running times. The runner lists top-level tests with `go test -list .`
 and assigns the longest first, breaking ties by name. Each test goes to the
 shard with the fewest seconds assigned so far, breaking ties by lowest shard
 index. With `--times`, the runner prints one warning to stderr naming all
-listed tests missing from the file. Each gets the longest recorded time
-among the listed tests, or 1 second if none has a positive time. This
-keeps an unmeasured slow test from being scheduled as a short one while
-letting the run proceed. Removed tests have no effect.
+listed tests missing from the file. Each gets the nearest-rank 90th
+percentile of the measured times among listed tests. The runner sorts
+those times in ascending order, counting ties separately, and takes the
+value at one-based rank `ceil(0.9 × n)` for `n` measurements. If there are
+no measurements or that value is zero, it uses one second. This limits
+the influence of exceptionally slow tests on the estimate for new tests.
+Removed tests have no effect.
 Without `--times`, the runner splits tests round-robin by name. An unreadable
 file, invalid JSON or anything other than an object of finite, non-negative
 numbers stops the runner before it starts Go.
