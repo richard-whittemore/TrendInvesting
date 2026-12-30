@@ -352,7 +352,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
   cash moves the engine did not make, and so do the interest and fees it
-  records. It can also record dividends and withholding tax in a file of
+  records. A separate observation file (`<ledger>.account-capabilities.json`)
+  records IBKR's Account Capabilities (built, pending installation). It has
+  no effect on orders.
+  The reader can also record dividends and withholding tax in a file of
   their own, behind a switch that stays off until an engine that reads them
   is installed. The engine has a strict decoder for that file, but it is not
   connected. No Flex dividend becomes an engine input yet. The IRA's cash is

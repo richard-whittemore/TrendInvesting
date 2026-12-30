@@ -126,6 +126,10 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    fetch time, account and coverage before it trusts it
    (read_executions). A trades query set aside fails the reading, as a
    costs refusal does, and never stops a transfer being recorded.
+6. after the required writes, observes Account Capabilities from an accepted
+   cash statement in <ledger>.account-capabilities.json (ACCOUNT_CAPABILITIES_SUFFIX)
+   under the ledger lock, without affecting the reading (docs/manual/reconciliation.md,
+   "Account Capabilities").
 
 Each reading's period is kept beside the ledger (COVERAGE_SUFFIX): its
 fromDate and covered_to, the day before its toDate. The last day of a
@@ -258,6 +262,7 @@ SOURCE = "ibkr-flex"
 ID_PREFIX = "ibkr-flex:"
 STATUS_SUFFIX = ".status.json"
 COVERAGE_SUFFIX = ".coverage.json"
+ACCOUNT_CAPABILITIES_SUFFIX = ".account-capabilities.json"
 COSTS_NAME = "costs.jsonl"
 # The dividends file, beside the costs ledger, written only with the dividends switch on (ADR 0019, amended
 # 2026-12-12: the installed engine never reads it, so nothing it reads changes).
@@ -503,7 +508,12 @@ def _account_statement(data, account_id):
 
 def parse_statement(data, account_id):
     """The Statement for account_id in the Flex query response data (bytes); StatementRefused otherwise."""
-    statement = _account_statement(data, account_id)
+    return _cash_statement(_account_statement(data, account_id), account_id)
+
+
+def _cash_statement(statement, account_id):
+    """Read Cash Transactions from the FlexStatement already selected for account_id or raise StatementRefused
+    (docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR")."""
     section = statement.find("CashTransactions")
     if section is None:
         raise StatementRefused("the Flex statement has no Cash Transactions section; add it to the Flex query in "
@@ -543,6 +553,65 @@ def parse_statement(data, account_id):
         raise StatementRefused("the Flex statement does not state its period as fromDate and toDate (yyyyMMdd, the "
                                "first not after the last), so the days it covers cannot be checked")
     return Statement(account_id, from_date, to_date, postings)
+
+
+def _account_capabilities(statement, account_id):
+    """Read Account Information in the selected FlexStatement (docs/manual/reconciliation.md, "Account Capabilities").
+    Only the three exact capabilities may leave the statement. Free text can contain account numbers (ADR 0028).
+    """
+    sections = list(statement.iter("AccountInformation"))
+    if not sections:
+        return {"state": "absent"}
+    if len(sections) != 1 or len(sections[0]):
+        return {"state": "repeated"}
+    section = sections[0]
+    if section.get("accountId", account_id) != account_id:
+        return {"state": "other-account"}
+    value = section.get("accountCapabilities")
+    if value is None:
+        return {"state": "missing"}
+    if value in ("Cash", "Margin", "Portfolio Margin"):
+        return {"state": "present", "capability": value}
+    return {"state": "unrecognised"}
+
+
+def _write_account_capabilities(path, observation):
+    """Replace only the observation under the ledger lock (docs/manual/reconciliation.md, "Account Capabilities").
+    Remove a stale temporary entry first so a link cannot redirect the write to another file.
+    A directory sync failure leaves the replacement visible but durability uncertain.
+    """
+    tmp = path + ".tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    try:
+        _write_whole(path, json.dumps(observation, sort_keys=True) + "\n")
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _observe_account_capabilities(statement, account_id, ledger_path, checked_at, say):
+    """Record IBKR's observation separately from the configured account_type (ADR 0026, amendment of 2026-12-25).
+    Neither the file nor its log line may set the reading aside (docs/manual/reconciliation.md, "Account Capabilities").
+    """
+    try:
+        observation = _account_capabilities(statement, account_id)
+        observation["checked_at"] = checked_at
+        _write_account_capabilities(ledger_path + ACCOUNT_CAPABILITIES_SUFFIX, observation)
+        message = observation["state"]
+        if "capability" in observation:
+            message += " ({})".format(observation["capability"])
+        say("flex: account capabilities: " + message)
+    except Exception:
+        try:
+            say("flex: account capabilities: could not be recorded")
+        except Exception:
+            pass
 
 
 Executions = namedtuple("Executions", "section from_date to_date rows")
@@ -1557,7 +1626,8 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
     costs_file = costs_path(ledger_path)
     coverage_path = ledger_path + COVERAGE_SUFFIX
     status = {"state": "read", "checked_at": checked_at}
-    statement = approved_at = None
+    statement = approved_at = activity = None
+    closing = []  # the closing lines held until the observation is done; printed on every path
     # One pacer for every request of the reading, both queries' (IBKR's per-token rate).
     pacer = _Pacer(sleep, monotonic)
     with open(ledger_path + LOCK_SUFFIX, "a") as lock:
@@ -1579,8 +1649,9 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                 ledger = read_ledger(ledger_path)
                 coverage = read_coverage(coverage_path)
                 resolutions = read_resolutions(ledger_path + RESOLUTIONS_SUFFIX)
-                statement = parse_statement(fetch_statement(token, query_id, get=get, sleep=sleep, pacer=pacer),
-                                            account_id)
+                activity = _account_statement(fetch_statement(token, query_id, get=get, sleep=sleep, pacer=pacer),
+                                              account_id)
+                statement = _cash_statement(activity, account_id)
                 approved_at, snapshots = read_chain(engine_log_path)
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
                 written, skipped, date_only, resolved = new_movements(statement, ledger, approved_at, snapshots,
@@ -1659,17 +1730,38 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                 say("flex: the cash status cannot be written: " + str(unwritten))
                 say_expiry(status)
                 return False
-            if held:
-                proof = _read_executions_once(status, trades_query_id, token, account_id, get, sleep, now, say, pacer,
-                                              credentials)
-            else:
-                proof = {"state": PROOF_SET_ASIDE, "checked_at": checked_at, "account_id": account_id, "code": None,
-                         "reason": busy}
-                say("flex: executions proof set aside: " + busy)
+            # Keep the proof and expiry lines last for the failed-unit hook, even though the observation
+            # must wait for the final proof write (docs/manual/reconciliation.md, "Account Capabilities").
+            # Every held line is printed, in order, even when a step below raises.
+            try:
+                if held:
+                    proof = _read_executions_once(status, trades_query_id, token, account_id, get, sleep, now,
+                                                  closing.append, pacer, credentials)
+                else:
+                    proof = {"state": PROOF_SET_ASIDE, "checked_at": checked_at, "account_id": account_id,
+                             "code": None, "reason": busy}
+                    closing.append("flex: executions proof set aside: " + busy)
+            except BaseException:
+                for line in closing:
+                    say(line)
+                closing.clear()
+                raise
         finally:
-            token_lock.release()
-        if _write_proof(ledger_path, json.dumps(proof, sort_keys=True) + "\n", say) or proof_unwritten:
-            ok = False
+            try:
+                token_lock.release()
+            except BaseException:
+                for line in closing:
+                    say(line)
+                closing.clear()
+                raise
+        try:
+            if _write_proof(ledger_path, json.dumps(proof, sort_keys=True) + "\n", closing.append) or proof_unwritten:
+                ok = False
+            if status["state"] == "read" and activity is not None:
+                _observe_account_capabilities(activity, account_id, ledger_path, checked_at, say)
+        finally:
+            for line in closing:
+                say(line)
         say_expiry(status, proof)
     return ok and costs_status["state"] == "read" and proof["state"] != PROOF_SET_ASIDE
 
