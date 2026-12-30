@@ -99,8 +99,9 @@ func (p *replyPlan) stub(in event.Envelope) event.AccountStatePayload {
 }
 
 // replySink records each write once, publishing the end of each flushed
-// range only after the file Sync succeeds (ADR 0027 §3). During serving
-// only the completed count is read concurrently.
+// range only after its Sync returns: after the file Sync succeeds, or, with
+// recordOnly set, after the simulated Sync is recorded (ADR 0027 §3).
+// During serving only the completed count is read concurrently.
 type replySink struct {
 	journal.SyncWriter
 	writes     [][]byte
@@ -111,8 +112,11 @@ type replySink struct {
 	beforeSync func()
 	// recordOnly keeps the Write and Sync calls in order and counted but
 	// skips the kernel flush. The run reads its log back from the page cache
-	// either way, so a test whose checks are the recorded call order and
-	// counts loses nothing (ADR 0027 §4).
+	// either way, so the recorded call order and counts are unchanged. One
+	// limit: with an instant Sync, a timing check that a reply waits for its
+	// flush (the redelivery socket run's first-byte check) becomes a count
+	// check only. The reply driver's serve and hold runs keep the real fsync
+	// and still hold that ordering (ADR 0027 §§3-4).
 	recordOnly bool
 }
 
@@ -321,7 +325,9 @@ type replyRun struct {
 
 // parsedLog is one durable log already recovered and matched against the
 // recorder's entries. Recovery is a pure function of the log bytes, so
-// identical bytes and identical entries need neither step again.
+// identical bytes and identical entries need neither step again (ADR 0027
+// §§2 and 5). Its fields are never changed after they are stored: a cached
+// value stands only for the exact bytes and entries it was built from.
 type parsedLog struct {
 	raw      []byte
 	entries  []journal.Entry

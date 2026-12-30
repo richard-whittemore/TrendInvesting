@@ -97,7 +97,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   after newer inputs. A matching request gets its saved decisions or
   refusal without another log entry. In paper tests for both strategies,
   repeating an accepted partial fill counts the execution only once.
-  Reusing a committed ID with different content or at a disallowed
+  A request that passes the source, type and run-identity checks and
+  reuses a committed ID with different content or at a disallowed
   sequence gets only a conflict. Both repeats and conflicts leave pending
   operator and Flex inputs untouched.
   After an accepted approval, the tests check that a clean stop installs
