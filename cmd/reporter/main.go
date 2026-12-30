@@ -1409,17 +1409,18 @@ var errCountOutOfRange = errors.New("repeat count out of range")
 // would overflow on it (alerts-and-dashboard.md, "The delivery rules").
 func refusedCount(n int) bool { return n < 0 || n == math.MaxInt }
 
-// nextCount is the count after one more repeat, run or reminder of a count n
-// the decoder accepted. It keeps every written count one refusedCount
-// accepts: a count at math.MaxInt-1, the largest accepted, stays there
+// nextCount is the count after one more repeat, run or reminder of n. It
+// keeps every written count below math.MaxInt, the value refusedCount
+// refuses: a count at math.MaxInt-1, the largest accepted, stays there
 // rather than becoming one the next firing refuses, so the state stays
 // readable and a due page is still sent (ADR 0019, "Alerting": a page is
-// never withheld; alerts-and-dashboard.md, "The delivery rules"). A count
-// refusedCount refuses is returned as it is, so it is never made accepted;
-// no writer is handed one, since the decoder keeps such counts apart.
+// never withheld; alerts-and-dashboard.md, "The delivery rules"). Below the
+// cap it is n+1, a negative n included: the host clock and Gateway states
+// are read without refusedCount, so a damaged count there advances as it
+// always has.
 func nextCount(n int) int {
-	if refusedCount(n) || n == math.MaxInt-1 {
-		return n
+	if n >= math.MaxInt-1 {
+		return math.MaxInt - 1
 	}
 	return n + 1
 }

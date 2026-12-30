@@ -26,16 +26,18 @@ func TestNextCountNeverWritesACountTheDecoderRefuses(t *testing.T) {
 		{0, 1},
 		{math.MaxInt - 2, math.MaxInt - 1},
 		{math.MaxInt - 1, math.MaxInt - 1},
-		// Refused on read, so never handed to a writer; returned as they
-		// are, so a refused count is never made into an accepted one.
-		{-1, -1},
-		{math.MinInt, math.MinInt},
-		{math.MaxInt, math.MaxInt},
+		// The per-account decoder refuses these, but the host clock and
+		// Gateway states are read without refusedCount, so a damaged count
+		// can reach a writer there: below the cap it advances as it always
+		// has, and at or above it the result is the cap.
+		{-1, 0},
+		{math.MinInt, math.MinInt + 1},
+		{math.MaxInt, math.MaxInt - 1},
 	} {
 		if got := nextCount(c.in); got != c.want {
 			t.Errorf("nextCount(%d) = %d, want %d", c.in, got, c.want)
 		}
-		if !refusedCount(c.in) && refusedCount(nextCount(c.in)) {
+		if c.in >= 0 && refusedCount(nextCount(c.in)) {
 			t.Errorf("nextCount(%d) = %d: an accepted count became a refused one", c.in, nextCount(c.in))
 		}
 	}
