@@ -983,8 +983,16 @@ sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to
-about 1.1 GB at only 150 sessions. The budget is 100 MB for the job. The
-477 MB measured on the server on 2026-12-01 was before the job read those
+about 1.1 GB at only 150 sessions. The budget is 100 MB for the job.
+Fetching and recording 390,000 synthetic dividends (20 pages, 50.3 MB on
+disk) peaked above that budget at about 190 MB of Python memory because
+the job still holds all the parsed rows until the write and cannot yet save
+each page to disk as it arrives. Retrying the eleventh page after a 429
+gave the same peak, well within the extra page (10 MiB) the test allows.
+The peak grows with the answer, at about 3.7 times its size on disk, so
+fetching the server's two-year dividend recording (96 MB, above) would peak
+at roughly 350 MB of Python memory.
+The 477 MB measured on the server on 2026-12-01 was before the job read those
 recordings a row at a time. The batch jobs are still the kernel's first
 victims when memory runs out ([the
 server](server.md), "Memory"). If the server is short of memory anyway (the kernel's log,
