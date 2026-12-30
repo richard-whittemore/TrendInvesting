@@ -1404,16 +1404,21 @@ restart an account or send an order.
 The helper recovers committed groups from a log or verifies an end-of-run
 journal. Across the whole recording it refuses any repeated or decreasing
 input sequence, any account state or refusal mark filed as an input,
-and any decision before the first input.
+and any decision before the first input. Decisions have their own sequence
+starting at 1 and increasing by one across groups, including refusal marks
+and account states. Every input and decision must carry the opening
+configuration's hash and full strategy version, which must match the header.
 
-Through the requested input, the configuration must stand alone at
-sequence 1. Every later group must end with exactly one version 1 account
-state. The helper validates the engine's recorded configuration without
-applying defaults. Its configuration hash and full strategy version must
-match the header. Every state must carry both values, come from
-`target-weight` and name the configured account and strategy. The first
-state must name the opening configuration. Each replacement must name
-the preceding state.
+The configuration must stand alone at input sequence 1. The helper
+validates it without applying defaults. Both `account_id` and `strategy_id`
+must be present and nonempty strings.
+
+From input 2 through the requested input, each group must end with exactly
+one version 1 account state from `target-weight` naming the configured
+account and strategy. The first state must name the opening configuration
+in `start` and have a null `previous_state_id`. Each replacement must name
+the preceding state. The helper does not check later group conclusions,
+marks or state links.
 
 The helper checks the state ID and the input's ID, type and sequence.
 The state's event and recording times must match the input's. Its

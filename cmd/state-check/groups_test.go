@@ -20,10 +20,24 @@ func groupRefusal(t *testing.T, name string, entries []journal.Entry, want uint6
 	}
 }
 
+// renumberDecisions keeps output order valid when a fixture adds or
+// removes a decision to test a different group invariant (ADR 0030 §4).
+func renumberDecisions(entries []journal.Entry) []journal.Entry {
+	var output uint64
+	for i := range entries {
+		if entries[i].Kind == journal.KindDecision {
+			output++
+			entries[i].Envelope.Sequence = output
+		}
+	}
+	return entries
+}
+
 func TestGroupConclusions(t *testing.T) {
 	e := recording(t, "boost")
 	groupRefusal(t, "missing-final", e[:4], 3, "record 4: missing account state")
-	groupRefusal(t, "missing-earlier", slices.Delete(slices.Clone(e), 2, 3), 3, "record 2: missing account state")
+	missing := slices.Delete(slices.Clone(e), 2, 3)
+	groupRefusal(t, "missing-earlier", renumberDecisions(missing), 3, "record 2: missing account state")
 	groupRefusal(t, "configuration-state", []journal.Entry{e[0], e[2]}, 1, "configuration must stand alone")
 	ordinary := ordinaryBeforeState(t, "boost")
 	ordinary[1], ordinary[2] = ordinary[2], ordinary[1]
@@ -49,6 +63,42 @@ func changeState(t *testing.T, d *event.Envelope, change func(*event.AccountStat
 	setPayload(t, d, p)
 	_, err = event.DecodeAccountState(d.Payload, d.SchemaVersion)
 	check(t, err)
+}
+
+func TestDecisionSequence(t *testing.T) {
+	e := recording(t, "boost")
+	e[4].Envelope.Sequence = 1
+	groupRefusal(t, "duplicate-output", e, 3, "record 5: decision sequence 1, want 2")
+	e[4].Envelope.Sequence = 3
+	groupRefusal(t, "skipped-output", e, 3, "record 5: decision sequence 3, want 2")
+	e = ordinaryBeforeState(t, "boost")
+	e[2].Envelope.Sequence, e[3].Envelope.Sequence = 2, 1
+	groupRefusal(t, "reversed-outputs", e, 3, "record 3: decision sequence 2, want 1")
+	e = markedGroup(t, event.OrderLifecycleEventType)
+	e[2].Envelope.Sequence = 2
+	groupRefusal(t, "mark-output", e, 3, "record 3: decision sequence 2, want 1")
+}
+
+func TestRunStamps(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		entries []journal.Entry
+		index   int
+		reason  string
+	}{
+		{"input", recording(t, "boost"), 1, "record 2: "},
+		{"decision", ordinaryBeforeState(t, "boost"), 2, "record 3: "},
+		{"mark", markedGroup(t, event.OrderLifecycleEventType), 2, "record 3: "},
+		{"later-input", recording(t, "boost"), 3, "record 4: "},
+		{"later-state", recording(t, "boost"), 4, "record 5: "},
+	} {
+		d := &tc.entries[tc.index].Envelope
+		d.ConfigurationHash = "other"
+		groupRefusal(t, tc.name+"-hash", tc.entries, 2, tc.reason+"configuration hash mismatch")
+		d.ConfigurationHash = tc.entries[0].Envelope.ConfigurationHash
+		d.StrategyVersion += "-other"
+		groupRefusal(t, tc.name+"-version", tc.entries, 2, tc.reason+"strategy version mismatch")
+	}
 }
 
 func TestStateLinks(t *testing.T) {
@@ -131,6 +181,15 @@ func TestOpeningIdentityFields(t *testing.T) {
 		in := &e[0].Envelope
 		setPayload(t, in, json.RawMessage(strings.Replace(string(in.Payload), key, strings.ToUpper(key), 1)))
 		groupRefusal(t, "case-"+key, e, 3, "record 1: invalid configuration identity")
+		for _, tc := range []struct{ name, value string }{{"null", "null"}, {"empty", `""`}} {
+			e := recording(t, "boost")
+			in := &e[0].Envelope
+			var fields map[string]json.RawMessage
+			check(t, json.Unmarshal(in.Payload, &fields))
+			fields[key] = json.RawMessage(tc.value)
+			setPayload(t, in, fields)
+			groupRefusal(t, tc.name+"-"+key, e, 3, "record 1: invalid configuration identity")
+		}
 	}
 	for _, tc := range []struct{ name, account string }{
 		{"padded", " synthetic-boost"},
@@ -188,15 +247,28 @@ func TestRefusalGroups(t *testing.T) {
 			t.Fatalf("ordinary refusal stopped continuation: %s", diagnostic)
 		}
 	}
-	groupRefusal(t, "missing-mark", slices.Delete(ordinary(), 2, 3), 3, "refusal mark mismatch")
+	groupRefusal(t, "missing-mark", renumberDecisions(slices.Delete(ordinary(), 2, 3)), 3, "refusal mark mismatch")
+	unnamed := ordinary()
+	changeState(t, &unnamed[3].Envelope, func(p *event.AccountStatePayload) {
+		p.Report.Outcome, p.Report.RefusalDecisionID = "applied", nil
+	})
+	groupRefusal(t, "unnamed-mark", unnamed, 3, "record 4: refusal mark mismatch")
+	sw := ordinaryBeforeState(t, "boost")
+	sw[2] = e[2]
+	setPayload(t, &sw[2].Envelope, event.InputRefusedPayload{
+		InputID: sw[1].Envelope.ID, InputType: sw[1].Envelope.Type, Reason: "synthetic refusal",
+	})
+	groupRefusal(t, "switch-mark", sw, 3, "is not one whose refusal is recorded")
 	renamed := ordinary()
 	renamed[2].Envelope.ID = "other"
 	changeState(t, &renamed[3].Envelope, func(p *event.AccountStatePayload) {
 		p.Report.RefusalDecisionID = new(renamed[2].Envelope.ID)
 	})
 	groupRefusal(t, "renamed-mark", renamed, 3, "record 4: refusal mark mismatch")
-	groupRefusal(t, "two-marks", slices.Insert(ordinary(), 3, e[2]), 3, "more than one mark")
-	groupRefusal(t, "misplaced-mark", slices.Insert(ordinary(), 3, ordinaryBeforeState(t, "boost")[2]), 3, "immediately before")
+	two := slices.Insert(ordinary(), 3, e[2])
+	groupRefusal(t, "two-marks", renumberDecisions(two), 3, "more than one mark")
+	misplaced := slices.Insert(ordinary(), 3, ordinaryBeforeState(t, "boost")[2])
+	groupRefusal(t, "misplaced-mark", renumberDecisions(misplaced), 3, "immediately before")
 	e[2].Kind = journal.KindInput
 	e[2].Envelope.Sequence = 3
 	groupRefusal(t, "mark-input", e[:4], 3, "refusal mark must be a decision")
@@ -237,7 +309,16 @@ func TestConfigurationLinks(t *testing.T) {
 	changeState(t, &e[2].Envelope, func(p *event.AccountStatePayload) {
 		p.Start, p.PreviousStateID = nil, new("account-state:1")
 	})
-	groupRefusal(t, "missing-start", e, 3, "record 3: predecessor mismatch")
+	groupRefusal(t, "missing-start", e, 3, "record 3: start mismatch")
+	// An empty string is not the null predecessor of a start (ADR 0030 §2).
+	first.Start, first.PreviousStateID = nil, new("")
+	setPayload(t, &e[2].Envelope, first)
+	groupRefusal(t, "empty-predecessor", e, 3, "previous_state_id must be nonblank")
+	links, err := openingLinks(e[0].Envelope)
+	check(t, err)
+	if field := linkMismatch(e[1].Envelope, e[2].Envelope, &first, links, ""); field != "start" {
+		t.Errorf("first state without a start: want start mismatch, got %q", field)
+	}
 	e = recording(t, "boost")
 	e[3].Envelope.Type = event.TargetWeightConfigurationEventType
 	changeState(t, &e[4].Envelope, func(p *event.AccountStatePayload) {

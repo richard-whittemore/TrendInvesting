@@ -59,15 +59,30 @@ func run(args []string, out, diagnostic io.Writer) int {
 	return 0
 }
 
-// stateAt checks input order across the entire recording before selecting
-// a prefix, so a later group cannot repeat the request (ADR 0030 §§4–5).
+// stateAt returns the account state that concludes input want (ADR 0030 §§1–5).
+// It checks run stamps and input and decision sequences across the recording
+// so a later group cannot repeat the request. It checks group conclusions,
+// marks and state links only through the requested input.
 func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, error) {
-	var input uint64
+	var links stateLinks
+	var input, output uint64
 	for i, entry := range entries {
 		e := entry.Envelope
+		if i > 0 {
+			if e.ConfigurationHash != links.hash {
+				return nil, fmt.Errorf("record %d: configuration hash mismatch", i+1)
+			}
+			if e.StrategyVersion != links.version {
+				return nil, fmt.Errorf("record %d: strategy version mismatch", i+1)
+			}
+		}
 		if entry.Kind != journal.KindInput {
 			if input == 0 {
 				return nil, fmt.Errorf("record %d: decision before the first input", i+1)
+			}
+			output++
+			if e.Sequence != output {
+				return nil, fmt.Errorf("record %d: decision sequence %d, want %d", i+1, e.Sequence, output)
 			}
 			continue
 		}
@@ -81,37 +96,34 @@ func stateAt(entries []journal.Entry, want uint64) (*event.AccountStatePayload, 
 			return nil, fmt.Errorf("record %d: input sequence %d must be greater than %d", i+1, e.Sequence, input)
 		}
 		input = e.Sequence
+		if i == 0 {
+			if e.Sequence != 1 || e.Type != event.TargetWeightConfigurationEventType {
+				return nil, fmt.Errorf("record 1: expected configuration at sequence 1")
+			}
+			if len(entries) > 1 && entries[1].Kind != journal.KindInput {
+				return nil, fmt.Errorf("record 2: configuration must stand alone")
+			}
+			var err error
+			links, err = openingLinks(e)
+			if err != nil {
+				return nil, fmt.Errorf("record 1: %w", err)
+			}
+		}
 	}
 
-	var links stateLinks
-	for start := 0; start < len(entries) && entries[start].Envelope.Sequence <= want; {
+	for start := 1; start < len(entries) && entries[start].Envelope.Sequence <= want; {
 		end := start + 1
 		for end < len(entries) && entries[end].Kind != journal.KindInput {
 			end++
 		}
-		in := entries[start].Envelope
-		if start == 0 {
-			if in.Sequence != 1 || in.Type != event.TargetWeightConfigurationEventType {
-				return nil, fmt.Errorf("record 1: expected configuration at sequence 1")
-			}
-			if end != 1 {
-				return nil, fmt.Errorf("record 2: configuration must stand alone")
-			}
-			var err error
-			links, err = openingLinks(in)
-			if err != nil {
-				return nil, fmt.Errorf("record 1: %w", err)
-			}
-		} else {
-			state, err := groupState(entries[start:end], start+1, links)
-			if err != nil {
-				return nil, err
-			}
-			if in.Sequence == want {
-				return state, nil
-			}
-			links.previous = entries[end-1].Envelope.ID
+		state, err := groupState(entries[start:end], start+1, links)
+		if err != nil {
+			return nil, err
 		}
+		if entries[start].Envelope.Sequence == want {
+			return state, nil
+		}
+		links.previous = entries[end-1].Envelope.ID
 		start = end
 	}
 	return nil, fmt.Errorf("no state for input %d", want)
@@ -137,18 +149,19 @@ func openingLinks(in event.Envelope) (stateLinks, error) {
 	if err := event.DecodeStrict(in.Payload, &cfg); err != nil {
 		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
 	}
-	if err := cfg.ValidateSchema(in.SchemaVersion); err != nil {
-		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
-	}
 	// The file readers already reject repeated keys. Struct decoding
 	// still folds case and repairs broken text (ADR 0030 §1, engine manual).
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(in.Payload, &fields); err != nil {
 		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
 	}
-	if fields["account_id"] == nil || fields["strategy_id"] == nil ||
+	if fields["account_id"] == nil || cfg.AccountID == "" ||
+		fields["strategy_id"] == nil || cfg.StrategyID == "" ||
 		strings.TrimSpace(cfg.AccountID) != cfg.AccountID || strings.ContainsRune(cfg.AccountID, utf8.RuneError) {
 		return stateLinks{}, fmt.Errorf("invalid configuration identity")
+	}
+	if err := cfg.ValidateSchema(in.SchemaVersion); err != nil {
+		return stateLinks{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	if event.TargetWeightConfigurationHash(cfg) != in.ConfigurationHash {
 		return stateLinks{}, fmt.Errorf("configuration hash mismatch")
@@ -214,6 +227,7 @@ func groupState(group []journal.Entry, record int, links stateLinks) (*event.Acc
 // The codec requires exactly one of start and predecessor, and a refusal
 // reference exactly for a refused report (ADR 0030 §§2–4).
 func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, links stateLinks, markID string) string {
+	// stateAt has checked the output sequence independently (ADR 0030 §§2, 4).
 	stamp := replay.Stamp(in, d, d.Sequence)
 	switch {
 	case state.InputID != in.ID:
@@ -232,16 +246,14 @@ func linkMismatch(in, d event.Envelope, state *event.AccountStatePayload, links 
 		return "event time"
 	case !d.RecordedAt.Equal(in.RecordedAt):
 		return "recorded at"
-	case d.ConfigurationHash != links.hash:
-		return "configuration hash"
-	case d.StrategyVersion != links.version:
-		return "strategy version"
 	case state.AccountID != links.account:
 		return "account"
 	case state.StrategyID != links.strategy:
 		return "strategy"
 	case d.ID != fmt.Sprintf("account-state:%d", in.Sequence):
 		return "state ID"
+	case links.previous == "" && state.Start == nil:
+		return "start"
 	case state.Start != nil && (links.previous != "" || state.Start.ConfigurationInputID != links.configurationID):
 		return "start"
 	case state.PreviousStateID != nil && *state.PreviousStateID != links.previous:
