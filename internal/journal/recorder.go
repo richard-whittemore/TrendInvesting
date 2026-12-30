@@ -384,13 +384,17 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		r.failed = errors.Join(applyErr, stampErr, invalid)
 		if r.log != nil && r.expected == nil {
 			if err := r.record(input, group, stampErr); err != nil {
-				r.failed = errors.Join(r.failed, err)
+				// The append failure goes first, so a bounded
+				// reinspection on resume reaches it (ADR 0027 §6).
+				r.failed = errors.Join(err, r.failed)
 			}
 		}
 		return nil, r.failed
 	}
 	if err := r.record(input, group, applyErr); err != nil {
-		r.failed = errors.Join(applyErr, err)
+		// The divergence or append failure goes first, so a bounded
+		// reinspection on resume reaches it (ADR 0027 §6).
+		r.failed = errors.Join(err, applyErr)
 		return nil, r.failed
 	}
 	return decisions, applyErr

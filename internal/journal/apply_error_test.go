@@ -379,3 +379,79 @@ func TestApplyErrorNodeBudgetBoundary(t *testing.T) {
 		})
 	}
 }
+
+func wrapChain(depth int) error {
+	err := errors.New("leaf")
+	for range depth - 1 {
+		err = fmt.Errorf("wrap: %w", err)
+	}
+	return err
+}
+
+// A refusal accepted at either inspection limit is replayable through
+// the production replay engine, which wraps the error once more, and
+// the run continues past it (ADR 0027 §6, ADR 0030 §3).
+func TestResumeReplaysLimitRefusalThroughEngine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"node_limit", leaves(1023)},
+		{"depth_limit", wrapChain(64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence == 1 {
+					return []event.Envelope{decisionFor(1, 0)}, tc.err
+				}
+				return []event.Envelope{decisionFor(in.Sequence, 0)}, nil
+			})
+			d := &disk{}
+			r := durableRecorder(t, handler, d)
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := engine.Apply(t.Context(), testEnvelope(1)); r.Failed() || !errors.Is(err, tc.err) {
+				t.Fatalf("limit refusal not accepted: failed=%t err=%.200v", r.Failed(), err)
+			}
+			if _, err := engine.Apply(t.Context(), testEnvelope(2)); err != nil {
+				t.Fatal(err)
+			}
+			resumed := durableRecorder(t, handler, &disk{})
+			through, err := replay.New(resumed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := journal.Resume(t.Context(), through, resumed, recoverLog(t, d.durable)); err != nil || resumed.Failed() {
+				t.Fatalf("resume stopped on a reproduced refusal: %.300v", err)
+			}
+			if _, err := through.Apply(t.Context(), testEnvelope(3)); err != nil {
+				t.Fatalf("next input after resume: %v", err)
+			}
+		})
+	}
+}
+
+// A disk failure on a reproduced group whose refusal sits at the node
+// limit stays discoverable after resume reinspects the recorder's
+// failure (ADR 0027 §6).
+func TestResumeKeepsDurabilityFailureBehindLimitRefusal(t *testing.T) {
+	handlerErr := leaves(1023)
+	handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(1, 0)}, handlerErr
+	})
+	d := &disk{}
+	r := durableRecorder(t, handler, d)
+	if _, err := r.Apply(t.Context(), testEnvelope(1)); r.Failed() || !errors.Is(err, handlerErr) {
+		t.Fatalf("limit refusal not accepted: %.200v", err)
+	}
+	failing := &disk{}
+	resumed := durableRecorder(t, handler, failing)
+	failing.failSync = true
+	err := journal.Resume(t.Context(), resumed, resumed, recoverLog(t, d.durable))
+	var durability *journal.DurabilityError
+	if !resumed.Failed() || !errors.As(err, &durability) || !errors.Is(err, errSync) {
+		t.Fatalf("disk failure lost on resume: %.300v", err)
+	}
+}

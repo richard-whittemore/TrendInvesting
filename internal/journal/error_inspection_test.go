@@ -119,11 +119,13 @@ type errorList []error
 func (errorList) Error() string     { return "errors" }
 func (e errorList) Unwrap() []error { return e }
 
-// Count the join itself as the first visit. A failure just beyond the
-// search limit must still be reported exactly once (ADR 0027 §6).
+// Count the join itself as the first visit. Resume searches the limit
+// plus its wrapper allowance. A failure just beyond that must still be
+// reported exactly once (ADR 0027 §6).
 func TestResumeErrorIdentityBudget(t *testing.T) {
 	failure := errors.New("recording stopped")
-	for _, position := range []int{1024, 1025} {
+	limit := maxApplyErrorNodes + resumeWrapperAllowance
+	for _, position := range []int{limit, limit + 1} {
 		t.Run(fmt.Sprintf("visit_%d", position), func(t *testing.T) {
 			children := make([]error, position-1)
 			for i := range children {
@@ -133,7 +135,7 @@ func TestResumeErrorIdentityBudget(t *testing.T) {
 			applyErr := errors.Join(children...)
 			r := Recorder{failed: failure}
 			got := r.resumeError("evt-1", applyErr)
-			if position == 1024 {
+			if position == limit {
 				if any(got) != any(applyErr) {
 					t.Fatal("lost handler context at the search limit")
 				}

@@ -1478,7 +1478,12 @@ stays unchanged.
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
 stamp or state error. Replay checks the handler's returned error under
-the same depth and size limits as recording, even when a group is missing.
+the same depth and size limits as recording, plus eight more errors and
+eight more levels for the wrappers its own path adds (the replay engine
+adds one), even when a group is missing. A refusal recording accepted at
+either limit therefore replays; an error beyond that allowance stops
+resume. A disk failure while recording a replayed group is reported ahead
+of the handler's error, so the limits never hide it.
 Replay reports the recorder's failure first and the handler's separate
 error second, even if the handler reports a different mismatch. If replay
 cannot safely inspect the handler's error, it stops and reports the

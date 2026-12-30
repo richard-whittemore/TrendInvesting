@@ -620,7 +620,8 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 	tree := fanOut{self: make([]error, 1)}
 	tree.self[0] = tree
 	plain := errors.New("handler")
-	// The recorder's join adds a node to a tree at the limit (ADR 0027 §6).
+	// The recorder's join adds nodes to a tree at the limit. Resume's
+	// wrapper allowance covers them, so nothing is cut (ADR 0027 §6).
 	children := make([]error, 1023)
 	for i := range children {
 		children[i] = plain
@@ -631,7 +632,7 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 		want         string
 	}{
 		{"fanOut", nil, tree, "inspection limit"},
-		{"recorder_limit", errors.Join(children...), plain, "inspection limit"},
+		{"recorder_limit", errors.Join(children...), plain, ""},
 		{"handler_panic", nil, panicAs{plain, new(*journal.ResumeDivergenceError)}, "cannot be inspected"},
 		{"recorder_panic", &repeatAs{error: plain}, plain, "cannot be inspected"},
 	} {

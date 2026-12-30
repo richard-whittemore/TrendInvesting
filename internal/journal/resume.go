@@ -137,7 +137,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // missing group or a separate handler failure (ADR 0027 §6).
 func (r *Recorder) resumeError(input string, applyErr error) error {
 	in := event.Envelope{ID: input}
-	walk := errorWalk{target: r.failed}
+	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
 	_, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem != nil {
 		applyErr = problem
@@ -164,15 +164,17 @@ func (r *Recorder) resumeError(input string, applyErr error) error {
 	}
 
 	// A matcher in the recorder's own failure can panic on a second
-	// call. Its first difference can also lie beyond the inspection
-	// limit once the recorder has joined the two errors (ADR 0027 §6).
-	recorder := errorWalk{target: r.divergence}
+	// call. The recorder joins an append failure first, so the safe
+	// prefix kept here holds it, and the first difference is kept
+	// apart from the prefix (ADR 0027 §6).
+	recorder := errorWalk{allowance: resumeWrapperAllowance}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
-		if r.divergence != nil && !recorder.found {
-			safe = errors.Join(r.divergence, safe)
+		var divergence error
+		if r.divergence != nil {
+			divergence = r.divergence
 		}
-		r.failed = errors.Join(safe, issue)
+		r.failed = errors.Join(divergence, safe, issue)
 	}
 	if applyErr == nil {
 		return r.failed

@@ -347,6 +347,10 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 type errorWalk struct {
 	budget    int
 	exhausted bool // the budget refusal has been reported once
+	// allowance extends both limits for the wrappers a handler path such
+	// as the replay engine adds around a recorded refusal on resume
+	// (ADR 0027 §6). Apply itself inspects with none.
+	allowance int
 	// Resume classifies the error during this guarded walk (ADR 0027 §6).
 	target error // recorder failure to match by identity
 	found  bool
@@ -362,7 +366,7 @@ func inspectApplyError(in event.Envelope, err error) (safe error, failures []*ev
 }
 
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	walk.budget = maxApplyErrorNodes
+	walk.budget = maxApplyErrorNodes + walk.allowance
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && reflect.ValueOf(node).Comparable() && any(node) == any(walk.target) {
 			walk.found = true
@@ -395,6 +399,11 @@ const maxApplyErrorDepth = 64
 // every level up to the depth bound (ADR 0027, ADR 0030 §3).
 const maxApplyErrorNodes = 1024
 
+// resumeWrapperAllowance is how many errors and levels resume accepts
+// beyond either limit: the wrappers its handler path and the recorder's
+// own failures add. Past it, resume stops (ADR 0027 §6, docs/manual/engine.md).
+const resumeWrapperAllowance = 8
+
 // errApplyErrorTooLarge stops recording when inspection exceeds the limit
 // (ADR 0027, docs/manual/engine.md, "Account state in tests").
 var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
@@ -413,8 +422,8 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	walk.budget--
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
-	if len(path) >= maxApplyErrorDepth {
-		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth)
+	if len(path) >= maxApplyErrorDepth+walk.allowance {
+		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance)
 	}
 	if reflect.ValueOf(node).Comparable() && slices.Contains(path, node) {
 		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
