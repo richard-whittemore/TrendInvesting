@@ -566,8 +566,8 @@ def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
 
 
-def _valid_replay_id(ident):
-    """A nonempty ID the engine reads unchanged (docs/manual/redelivery.md, "What can go wrong").
+def _engine_safe_id(ident):
+    """A nonempty ID the engine reads unchanged on replay or drain (docs/manual/redelivery.md, "What can go wrong").
 
     Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
     """
@@ -3120,7 +3120,7 @@ class AdapterLoop:
         if waiting is None:
             return
         input_id = waiting.get("id")
-        if not _valid_replay_id(input_id):
+        if not _engine_safe_id(input_id):
             stop("pending input ID must be nonempty UTF-8 text")
         ended = earlier_run(self.pending, self._engine_log_path)
         if ended is not None:
@@ -3128,7 +3128,7 @@ class AdapterLoop:
         settled = self.pending.run_ended()
         settled_ids = [e["input"]["id"] for e in settled]
         settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
-        if not all(_valid_replay_id(ident) for ident in settled_ids):
+        if not all(_engine_safe_id(ident) for ident in settled_ids):
             stop("ID in .run-ended is not valid UTF-8 text")
         if input_id in settled_ids:
             stop("input {} is in .run-ended".format(_shown_id(input_id)))
@@ -3169,8 +3169,13 @@ class AdapterLoop:
                     return
                 entry = _next_entry(entries)
                 settled = self.pending.run_ended()
-                if entry["id"] in {e["input"]["id"] for e in settled} | {o["id"] for e in settled
-                                                                        for o in e["outbox"]}:
+                settled_ids = [e["input"]["id"] for e in settled]
+                settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
+                if not _engine_safe_id(entry["id"]) or not all(_engine_safe_id(ident) for ident in settled_ids):
+                    check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                    raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
+                                        "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                if entry["id"] in settled_ids:
                     # Settled as left by an earlier run, or recorded behind
                     # an input so settled: never sent. An ordinary or batch
                     # entry under a settled input's ID is struck only when it

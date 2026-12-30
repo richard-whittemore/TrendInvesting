@@ -3391,6 +3391,44 @@ class LoopTests(unittest.TestCase):
                     self.settle_as_resolve_does(self.envelope_of(loop, damaged))
                 self.assert_replay_stopped(loop, "ID in .run-ended is not valid UTF-8 text")
 
+    def assert_drain_stopped_for_invalid_id(self, loop, entry):
+        self.assertIsNone(loop.pending.load())
+        before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
+        with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
+            spies["exchange"].side_effect = AssertionError("the drain tried to exchange an unchecked ID")
+            loop.step()
+        for spy in spies.values():
+            spy.assert_not_called()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(self.fake.placed, [])
+        self.assertEqual(saved_evidence(loop.pending, loop.outbox, loop.delivery), before)
+        self.assertIn(entry, loop.outbox.load())
+        stop = outbox_guard._do_not_edit(loop.pending, loop.outbox, loop.delivery)
+        self.assertEqual(str(caught.exception),
+                         "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: " + stop)
+
+    def test_a_lone_surrogate_in_the_outbox_id_stops_the_drain_without_a_pending_input(self):
+        loop = self.loop()
+        entry = self.unjudged_copy("event-\ud800")
+        settled = self.envelope_of(loop, self.unjudged_copy("event-\ufffd"))
+        self.started_behind(loop, [settled], entry)
+        self.assert_drain_stopped_for_invalid_id(loop, entry)
+
+    def test_a_lone_surrogate_in_any_settled_input_or_listed_id_stops_the_drain(self):
+        for case in ("input", "listed"):
+            with self.subTest(case=case):
+                self.setUp()
+                loop = self.loop()
+                entry = self.unjudged_copy("event-\ufffd")
+                damaged = self.unjudged_copy("event-\udfff")
+                if case == "input":
+                    self.started_behind(loop, [self.envelope_of(loop, damaged)], entry)
+                else:
+                    # Even an exact match must stay queued until all IDs are safe
+                    # (docs/manual/redelivery.md, "What can go wrong").
+                    self.started_behind(loop, [self.envelope_of(loop, entry)], entry, listed=[damaged])
+                self.assert_drain_stopped_for_invalid_id(loop, entry)
+
     def test_replay_refuses_an_empty_or_non_string_pending_id_before_looking_it_up(self):
         loop = self.loop()
         loop.start()

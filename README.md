@@ -346,8 +346,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   for any orders a pending input may have released even then.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
-  It also stops if the pending ID or any input or outbox ID in
-  `.run-ended` contains a lone surrogate that the engine would replace.
+  Before replay, it checks the pending ID and every input and outbox ID
+  in `.run-ended` for lone surrogates that the engine would replace.
+  Whenever the drain chooses an outbox entry, it checks that entry's ID
+  and those settlement IDs, even with no input pending. Either check
+  stops the adapter if it finds a lone surrogate.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any
