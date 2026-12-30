@@ -2168,6 +2168,36 @@ class RawNumberGuardTests(unittest.TestCase):
         message = self.stopped(said, "could not be read")
         self.assertNotIn("zero rule", message)
 
+    def settlement(self, *, payload=None, outbox=None):
+        return dict(input=dict(id="session:9", payload=payload or {}), refused=relay.RUN_ENDED, reason="fresh run",
+                    run="run-0", unsent=[], outbox=outbox or [], at=AT, session_date="2027-01-14")
+
+    def test_settlement_keeps_malformed_numbers_in_set_aside_text(self):
+        pending = self.fresh().pending
+        texts = [with_token(reading(excess="TOKEN"), token) for token in ("1e-400", "NaN", "1e400")]
+        pending.record_run_ended(dict(self.settlement(), set_aside=texts))
+        self.assertEqual(pending.run_ended()[0]["set_aside"], texts)
+
+    def test_settled_orders_and_start_refuse_underflow_and_non_finite_settlement_numbers(self):
+        for field, record in (("input", self.settlement(payload={"amount": "TOKEN"})),
+                              ("outbox", self.settlement(outbox=[reading("struck", excess=[{"x": "TOKEN"}])]))):
+            for token in ("1e-400", "-1e-400", "NaN", "Infinity", "-Infinity", "1e400", "-1e400"):
+                loop = self.fresh()
+                path = Path(loop.pending.run_ended_path)
+                path.write_text("\n \n" + with_token(record, token) + "\n")
+                where = f"{path} line 3"
+                why = "reads as zero" if "e-400" in token else "non-finite"
+                with self.subTest(field=field, token=token, reader="settled_orders"):
+                    with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                        loop.pending.settled_orders()
+                    self.assertIn(where, str(caught.exception))
+                    self.assertIn(why, str(caught.exception))
+                with self.subTest(field=field, token=token, reader="start"):
+                    with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                        self.refused(where, why, exception=relay.HandoverRecordInvalid)
+                    resume.assert_not_called()
+                loop.close()
+
     def test_underflowing_amount_in_outbox_refused_at_start_and_while_running(self):
         # A readable amount of a reading or a snapshot, either sign.
         for token in ("1e-400", "-1e-400"):

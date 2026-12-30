@@ -557,7 +557,7 @@ class OrderUnsendable(ValueError):
 
 
 class PendingInUse(Exception):
-    """Another relay, or the resolve command, holds the pending file; or this relay was closed and holds it no more."""
+    """The relay cannot safely take the pending lock, another process holds it, or this relay was closed."""
 
 
 class RelayCloseTimeout(Exception):
@@ -767,6 +767,18 @@ def _reads_as_zero(path, err):
     return "{} states the number {}, which reads as zero".format(path, err.token)
 
 
+def _settlement_float(text):
+    """Check both JSON floats and constants in a settlement (docs/manual/redelivery.md, "What can go wrong").
+
+    Exponent overflow reaches parse_float, while NaN and infinities reach
+    parse_constant. Set-aside texts stay strings and keep their own checks.
+    """
+    value = _stated_float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite number in settlement")
+    return value
+
+
 def _envelope_fault(entry):
     """Why a stream entry's envelope names could be read as other fields by the engine, else None.
 
@@ -780,21 +792,23 @@ def _envelope_fault(entry):
     return engine_log._key_fault(list(envelope.items()), _shown_name)
 
 
-def _strict_loads(text):
+def _strict_loads(text, **options):
     """json.loads with every object read by _stated_once."""
-    return json.loads(text, object_pairs_hook=_stated_once)
+    return json.loads(text, object_pairs_hook=_stated_once, **options)
 
 
 def _stated_twice(path, err):
     return "{} states the field {} twice in one object".format(path, err.name)
 
 
-def _handover_json(text, location):
+def _handover_json(text, location, **options):
     """A mark record, decision or settlement must be unambiguous (docs/manual/redelivery.md)."""
     try:
-        return _strict_loads(text)
+        return _strict_loads(text, **options)
     except _StatedTwice as err:
         raise HandoverRecordInvalid(_stated_twice(location, err)) from None
+    except _ReadsAsZero as err:
+        raise HandoverRecordInvalid(_reads_as_zero(location, err)) from None
     except ValueError as err:
         raise HandoverRecordInvalid("{} is not JSON: {}".format(location, err)) from None
 
@@ -1295,7 +1309,8 @@ class PendingInput:
             raise HandoverRecordInvalid("{} is not JSON: {}".format(self.run_ended_path, err)) from None
         entries = []
         for n, line in lines:
-            entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n))
+            entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n),
+                                   parse_float=_settlement_float, parse_constant=_settlement_float)
             if (not isinstance(entry, dict) or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))
@@ -1635,7 +1650,10 @@ class Relay:
                             "unchecked by default")
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
-        self._held = _lock(pending.lock_path)
+        try:
+            self._held = _lock(pending.lock_path)
+        except ResolveRefused as err:
+            raise PendingInUse(str(err)) from err
         if self._held is None:
             raise PendingInUse("{} is held by another adapter or by relay.py resolve".format(pending.path))
         self._today = today or _session_today
@@ -1987,14 +2005,38 @@ def _session_today():
     return datetime.now(SESSION_ZONE).date()
 
 
-def _lock(path):
-    """An exclusive advisory lock on path, as an open descriptor, or None when another holder has it."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+def _lock(path, *, owner=None, inspected=None):
+    """Take the pending lock without waiting, returning None on contention.
+
+    Owner commands also require the owner and any lock they inspected
+    before opening it (docs/manual/redelivery.md, "Who runs the commands").
+    """
     try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as err:
+        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
+                             "folder".format(path, err)) from err
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ResolveRefused("the lock {} is not a regular file; check the adapter's folder".format(path))
+        if owner is not None and opened.st_uid != owner:
+            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
+                                 "check the adapter's folder".format(path))
+        if inspected is not None and not os.path.samestat(inspected, opened):
+            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # flock protects only the opened inode. The other side could
+        # already hold a replacement at the path (AGENTS.md rule 5).
+        current = _owner_stat(path)
+        if current is None or not os.path.samestat(current, opened):
+            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
     except BlockingIOError:
         os.close(fd)
         return None
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -2675,30 +2717,9 @@ def _lock_for_owner(pending, what, *, inspected=_NOT_INSPECTED):
         raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
     owner = first.st_uid
     _refuse_unless_owner(_effective_user(), owner, what)
-    try:
-        held = os.open(pending.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError as err:
-        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
-                             "folder".format(pending.lock_path, err)) from err
-    try:
-        opened = os.fstat(held)
-        if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
-            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
-                                 "check the adapter's folder".format(pending.lock_path))
-        if lock is not None and not os.path.samestat(lock, opened):
-            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(pending.lock_path))
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # flock protects the opened inode. A replacement at the path
-        # could already be locked by the adapter (AGENTS.md rule 5).
-        current = _owner_stat(pending.lock_path)
-        if current is None or not os.path.samestat(current, opened):
-            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(pending.lock_path))
-    except BlockingIOError:
-        os.close(held)
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path)) from None
-    except BaseException:
-        os.close(held)
-        raise
+    held = _lock(pending.lock_path, owner=owner, inspected=lock)
+    if held is None:
+        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
     return held, inspected
 
 
@@ -2953,7 +2974,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     held, inspected = _lock_for_owner(pending, "settles an earlier run's input")
     try:
         waiting = pending.load_for_owner(inspected)
-        if waiting is None:
+        if inspected is None:
             # A stop after the clear and before the notice is printed: the
             # input's own settlements still name what they set aside, so each
             # is returned, and printed, on every rerun (ADR 0019, amended
@@ -2962,6 +2983,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             if named:
                 return named
             raise ResolveRefused("no input awaits its reply in {}, so there is nothing to settle".format(pending.path))
+        if not isinstance(waiting, dict):
+            raise ResolveRefused("the content of the pending file {} is not an input object".format(pending.path))
         if waiting.get("id") != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
                                  "names".format(waiting.get("id"), input_id))

@@ -2862,6 +2862,31 @@ class OwnerCommandTests(unittest.TestCase):
         self.assertIsNone(self.pending.load())
         self.assertEqual([e["input"]["id"] for e in self.pending.run_ended()], ["session:0"])
 
+    def test_run_ended_refuses_a_pending_file_that_is_not_an_input_object(self):
+        journal = str(self.folder / "fresh.log")
+        cases = (("null", False), ("null", True), ("true", False), ("false", False),
+                 ("[]", False), ("1", False), ('"x"', False))
+        for index, (text, settled) in enumerate(cases):
+            with self.subTest(text=text, settled=settled):
+                pending = PendingInput(str(self.folder / f"pending-{index}.json"))
+                Path(pending.lock_path).touch()
+                if settled:
+                    pending.record_run_ended({
+                        "input": envelope(0), "refused": "run ended", "reason": "fresh run", "run": "earlier",
+                        "unsent": [], "outbox": [], "set_aside": [json.dumps(_row_entry())],
+                        "at": "2026-10-16T20:00:00Z", "session_date": self.today.isoformat()})
+                Path(pending.path).write_text(text)
+                before = self.files()
+                with self.assertRaisesRegex(ResolveRefused, "not an input object") as caught:
+                    resolve_run_ended(pending, "session:0", "retry", journal, today=self.today)
+                self.assertIn(pending.path, str(caught.exception))
+                self.assertEqual(self.files(), before)
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                    self.assertEqual(main(["resolve", "--run-ended", pending.path, "session:0",
+                                           "--journal", journal, "--reason", "retry"], today=self.today), 1)
+                self.assertIn(pending.path, error.getvalue())
+                self.assertEqual(self.files(), before)
+
     def test_acknowledge_correction_requires_the_owner_without_a_waiting_input(self):
         journal = write_engine_journal(self.folder / "engine.log", ["e.1.01"])
         self.check_owner(["acknowledge-correction", self.pending.path, "--journal", journal,

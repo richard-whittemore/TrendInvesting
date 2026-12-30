@@ -16,6 +16,70 @@ import relay
 import test_relay
 
 
+class RelayLockTests(unittest.TestCase):
+    setUp = test_relay.RelayTests.setUp
+    relay = test_relay.RelayTests.relay
+
+    def check_start_refused(self):
+        with self.assertRaises(relay.PendingInUse) as caught:
+            self.relay(test_relay.Restarts({}, {}))
+        self.assertIn(self.pending.lock_path, str(caught.exception))
+
+    def check_change_before_flock(self, change):
+        flock = relay.fcntl.flock
+        opened = []
+
+        def change_then_lock(fd, flags):
+            opened.append(fd)
+            change(Path(self.pending.lock_path))
+            flock(fd, flags)
+
+        with mock.patch.object(relay.fcntl, "flock", change_then_lock):
+            self.check_start_refused()
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
+
+    def test_relay_start_refuses_a_lock_replaced_between_open_and_flock(self):
+        # The command holds the replacement as the adapter locks the old
+        # file (docs/manual/redelivery.md, "Who runs the commands").
+        replacement = Path(self.dir.name) / "replacement"
+        with replacement.open("w") as held:
+            relay.fcntl.flock(held, relay.fcntl.LOCK_EX)
+            self.check_change_before_flock(replacement.replace)
+            self.assertTrue(os.path.samestat(os.fstat(held.fileno()), os.lstat(self.pending.lock_path)))
+
+    def test_relay_start_refuses_a_lock_removed_between_open_and_flock(self):
+        self.check_change_before_flock(Path.unlink)
+        self.assertFalse(Path(self.pending.lock_path).exists())
+
+    def test_relay_start_refuses_a_link_back_to_the_opened_lock(self):
+        def link(path):
+            path.symlink_to(path.rename(path.with_suffix(".original")))
+
+        self.check_change_before_flock(link)
+
+    def test_relay_start_never_follows_a_lock_link(self):
+        target = Path(self.dir.name) / "elsewhere"
+        Path(self.pending.lock_path).symlink_to(target)
+        self.check_start_refused()
+        self.assertFalse(target.exists())
+
+    def test_relay_start_refuses_a_fifo_and_closes_it_before_flock(self):
+        os.mkfifo(self.pending.lock_path)
+        opened = []
+        fstat = os.fstat
+
+        def inspect(fd):
+            opened.append(fd)
+            return fstat(fd)
+
+        with mock.patch.object(os, "fstat", inspect), mock.patch.object(relay.fcntl, "flock") as flock:
+            self.check_start_refused()
+            flock.assert_not_called()
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
+
+
 @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
 class OwnerLinkTests(unittest.TestCase):
     setUp = test_relay.OwnerCommandTests.setUp
