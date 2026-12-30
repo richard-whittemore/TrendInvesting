@@ -226,16 +226,39 @@ user than the pending file, or can't be opened. A command that reads the
 pending input refuses if the file appeared, disappeared or was replaced
 (even by a link to the same file) since the owner check. A command also
 refuses if someone replaces an existing lock or the required decisions
-file between the owner check and the moment the command opens it.
-Check the adapter's folder.
+file between the owner check and opening it. After taking the lock, it checks
+that the lock path still names the file it locked. If the lock disappeared
+or changed, the command releases it and refuses. Keep the adapter stopped
+and check the adapter's folder. Never remove the lock file.
 
+Each owner command that reads the pending input refuses it if any
+object repeats a field, even inside the payload or with identical
+values. The adapter's own start read keeps its rules ([IBKR
+adapter](ibkr-adapter.md), "What can go wrong").
 `resolve --run-ended` checks the pending input again before recording
-the settlement. If the file has been replaced or rewritten, the command
-refuses without changing anything. If the final check just before removal
-finds a change, the command has already recorded the settlement and struck
-its entries from the outbox. It prints any entries it set aside and
-leaves the pending file in place. Before starting the adapter, check the
-replacement against the engine's logs and inspect the adapter's folder.
+the settlement. A replacement or a change to the input at this check
+stops the command without changing anything.
+
+If the final check just before removal finds a change or cannot read the
+file, the command reports **“input … is settled”** even though it exits
+with a refusal. The settlement stands in `PENDING_FILE.run-ended` and its
+entries have been struck from the outbox. The command prints any entries
+it set aside and leaves the pending file in place.
+
+If the command stopped after recording but before striking the entries,
+a retry records nothing new for them and finishes striking the entries
+listed in that settlement's outbox record that are still queued, so the
+fresh run starts from the same outbox as after an uninterrupted
+settlement. It strikes the waiting input and any malformed retirement as
+the first run does. The waiting input and each of those listed entries
+must match the settlement as JSON, including each value's type. Field
+order can differ. An ID alone is insufficient. If one differs, the retry
+refuses with **“does not match the settlement record”** and changes
+nothing. A listed entry changed so that it is no longer a well-formed
+retirement (a wrong schema version, say) can be refused earlier, as a
+malformed retirement, with that check's own message. After any of these refusals, leave the adapter
+stopped, keep the files intact and check the pending input and outbox
+against the settlement and the engine's logs before starting.
 
 The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but
