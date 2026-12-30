@@ -201,7 +201,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   created without these checks can reproduce the same log byte for
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
-  adds beyond what the source log records.
+  adds beyond what the source log records. Resume reports that difference
+  first even if the handler returns a different error or one the recorder
+  cannot safely inspect.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.

@@ -1431,9 +1431,11 @@ custom `As` method as well as those in the error tree, even without
 account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
-path, or panics during unwrapping, formatting or matching. It reports
-a diagnostic in place of a typed nil or an unsafe branch and keeps
-other causes it can inspect safely.
+path, or panics during unwrapping, formatting or matching. The recorder
+allows up to 1024 errors in the whole tree. If the same error appears
+more than once, the recorder inspects it each time and counts each
+occurrence toward that limit. It reports a diagnostic in place of a
+typed nil or an unsafe branch and keeps other causes it can inspect safely.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs
@@ -1533,9 +1535,21 @@ stays unchanged.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
-stamp or state error. It identifies the first difference by decision ID
-and group position, counting the input as position 1. For example, if
-replay changes a valid state after an order release to one with
+stamp or state error. Replay checks the handler's returned error under
+the same depth and size limits as recording, plus eight more errors and
+eight more levels for the wrappers its own path adds (the replay engine
+adds one), even when a group is missing. A refusal recording accepted at
+either limit therefore replays; an error beyond that allowance stops
+resume. A disk failure while recording a replayed group is reported ahead
+of the handler's error, so the limits never hide it.
+Replay reports the recorder's failure first and the handler's separate
+error second, even if the handler reports a different mismatch. If replay
+cannot safely inspect the handler's error, it stops and reports the
+inspection problem in that error's place.
+
+The recorder identifies the first difference by decision ID and group
+position, counting the input as position 1. For example, if replay
+changes a valid state after an order release to one with
 `"orders": null`, the recorder reports both the invalid list and the
 changed state at position 3. A missing sole mark is at position 2. A
 release at that position also differs if only its recording time changed,
