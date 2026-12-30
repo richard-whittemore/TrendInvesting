@@ -9,6 +9,25 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
+func TestRefuseInputReconciliation(t *testing.T) {
+	if err := report.RefuseInputReconciliation([]journal.Record{}); err != nil {
+		t.Errorf("empty journal refused: %v", err)
+	}
+	result := event.Envelope{Type: event.ReconciliationResultEventType, ID: "reconciliation-result:joint:A"}
+	records := []journal.Record{
+		{Kind: journal.KindInput, Envelope: event.Envelope{Type: event.ReconciliationEventType}},
+		{Kind: journal.KindDecision, Envelope: result},
+	}
+	if err := report.RefuseInputReconciliation(records); err != nil {
+		t.Errorf("result recorded as a decision refused: %v", err)
+	}
+	records[1].Kind = journal.KindInput
+	const want = `report: risk.reconciliation.result "reconciliation-result:joint:A" is recorded as an input`
+	if err := report.RefuseInputReconciliation(records); err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
 // TestTheDashboardRefusesAReconciliationResultRecordedAsAnInput: only an
 // engine decision can settle a pending cash read or raise a reconciliation
 // alert (ADR 0019, "Alerting"), so the page's list refuses a log that holds a

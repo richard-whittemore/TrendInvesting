@@ -121,11 +121,17 @@ the same way before it reads an input: an `account.broker.snapshot`,
 `account.reconciliation`, `execution.fill`, `execution.order.lifecycle`,
 `execution.order.retired` or `operator.rebalance.cleared` whose payload
 repeats a key at any depth, states a key outside ASCII, or nests deeper than
-9997 levels is refused whole, before any check reads it. The engine commits
-the input with one `strategy.input.refused` mark and stops; a fill or order
-status so refused names every order released before it, so none is retired
-as never sent ([engine](engine.md), "An input that repeats a key"). The next
-start refuses that log as above. A clearance from the operator inbox is
+9997 levels is refused whole, before any check reads it. The engine stops.
+A fill or order status so refused names every order released before it,
+so none is retired as never sent ([engine](engine.md#an-input-that-repeats-a-key)).
+When the input and its `strategy.input.refused` mark each fit a durable
+log line, the engine commits them together and both starts refuse the log.
+If the mark exceeds both 8 MiB line limits, the log ends at the previous
+commit and no journal is installed. The log cannot block a restart on
+this refusal. Follow [the stop sentence](#the-stop-sentence) even when
+the prefix reads cleanly.
+
+A clearance from the operator inbox is
 refused earlier, before it is recorded: the inbox does not decode a file
 that repeats a field or is not the record the operator tool writes, so the
 run stops with `engine: operator record <file> cannot be decoded`, no input

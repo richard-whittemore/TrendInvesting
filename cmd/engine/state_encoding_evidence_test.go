@@ -554,6 +554,9 @@ func (r *encodingRun) cleanFrameStop(t *testing.T, x *encodingCase, later event.
 
 // Measure the actual candidate lines. Only the payload's embedded IDs
 // were escaped before either outer encoder runs (ADR 0030 §1, ADR 0027 §2).
+// The exact 8 MiB and one-byte-over cases live in internal/journal's
+// durable_line_bound_test.go (excluding LF) and journal_line_bound_test.go
+// (including LF). TestRefusalReplyAtFrameLimit in transport covers the reply.
 func (x *encodingCase) sizes(t *testing.T, r *encodingRun, message, logError string) {
 	h := logHeader(x.comp)
 	jh, err := (journal.Recovery{Header: h, Entries: r.want}).JournalHeader()
@@ -624,9 +627,9 @@ func (x *encodingCase) sizes(t *testing.T, r *encodingRun, message, logError str
 	}
 }
 
-// sameErrorValue reports whether two errors are the very same value, not
-// merely one wrapping the other: a stopped guard must hand back the latched
-// stop itself (ADR 0030, the writer-conclusion guard).
+// sameErrorValue compares errors with comparable dynamic types. For pointer
+// errors this checks identity. ADR 0030 §§1, 3 require the stop. Returning
+// the stored error itself is how wireGuard.answer uses wireGuard.failure.
 func sameErrorValue(a, b error) bool {
 	return any(a) == any(b)
 }

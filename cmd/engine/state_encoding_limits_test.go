@@ -236,6 +236,17 @@ func (x *encodingCase) exerciseLimits(t *testing.T) {
 	})
 }
 
+// ADR 0014 allows one reply per request. Keep the read deadline and
+// drain buffered and later bytes before requesting engine shutdown.
+func checkEncodingEOF(t *testing.T, conn *net.UnixConn, reader *bufio.Reader) {
+	t.Helper()
+	startCheck(t, conn.CloseWrite())
+	n, err := io.Copy(io.Discard, reader)
+	if err != nil || n != 0 {
+		t.Fatalf("after success: got %d extra bytes, end %v, want immediate EOF", n, err)
+	}
+}
+
 func (x *encodingCase) socketLimits(t *testing.T, on bool, control encodingEvidence) {
 	r := x.openLimits(t, on)
 	o := x.isolated(t)
@@ -304,6 +315,7 @@ func (x *encodingCase) socketLimits(t *testing.T, on bool, control encodingEvide
 		if !bytes.Equal(line, expectedFrame(t, later, later.Sequence, nil, "")) {
 			t.Fatal("wrong success after sequence reuse")
 		}
+		checkEncodingEOF(t, conn.(*net.UnixConn), reader)
 		select {
 		case err := <-ended:
 			t.Fatalf("stopped before request: %v", err)

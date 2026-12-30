@@ -75,6 +75,33 @@ func TestNextReportsAPeerLostDuringAnOversizedFrame(t *testing.T) {
 	}
 }
 
+// The 1 MiB frame limit (ADR 0014 point 6) applies to the whole reply,
+// including the newline written by writeFrame.
+func TestRefusalReplyAtFrameLimit(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 20
+	reply := errorResponse(CodeDeciderFailed, "", "broker:synthetic")
+	base, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.Error.Message = strings.Repeat("a", limit-len(base)-1)
+	var sink strings.Builder
+	if err := writeFrame(&sink, reply, DefaultMaxFrameBytes); err != nil {
+		t.Fatalf("reply at limit: %v", err)
+	}
+	if sink.Len() != limit || !strings.HasSuffix(sink.String(), "\n") {
+		t.Fatalf("want %d bytes including LF, got %d", limit, sink.Len())
+	}
+
+	sink.Reset()
+	reply.Error.Message += "a"
+	err = writeFrame(&sink, reply, DefaultMaxFrameBytes)
+	if !errors.Is(err, ErrFrameTooLarge) || sink.Len() != 0 {
+		t.Fatalf("reply one byte over limit: wrote %d bytes, error %v", sink.Len(), err)
+	}
+}
+
 func TestWriteFrameRefusesAFrameOverTheLimit(t *testing.T) {
 	t.Parallel()
 	var sink strings.Builder
