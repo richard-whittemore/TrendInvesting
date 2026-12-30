@@ -699,6 +699,19 @@ func TestAnUnusableTradingSampleSkipsTheWholeUnitStep(t *testing.T) {
 	}
 }
 
+func TestMalformedSystemdAnswerGivesNoUnitSampleOrInvocation(t *testing.T) {
+	const unit = "ti-adapter-boost.service"
+	dir := t.TempDir()
+	linkStandIn(t, dir, "systemctl", "#!/bin/sh\necho ActiveState=active\necho SubState\necho InvocationID="+firstRun+"\n")
+	systemctl := filepath.Join(dir, "systemctl")
+	if samples, err := sampleUnits(systemctl, []string{unit}); err == nil || len(samples) != 0 {
+		t.Errorf("samples %v, error %v, want no sample and a failed check", samples, err)
+	}
+	if id := unitInvocation(systemctl, unit); id != "" {
+		t.Errorf("trusted invocation %q from a malformed answer", id)
+	}
+}
+
 // The hook that systemd handed no invocation (no MONITOR_ variables) names the
 // failed run by the InvocationID systemctl answers, even beside an empty or
 // unknown ActiveState: the state is recovery evidence only, and the run's

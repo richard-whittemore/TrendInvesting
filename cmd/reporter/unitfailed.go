@@ -921,17 +921,14 @@ func guardLoaded(sample unitSample) bool {
 // <unit>`, read into its properties, with no judgement of what they say.
 func showUnit(systemctl, unit string) (map[string]string, error) {
 	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "SubState", "-p", "InvocationID", unit)
-	props := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-			props[k] = v
-		}
+	if err != nil {
+		return nil, err
 	}
-	return props, err
+	return report.ParseSystemdShow(out)
 }
 
 // unitInvocation is the unit's current InvocationID as systemctl answers it,
-// or "" when systemctl could not be run or did not answer its ActiveState.
+// or "" if systemctl failed, its answer was unreadable or ActiveState was missing.
 // An ActiveState that is empty or not systemd's is not judged here: it is
 // unusable as recovery evidence (sampleUnitsFor), but it does not make the
 // invocation systemd named any less the run's identity, so the hook keys its

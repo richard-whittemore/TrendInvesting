@@ -3153,7 +3153,9 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   by systemd's own line about that run, such as "Failed to load environment
   files: No such file or directory"; it is never a line from an earlier run.
 - The reporter's every firing asks systemd once, at its start, for the engine's
-  and the adapter's state and run (`systemctl show`). A failed run that the hook
+  and the adapter's state and run (`systemctl show`). The reporter and dashboard
+  treat the whole answer as unreadable if any nonblank line lacks `=`, has
+  an empty key or repeats a key. A failed run that the hook
   did not page (the hook could not reach a channel, the unit failed before the
   hook was installed, or you started a unit that was already failed and
   systemd refused the start, which systemd does not hand to the hook) is paged

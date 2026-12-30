@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -175,6 +176,34 @@ func TestDataJobLineForAStreamFileWithAnInvalidDateLeavesTheSessionsUnknown(t *t
 	}
 }
 
+func TestParseSystemdShow(t *testing.T) {
+	for _, tc := range []struct {
+		name, out string
+		want      map[string]string
+		wantErr   string
+	}{
+		{"normal", "ActiveState=active\nInvocationID=\n", map[string]string{"ActiveState": "active", "InvocationID": ""}, ""},
+		{"blank lines", "\n \t\n  Result=success \r\n\n", map[string]string{"Result": "success"}, ""},
+		{"value with equals", "Status= \"a=b\"\n", map[string]string{"Status": " \"a=b\""}, ""},
+		{"bare key", "Result=success\n\nActiveState", nil, "line 3"},
+		{"repeated key", "ActiveState=\n ActiveState=active", nil, "ActiveState"},
+		{"empty key", "Result=success\n  =x", nil, "line 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := report.ParseSystemdShow(tc.out)
+			if tc.wantErr != "" {
+				if got != nil || err == nil || !strings.Contains(err.Error(), "unreadable") || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("got %v, %v, want no properties and an unreadable answer naming %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || !maps.Equal(got, tc.want) {
+				t.Errorf("got %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // readThrough answers systemctl with show (or showErr) and journalctl with
 // journal, recording each call, as ReadDataJob's seam.
 func readThrough(show, journal string, showErr error, calls *[]string) report.UnitCommand {
@@ -207,6 +236,18 @@ func TestReadDataJobTakesNothingFromASystemctlThatFailed(t *testing.T) {
 	got := report.ReadDataJob(readThrough(showSuccess, "", errors.New("exit status 1"), &calls), "systemctl", "journalctl", dataUnit)
 	if got != "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success" || len(calls) != 1 {
 		t.Errorf("line %q, calls %q", got, calls)
+	}
+}
+
+func TestDataJobReadersRejectMalformedSystemdAnswer(t *testing.T) {
+	var calls []string
+	run := readThrough("Result=exit-code\n"+showSuccess, "", nil, &calls)
+	const want = "Data job (ti-data.service): last run unknown (systemctl show could not be run); not shown as success"
+	if got := report.ReadDataJob(run, "systemctl", "journalctl", dataUnit); got != want || len(calls) != 1 {
+		t.Errorf("summary line %q, calls %q", got, calls)
+	}
+	if got := report.ReadDataJobState(run, "systemctl", dataUnit); got != want {
+		t.Errorf("dashboard line %q, want %q", got, want)
 	}
 }
 
