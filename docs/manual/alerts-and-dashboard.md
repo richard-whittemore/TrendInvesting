@@ -1438,7 +1438,8 @@ The delivery rules:
   stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
   cancellation (`cancel:...`) is kept in `keys` only, never with a send
   time or a repeat count. Repeat counts must be zero or positive and leave room for one
-  more repeat. In the account's state file a count below zero, or exactly
+  more repeat. The reporter never writes a count it would refuse: a count one
+  below the largest number it can hold stays there at its next repeat. In the account's state file a count below zero, or exactly
   the largest number the reporter can hold, is the one damage that does not
   stop the run (a count too large to read at all is, like a value of the
   wrong type, an unreadable file, as below), since a page is never withheld: the
