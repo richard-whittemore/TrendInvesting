@@ -111,6 +111,42 @@ class OwnerLinkTests(unittest.TestCase):
                 self.assertEqual(self.pending.load(), replacement)
                 self.assertEqual(self.pending.run_ended(), [])
 
+    def run_ended_with_input_replaced_during(self, target, attribute):
+        """Run resolve --run-ended with target.attribute replacing the input as it is called; yield each case."""
+        journal = self.folder / "fresh.log"
+        journal.write_text(test_relay.chained([test_relay.log_header()] + test_relay.log_group(1, [
+            ("input", "market.session.closed", 1, {"session": "2026-10-16"})])))
+        original = dict(test_relay.envelope(0), recorded_at="2026-10-16T20:00:00Z")
+        real = getattr(target, attribute)
+        for in_place, replacement in ((False, dict(original, id="e:1")), (True, dict(original, sequence=2.0))):
+            with self.subTest(attribute=attribute, in_place=in_place):
+                self.pending.record_run("session:0", "earlier", "earlier.log")
+                self.pending.save(original)
+
+                def substitute(*args, **kwargs):
+                    if in_place:
+                        Path(self.pending.path).write_text(json.dumps(replacement))
+                    else:
+                        self.pending.save(replacement)
+                    return real(*args, **kwargs)
+
+                with mock.patch.object(target, attribute, substitute):
+                    with self.assertRaisesRegex(relay.ResolveRefused,
+                                                "pending file .* changed; check the adapter's folder"):
+                        relay.resolve_run_ended(self.pending, "session:0", "run ended", str(journal), today=self.today)
+                self.assertEqual(self.pending.load(), replacement)
+                yield original
+                Path(self.pending.run_ended_path).unlink(missing_ok=True)
+
+    def test_run_ended_refuses_an_input_replaced_before_the_settlement_is_recorded(self):
+        for target, attribute in ((relay.Outbox, "load_texts"), (relay, "released_client_order_ids")):
+            for _ in self.run_ended_with_input_replaced_during(target, attribute):
+                self.assertEqual(self.pending.run_ended(), [])
+
+    def test_run_ended_never_clears_an_input_replaced_after_the_settlement_is_recorded(self):
+        for original in self.run_ended_with_input_replaced_during(relay.Outbox, "strike_all"):
+            self.assertEqual([e["input"] for e in self.pending.run_ended()], [original])
+
     def test_lock_replaced_with_a_link_at_open_is_refused(self):
         self.pending.save(test_relay.envelope(0))
         lock = Path(self.pending.lock_path)

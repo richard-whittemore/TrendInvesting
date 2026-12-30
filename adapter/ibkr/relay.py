@@ -2932,10 +2932,17 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # settled, so it refuses the settlement (ADR 0026, note of
         # 2026-12-12, item 4; fail closed, AGENTS.md).
         pending.refusal()
-        checked = pending.load_for_owner(inspected)
-        if not _same_json(checked, waiting):
-            raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
-        ended = _earlier_run(pending, engine_log_path, checked)
+
+        def unchanged():
+            # The input settled and cleared is only ever the one inspected and
+            # read: one saved or rewritten while the command reads refuses it
+            # (fail closed, AGENTS.md rule 5).
+            checked = pending.load_for_owner(inspected)
+            if not _same_json(checked, waiting):
+                raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
+            return checked
+
+        ended = _earlier_run(pending, engine_log_path, unchanged())
         if ended is None:
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
@@ -3028,6 +3035,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
+        unchanged()
         if malformed:
             outbox.set_aside(malformed_texts)
         if settlement is not None:
@@ -3037,6 +3045,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
         outbox.strike_all([input_id] + [e["id"] for e in behind + malformed])
+        unchanged()
         pending.clear()
         # Every entry this input's settlements set aside, so a rerun after a
         # stop past the strike still tells the owner of each.
