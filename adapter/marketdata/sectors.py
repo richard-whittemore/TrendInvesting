@@ -230,6 +230,13 @@ def _window(session):
     return nyse_calendar.session_close(session), nyse_calendar.session_close(nyse_calendar.sessions_after(session, 1)[0])
 
 
+
+class RefusedRecording(record.Corrupt):
+    """A sector recording already on disk that cannot be looked up, read or checked. Unlike a source that is
+    down, or a Corrupt raised while fetching, waiting cannot clear it, so the data job stops for a person
+    (docs/manual/market-data.md, "A job for the IRAs")."""
+
+
 def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     """Records each source not yet recorded for ``session``, fetching only
     those; returns the paths written. ``session`` must be the latest NYSE
@@ -249,20 +256,32 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     missing = []
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
-        if os.path.exists(path):
-            # Raises Corrupt rather than trusting a damaged file, or one that cannot be read, so the data job
-            # tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
-            # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
-            # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
-            try:
-                if kind == "sectors-nasdaq":
-                    record.verify(path, key="rows")
-                else:
-                    record.read(path)
-            except OSError as e:
-                raise record.Corrupt("{} cannot be read: {}".format(path, e.strerror or e)) from None
-        else:
+        # Only a file that is not there is missing: a lookup that fails for another reason is a recording on
+        # disk that cannot be trusted, never a reason to fetch again (docs/manual/market-data.md, "A job for
+        # the IRAs").
+        try:
+            os.stat(path)
+        except FileNotFoundError:
             missing.append(fetch)
+            continue
+        except OSError as e:
+            raise RefusedRecording("{} cannot be looked up: {}".format(path, e.strerror or e)) from None
+        # Raises RefusedRecording rather than trusting a damaged file, or one that cannot be read, so the data
+        # job tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
+        # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
+        # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
+        try:
+            if kind == "sectors-nasdaq":
+                record.verify(path, key="rows")
+            else:
+                record.read(path)
+        except record.Corrupt as e:
+            reason = str(e)
+            if reason == path:   # the reader names only the file when its digest or layout check fails
+                reason = "{} fails its digest or layout check".format(path)
+            raise RefusedRecording(reason) from None
+        except OSError as e:
+            raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
     fetched = [fetch(get, day, now) for fetch in missing]
     late = [rec["fetched_at"] for rec, done in fetched if done >= until]
     if late:

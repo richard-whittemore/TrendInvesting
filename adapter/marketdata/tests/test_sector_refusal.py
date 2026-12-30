@@ -6,7 +6,9 @@ import datetime as dt
 import json
 import os
 import tempfile
+import errno
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from marketdata import massive, record, sectors
@@ -58,6 +60,7 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertNotIn("were not recorded", err)
         self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
         self.assertEqual(Path(path).read_bytes(), before)   # the refused file is kept as it is
+        return err
 
     def test_a_garbled_existing_recording_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"
@@ -74,7 +77,33 @@ class SectorRefusalTest(unittest.TestCase):
         doc = json.loads(path.read_text())
         doc["sha256"] = "0" * 64
         path.write_text(json.dumps(doc))
-        self.assert_refused(path)
+        err = self.assert_refused(path)
+        self.assertIn("digest", err)   # the reason, not only the file
+
+    def test_an_existing_recording_whose_lookup_fails_refuses_the_firing(self):
+        path = Path(self.nasdaq_recording())
+        real = os.stat
+
+        def failing(p, *a, **k):
+            if os.fspath(p) == str(path):
+                raise OSError(errno.EIO, "Input/output error", str(p))
+            return real(p, *a, **k)
+        with mock.patch("os.stat", failing):   # os.path.exists sees the same failure
+            status, out, err = self.job().main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("ti-data refused:", err)
+        self.assertIn("the sector recording of 2026-11-27 is refused: {} cannot be looked up".format(path), err)
+        self.assertIn(str(path), err)
+        self.assertNotIn("were not recorded", err)
+
+    def test_a_fetcher_raising_corrupt_is_a_source_down_and_only_warns(self):
+        def broken(url):
+            raise record.Corrupt("a sector source answered with a damaged document")
+        job = self.job(sectors_get=broken)
+        status, _, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual(status, 0, err)
+        self.assertIn("the sector labels of 2026-11-27 were not recorded (Corrupt: a sector source answered", err)
+        self.assertNotIn("refused", err)
 
     def test_an_existing_recording_that_cannot_be_read_refuses_the_firing(self):
         path = self.data / "sectors-iwv_2026-11-27.json"

@@ -1142,7 +1142,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             continue
         except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
-        except record.Corrupt as e:
+        except sectors.RefusedRecording as e:
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
             # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job
             # for the IRAs").

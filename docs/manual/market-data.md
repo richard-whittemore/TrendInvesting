@@ -1618,10 +1618,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   session, possibly none.
 - "the sector recording of ... is refused: ...; this stops the job for a
   person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
-  session's file is already on disk, but it cannot be read, or its text is
-  not a complete recording, or its digest does not match. Waiting does not
-  clear it, so the job publishes nothing at this firing, nor at any later one
-  until the file is settled. Stop the IRA's job, keep the file as it is (do not
+  session's file is already on disk, but it cannot be looked up or read, or
+  its text is not a complete recording, or it fails its digest or layout
+  check. Waiting does not clear it. The job publishes nothing at this firing,
+  and a later firing refuses again only while that session is the latest one
+  it checks, so stop the IRA's timer at once: once the next session settles,
+  a later firing could otherwise go on. Stop the IRA's job, keep the file as it is (do not
   edit or delete it), check the named file and its reason, and stop for a
   person. As for other recordings, it may be restored only from a separate,
   unchanged copy of the recording files, with the data timers stopped; never
