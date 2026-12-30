@@ -643,6 +643,8 @@ unnamed is treated as not held when its prices have a gap. In a bars stream (`--
 has bars, named or not, so the engine scores no holding across a gap there
 at all: a held stock with a gap is sold, as before 2026-10-18.
 
+### Sector labels
+
 Sector labels are GICS from iShares' IWV holdings where it lists the stock,
 else Nasdaq's sector, both mapped onto Morningstar's eleven sector names so
 the momentum cap counts one vocabulary (plan.md section 4). A stock neither
@@ -675,14 +677,15 @@ latest session"). A rerun fetches only the source not yet recorded for the sessi
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
 
-Before fetching either source, `sectors` checks the session's existing
-`sectors-iwv_<date>.json` and `sectors-nasdaq_<date>.json` files. If it
-cannot read or verify one, it names the file and the reason. The IRA data
+Before deciding whether it can still fetch labels, `sectors` checks the
+settled session's existing `sectors-iwv_<date>.json` and
+`sectors-nasdaq_<date>.json` files, even after the next close. If it
+cannot look up, read or verify one, it names the file and the reason. The IRA data
 job stops that firing and publishes nothing, even if older labels are
 available. Stop every data timer and keep the file unchanged for the owner
 ([A job for the IRAs](#a-job-for-the-iras)).
 
-#### A recorded retraction with a bad fetch time
+### A recorded retraction with a bad fetch time
 
 Both jobs refuse every firing while a `retraction_<date>.json` with a bad
 fetch time is in the data folder, so neither account gets a new file.
@@ -1447,7 +1450,15 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    the memory it needs is its longest line (a day's universe snapshot, under
    1 MB) and a few hundred bytes an input, not the log: a test reads a year of
    daily snapshots inside the 64 MiB budget.
-4. Checks the run's folder against its **manifest**, `manifest.json`
+4. For the latest settled session, checks the [sector labels](#sector-labels)
+   and records missing sources before asking Massive anything, so a morning
+   when Massive fails still keeps the labels. A source outage gives a
+   warning. A refused recording stops the firing before the manifest check,
+   so it writes neither a recovery entry nor a new stream. The job then
+   records the ECB's exchange rates for dividends paid in another currency
+   ("Dividend currencies", below). A failed download gives a warning and
+   the job goes on, but a revised or broken rate history stops it.
+   Next it checks the run's folder against its **manifest**, `manifest.json`
    beside the files, which the job writes whole each time it publishes one:
    each file's name, first and last session, length and SHA-256, the
    sessions in it written without a universe, and the split and dividend
@@ -1476,14 +1487,7 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    The manifest is written before the run's first file too, so a stop between the two is
    taken in the same way. The requested file of a firing
    that finds its session already written is always encoded again.
-5. Records first, before asking Massive anything, the latest session's
-   sector labels (the sources serve only that session's files, so a morning
-   when Massive fails still keeps them; a source that is down is named in a
-   warning line). A refused sector recording stops the firing before
-   publication. Then the ECB's exchange rates for dividends paid in
-   another currency ("Dividend currencies", below): a failed download is a
-   warning line and the job goes on, but a revised or broken rate history
-   stops it. Then each session since the run's last file: the
+5. Records each session since the run's last file. It records the
    whole-market bars once (skipped if Boost's job already recorded them; a
    cancelled session recorded with `retract` is asked for only to confirm it
    had no trading, and nothing is written unless it is confirmed: "A session

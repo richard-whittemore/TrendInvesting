@@ -242,30 +242,33 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     if not nyse_calendar.is_trading_day(session):
         raise MarketDataError("{} is not an NYSE trading day".format(session))
     require_settled(session, now, settle)
-    until = _window(session)[1]
-    if now() >= until:
-        raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
     day = session.isoformat()
     missing = []
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
-        if os.path.exists(path):
-            # Check the screener a row at a time and the iShares text whole ("Memory the data job needs").
-            # Keep read failures separate from fetch failures (docs/manual/market-data.md, "A job for the IRAs").
+        # Only an absent entry permits a fetch. A dangling link or a failed check
+        # stops publication (docs/manual/market-data.md, "Sector labels").
+        try:
             try:
-                if kind == "sectors-nasdaq":
-                    record.verify(path, key="rows")
-                else:
-                    record.read(path)
-            except (record.Corrupt, OSError) as e:
-                reason = str(e) or type(e).__name__
-                if isinstance(e, record.Corrupt) and reason == path:   # read gives only the path for a bad digest
-                    reason = "SHA-256 digest mismatch"
-                if path not in reason:
-                    reason = "{}: {}".format(path, reason)
-                raise record.Corrupt(reason) from e
-        else:
-            missing.append(fetch)
+                os.lstat(path)
+            except FileNotFoundError:
+                missing.append(fetch)
+                continue
+            # Check the screener a row at a time and the iShares text whole ("Memory the data job needs").
+            if kind == "sectors-nasdaq":
+                record.verify(path, key="rows")
+            else:
+                record.read(path)
+        except Exception as e:
+            reason = str(e) or type(e).__name__
+            if isinstance(e, record.Corrupt) and reason == path:   # read gives only the path for a bad digest
+                reason = "SHA-256 digest mismatch"
+            if path not in reason:
+                reason = "{}: {}".format(path, reason)
+            raise record.Corrupt(reason) from e
+    until = _window(session)[1]
+    if now() >= until:
+        raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
     fetched = [fetch(get, day, now) for fetch in missing]
     late = [rec["fetched_at"] for rec, done in fetched if done >= until]
     if late:

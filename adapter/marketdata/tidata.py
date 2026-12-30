@@ -1150,6 +1150,9 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return
+    raise Refused("cannot verify the sector recordings of {} after three recording conflicts. This stops the "
+                  "job for a person before publication. Please {}".format(
+                      session, _owner_stop("keep the recordings unchanged")), owner_stop=True)
 
 
 def _record_universe(client, data, day, now, settle, warn):
