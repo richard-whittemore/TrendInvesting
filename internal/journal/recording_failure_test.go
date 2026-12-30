@@ -550,8 +550,9 @@ func TestResumeHandlerDurabilityErrorKeepsStampDivergence(t *testing.T) {
 		return invalidGroup(1), nil
 	})}, log, journal.DefaultMaxRecords)
 	handlerErr := &journal.DurabilityError{Input: config.ID, Err: errors.New("handler's own")}
+	var recorderErr error
 	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
-		_, _ = r.Apply(ctx, in)
+		_, recorderErr = r.Apply(ctx, in)
 		return nil, handlerErr
 	})
 	recovery := journal.Recovery{Header: header, Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: config}}}
@@ -559,5 +560,9 @@ func TestResumeHandlerDurabilityErrorKeepsStampDivergence(t *testing.T) {
 	var divergence *journal.ResumeDivergenceError
 	if !r.Failed() || !errors.As(err, &divergence) || divergence.Input != config.ID {
 		t.Fatalf("failed=%t err=%v, want the stamp divergence at %s", r.Failed(), err, config.ID)
+	}
+	joined, ok := any(err).(interface{ Unwrap() []error })
+	if !ok || len(joined.Unwrap()) != 2 || any(joined.Unwrap()[0]) != any(recorderErr) || !errors.Is(err, handlerErr) {
+		t.Fatalf("resume error = %v, want recorder failure first and handler durability error", err)
 	}
 }

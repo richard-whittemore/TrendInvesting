@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -155,16 +156,21 @@ func (r *Recorder) resumeError(input string, applyErr error) (err error) {
 	var durability *DurabilityError
 	var failed *event.ProcessingFailedError
 	switch {
+	case r.expected == nil && r.failed != nil:
+		// Even a reproduced group can lack its required state (ADR 0030 §1).
+		// Keep the recorder's failure first and preserve the handler's
+		// context without matching through a custom As or Is (ADR 0027 §6).
+		if applyErr == nil {
+			return r.failed
+		}
+		if containsErrorIdentity(applyErr, r.failed) {
+			return applyErr
+		}
+		return errors.Join(r.failed, applyErr)
 	case errors.As(applyErr, &divergence) && divergence != nil:
 		return applyErr
 	case r.expected != nil:
 		return missingGroup(applyErr)
-	case r.failed != nil:
-		// Even a reproduced group can lack its required state (ADR 0030 §1).
-		// The recorder's own failure, which holds any DurabilityError it
-		// produced and any divergence, comes before a DurabilityError the
-		// handler supplied, so the handler's cannot hide it.
-		return r.failed
 	case errors.As(applyErr, &durability) && durability != nil:
 		// Recording has not stopped, so this is the handler's own claim:
 		// it still stops the resume (ADR 0027).
@@ -173,6 +179,33 @@ func (r *Recorder) resumeError(input string, applyErr error) (err error) {
 		return applyErr
 	}
 	return nil
+}
+
+// containsErrorIdentity looks for the recorder's exact failure through
+// Unwrap alone. Bound the search even if the handler added a cycle.
+func containsErrorIdentity(err, target error) bool {
+	remaining := maxApplyErrorNodes
+	var visit func(error) bool
+	visit = func(node error) bool {
+		if node == nil {
+			return false
+		}
+		remaining--
+		if reflect.ValueOf(node).Comparable() && any(node) == any(target) {
+			return true
+		}
+		children, _ := unwrapNode(node)
+		for _, child := range children {
+			if remaining == 0 {
+				break
+			}
+			if visit(child) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(err)
 }
 
 // groupsOf splits recovered entries into the groups the log committed them

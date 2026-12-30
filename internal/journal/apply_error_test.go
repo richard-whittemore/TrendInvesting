@@ -223,21 +223,49 @@ func (e *secondAsPanics) As(target any) bool {
 	return false
 }
 
-// A wrapper shared by two branches passes its first probe and panics on
-// the second. The walk inspects each node once and reuses what that
-// inspection found, so the wrapper's later copy is not probed again and
-// the valid refusal is recorded (ADR 0027, ADR 0030 §3).
+type countingIs struct {
+	error
+	calls int
+}
+
+func (e *countingIs) Is(error) bool {
+	e.calls++
+	return false
+}
+
+// A comparable wrapper without custom matching is inspected once. A
+// custom Is or As must pass on each visit (ADR 0027 §6, ADR 0030 §3).
 func TestApplyErrorInspectsSharedWrapperOnce(t *testing.T) {
-	sibling := errors.New("sibling")
-	w := &secondAsPanics{error: errors.New("handler")}
-	applyErr := errors.Join(w, w, sibling)
+	plain := &cyclicCause{next: errors.New("cause")}
+	matcher := &countingIs{error: errors.New("handler")}
+	applyErr := errors.Join(plain, plain, matcher, matcher)
 	r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 		return []event.Envelope{decisionFor(1, 0)}, applyErr
 	}))
 	out, err := r.Apply(t.Context(), testEnvelope(1))
 	_, committed := r.Committed("evt-1")
-	if w.calls != 1 || r.Failed() || !committed || len(out) != 1 || !errors.Is(err, sibling) {
-		t.Fatalf("As calls=%d failed=%t committed=%t released=%d err=%v", w.calls, r.Failed(), committed, len(out), err)
+	if plain.calls != 1 || matcher.calls != 2 || r.Failed() || !committed || len(out) != 1 || any(err) != any(applyErr) {
+		t.Fatalf("Unwrap calls=%d Is calls=%d failed=%t committed=%t released=%d err=%v", plain.calls, matcher.calls, r.Failed(), committed, len(out), err)
+	}
+	var failed *event.ProcessingFailedError
+	if errors.As(err, &failed) {
+		t.Fatalf("unexpected processing failure: %v", failed)
+	}
+}
+
+func TestApplyErrorRejectsSharedPanickingAsBeforeCommit(t *testing.T) {
+	sibling := errors.New("sibling")
+	w := &secondAsPanics{error: errors.New("handler")}
+	d := &disk{}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(1, 0)}, errors.Join(w, w, sibling)
+	}), d)
+	before := len(d.calls)
+	out, err := r.Apply(t.Context(), testEnvelope(1))
+	_, committed := r.Committed("evt-1")
+	if w.calls != 2 || !r.Failed() || committed || out != nil || len(d.calls) != before ||
+		!errors.Is(err, sibling) || !strings.Contains(err.Error(), "cannot be inspected") {
+		t.Fatalf("As calls=%d failed=%t committed=%t released=%d log calls=%d err=%v", w.calls, r.Failed(), committed, len(out), len(d.calls)-before, err)
 	}
 }
 
@@ -259,6 +287,7 @@ func TestApplyErrorNodeBudgetBoundary(t *testing.T) {
 		want string
 	}{
 		{"at_limit", leaves(1023), ""},
+		{"at_limit_trailing_nil", errors.Join(leaves(1021), &cyclicCause{}), ""},
 		{"past_limit", leaves(1024), "exceeds inspection limit"},
 		{"as_match_past_limit", processingFailureAs{leaves(1022), &event.ProcessingFailedError{Err: errors.New("outside")}}, "exceeds inspection limit"},
 	} {

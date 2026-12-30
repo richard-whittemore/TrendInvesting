@@ -374,10 +374,10 @@ const maxApplyErrorNodes = 1024
 // errApplyErrorTooLarge refuses a walk whose node budget ran out.
 var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
 
-// errorWalk is one Apply error's inspection: the nodes it may still visit,
-// and what each comparable node's single inspection found. A custom method
-// can pass once and panic later, so a node is never probed twice; a later
-// copy reuses the first result (ADR 0027 §6, ADR 0030 §3).
+// errorWalk counts visits for one Apply error and reuses inspections only
+// for comparable nodes without their own As or Is. A custom matcher can
+// pass once and panic later, so probe it on every visit (ADR 0027 §6,
+// ADR 0030 §3).
 type errorWalk struct {
 	budget    int
 	exhausted bool // the budget refusal has been reported once
@@ -411,7 +411,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if keyable && slices.Contains(path, node) {
 		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
 	}
-	if keyable {
+	as, hasAs := any(node).(interface{ As(any) bool })
+	is, hasIs := any(node).(interface{ Is(error) bool })
+	if keyable && !hasAs && !hasIs {
 		if done, ok := walk.seen[node]; ok {
 			return done.safe, slices.Clone(done.failures), done.problem
 		}
@@ -430,6 +432,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	}
 	var causes []error
 	for i, child := range next {
+		if child == nil {
+			continue
+		}
 		if walk.budget <= 0 {
 			// The remaining children cannot be inspected, so none is kept.
 			if problem == nil {
@@ -464,14 +469,14 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 		}
 	}()
-	if e, ok := any(node).(interface{ Is(error) bool }); ok {
-		e.Is(ErrProcessingFailed)
+	if hasIs {
+		is.Is(ErrProcessingFailed)
 	}
-	if e, ok := any(node).(interface{ As(any) bool }); ok {
-		e.As(new(*ResumeDivergenceError))
-		e.As(new(*DurabilityError))
+	if hasAs {
+		as.As(new(*ResumeDivergenceError))
+		as.As(new(*DurabilityError))
 		var failed *event.ProcessingFailedError
-		if e.As(&failed) {
+		if as.As(&failed) {
 			// As matches before Unwrap. A match outside the tree must
 			// pass the same checks, including its cause (ADR 0030 §3).
 			if i := slices.Index(failures, failed); i >= 0 {
