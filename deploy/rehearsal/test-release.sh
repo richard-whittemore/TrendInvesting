@@ -5074,6 +5074,16 @@ for f in moved.next.new installing.new; do
   grep -q "^releases/$f " "$FAKE_SYNC_LOG" || fail "linked lists: $f never reached its flush"
 done
 
+# A refusal at creation names the path once and never reaches the flush
+# (docs/manual/server.md, "Release state").
+refused_plant() { # FILE KIND
+  local path=$TI_PREFIX/releases/$1 what="$1 $2 planted after removal"
+  grep -Fxq "$2 $path" "$FAKE_RM_PLANT_LOG" || fail "$what: the entry was never planted"
+  if grep -q "^releases/$1 " "$FAKE_SYNC_LOG"; then fail "$what: written and flushed, not refused at creation"; fi
+  expect "$what: diagnostic lines" 1 "$(grep -Fc "could not write $path:" "$work/out")"
+  if grep -q 'Traceback' "$work/out"; then fail "$what: printed a traceback"; fi
+}
+
 # An entry planted between a temporary list's removal and its creation, a link
 # to a device or a hard link to a record, is refused at creation, never written
 # through, so it never reaches its flush (docs/manual/server.md, "Release state").
@@ -5084,14 +5094,42 @@ for kind in link hard; do
     cp "$TI_PREFIX/releases/moved" "$work/moved"
     expect "$f $kind planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" FAKE_RM_PLANT_KIND=$kind synced v1.1.0)"
     says "$f $kind planted after removal" "could not record what this run is about to replace; nothing installed"
-    grep -qx "$kind $TI_PREFIX/releases/$f" "$FAKE_RM_PLANT_LOG" || fail "$f $kind planted after removal: the entry was never planted"
-    if grep -q "^releases/$f " "$FAKE_SYNC_LOG"; then fail "$f $kind planted after removal: written and flushed, not refused at creation"; fi
+    refused_plant "$f" "$kind"
     for g in moved installing moved.next; do
       test ! -L "$TI_PREFIX/releases/$g" || fail "$f $kind planted after removal: $g became a link"
     done
     cmp -s "$work/moved" "$TI_PREFIX/releases/moved" || fail "$f $kind planted after removal: moved changed"
     on "$f $kind planted after removal" v1.0.0 v1.0.0
   done
+done
+
+# A link to a device planted after removal must never become a record.
+# Completing the same tag writes only current, so neither case has a prior
+# change to previous (docs/manual/server.md, "Release state").
+for f in current.new previous.new; do
+  fresh_server
+  expect "prepare $f link planted" 0 "$(run --auto-only v1.0.0)"
+  cp "$TI_PREFIX/releases/current" "$TI_PREFIX/releases/previous" "$work/"
+  arg=v1.1.0
+  if test "$f" = current.new; then arg=v1.0.0; fi
+  expect "$f link planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" synced "$arg")"
+  refused_plant "$f" link
+  says "$f link planted after removal" "could not record"
+  for g in current previous; do
+    test ! -L "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g became a link"
+    cmp -s "$work/$g" "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g changed"
+  done
+  # previous is written after the programs are replaced, so the mark must stay
+  # for the next run, which finishes the install once the entry is cleared
+  # (docs/manual/server.md, "Installing by class").
+  if test "$f" = previous.new; then
+    test -f "$TI_PREFIX/releases/installing" || fail "$f link planted after removal: the installing mark was removed"
+    rm -f "$TI_PREFIX/releases/$f"
+    expect "$f cleared: the next run" 0 "$(synced v1.1.0)"
+    expect "$f cleared: current" v1.1.0 "$(cat "$TI_PREFIX/releases/current")"
+    expect "$f cleared: previous" v1.0.0 "$(cat "$TI_PREFIX/releases/previous")"
+    test ! -e "$TI_PREFIX/releases/installing" || fail "$f cleared: the next run left the installing mark"
+  fi
 done
 
 # Each record reaches disk before its rename and the directory before the
