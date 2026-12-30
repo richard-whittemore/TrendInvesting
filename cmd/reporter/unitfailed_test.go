@@ -53,7 +53,7 @@ func newStandInSystemd(t *testing.T) standInSystemd {
 		"case $1 in show) ;; *) exit 2 ;; esac\n" +
 		"if grep -qx \"$unit\" " + d + "/broken 2>/dev/null; then exit 1; fi\n" +
 		"if grep -qx \"$unit\" " + d + "/failed; then echo ActiveState=failed; elif grep -q \"^$unit=\" " + d + "/states; then grep \"^$unit=\" " + d + "/states | sed 's/^[^=]*=/ActiveState=/'; else echo ActiveState=active; fi\n" +
-		"echo ExecMainStartTimestamp=@946684800\necho NRestarts=0\n" +
+		"if test -f " + d + "/started; then cat " + d + "/started; else echo ExecMainStartTimestamp=@946684800; fi\necho NRestarts=0\n" +
 		"if grep -qx \"$unit\" " + d + "/nosubstate 2>/dev/null; then :; elif grep -q \"^$unit=\" " + d + "/substates 2>/dev/null; then grep \"^$unit=\" " + d + "/substates | sed 's/^[^=]*=/SubState=/'; else echo SubState=running; fi\n" +
 		"echo InvocationID=$(cat " + d + "/invocation)\n"
 	journalctl := "#!/bin/sh\nd=${0%/*}\necho \"$@\" >>" + d + "/journalctl-calls\nf=unit-wide\nq=\n" +
@@ -74,6 +74,14 @@ func (s standInSystemd) journalctl() string { return filepath.Join(s.dir, "journ
 func (s standInSystemd) invoke(id string) {
 	_ = os.WriteFile(filepath.Join(s.dir, "invocation"), []byte(id+"\n"), 0o600)
 }
+
+func (s standInSystemd) started(t *testing.T, stamp string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(s.dir, "started"), []byte("ExecMainStartTimestamp="+stamp+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (s standInSystemd) current() string {
 	raw, _ := os.ReadFile(filepath.Join(s.dir, "invocation"))
 	return strings.TrimSpace(string(raw))
@@ -1275,6 +1283,175 @@ func TestFirstHookInvocationAfterAnUnnamedPageCountsAsANewRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTwoUnnamedHooksThenAConfirmedSecondRunAcrossReloads(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	start := t0.Add(time.Hour)
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	systemd.invoke("")
+	for _, at := range []time.Time{start, start.Add(5 * time.Minute)} {
+		if err := notifyAt(t, r, dir, systemd, twoChannels(), at, unit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	systemd.invoke(secondRun)
+	systemd.started(t, fmt.Sprintf("@%d", start.Add(4*time.Minute).Unix()))
+	for _, after := range []time.Duration{10 * time.Minute, time.Hour} {
+		if err := firing(t, r, dir, systemd, start.Add(after), unit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, host := range []string{ntfyHost, pdHost} {
+		if pagesFor(r, host, unit) != 1 || count(r.to(host), ", 2 failed runs") != 1 {
+			t.Errorf("%s: want one page and two failed runs, got %v", host, r.to(host))
+		}
+	}
+}
+
+func TestRestartAfterUnnamedFailureCountsRegardlessOfHookOrder(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	start := t0.Add(time.Hour)
+	restart := fmt.Sprintf("@%d", start.Add(time.Minute).Unix())
+	for _, tc := range []struct {
+		name, stamp string
+		hook        time.Duration
+	}{
+		{"hook first", restart, 2 * time.Minute},
+		{"sample first", restart, 10 * time.Minute},
+		{"no hook", restart, 0},
+		{"unknown start with delayed hook", "", 10 * time.Minute},
+		{"unreadable start without hook", "unknown", 0},
+		{"same second without hook", fmt.Sprintf("@%d", start.Unix()), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			dir := t.TempDir()
+			systemd := newStandInSystemd(t)
+			systemd.fail(unit)
+			systemd.invoke("")
+			if err := notifyAt(t, r, dir, systemd, twoChannels(), start, unit); err != nil {
+				t.Fatal(err)
+			}
+			if pagesFor(r, ntfyHost, unit) != 1 || pagesFor(r, pdHost, unit) != 1 {
+				t.Fatal("the unnamed failure must page immediately")
+			}
+			systemd.invoke(secondRun)
+			systemd.started(t, tc.stamp)
+			for _, after := range []time.Duration{2 * time.Minute, 5 * time.Minute, 10 * time.Minute, time.Hour} {
+				switch after {
+				case tc.hook:
+					if err := notifyAt(t, r, dir, systemd, monitored(unit, secondRun), start.Add(after), unit); err != nil {
+						t.Fatal(err)
+					}
+				case 5 * time.Minute, time.Hour:
+					if err := firing(t, r, dir, systemd, start.Add(after), unit); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, host := range []string{ntfyHost, pdHost} {
+				if pagesFor(r, host, unit) != 1 || count(r.to(host), ", 2 failed runs") != 1 {
+					t.Errorf("%s: want one page and a reminder counting both failures", host)
+				}
+			}
+		})
+	}
+}
+
+func TestRestartBetweenUnnamedSampleAndPageCounts(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "unit-failures.json")
+	sampled := map[string]unitSample{unit: {failed: true}}
+	page := t0.Add(time.Minute)
+	if _, err := unitStep(path, []string{unit}, nil, sampled, t0, systemd.journalctl(), nil, senders, setAside, page, nil, sessionNear(page), time.Hour, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	systemd.fail(unit)
+	systemd.invoke(secondRun)
+	systemd.started(t, fmt.Sprintf("@%d", t0.Add(30*time.Second).Unix()))
+	if err := firing(t, r, dir, systemd, page.Add(time.Hour), unit); err != nil {
+		t.Fatal(err)
+	}
+	if count(r.to(ntfyHost), ", 2 failed runs") != 1 {
+		t.Error("a restart after the first failed sample but before its page was missed")
+	}
+}
+
+func TestConfirmedOpeningRunSurvivesALaterFailureAndRecovery(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	start := t0.Add(time.Hour)
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	systemd.invoke("")
+	if err := notifyAt(t, r, dir, systemd, twoChannels(), start, unit); err != nil {
+		t.Fatal(err)
+	}
+	fire := func(id string, after time.Duration) {
+		t.Helper()
+		systemd.invoke(id)
+		if err := firing(t, r, dir, systemd, start.Add(after), unit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fire(firstRun, 5*time.Minute)
+	fire(secondRun, 10*time.Minute)
+	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), start.Add(15*time.Minute), unit); err != nil {
+		t.Fatal(err)
+	}
+	fire(secondRun, time.Hour)
+	for _, host := range []string{ntfyHost, pdHost} {
+		if count(r.to(host), ", 2 failed runs") != 1 {
+			t.Errorf("%s: delayed opening hook changed the two-run count", host)
+		}
+	}
+	systemd.fail()
+	fire("", 65*time.Minute)
+	systemd.fail(unit)
+	fire(firstRun, 70*time.Minute)
+	fire(secondRun, 75*time.Minute)
+	events := pdEvents(r)
+	if count(events, "resolve "+report.UnitFailedKeyPrefix(unit)) != 1 || count(events, "trigger "+report.UnitFailedKeyPrefix(unit)) != 2 ||
+		pagesFor(r, ntfyHost, unit) != 1 {
+		t.Errorf("want only the page, reminder and resolve under the opening key, got %v", events)
+	}
+}
+
+func TestLatestRunWithoutOpeningFieldReloads(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	key := report.UnitFailedKey(unit, "unnamed-20240102T210000.000000000Z")
+	sent := map[string]time.Time{
+		channelKey("observed", key):    t0,
+		"run:" + secondRun + "|" + key: t0.Add(time.Minute),
+	}
+	if err := saveState(path, nil, sent, map[string]int{runsKey(key): 1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	systemd.fail(unit)
+	systemd.invoke(secondRun)
+	if err := firing(t, r, dir, systemd, t0.Add(time.Hour), unit); err != nil {
+		t.Fatal(err)
+	}
+	_, _, repeats, _, err := loadUnitRecord(path)
+	if err != nil || repeats[runsKey(key)] != 1 {
+		t.Fatalf("legacy latest run should still be a duplicate: repeats %v, err %v", repeats, err)
 	}
 }
 

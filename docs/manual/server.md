@@ -3099,9 +3099,12 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   page is not sent again. While it goes
   on, at most once an hour, a reminder `<host>: <unit> still failing` is sent
   (by a later failed run, or by a reporter firing that finds the unit still
-  failed), saying since when and, once two or more runs have failed, how
-  many, as a reminder of the same failure. A failure after the unit was seen well pages
-  again. The record is `unit-failures.json` in
+  failed), saying since when and, once the count reaches two, how many
+  failed runs the reporter counted. If a run had no ID and its start time
+  cannot establish that it was already counted, the
+  [reminder](alerts-and-dashboard.md#the-reporter-itself) can count it twice.
+  A failure after the unit was seen well pages again. The record is
+  `unit-failures.json` in
   `/var/lib/trend-investing/reports/`.
 - The data job is the exception to reminders and to the heartbeat. The same
   holds for the Flex readers, the memory sampler, the CPU steal check, the

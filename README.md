@@ -418,6 +418,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The exception is a failed-unit page the reporter cannot record because it
   cannot lock or read `unit-failures.json`: that page goes to every channel, routed
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
+  A missing invocation ID never delays a failed-unit page. If the reporter
+  cannot match a later ID to that failure, the [reminder](docs/manual/alerts-and-dashboard.md#the-reporter-itself)
+  can count the run twice.
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a quiet period ends early, the delay
   still counts from the saved end of that period (a known limitation).

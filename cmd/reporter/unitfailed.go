@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -420,7 +421,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if !episodeOpen(u, unit) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 		}
-		return errors.Join(dropErr, failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near)))
+		return errors.Join(dropErr, failedRun(u, unit, unitSample{invocation: run}, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near)))
 	})
 	if locked := (lockError{}); errors.As(err, &locked) {
 		// The lock could not be got within unitLockWait, or the record could
@@ -452,7 +453,7 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 	return "unnamed-" + at.UTC().Format("20060102T150405.000000000Z")
 }
 
-// failedRun pages run, a failed run of unit, unless it belongs to a failure
+// failedRun pages the failed invocation unless it belongs to a failure
 // episode already paged. An episode begins with a page and lasts until the
 // unit is seen well (a reporter firing that samples it not failed, or, for the
 // reporter itself, a firing that finishes without a fault): every failed run
@@ -469,7 +470,8 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // firing sampled systemd (zero for a hook, which names its run itself): a run
 // the sample named joins uncounted when a later run was recorded at or after
 // it, since that run is newer than the sample.
-func failedRun(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
+func failedRun(u *unitState, unit string, sample unitSample, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
+	run := sample.invocation
 	// A run already resolved does not page again, whichever unit and however
 	// old the sample that names it (the Gateway is sampled by every instance,
 	// and one's stale sample can be applied after another resolved the episode).
@@ -491,7 +493,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
 		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
 	}
-	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policy)
+	err := pageEpisode(u, unit, episode, sample, journalctl, secrets, senders, at, sampledAt, every, policy)
 	return errors.Join(err, closeOver(u, unit, over, senders, setAside, at))
 }
 
@@ -565,14 +567,21 @@ func closeOver(u *unitState, unit string, over []string, senders []sender, setAs
 	return errors.Join(errs...)
 }
 
-// pageEpisode pages run, a failed run of unit, as the first of an episode when
+// pageEpisode pages the failed invocation as the first of an episode when
 // episode, the run that began the open one, is empty, and otherwise as a later
 // run of it (failedRun).
-func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
+func pageEpisode(u *unitState, unit, episode string, sample unitSample, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	var errs []error
+	run := sample.invocation
 	if run == unnamedRun {
 		if episode == "" {
-			run = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
+			// A restart between the sample and delivery is a later run
+			// (startedBeforeFailure). Resolve-only units sample under the lock.
+			observed := sampledAt
+			if observed.IsZero() {
+				observed = at
+			}
+			run = unnamedRun + "-" + observed.UTC().Format("20060102T150405.000000000Z")
 		} else {
 			run = ""
 		}
@@ -586,7 +595,7 @@ func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []
 	// A channel that has not yet taken the episode's page is sent it first.
 	errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
 	if run != episode {
-		noteLaterRun(u, unit, episode, run, at, sampledAt)
+		noteLaterRun(u, unit, episode, run, at, sampledAt, sample.started)
 	}
 	if remindsUnit(unit) {
 		errs = append(errs, remindRun(u, unit, episode, senders, at, policy))
@@ -627,10 +636,25 @@ const unnamedRun = "unnamed"
 // its record because the resolve failed there: the episode is over.
 func recoveredKey(key string) string { return channelKey("recovered", key) }
 
-// failedRunKey records the latest run identified after the episode opened,
-// including the first confirmed invocation of an unnamed episode. Only the
-// latest is kept, so the record stays bounded however long the episode.
+// failedRunKey records the latest run, optionally followed by the confirmed
+// opening ID of an unnamed episode (alerts-and-dashboard.md, "The reporter
+// itself"). The record stays bounded however long the episode.
 func failedRunKey(run, key string) string { return channelKey("run:"+run, key) }
+
+// recordedRuns reads the latest and optional opening IDs for handleRuns and
+// noteLaterRun. Older records contain just the latest ID.
+func recordedRuns(k, key string) (latest, opening string) {
+	ids, ok := strings.CutPrefix(k, "run:")
+	if !ok {
+		return "", ""
+	}
+	ids, ok = strings.CutSuffix(ids, channelKey("", key))
+	if !ok {
+		return "", ""
+	}
+	latest, opening, _ = strings.Cut(ids, ":")
+	return latest, opening
+}
 
 // runsKey counts the later failed runs of the episode keyed key.
 func runsKey(key string) string { return channelKey("runs", key) }
@@ -653,23 +677,51 @@ func remindedKey(channel, key string) string { return channelKey("reminded:"+cha
 // for reminders. Only a firing's sample can confirm the run behind an
 // unnamed page. A hook may name a new run, and the reporter never samples
 // itself (alerts-and-dashboard.md, "The reporter itself").
-func noteLaterRun(u *unitState, unit, episode, run string, at, sampledAt time.Time) {
+func noteLaterRun(u *unitState, unit, episode, run string, at, sampledAt time.Time, started int64) {
 	key := report.UnitFailedKey(unit, episode)
-	if run == "" || !u.sent[failedRunKey(run, key)].IsZero() {
+	if run == "" {
 		return
 	}
-	confirming := !sampledAt.IsZero() && remindsUnit(unit) && !strings.HasPrefix(unit, "ti-reporter@") &&
-		strings.HasPrefix(episode, unnamedRun+"-") && invocationShape.MatchString(run)
+	previous, opening := episode, ""
 	for k := range u.sent {
-		if strings.HasPrefix(k, "run:") && strings.HasSuffix(k, channelKey("", key)) {
-			confirming = false
-			delete(u.sent, k)
+		latest, first := recordedRuns(k, key)
+		if latest == "" {
+			continue
 		}
+		if run == latest || run == first {
+			return
+		}
+		previous, opening = latest, first
+		// With no later failures counted, the sole ID confirmed the
+		// opening run. Keep it when the latest run changes.
+		if u.repeats[runsKey(key)] == 0 && strings.HasPrefix(episode, unnamedRun+"-") && invocationShape.MatchString(latest) {
+			opening = latest
+		}
+		delete(u.sent, k)
+	}
+	confirming := !sampledAt.IsZero() && remindsUnit(unit) && !strings.HasPrefix(unit, "ti-reporter@") &&
+		invocationShape.MatchString(run) && startedBeforeFailure(started, previous)
+	if opening != "" {
+		run += ":" + opening
 	}
 	u.sent[failedRunKey(run, key)] = at
 	if !confirming {
 		u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
 	}
+}
+
+// startedBeforeFailure reports whether the sampled start predates the
+// unnamed failure. Unix seconds cannot order two events in the same second.
+// With missing or ambiguous evidence count the run now, even if its hook
+// never comes. A duplicate is better than a missed failure and a page never
+// waits for confirmation (docs/manual/alerts-and-dashboard.md, "The reporter itself").
+func startedBeforeFailure(started int64, previous string) bool {
+	stamp, ok := strings.CutPrefix(previous, unnamedRun+"-")
+	if !ok || started <= 0 {
+		return false
+	}
+	failed, err := time.Parse("20060102T150405.000000000Z", stamp)
+	return err == nil && started < failed.Unix()
 }
 
 // remindRun reminds each channel that took the episode's page once at least
@@ -861,10 +913,11 @@ type unitSample struct {
 	state      string // systemd's ActiveState
 	subState   string // systemd's SubState
 	invocation string
+	started    int64 // ExecMainStartTimestamp in Unix seconds, zero when unknown
 }
 
-// sampleUnits asks systemd for the state and invocation of each unit
-// (`systemctl show -p ActiveState -p SubState -p InvocationID`). A systemctl that cannot
+// sampleUnits asks systemd for each unit's state, invocation and start
+// time in one call (showUnit). A systemctl that cannot
 // be run, gives an answer that cannot be read (report.ParseSystemdShow),
 // does not answer, or answers an ActiveState systemd does not define
 // (knownActiveStates) is an error, never "none failed": an unchecked unit is
@@ -902,7 +955,13 @@ func sampleUnitsFor(systemctl string, units []string, consequence string) (map[s
 			failures = append(failures, fmt.Errorf("reporter: systemctl show %s answered ActiveState=%q, which is not a state systemd defines: %s", unit, state, consequence))
 			continue
 		}
-		samples[unit] = unitSample{failed: state == "failed", state: state, subState: props["SubState"], invocation: props["InvocationID"]}
+		sample := unitSample{failed: state == "failed", state: state, subState: props["SubState"], invocation: props["InvocationID"]}
+		if stamp, ok := strings.CutPrefix(props["ExecMainStartTimestamp"], "@"); ok {
+			if seconds, err := strconv.ParseInt(stamp, 10, 64); err == nil {
+				sample.started = seconds
+			}
+		}
+		samples[unit] = sample
 	}
 	return samples, errors.Join(failures...)
 }
@@ -919,10 +978,9 @@ func guardLoaded(sample unitSample) bool {
 	return sample.state == "active" && sample.subState == "exited"
 }
 
-// showUnit is `systemctl show -p ActiveState -p SubState -p InvocationID
-// <unit>`, read into its properties, with no judgement of what they say.
+// showUnit reads the state, ID and start time from one systemctl answer.
 func showUnit(systemctl, unit string) (map[string]string, error) {
-	out, err := unitCommand(systemctl, "show", "-p", "ActiveState", "-p", "SubState", "-p", "InvocationID", unit)
+	out, err := unitCommand(systemctl, "show", "--timestamp=unix", "-p", "ActiveState", "-p", "SubState", "-p", "InvocationID", "-p", "ExecMainStartTimestamp", unit)
 	if err != nil {
 		return nil, err
 	}
@@ -1146,7 +1204,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					// episode must not drop a newer one as older than the
 					// sample (ADR 0019, "Alerting": each incident once).
 					for _, run := range runs {
-						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy.classified(decided())))
+						fail("page", failedRun(u, unit, unitSample{invocation: run}, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy.classified(decided())))
 					}
 				}
 				var over []string
@@ -1188,7 +1246,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				default:
-					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
+					fail("page", failedRun(u, unit, sample, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
 				}
 				continue
 			}
@@ -1269,8 +1327,8 @@ func handledRun(u *unitState, unit, invocation string) bool {
 	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
-// handleRuns records the failed runs of the episode keyed key (its first run
-// and the latest later one noteLaterRun kept; intermediate runs are not
+// handleRuns records the failed runs of the episode keyed key (its first run,
+// its confirmed ID and the latest later one; intermediate runs are not
 // remembered) as resolved, keeping the newest maxHandledRuns of unit, ties
 // in time broken toward the greater invocation ID so eviction is
 // deterministic (ADR 0019, "Alerting": each incident once, within that
@@ -1285,8 +1343,12 @@ func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
 	}
 	handle(episode)
 	for k := range u.sent {
-		if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
-			handle(strings.TrimSuffix(run, channelKey("", key)))
+		latest, opening := recordedRuns(k, key)
+		if latest != "" {
+			handle(latest)
+		}
+		if opening != "" {
+			handle(opening)
 		}
 	}
 	prefix := channelKey("handled", unit+"/")

@@ -398,7 +398,7 @@ func TestAKeptIssueIsRemindedInTheFiringInWhichAnotherChannelTakesThePage(t *tes
 		if !held {
 			senders = append(senders, pager)
 		}
-		if err := failedRun(u, unit, firstRun, newStandInSystemd(t).journalctl(), nil, senders, setAside, at(minutes), time.Time{}, time.Hour, nil); err != nil {
+		if err := failedRun(u, unit, unitSample{invocation: firstRun}, newStandInSystemd(t).journalctl(), nil, senders, setAside, at(minutes), time.Time{}, time.Hour, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
