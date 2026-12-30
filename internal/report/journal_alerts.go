@@ -16,29 +16,22 @@ import (
 // both built from (ADR 0019, "Alerting"; docs/manual/
 // alerts-and-dashboard.md, "Reading the page"). It refuses a momentum account
 // without an instance, as Alerts does, and a journal whose orders do not
-// read (OrderLifecycles). It also refuses a reconciliation result recorded
-// as an input. Only an engine decision can settle a pending cash read
-// (ADR 0019). It and JournalAlertsForDashboard both refuse an approval
-// acceptance the engine cannot read back by its place in the log
-// (acceptancePlaced). The reporter adds the orders' notices itself
+// read (OrderLifecycles). It and JournalAlertsForDashboard both refuse a
+// reconciliation result recorded as an input, since only an engine decision
+// can settle a pending cash read or raise a reconciliation alert (ADR 0019),
+// and an approval acceptance the engine cannot read back by its place in the
+// log (acceptancePlaced). The reporter adds the orders' notices itself
 // (UnacknowledgedAlerts): they need its clock, its -ack-within and what it
 // has delivered, none of which the journal holds. envelopes are the
 // envelopes of entries, the log's committed records in recording order.
 func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, []Order, error) {
-	for i := range entries {
-		e := &entries[i]
-		if e.Kind == journal.KindInput && e.Envelope.Type == event.ReconciliationResultEventType {
-			return nil, nil, fmt.Errorf("report: %s %q is recorded as an input", e.Envelope.Type, e.Envelope.ID)
-		}
-	}
 	return journalAlerts(envelopes, entries, instance, true)
 }
 
 // JournalAlertsForDashboard returns JournalAlerts' list for the read-only
 // page, and the orders the journal shows as sent with no word from the venue
-// (awaitingAlerts). Unlike JournalAlerts, it does not refuse a
-// reconciliation result recorded as an input. It also differs on purpose in
-// two ways. An unknown instance is accepted, as AlertsForDashboard accepts
+// (awaitingAlerts). It differs from JournalAlerts on purpose in two ways. An
+// unknown instance is accepted, as AlertsForDashboard accepts
 // it, so a copied journal's incidents still show, without unit commands. If
 // the orders cannot be read, the
 // page keeps verified sale alerts and warns urgently about each unresolved
@@ -75,6 +68,14 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	_, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Both refuse a reconciliation result recorded as an input: it is no
+	// engine decision (ADR 0019, "Alerting").
+	for i := range entries {
+		e := &entries[i]
+		if e.Kind == journal.KindInput && e.Envelope.Type == event.ReconciliationResultEventType {
+			return nil, nil, fmt.Errorf("report: %s %q is recorded as an input", e.Envelope.Type, e.Envelope.ID)
+		}
 	}
 	// Both refuse an approval acceptance the engine cannot read back by its
 	// place in the log, which only entries show (acceptancePlaced).
