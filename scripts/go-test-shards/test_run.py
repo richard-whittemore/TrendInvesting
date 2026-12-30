@@ -278,6 +278,18 @@ class MergeDirectoryTest(unittest.TestCase):
                 path.write_text(json.dumps(dict(manifest, **change)))
                 self.refused("engine-2.json")
 
+    def test_merge_refuses_a_partition_that_runs_a_test_twice(self):
+        for partition in ([["TestA"], ["TestA"]], [["TestA", "TestA"], ["TestB"]]):
+            with self.subTest(partition=partition):
+                for k in (1, 2):
+                    self.manifest(k).write_text(json.dumps({"shards": 2, "selected": k, "partition": partition}))
+                self.refused("TestA")
+
+    def test_merge_refuses_a_manifest_with_a_repeated_key(self):
+        text = '{"shards": 2, "selected": 1, "selected": 2, "partition": [["TestA"], ["TestB"]]}'
+        self.manifest(2).write_text(text)
+        self.refused("engine-2.json")
+
     def test_merge_requires_every_manifest(self):
         self.manifest(2).unlink()
         self.refused("engine-2.json")

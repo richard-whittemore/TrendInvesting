@@ -3,6 +3,8 @@
 /dist/
 *.test
 *.out
+# Per-shard partition manifests written by make engine-shard-test.
+/engine-*.json
 coverage.txt
 # A local `go build ./cmd/engine` at the root; `make engine` builds the
 # stamped binary under /bin/.

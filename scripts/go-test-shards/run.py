@@ -161,10 +161,18 @@ def require_entries(directory, expected):
         raise ShardError(f"{directory}: missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
 
 
+def unique_keys(pairs):
+    """A manifest object whose keys repeat is refused: json keeps only the last."""
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError(f"repeated key in {keys}")
+    return dict(pairs)
+
+
 def read_partition(path, shards, selected):
     """The full partition used by the runner assigned to this artifact."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
     except (OSError, ValueError) as e:
         raise ShardError(f"cannot read {path}: {e}") from e
     if (not isinstance(data, dict)
@@ -178,6 +186,8 @@ def read_partition(path, shards, selected):
         if (not isinstance(group, list) or not group
                 or not all(isinstance(name, str) and NAME.fullmatch(name) for name in group)):
             raise ShardError(f"{path}: expected a non-empty list of test names per shard")
+    # A partition that runs a test twice would count its coverage twice.
+    check_partition(sorted({name for group in groups for name in group}), groups)
     return groups
 
 
