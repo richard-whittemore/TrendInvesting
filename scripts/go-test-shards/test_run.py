@@ -281,6 +281,12 @@ class CheckManifestsTest(unittest.TestCase):
     def test_matching_manifests_need_no_profiles(self):
         self.check()
 
+    def test_check_manifests_rejects_a_profile(self):
+        result = subprocess.run([sys.executable, RUN, "--shards", "4", "--check-manifests", self.directory,
+                                 "--attempt", "1", "--profile", "x"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("error: --check-manifests takes only --shards and --attempt", result.stderr)
+
     def test_individually_valid_partitions_can_leave_a_test_unrun(self):
         # Shard 2 also runs TestA and leaves TestB to shard 1, which already ran TestA.
         path = self.manifest(2)
@@ -333,6 +339,12 @@ class MergeDirectoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(message, result.stderr)
         self.assertFalse(self.out.exists())
+
+    def test_merge_requires_a_profile(self):
+        result = subprocess.run([sys.executable, RUN, "--shards", "2", "--merge", self.directory,
+                                 "--attempt", "1"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("error: --profile is required for tests and --merge", result.stderr)
 
     def test_merge_sums_one_atomic_profile_per_runner(self):
         result = self.merge()

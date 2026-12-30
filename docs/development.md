@@ -679,7 +679,7 @@ run, the runner writes the shard count (`shards`), K (`selected`) and all
 groups as ordered lists of test names (`partition`) beside the profile in
 `engine-K.json`. Each arm64 shard uploads only the manifest, which GitHub
 retains for one day. The arm64 `--select rest` job writes its profile to
-`/dev/null` because it produces no manifest.
+`/dev/null` because no arm64 job merges coverage.
 
 The arm64 engine summary and the amd64 coverage merge use the same check.
 Within each architecture, every manifest must report the configured count,
