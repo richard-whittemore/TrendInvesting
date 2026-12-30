@@ -117,6 +117,12 @@ class ExecutionTests(unittest.TestCase):
                 release = dict(self.release, payload=dict(self.release["payload"]))
                 del release["payload"][field]
                 self.assertFalse(paper.fills_match(self.fills, self.expected, release))
+            with self.subTest(missing_everywhere=field):
+                # Absent from the release and every fill: two missing values are no match (ADR 0019).
+                release = dict(self.release, payload=dict(self.release["payload"]))
+                del release["payload"][field]
+                fills = [{"payload": {k: v for k, v in f["payload"].items() if k != field}} for f in self.fills]
+                self.assertFalse(paper.fills_match(fills, self.expected, release))
         a = dict(self.fills[0]["payload"], client_order_id="another")
         self.assertFalse(paper.fills_match([{"payload": a}, self.fills[1]], self.expected, self.release))
 
