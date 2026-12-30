@@ -61,6 +61,14 @@ class BuiltTableTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.readme.read_bytes(), CURRENT.replace(FIRST, row))
 
+    def test_crlf_table_with_or_without_rows_can_be_regenerated(self):
+        for table in (HEADER, HEADER + FIRST):
+            with self.subTest(table=table):
+                self.readme.write_bytes(BEFORE + table.replace(b"\n", b"\r\n") + AFTER)
+                result = self.generate()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.readme.read_bytes(), CURRENT)
+
     def test_marker_in_a_row_is_refused_before_writing(self):
         for marker in (END, b"<!-- BuILT-\tTable :end -->", "<!--built\u00a0-table -->".encode()):
             self.first.write_bytes(b"| Zebra | " + marker + b" | Later |\n")
@@ -159,12 +167,27 @@ class BuiltTableTest(unittest.TestCase):
                         b"<!-- built_table:start -->\n" + prose,
                         b"<!--- built-table:start -->\n" + prose,
                         "<!-- built-\u200btable:start -->\n".encode() + prose,
-                        b" | Indented | Table | Row |\n"):
+                        b" | Indented | Table | Row |\n",
+                        b"|Note: keep this\n",
+                        b"\n| Other | Table |\n| --- | --- |\n| x | y |\n",
+                        HEADER):
             for args in ((), ("--check",)):
                 with self.subTest(content=content, args=args):
                     self.readme.write_bytes(CURRENT.replace(END, content + END))
                     self.assert_refused("docs/manual/README.md: only the generated table may stand "
                                         "between the built-table markers", *args)
+
+    def test_missing_or_altered_header_and_interrupted_rows_are_refused(self):
+        heading, divider = HEADER.splitlines(keepends=True)
+        for table in (b"", FIRST, heading + FIRST, divider + FIRST,
+                      HEADER.replace(b"Piece", b"Other") + FIRST,
+                      HEADER + FIRST + b"\n" + LAST,
+                      HEADER + FIRST + heading + LAST,
+                      HEADER + FIRST + divider + LAST):
+            for args in ((), ("--check",)):
+                with self.subTest(table=table, args=args):
+                    self.readme.write_bytes(BEFORE + table + AFTER)
+                    self.assert_refused("only the generated table may stand between the built-table markers", *args)
 
     def test_a_row_without_its_newline_is_refused(self):
         self.first.write_bytes(FIRST.rstrip(b"\n"))

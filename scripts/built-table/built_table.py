@@ -18,8 +18,14 @@ def mentions_marker(line):
     return "<!--built-table" in "".join(line.decode(errors="surrogateescape").split()).lower()
 
 
+def is_three_cell_row(row):
+    """Count escaped pipes as cell text when checking the Markdown row shape."""
+    return (row.startswith(b"| ") and row.endswith(b" |")
+            and row.replace(rb"\|", b"").count(b"|") == 4)
+
+
 def read_row(path):
-    """Read one three-cell Markdown row, counting escaped pipes as cell text."""
+    """Read one three-cell Markdown row from a row file."""
     data = path.read_bytes()
     lines = data.splitlines()
     if len(lines) != 1 or not data.endswith(b"\n"):
@@ -27,8 +33,7 @@ def read_row(path):
     row = lines[0]
     if mentions_marker(row):
         raise ValueError(f"{path}: a row cannot contain a built-table marker")
-    if not (row.startswith(b"| ") and row.endswith(b" |")
-            and row.replace(rb"\|", b"").count(b"|") == 4):
+    if not is_three_cell_row(row):
         raise ValueError(f"{path}: expected a three-cell row starting with '| ' and ending with ' |'")
     return row + b"\n"
 
@@ -67,11 +72,19 @@ def generate(original):
                          "each exactly as written, and no other built-table marker comments")
 
     start, end = markers[0][0], markers[1][0]
-    if any(not line.startswith(b"|") and line.strip() for line in lines[start + 1:end]):
+    # Only one contiguous status table may be replaced (AGENTS.md rule 8).
+    first, stop = start + 1, end
+    while first < stop and not lines[first].strip():
+        first += 1
+    while first < stop and not lines[stop - 1].strip():
+        stop -= 1
+    table = [line.rstrip(b"\r\n") for line in lines[first:stop]]
+    header = HEADER.splitlines()
+    if table[:2] != header or any(row in header or not is_three_cell_row(row) for row in table[2:]):
         raise ValueError(f"{README}: only the generated table may stand between the built-table markers")
 
     # A second copy of the table outside the markers would stand stale beside the generated one.
-    heading = header_cells(HEADER.splitlines()[0])
+    heading = header_cells(header[0])
     if any(header_cells(line) == heading
            for i, line in enumerate(lines) if not start < i < end):
         raise ValueError(f"{README}: a status table header stands outside the built-table markers")
