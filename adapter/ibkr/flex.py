@@ -1632,6 +1632,7 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
     coverage_path = ledger_path + COVERAGE_SUFFIX
     status = {"state": "read", "checked_at": checked_at}
     statement = approved_at = activity = None
+    closing = []  # the closing lines held until the observation is done; printed on every path
     # One pacer for every request of the reading, both queries' (IBKR's per-token rate).
     pacer = _Pacer(sleep, monotonic)
     with open(ledger_path + LOCK_SUFFIX, "a") as lock:
@@ -1737,7 +1738,6 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
             # Keep the proof and expiry lines last for the failed-unit hook, even though the observation
             # must wait for the final proof write (docs/manual/reconciliation.md, "Account Capabilities").
             # Every held line is printed, in order, even when a step below raises.
-            closing = []
             try:
                 if held:
                     proof = _read_executions_once(status, trades_query_id, token, account_id, get, sleep, now,
@@ -1749,9 +1749,16 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
             except BaseException:
                 for line in closing:
                     say(line)
+                closing.clear()
                 raise
         finally:
-            token_lock.release()
+            try:
+                token_lock.release()
+            except BaseException:
+                for line in closing:
+                    say(line)
+                closing.clear()
+                raise
         try:
             if _write_proof(ledger_path, json.dumps(proof, sort_keys=True) + "\n", closing.append) or proof_unwritten:
                 ok = False

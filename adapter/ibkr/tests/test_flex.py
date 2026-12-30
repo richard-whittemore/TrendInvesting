@@ -611,6 +611,22 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         with self.assertRaises(DiagnosticFailure):
             self.full_read(self.dir / "stop", err=RejectObservation())
 
+    def test_held_closing_lines_are_printed_when_the_token_release_raises(self):
+        out = io.StringIO()
+        folder = self.dir / "release"
+        folder.mkdir()
+        service = FakeFlex(statements=(self.activity(self.information("Margin")), "trade_confirms.xml"))
+
+        def release_fails(lock):
+            raise OSError("release failed")
+
+        with unittest.mock.patch.object(flex._TokenLock, "release", release_fails):
+            with self.assertRaises(OSError):
+                flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(folder / self.ledger.name), get=service,
+                               sleep=lambda s: None, now=lambda: ExecutionsTests.MORNING, err=out,
+                               trades_query_id="654321")
+        self.assertTrue(out.getvalue().splitlines()[-1].startswith("flex: executions proof:"), out.getvalue())
+
     def test_held_closing_lines_are_printed_when_the_proof_step_raises(self):
         def proof_then_crash(status, *args):
             args[6]("flex: executions proof: held line")
