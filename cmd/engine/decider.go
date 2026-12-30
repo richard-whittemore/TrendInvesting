@@ -117,12 +117,13 @@ type wireGuard struct {
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
 	// the run, since its log has failed (operatorInbox), as does an input
-	// whose sequence was spent but not recorded (committedLocked), and an envelope
-	// the identity check refuses, which spends none (identity). The cause is
-	// recorded when it happens and the run is stopped once the reply
-	// stating it has been written (afterReply), so the adapter receives the
-	// refusal, and the sequence it states, before the socket closes; when
-	// that reply is never written, it stops anyway after stopGrace.
+	// whose sequence was spent but not recorded (committedLocked), and an
+	// envelope the identity check refuses, which spends none (identity).
+	// The cause is recorded when it happens and the run is stopped once
+	// the reply stating it has been written (afterReply), so the adapter
+	// receives the refusal, and the sequence it states, before the socket
+	// closes; when that reply is never written, it stops anyway after
+	// stopGrace.
 	stop    context.CancelCauseFunc
 	stopMu  sync.Mutex
 	stopped error

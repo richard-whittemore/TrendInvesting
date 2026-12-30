@@ -76,8 +76,9 @@ func (r *projectionRecorder) Committed(id string) (journal.Committed, bool) {
 
 func (r *projectionRecorder) Failed() bool {
 	// answer's deferred recording check is the last recorder read before
-	// unlocking. In this single goroutine a failed TryLock means answer
-	// still holds mu. Sample the cause before a second input can enter.
+	// unlocking, so Failed runs on answer's goroutine. A failed TryLock
+	// there means mu is held by answer, not by the second input, which
+	// waits on mu until answer unlocks. Sample the cause before it enters.
 	if r.guard.mu.TryLock() {
 		r.guard.mu.Unlock()
 	} else {
