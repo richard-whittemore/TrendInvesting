@@ -1047,6 +1047,24 @@ The same checks apply on replay.
   The engine returns the original error before
   opening the socket or writing a shutdown journal. The log has no clean
   stop marker. Neither the input nor the presence of a state proves approval.
+  The writer also classifies the start as `required-approval-not-accepted`
+  if the strategy refuses an approval on a run that did not require one,
+  or refuses a bar while waiting for a required approval. The writer
+  refuses every later input before the strategy applies it, even if
+  building or stamping the first state failed. Tests send a later
+  approval, bar or broker snapshot through the writer after the durable
+  recorder commits a refused approval. In each case the recorder stops,
+  releases no decisions and leaves the log unchanged.
+  A builder or stamp error never counts as a processing failure. If it
+  contains one, the writer preserves the text of the failure and its
+  wrappers, but drops their types and identities. `errors.Is` and
+  `errors.As` can still find causes off those paths.
+- **Input 2 is the first input after configuration.** If processing it
+  fails or a refusal stops the run, there is no first account state.
+  The same is true if the writer cannot build or record that state,
+  even on a dry run or after the strategy accepts approval. In all
+  these cases the writer refuses every later input before the strategy
+  sees it, even a valid approval.
 
 With the test writer enabled, `-resume` refuses the latest cleanly stopped
 run even with the original approval, a different build, a later start or
@@ -1278,15 +1296,19 @@ the mark is on disk. The connection then ends, the next input gets no
 answer, and the run stops by itself with no clean stop marker. Before the
 guard closes, it answers the earlier session close that released an order,
 the same fill sent again, and the next snapshot with the stop alone. None of
-them is applied or written. Three clearances never reach the strategy: one sent
+them is applied or written. None of these clearances reaches the strategy: one sent
 over the socket under the adapter's name with `account_id` repeated, the same
-clearance sent there clean, and one in the operator inbox that repeats
-`decision_id`. On the socket the identity check refuses both, so the tests
-show that no clearance under the adapter's name is admitted there. None of
-the three is recorded, the pending instruction behind it is not delivered or
-noted, and the log reads clean to its previous commit. In the inbox, only a
-top-level repeat is tested so far; a nested repeat or a key outside ASCII is
-not.
+clearance sent there clean, and operator inbox clearances that repeat
+`decision_id` plainly or with an escape (`decision\u005fid`), add
+`Decision_id` or `deciſion_id` beside it, or repeat `client_order_id`
+inside an object in `client_order_ids`. Go's `encoding/json` matches
+the long s (`ſ`) in `deciſion_id` to the s in `decision_id`. The socket
+identity check refuses both clearances under the adapter's name. In the
+inbox the operator record's decoder refuses each file before delivery,
+naming the repeated or unknown field. It detects the nested repeat before
+checking that each order ID is a string. In each case the engine records
+no clearance and leaves the next instruction pending without a note.
+The log reads cleanly to its previous commit.
 
 Every processing failure in a wrapped or joined error must be non-nil,
 name the current input's ID and type, and agree on whether the engine
@@ -1396,6 +1418,15 @@ even when its payload and hash match
 ([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).
 When the new recorder opts out and both runs omit the mark, the group
 commits and the original processing failure still stops replay.
+
+The v1 codec checks a state record's `fills` list and both cash histories
+(`window_fills` and `fills_through_basis`) across all book bases. Within
+one run, a fill ID must always point to the same input ID and sequence
+number. Two fills cannot share either, even if both are absent from
+`fills`. The same reference can appear in several histories, but only
+once in each. For references linked by `follow_approval`, the codec
+applies these checks separately for each earlier group's `log_id`.
+Different runs may reuse IDs and sequence numbers (ADR 0030 §2).
 
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through

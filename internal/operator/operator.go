@@ -91,7 +91,9 @@ func (r Record) Encode() []byte {
 // decodeObject checks each field name before encoding/json can merge repeated
 // fields or match names ignoring case (docs/manual/operator.md, "The operator
 // inbox"). Each field of T must have an explicit JSON name without options.
-func decodeObject[T any](raw []byte, dst *T) error {
+// Pass an empty payloadType for the outer record, whose payload stays raw
+// until its own field names have been checked.
+func decodeObject[T any](raw []byte, dst *T, payloadType string) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
 		return errors.New("expected a JSON object")
@@ -118,6 +120,13 @@ func decodeObject[T any](raw []byte, dst *T) error {
 			return err
 		}
 	}
+	// Check nested keys before a field type error can obscure a repeat
+	// (ADR 0027, "How it is read").
+	if payloadType != "" {
+		if err := event.RefuseAmbiguousPayload(payloadType, raw); err != nil {
+			return err
+		}
+	}
 	return event.DecodeStrict(raw, dst)
 }
 
@@ -128,7 +137,7 @@ func decodeObject[T any](raw []byte, dst *T) error {
 // file is never read as another instruction.
 func Decode(raw []byte) (Record, error) {
 	var r Record
-	if err := decodeObject(raw, &r); errors.Is(err, event.ErrTrailingData) {
+	if err := decodeObject(raw, &r, ""); errors.Is(err, event.ErrTrailingData) {
 		return Record{}, fmt.Errorf("operator: record %s has more after the record: a record file holds exactly one record", r.ID)
 	} else if err != nil {
 		// The refusal names the ID the file claims, when one can be read, only
@@ -147,17 +156,17 @@ func Decode(raw []byte) (Record, error) {
 	switch r.Type {
 	case event.KillSwitchEventType:
 		var p event.KillSwitchPayload
-		if err = decodeObject(r.Payload, &p); err == nil {
+		if err = decodeObject(r.Payload, &p, r.Type); err == nil {
 			rebuilt, err = KillSwitch(p)
 		}
 	case event.RebalanceClearedEventType:
 		var p event.RebalanceClearedPayload
-		if err = decodeObject(r.Payload, &p); err == nil {
+		if err = decodeObject(r.Payload, &p, r.Type); err == nil {
 			rebuilt, err = RebalanceCleared(p)
 		}
 	case event.AlertAcknowledgedEventType:
 		var p event.AlertAcknowledgedPayload
-		if err = decodeObject(r.Payload, &p); err == nil {
+		if err = decodeObject(r.Payload, &p, r.Type); err == nil {
 			rebuilt, err = AlertAcknowledged(p)
 		}
 	default:

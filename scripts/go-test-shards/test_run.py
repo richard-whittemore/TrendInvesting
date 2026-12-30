@@ -130,14 +130,16 @@ class PartitionTest(unittest.TestCase):
             with self.subTest(times=times):
                 self.assertEqual(run.partition(names, 2, times), [["TestA", "TestC"], ["TestB"]])
 
-    def test_new_tests_use_the_median_of_listed_times_only(self):
-        names = ["TestA", "TestB", "TestC", "TestD", "TestE"]
-        times = {"TestD": 10, "TestE": 2, "TestRemoved": 100}
+    def test_new_test_weighs_as_much_as_the_heaviest_listed_test(self):
+        names = ["TestA", "TestB", "TestC", "TestNew"]
+        times = {"TestA": 10, "TestB": 2, "TestC": 1, "TestRemoved": 100}
         self.assertEqual(run.partition(names, 2, times),
-                         [["TestD", "TestC"], ["TestA", "TestB", "TestE"]])
-        times["TestC"] = 2
-        self.assertEqual(run.partition(names, 2, times),
-                         [["TestD"], ["TestA", "TestB", "TestC", "TestE"]])
+                         [["TestA", "TestB"], ["TestNew", "TestC"]])
+
+    def test_new_tests_still_split_when_all_listed_times_are_zero(self):
+        names = ["TestA", "TestNewB", "TestNewC"]
+        self.assertEqual(run.partition(names, 2, {"TestA": 0}),
+                         [["TestNewB", "TestA"], ["TestNewC"]])
 
     def test_longest_first_breaks_ties_by_name_then_shard_index(self):
         times = {"TestD": 0.2, "TestB": 0.1, "TestC": 0.15, "TestA": 0.15, "TestE": 0.05}
@@ -512,8 +514,17 @@ class MainTest(unittest.TestCase):
         path.write_text('{"TestA": 1, "TestB": 2, "TestC": 3.5}')
         result = self.run_main(times=path)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
         patterns = [args[args.index("-run") + 1] for args in self.invocations() if "-run" in args]
         self.assertCountEqual(patterns, ["^(TestC)$", "^(TestB|TestA)$"])
+
+    def test_missing_times_warn_once_naming_every_unmeasured_test(self):
+        path = self.dir / "times.json"
+        path.write_text('{"TestB": 2, "TestRemoved": 100}')
+        result = self.run_main(times=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.splitlines(),
+                         ["go-test-shards: warning: missing timings for TestA, TestC"])
 
     def test_bad_times_fail_before_any_go_command(self):
         path = self.dir / "times.json"

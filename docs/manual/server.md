@@ -533,7 +533,11 @@ Each record, including the first `current`, is written to a fresh file and flush
 
 `ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If installing the programs or restarting the dashboard fails, it tries to put the current build back. For a failure recording or flushing an installed build, follow “Release state” above.
 
-**If a release fails part way.** If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases. It closes its maintenance window and removes its release lock before it prints the final message, so that message is the last line; output that is closed or that nothing reads during that close and removal does not stop them, and a hang-up, Ctrl-C or stop signal (HUP, INT, TERM) that arrives during that close and removal is ignored by `ti-release`, so both finish and the final message is still printed. `timeout` gives the close it runs (`ti-maintenance end`) those signals back, so a stalled close that honours the stop ends at `TI_RELEASE_CLOSE_WAIT` seconds. Read the whole final message.
+**If a release fails part way.** Before taking the install lock, marking an engine install or opening a maintenance window, every install and rollback writes a line to standard output, even when there is no wait for a quiet moment. If that write fails, `ti-release` exits 1 and reports `could not write to stdout; nothing replaced` on standard error. Fix the output destination before retrying.
+
+If the reader goes away later, failed progress messages do not stop the swap, the attempt to put the old build back or the updates to the release records. If an `ALERT` or `WARNING` cannot be written to standard output, `ti-release` tries standard error for that line. A write that blocks can still stall the run. With `--confirm`, the answer must still be printed within the deadline before the swap (see “Asking again before the swap” above). If you lose the output, check `sudo ti-release --status` before deciding whether to retry.
+
+If an install fails, the new build cannot be kept under `releases/`, or a rollback fails during the swap, `ti-release` tries to restore the build you started from. The command exits with status 1 in all three cases. It tries to close its maintenance window and remove its release lock before writing the final message to standard error. Closed or readerless output does not stop that cleanup. During those two steps `ti-release` ignores hang-up, Ctrl-C and stop signals (HUP, INT, TERM). `timeout` gives the close it runs (`ti-maintenance end`) those signals back, so a stalled close that honours the stop ends at `TI_RELEASE_CLOSE_WAIT` seconds. Read the whole final message.
 
 - The final message can end with one or two ALERTs, after any `ALERT: the kept build is at ...` note. `; ALERT: the maintenance window could not be closed` means the close failed or did not finish within `TI_RELEASE_CLOSE_WAIT` seconds (1 to 25, default 25; `timeout` stops it 5 seconds later if it ignores the stop); the window ends by itself at its expiry, and whatever is still broken pages then. `; ALERT: the release lock could not be removed` means `releases/.lock` was kept: its pid file or folder could not be removed, scratch under `releases/` could not be removed, or the lock no longer names this run. The next `ti-release` refuses while it is there: check both installers with `sudo ti-release --status` and clear a stale lock as `docs/runbooks/lightsail-deployment.md`, "Upgrading", says. `ti-release` needs `timeout` (the server has it); without it, or with `TI_RELEASE_CLOSE_WAIT` outside 1 to 25, it installs nothing and says so.
 
@@ -2284,17 +2288,26 @@ on record and lets it receive missed alerts from the whole current log,
 including refusals between the step and the firing. Old alerts the channel
 never took can arrive too, each once, acknowledged Halted and Degraded
 incidents included (an emergency on Pushover). Saved delivery keys still stop
-resends. A reminder whose last send time is ahead of the clock waits until the
-clock reaches that time plus the repeat interval. If the
-channel still needs its state-at-start page, the reporter sends it when
-there is something in force. See "The delivery rules" in
+resends. If the channel still needs its state-at-start page, the reporter
+sends it when there is something in force. See "The delivery rules" in
 [Where alerts go](alerts-and-dashboard.md#where-alerts-go).
 
-The firing that detects this saves the correction before sending
-anything. If that write or either disk flush fails, no alert is held back:
-the firing sends from the corrected start time, so a refusal logged before
-the old start time still reaches you. The same holds when any other write of
-the reporter file before or between the account's alerts fails (an expired
+If a channel's last send time is ahead of the clock, the reporter moves
+it back to the earlier of the two clock readings. The repeat interval
+starts there. For example, if the reporter reads 9:00 and the saved send
+time is 10:00, a 30-minute reminder is due at 9:30. The reporter logs one
+note for all the send times it moves, without naming channels. It leaves
+the reporter's own bookkeeping times alone: escalation and observed clocks,
+maintenance holds, and its handled, run and reminder records.
+
+The reporter saves the corrections before sending anything. If that write
+or either disk flush fails, the reporter still uses the corrected start
+time, so a refusal logged before the old start time still reaches you.
+Until a save succeeds, a reminder whose send time was moved is due
+immediately under the usual paging rules.
+
+No alert is held back if this or any other write of the reporter file
+before or between the account's alerts fails (an expired
 receipt pruned, a channel added, a records set-aside ended, a history
 forget, a paging-delay clock, a delivery record), even one between two
 channels of the same alert. From then on, the account's alerts and the
@@ -2309,10 +2322,10 @@ arrive again at the next one, since its delivery was not recorded.
 
 A firing that stops early because every delivery channel is unavailable,
 or because `run.env` is there but cannot be read, still loads an existing
-reporter file, resets a start time ahead of its clock reading and saves the
-correction. It sends nothing, records no delivery and never creates a
-missing file; a correction it cannot save, or a file it cannot read, is
-named in its error. A zero already in the file has its folder flushed to
+reporter file, corrects start and send times ahead of its clock reading
+and saves the changes. It sends nothing, records no delivery and never
+creates a missing file. Its error names any correction it cannot save or
+file it cannot read. A zero already in the file has its folder flushed to
 disk again, both at such an early stop and before the first delivery of a
 normal firing, so that a power cut does not bring back the start time it
 replaced. This is a known limit, not a guarantee: a flush that succeeds is
