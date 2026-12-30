@@ -1126,29 +1126,27 @@ def _sector_dates(data):
     out = {}
     for kind in ("sectors-iwv", "sectors-nasdaq"):
         out[kind] = {dt.date.fromisoformat(os.path.basename(p)[len(kind) + 1:-len(".json")])
-                     for p in glob.glob(os.path.join(data, kind + "_*.json"))}
+                     for p in sectors.recording_paths(data, kind)}
     return out
 
 
-def _record_sectors(data, session, sectors_get, now, settle, warn):
+def _record_sectors(data, session, sectors_get, now, settle, warn, verify_only=False):
     """The session's sector labels, before any request to Massive, so a morning whose Massive requests fail
     still records the labels a later catch-up's universe needs (the sources serve only the latest session's
     files). Check any existing recording before fetching a missing source. A refused recording stops
     publication (docs/manual/market-data.md, "A job for the IRAs")."""
     for _ in range(3):
         try:
-            sectors.record_sectors(data, session, get=sectors_get, now=now, settle=settle)
+            sectors.record_sectors(data, session, get=sectors_get, now=now, settle=settle, verify_only=verify_only)
             return
         except record.AlreadyRecorded:
             continue
-        except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
-            raise
         except record.Corrupt as e:
             raise Refused("cannot use the sector recording ({}). This stops the job for a person before "
                           "publication. Please {}".format(e, _owner_stop("keep the recording unchanged")),
                           owner_stop=True) from e
-        except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
-            warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
+        except sectors.SourceFailure as e:
+            warn("the sector labels of {} were not recorded ({})".format(session, e))
             return
     raise Refused("cannot verify the sector recordings of {} after three recording conflicts. This stops the "
                   "job for a person before publication. Please {}".format(
@@ -1194,10 +1192,12 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
         raise Refused("cannot read the momentum configuration {}: {}".format(config, e)) from None
     except Refused as e:
         raise Refused("{}: {}".format(config, e)) from None
+    started = now()
+    settled = settled_session(started, settle)
     if session is None:
-        session = settled_session(now(), settle)
+        session = settled
     else:
-        steps.require_settled(session, now, settle)
+        steps.require_settled(session, lambda: started, settle)
     if log.boost != cfg:
         raise Refused("the momentum configuration {} is not the one the engine's durable log {} holds: the stream "
                       "would carry the run's configuration hash over another ranking".format(config, engine_log))
@@ -1208,7 +1208,7 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
                 with open(checked, "wb") as f:
                     f.write(raw)
                 ranker = encode.go_ranker([ranker_bin, "-config", checked])
-            return _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session,
+            return _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session, settled,
                                  backfill_from, client_factory, sectors_get, warn, cfg, log, reencode_all,
                                  rebuild_manifest, fx_get)
     except Busy as e:
@@ -1216,7 +1216,7 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
         # "A job for the IRAs"). The holder may be the scheduled service or a manual job without OnFailure,
         # so this run must fail once the wait ends. The message claims only that the wait has ended, not which
         # firing this is or what runs next (docs/live-trading/lessons-2026-10.md L2; ADR 0019, "Alerting").
-        ended = quiet_until(settled_session(now(), settle))
+        ended = quiet_until(settled)
         if now() >= ended:
             raise Refused("{}; and the latest settled session's wait ended at {:%H:%M} New York on {:%Y-%m-%d}, "
                           "so this run fails".format(e, ended, ended)) from None
@@ -1463,7 +1463,7 @@ def _manifest_span(directory, instance, entry, remedy):
     return first, last
 
 
-def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted,
+def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted, check_settlement,
                rebuild=False, streams=None):
     """The run's published files as its manifest lists them, checked (AGENTS.md rule 5; ADR 0027: an input
     the engine may have read is never rewritten): every listed file is there with the length and digest the
@@ -1546,6 +1546,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         manifest["files"].append(_manifest_entry(path, first, last, without))
         if not rebuild:
             encode.sync_stream(path, streams=streams)
+            check_settlement()
             _write_manifest(directory, manifest)
         spans.append((first, last, path))
         newest = last
@@ -1556,6 +1557,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "again")
         manifest["actions"] = checked_actions
         _require_read_through(engine_log, spans)
+        check_settlement()
         _write_manifest(directory, manifest)
     return manifest, spans
 
@@ -1755,8 +1757,16 @@ def _reencode_changed(manifest, spans, data, cfg, base, identity, engine_log, ra
     return now_set
 
 
-def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session, backfill_from,
+def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session, settled, backfill_from,
                   client_factory, sectors_get, warn, cfg, log, reencode_all, rebuild_manifest=False, fx_get=fx.http_get):
+    # Keep the same sector check and publication deadline throughout the firing
+    # (docs/manual/market-data.md, "A job for the IRAs").
+    boundary = nyse_calendar.session_close(nyse_calendar.sessions_after(settled, 1)[0]) + settle
+
+    def check_settlement():
+        if now() >= boundary:
+            raise Refused("the latest settled session changed during the firing for {}; run again".format(session))
+
     run_id = stream_run(os.path.join(streams, instance), engine_log, log, engine=MOMENTUM)
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, instance, run_id)
@@ -1782,19 +1792,23 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     requested, session = session, _last_real_session(data, session, retracted)
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
-    settled = latest = settled_session(now(), settle)
+    check_settlement()
+    latest = settled
     while latest in retracted:
         latest = _session_before(latest)
     if session == latest:
-        _record_sectors(data, session, sectors_get, now, settle, warn)
+        # After a cancellation the delayed file uses the last real close.
+        # Check its recordings without backdating today's labels (manual, "Cancelled sessions, one rule").
+        _record_sectors(data, session, sectors_get, now, settle, warn, latest != settled)
     try:
         steps.run_fx(session, data, get=fx_get, now=now, settle=settle)
     except steps.MissingData:
         raise
     except massive.MarketDataError as e:
         warn("ECB history fetch failed ({}); continuing with recorded fixings".format(e))
+    check_settlement()
     manifest, spans = _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker,
-                                 retracted, rebuild=rebuild_manifest, streams=streams)
+                                 retracted, check_settlement, rebuild=rebuild_manifest, streams=streams)
     previous = spans[-1][1] if spans else None
     after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
     # The cancelled days this firing steps over: those after the last file, up to the session asked for.
@@ -1812,6 +1826,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
             if cancelled:
                 _confirm_cancelled(client_factory(key), cancelled, settled, now)
             encode.sync_stream(path, streams=streams)
+            check_settlement()
             _write_manifest(directory, manifest)
             entry = next(e for e in manifest["files"] if e["name"] == os.path.basename(path))
             recent = [d for d in entry["without_universe"] if dt.date.fromisoformat(d) >= latest - dt.timedelta(days=7)]
@@ -1867,6 +1882,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                    optional=[t for t in log.holdings if t not in cfg.required], base=base,
                                    first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
                                    retracted_through=session, without_universe=without, skipped=skipped)
+    check_settlement()
     os.makedirs(directory, exist_ok=True)
     if manifest is None:
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
@@ -1876,8 +1892,11 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
     # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
-    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans),
-                        streams=streams)
+    def check_stream(file):
+        _refuse_as_adapter(file, path, identity, spans)
+        check_settlement()
+
+    encode.write_stream(path, envelopes, check=check_stream, streams=streams)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)

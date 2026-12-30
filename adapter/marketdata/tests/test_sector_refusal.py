@@ -1,8 +1,11 @@
 """Existing sector recordings and source outages (docs/manual/market-data.md, "A job for the IRAs")."""
+import datetime as dt
 import errno
+import http.client
 import io
 import json
 import os
+import signal
 import tempfile
 import unittest
 from functools import partial
@@ -10,11 +13,12 @@ from pathlib import Path
 from unittest import mock
 
 from marketdata import __main__ as cli
-from marketdata import nyse_calendar, record, sectors, tidata
+from marketdata import encode, nyse_calendar, record, sectors, tidata
 from marketdata.tests.test_compact import FakeRanker
 from marketdata.tests.test_encode import FIRST, LAST, bars_for, build
+from marketdata.tests.test_sectors import records
 from marketdata.tests.test_tidata import after_settle
-from marketdata.tests.test_tidata_momentum import MomentumJob, assert_stops_for_the_owner
+from marketdata.tests.test_tidata_momentum import MomentumJob, assert_stops_for_the_owner, sector_pages
 
 # At 08:15 New York the job may publish without a universe (manual, "A job for the IRAs").
 AFTER_CUTOFF = after_settle(LAST, minutes=16 * 60 + 15)
@@ -84,9 +88,37 @@ class SectorRefusalTest(unittest.TestCase):
 
     def test_dangling_link_is_not_absence(self):
         self.iwv.symlink_to("missing")
-        err = self.assert_unpublished(os.strerror(errno.ENOENT), AFTER_CUTOFF)
+        err = self.assert_unpublished("not a regular file", AFTER_CUTOFF)
         self.assertIn(str(self.iwv), err)
         self.assertTrue(self.iwv.is_symlink())
+
+    def test_fifo_refused_even_if_substituted_after_lookup(self):
+        def timeout(*args):
+            self.fail("blocked opening a sector recording")
+
+        previous = signal.signal(signal.SIGALRM, timeout)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        for path in (self.iwv, self.nasdaq):
+            for replaced in (False, True):
+                with self.subTest(path=path, replaced=replaced):
+                    path.touch()
+                    regular = path.lstat()
+                    path.unlink()
+                    os.mkfifo(path)
+                    lookup = os.lstat
+
+                    def observed(name, *args, **kwargs):
+                        if replaced and name == str(path):
+                            return regular
+                        return lookup(name, *args, **kwargs)
+
+                    signal.alarm(1)
+                    try:
+                        with mock.patch.object(os, "lstat", observed):
+                            self.assertIn(str(path), self.assert_unpublished("not a regular file"))
+                    finally:
+                        signal.alarm(0)
+                        path.unlink()
 
     def test_exhausted_already_recorded_retries_stop_publication(self):
         with mock.patch.object(sectors, "record_sectors", side_effect=record.AlreadyRecorded(self.iwv)) as attempt:
@@ -97,6 +129,66 @@ class SectorRefusalTest(unittest.TestCase):
         self.iwv.write_text("bad JSON")
         self.assert_refused(self.iwv, "not a complete JSON document", BEFORE_NEXT_SETTLEMENT)
 
+    def assert_settlement_refused(self, clock):
+        with self.assertRaisesRegex(tidata.Refused, "settled session changed"):
+            tidata.run_momentum(str(self.job.data), str(self.job.streams), str(self.job.config), str(self.job.log),
+                                "synthetic", clock, tidata.steps.SETTLE, self.job.instance,
+                                ranker=self.job.ranker, backfill_from=FIRST, client_factory=lambda key: self.job.client,
+                                sectors_get=self.job.sectors_get, fx_get=self.job.fx_get)
+        self.job.sectors_get.assert_not_called()
+        self.assertFalse(self.job.path(LAST).exists())
+
+    def test_settlement_advances_with_corrupt_recording(self):
+        self.iwv.write_text("bad JSON")
+        boundary = after_settle(nyse_calendar.sessions_after(LAST, 1)[0], minutes=60)
+        before = [boundary - dt.timedelta(seconds=1)]
+
+        def clock():
+            return before.pop() if before else boundary + dt.timedelta(seconds=1)
+
+        with mock.patch.object(tidata, "_published", wraps=tidata._published) as published:
+            self.assert_settlement_refused(clock)
+        published.assert_not_called()
+        self.assertFalse(self.manifest.exists())
+
+    def test_settlement_advances_during_stream_check(self):
+        build(self.job.data)
+        clock = mock.Mock(return_value=BEFORE_NEXT_SETTLEMENT)
+        check = tidata._refuse_as_adapter
+
+        def advance(*args):
+            check(*args)
+            clock.return_value = after_settle(nyse_calendar.sessions_after(LAST, 1)[0])
+
+        with mock.patch.object(tidata, "_refuse_as_adapter", advance):
+            self.assert_settlement_refused(clock)
+
+    def test_scan_failure_after_verification_stops_publication(self):
+        build(self.job.data)
+        (self.job.data / "universe_{}.json".format(LAST)).unlink()
+        dates = tidata._sector_dates
+
+        def failed_scan(data):
+            with mock.patch.object(os, "scandir", side_effect=OSError(errno.EIO, "sector scan failed")):
+                return dates(data)
+
+        with mock.patch.object(sectors, "record_sectors", wraps=sectors.record_sectors) as verify, \
+                mock.patch.object(tidata, "_sector_dates", failed_scan):
+            status, _, err = self.fire(AFTER_CUTOFF)
+        verify.assert_called_once()
+        self.job.sectors_get.assert_not_called()
+        self.assertEqual(status, 1, err)
+        self.assertIn("sector scan failed", err)
+        self.assertFalse(self.job.path(LAST).exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_encoder_propagates_sector_scan_error(self):
+        build(self.job.data)
+        with mock.patch.object(os, "scandir", side_effect=OSError(errno.EIO, "sector scan failed")):
+            for read in (encode.list_recordings, partial(sectors.latest, kind="sectors-iwv", session=LAST)):
+                with self.subTest(read=read), self.assertRaisesRegex(OSError, "sector scan failed"):
+                    read(self.job.data)
+
     def test_malformed_screener_recording(self):
         build(self.job.data)
         self.nasdaq.write_text('{"record":{"rows":[?]}}')
@@ -106,6 +198,66 @@ class SectorRefusalTest(unittest.TestCase):
         build(self.job.data)
         self.iwv.write_text(self.iwv.read_text().replace("Financials", "Energy"))
         self.assert_refused(self.iwv, "digest")
+
+    def test_wrong_header_stops_fetch_recovery_and_replay(self):
+        pair = records([("AAA", "Energy", "Equity")], [("CCC", "Energy")], session=str(LAST))
+        for rec, path in zip(pair, (self.iwv, self.nasdaq)):
+            for field, bad in (("kind", "grouped"), ("session", str(FIRST)), ("source", "unknown")):
+                with self.subTest(kind=rec["kind"], field=field):
+                    Path(record.write(self.job.root, dict(rec, **{field: bad}))).rename(path)
+                    with self.subTest("replay"):
+                        with self.assertRaisesRegex(record.Corrupt, field) as caught:
+                            sectors.latest(self.job.data, rec["kind"], LAST)
+                        self.assertIn(str(path), str(caught.exception))
+                    with self.subTest("firing"), mock.patch.object(tidata, "_published",
+                                                                   wraps=tidata._published) as published:
+                        self.assert_refused(path, field)
+                        published.assert_not_called()
+                    path.unlink()
+
+    def test_missing_recording_after_next_close_is_not_a_source_outage(self):
+        status, _, err = self.fire(BEFORE_NEXT_SETTLEMENT)
+        self.assertEqual(status, 1, err)
+        self.assertIn("Backdated", err)
+        self.assertNotIn("were not recorded", err)
+        self.job.sectors_get.assert_not_called()
+        self.assertFalse(self.manifest.exists())
+
+        # A cancelled session steps back to the last real close, whose delayed
+        # file must still be written (manual, "Cancelled sessions, one rule").
+        cancelled = nyse_calendar.sessions_after(LAST, 1)[0]
+        self.job.client.empty.add(cancelled)
+        encode.record_retraction(str(self.job.data), cancelled, "synthetic closure",
+                                 recorded_at="2026-12-01T15:00:00Z")
+        self.iwv.write_text("bad JSON")
+        self.assert_refused(self.iwv, "not a complete JSON document", after_settle(cancelled))
+        self.iwv.unlink()
+        status, out, err = self.fire(after_settle(cancelled))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(out.strip(), str(self.job.path(LAST)))
+        self.assertNotIn("were not recorded", err)
+        self.job.sectors_get.assert_not_called()
+
+    def test_local_install_failure_stops_on_either_source(self):
+        build(self.job.data, sector_session="2026-11-27")
+        self.job.sectors_get.side_effect = sector_pages
+        link = os.link
+        for target in (self.iwv, self.nasdaq):
+            def install(src, dst):
+                if Path(dst) == target:
+                    raise OSError(errno.EIO, "sector install failed", dst)
+                link(src, dst)
+
+            with self.subTest(target=target), mock.patch.object(os, "link", install):
+                status, _, err = self.fire(AFTER_CUTOFF)
+                self.assertEqual(status, 1, err)
+                self.assertIn("sector install failed", err)
+                self.assertNotIn("were not recorded", err)
+                self.assertEqual(self.iwv.exists(), target == self.nasdaq)
+                self.assertFalse(self.nasdaq.exists())
+                self.assertFalse(self.job.path(LAST).exists())
+                self.assertFalse(self.manifest.exists())
+                self.assertEqual(self.job.client.calls, [])
 
     def test_whole_reader_refuses_oversized_recording(self):
         """Simulate a reader's byte limit on the small IWV fixture."""
@@ -125,12 +277,19 @@ class SectorRefusalTest(unittest.TestCase):
         with mock.patch.object(record, "verify", side_effect=OSError("disk read failed")):
             self.assert_refused(self.nasdaq, "disk read failed")
 
-    def assert_published(self):
-        status, out, err = self.fire()
+    def assert_published(self, now=None):
+        status, out, err = self.fire(now)
         self.assertEqual(status, 0, err)
         self.assertEqual(out.strip(), str(self.job.path(LAST)))
-        self.assertEqual(json.loads(self.manifest.read_text())["files"][0]["name"], self.job.path(LAST).name)
-        self.assertIn("market.universe.snapshot", {e["type"] for e in self.job.envelopes(LAST)})
+        entry = json.loads(self.manifest.read_text())["files"][0]
+        self.assertEqual(entry["name"], self.job.path(LAST).name)
+        self.assertNotIn(str(LAST), entry["without_universe"])
+        snapshots = [e["payload"] for e in self.job.envelopes(LAST)
+                     if e["type"] == "market.universe.snapshot" and e["payload"]["session"] == str(LAST)]
+        self.assertEqual(len(snapshots), 1)
+        labels = {r["instrument_id"]: (r["sector"], r["sector_source"]) for r in snapshots[0]["rows"]}
+        self.assertEqual(labels["AAA"], ("Technology", sectors.IWV_SOURCE))
+        self.assertEqual(labels["CCC"], ("Energy", sectors.NASDAQ_SOURCE))
         return err
 
     def test_source_down_warns_and_uses_recent_labels(self):
@@ -138,10 +297,25 @@ class SectorRefusalTest(unittest.TestCase):
         err = self.assert_published()
         self.assertIn("the sector labels of {} were not recorded (OSError: source down)".format(LAST), err)
 
+    def test_interrupted_second_download_warns_without_installing_either_source(self):
+        build(self.job.data, sector_session="2026-11-27")
+        self.job.sectors_get.side_effect = [sector_pages(sectors.IWV_URL), http.client.IncompleteRead(b"")]
+        err = self.assert_published()
+        self.assertIn("were not recorded (IncompleteRead:", err)
+        self.assertFalse(self.iwv.exists())
+        self.assertFalse(self.nasdaq.exists())
+
     def test_good_recordings_publish_without_fetching(self):
         build(self.job.data)
         self.assertNotIn("were not recorded", self.assert_published())
         self.job.sectors_get.assert_not_called()
+
+    def test_verified_pair_after_next_close_needs_no_fetch_window(self):
+        build(self.job.data)
+        self.assertNotIn("were not recorded", self.assert_published(BEFORE_NEXT_SETTLEMENT))
+        self.job.sectors_get.assert_not_called()
+        self.assertEqual(sectors.record_sectors(self.job.data, LAST, now=lambda: BEFORE_NEXT_SETTLEMENT,
+                                                get=self.job.sectors_get), [])
 
     def test_corrupt_recording_stops_rerun_before_manifest_recovery(self):
         build(self.job.data)

@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 
 from . import kinds
@@ -177,8 +178,27 @@ def remove_temporary(tmp, failure=None):
     return None
 
 
+def open_recording(path):
+    """A sector file can be replaced between lookup and any read, including
+    the nesting scan (docs/manual/market-data.md, "Sector labels")."""
+    if not os.path.basename(path).startswith("sectors-"):
+        return open(path)
+
+    def regular(name, flags):
+        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise Corrupt("{} is not a regular file".format(name))
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    return open(path, opener=regular)
+
+
 def read(path):
-    with open(path) as f:
+    with open_recording(path) as f:
         return read_open(f, path)
 
 
@@ -294,7 +314,7 @@ def _stream_rows(path, header, key):
     Only for text already checked against STREAM_DEPTH, as iter_rows and stream_checked do
     (docs/manual/market-data.md, "Memory the data job needs")."""
     yielded = 0
-    with open(path) as f:
+    with open_recording(path) as f:
         text, digest, fields, stated = _Text(f), hashlib.sha256(), {}, None
         try:
             text.take("{")
@@ -372,7 +392,7 @@ def nested_deeper_than_stream_depth(path):
     characters at a time, before anything is decoded, so no decoded value can hide a level. Text that is
     not JSON is counted as far as it goes; the reader that follows refuses it."""
     depth, in_string, text = 0, False, ""
-    with open(path) as f:
+    with open_recording(path) as f:
         while True:
             chunk = f.read(CHUNK)
             if not chunk:
@@ -405,11 +425,12 @@ def nested_deeper_than_stream_depth(path):
             text = text[pos:]
 
 
-def verify(path, key="rows"):
+def verify(path, key="rows", *, header=None):
     """Checks the recording at ``path`` against its digest, normally holding one row of its ``key`` list
     and CHUNK characters. It accepts and refuses exactly what read does, with the same
     exception and message. Used where a recording is checked and not used, as when a rerun or another job's
     write finds it already recorded (docs/manual/market-data.md, "Memory the data job needs").
+    If requested, fill header with the verified object's fields other than key.
 
     read decides any refusal of stream_checked, including layouts read accepts and text it reports as Corrupt.
     A text nested more than STREAM_DEPTH levels anywhere is not streamed at all: read decides it, since
@@ -420,8 +441,9 @@ def verify(path, key="rows"):
     read failed or the record is not an object with a rows list. Dropping the exception before reading
     again keeps the peak near one whole read. A record in write's layout with no rows list can peak higher
     as stream_checked holds the other fields while reading the file whole."""
+    fields = {}
     try:
-        rows = stream_checked(path, {}, key)
+        rows = stream_checked(path, fields, key)
         refused = rows is None
         if not refused:
             for _ in rows:
@@ -429,4 +451,8 @@ def verify(path, key="rows"):
     except (Corrupt, ValueError, RecursionError, AttributeError):
         refused = True   # read after the except block, so the exception, and what its frames hold, is freed
     if refused:
-        read(path)
+        whole = read(path)
+        if header is not None and isinstance(whole, dict):
+            header.update((k, v) for k, v in whole.items() if k != key)
+    elif header is not None:
+        header.update(fields)

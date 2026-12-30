@@ -667,11 +667,11 @@ never signs in or accepts a site's terms to reach a file.
 
 Both sources serve only today's file, so `sectors` records the latest
 settled session only: from an hour after its close until the next session's
-close. `--asof` on a weekend or holiday means the trading day before it. A
-past session is refused before anything is fetched, because today's file
-saved under an earlier date would let a backtest use labels it could not
-have had. Each recording's fetch time is the moment its download finished;
-if any download finishes at or after the next session's close, `sectors`
+close. `--asof` on a weekend or holiday means the trading day before it.
+The job refuses to fetch missing labels for a past session. Saving today's
+file under an earlier date would let a backtest use labels it could not
+have had. Each recording's fetch time is the moment its download finished.
+If any download finishes at or after the next session's close, `sectors`
 records nothing and refuses the session the same way ("... is no longer the
 latest session"). A rerun fetches only the source not yet recorded for the session.
 When it asks both and one fails, it records neither, so the other is asked
@@ -679,9 +679,13 @@ for again too.
 
 Before deciding whether it can still fetch labels, `sectors` checks the
 settled session's existing `sectors-iwv_<date>.json` and
-`sectors-nasdaq_<date>.json` files, even after the next close. If it
-cannot look up, read or verify one, it names the file and the reason. The IRA data
-job stops that firing and publishes nothing, even if older labels are
+`sectors-nasdaq_<date>.json` files, even after the next close. If both
+verify, it finishes without fetching or warning. Each must be a
+regular file. On verification and replay, the recorded kind and session
+must match the filename and the source must be `ishares-iwv-gics` for IWV
+or `nasdaq-screener` for Nasdaq. If the job cannot look up, read or
+verify one, it names the file and the reason. The IRA data job stops
+that firing and publishes nothing, even if older labels are
 available. Stop every data timer and keep the file unchanged for the owner
 ([A job for the IRAs](#a-job-for-the-iras)).
 
@@ -1426,10 +1430,13 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    glide sections as the configuration the engine logged (the ranker reads
    the file, so an edited file would rank another market). The
    configuration must say `"universe_input": "compact"`. Before that
-   comparison, the job picks the latest settled session (or checks that a
-   named one has settled); it steps back over a session recorded as
-   cancelled only later in the run, where Boost's job does that
-   before its comparison.
+   comparison, the job picks the latest settled session once and checks
+   that any named session has settled. It steps back over a recorded
+   cancellation later in the run. Boost does that before its comparison.
+   If the next session settles before the sector check, manifest recovery
+   or publication, the firing stops
+   with "the latest settled session changed". Run it again to pick up
+   the new session.
 3. Reads from the same log **which stocks you hold**: the positions of the
    engine's last account snapshot (version 3, 4, 6 or 7), or, before
    the first one, of the Run approval's starting book, plus every stock
@@ -1452,8 +1459,13 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    daily snapshots inside the 64 MiB budget.
 4. For the latest settled session, checks the [sector labels](#sector-labels)
    and records missing sources before asking Massive anything, so a morning
-   when Massive fails still keeps the labels. A source outage gives a
-   warning. A refused recording stops the firing before the manifest check,
+   when Massive fails still keeps the labels. If the latest settled session
+   was cancelled, the job checks the prior close's files without fetching
+   today's labels for that close. Only a failed sector download
+   or an unusable response gives a sector warning. If the job cannot list
+   the recordings or install a file, it stops before publishing a new
+   stream. An earlier successful installation stays in place.
+   A refused recording stops the firing before the manifest check,
    so it writes neither a recovery entry nor a new stream. The job then
    records the ECB's exchange rates for dividends paid in another currency
    ("Dividend currencies", below). A failed download gives a warning and
@@ -3088,9 +3100,9 @@ including a file whose directory sync failed after the hard link.
 - **A sector source redirects off HTTPS or off its two hosts.** Refused at
   every hop, not only the first; each recording names the URL its body was
   actually read from.
-- **Sector labels for a past session**: `sectors` refuses a session that is
-  no longer the latest one, before fetching and again once every download
-  has finished, and the encoder refuses a sector recording
+- **Sector labels for a past session**: `sectors` refuses to fetch missing
+  labels for a session that is no longer the latest one. It checks before
+  fetching and again once every download has finished. The encoder refuses a recording
   fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit

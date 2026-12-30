@@ -28,19 +28,19 @@ written unless every one fetched answered usably.
 
 Both sources serve only today's file, so a session's labels are fetched
 while that session is the latest one: after its close plus the settle delay
-(steps.SETTLE) and before the next session's close. A past session is
-refused (Backdated) before any fetch and again if a download completes
+(steps.SETTLE) and before the next session's close. A fetch for a past
+session is refused (Backdated) before any request and again if a download completes
 after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
 """
 import csv
 import datetime as dt
-import glob
 import io
 import json
 import os
 import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -82,6 +82,10 @@ NASDAQ_SECTORS = {"Basic Materials": "Basic Materials", "Consumer Discretionary"
 
 class Unusable(MarketDataError):
     """A source answered with something that is not its usual file."""
+
+
+class SourceFailure(MarketDataError):
+    """A download or parse failed before any local installation."""
 
 
 class Backdated(MarketDataError):
@@ -202,26 +206,41 @@ def labels(iwv, nasdaq):
     return out
 
 
+def _from_source(call, *args):
+    """Only a download or parse failure allows older labels (manual, "A job for the IRAs")."""
+    try:
+        return call(*args)
+    except MemoryError:
+        raise
+    except Exception as e:
+        raise SourceFailure("{}: {}".format(type(e).__name__, e)) from e
+
+
 def _fetch_iwv(get, day, now):
     """(recording, moment its download completed)."""
-    text, url = get(IWV_URL)
+    text, url = _from_source(get, IWV_URL)
     done = now()
-    as_of, _ = parse_iwv(text)
+    as_of, _ = _from_source(parse_iwv, text)
     return {"kind": "sectors-iwv", "source": IWV_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "as_of": as_of, "body": text}, done
 
 
 def _fetch_nasdaq(get, day, now):
     """(recording, moment its download completed)."""
-    text, url = get(NASDAQ_URL)
+    text, url = _from_source(get, NASDAQ_URL)
     done = now()
+    rows = _from_source(_screener_rows, text)
+    return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": utc_stamp(done),
+            "url": url, "rows": rows}, done
+
+
+def _screener_rows(text):
     try:
         body = json.loads(text)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
     parse_nasdaq(body)
-    return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": utc_stamp(done),
-            "url": url, "rows": body["data"]["rows"]}, done
+    return body["data"]["rows"]
 
 
 def _window(session):
@@ -230,10 +249,21 @@ def _window(session):
     return nyse_calendar.session_close(session), nyse_calendar.session_close(nyse_calendar.sessions_after(session, 1)[0])
 
 
-def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
+def _check_header(header, path, kind, day):
+    """Only attribute a label to its recorded source and session (ADR 0026 point 8)."""
+    source = {"sectors-iwv": IWV_SOURCE, "sectors-nasdaq": NASDAQ_SOURCE}[kind]
+    for field, expected in (("kind", kind), ("session", day), ("source", source)):
+        if not isinstance(header, dict) or header.get(field) != expected:
+            raise record.Corrupt("{}: expected {} {!r}".format(path, field, expected))
+
+
+def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE, *, verify_only=False):
     """Records each source not yet recorded for ``session``, fetching only
-    those; returns the paths written. ``session`` must be the latest NYSE
-    session settled by ``now`` (see above). Each recording's fetch time is
+    those; returns the paths written. Already recorded pairs are checked
+    even after the fetch window closes (manual, "Sector labels"). A fetch
+    requires the latest settled NYSE session. With verify_only, check any
+    existing files without requesting today's labels for an earlier close.
+    Each recording's fetch time is
     the moment its download completed, not when it was asked for: a download
     that finishes at or after the next session's close may hold a later
     session's file, so the window is checked again once every download is
@@ -250,15 +280,19 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
         # stops publication (docs/manual/market-data.md, "Sector labels").
         try:
             try:
-                os.lstat(path)
+                entry = os.lstat(path)
             except FileNotFoundError:
                 missing.append(fetch)
                 continue
+            if not stat.S_ISREG(entry.st_mode):
+                raise record.Corrupt("{} is not a regular file".format(path))
             # Check the screener a row at a time and the iShares text whole ("Memory the data job needs").
             if kind == "sectors-nasdaq":
-                record.verify(path, key="rows")
+                header = {}
+                record.verify(path, key="rows", header=header)
             else:
-                record.read(path)
+                header = record.read(path)
+            _check_header(header, path, kind, day)
         except Exception as e:
             reason = str(e) or type(e).__name__
             if isinstance(e, record.Corrupt) and reason == path:   # read gives only the path for a bad digest
@@ -266,6 +300,8 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             if path not in reason:
                 reason = "{}: {}".format(path, reason)
             raise record.Corrupt(reason) from e
+    if not missing or verify_only:
+        return []
     until = _window(session)[1]
     if now() >= until:
         raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
@@ -277,6 +313,12 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     return [record.write(directory, rec) for rec, _ in fetched]
 
 
+def recording_paths(directory, kind):
+    """A failed listing must never count as absent labels (manual, "Sector labels")."""
+    with os.scandir(directory) as entries:
+        return [e.path for e in entries if e.name.startswith(kind + "_") and e.name.endswith(".json")]
+
+
 def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     """The newest ``kind`` recording dated on or before ``session`` and no
     more than ``max_age_days`` before it. Raises MissingData otherwise.
@@ -284,7 +326,7 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     of the folder's own listing, and ``read`` reads the one chosen (a listing
     taken once for a whole encode, and its checked read)."""
     best = None
-    for path in glob.glob(os.path.join(directory, kind + "_*.json")) if paths is None else paths:
+    for path in recording_paths(directory, kind) if paths is None else paths:
         day = dt.date.fromisoformat(os.path.basename(path)[len(kind) + 1:-len(".json")])
         if day <= session and (best is None or day > best[0]):
             best = (day, path)
@@ -294,6 +336,7 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
         raise MissingData("the latest {} recording, {}, is more than {} days before {}".format(
             kind, best[0], max_age_days, session))
     rec = (read or record.read)(best[1])
+    _check_header(rec, best[1], kind, best[0].isoformat())
     try:
         fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     except (TypeError, ValueError):

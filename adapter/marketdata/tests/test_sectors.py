@@ -222,8 +222,9 @@ class RecordTest(unittest.TestCase):
         # The screener recording is a list of rows: its rerun check never reads it whole. The iShares recording is
         # one text, which a check must hold whole anyway.
         with tempfile.TemporaryDirectory() as d:
-            for rec in records([("A", "Energy", "Equity")], [("A", "Energy")]):
-                record.write(d, rec)
+            iwv, nasdaq = records([("A", "Energy", "Equity")], [("A", "Energy")])
+            record.write(d, iwv)
+            record.write(d, nasdaq)
             screener_path = os.path.join(d, "sectors-nasdaq_2026-03-27.json")
             get, _ = getter()
             real_read, real_verify = record.read, record.verify
@@ -232,7 +233,8 @@ class RecordTest(unittest.TestCase):
                     mock.patch.object(record, "verify", lambda p, *a, **k: verified.append((p, k)) or real_verify(p, *a, **k)):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
             self.assertNotIn(screener_path, read)
-            self.assertEqual(verified, [(screener_path, {"key": "rows"})])
+            header = {k: v for k, v in nasdaq.items() if k != "rows"}
+            self.assertEqual(verified, [(screener_path, {"key": "rows", "header": header})])
 
     def test_a_corrupt_recording_found_on_a_rerun_is_refused_with_nothing_fetched_or_written(self):
         for kind in ("sectors-iwv", "sectors-nasdaq"):
