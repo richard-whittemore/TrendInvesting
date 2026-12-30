@@ -247,7 +247,8 @@ each survivor:
    fails against the mutated code and passes against the real code (AGENTS.md
    rule 1). Run `make mutation` again (or the one package:
    `go tool gremlins unleash --invert-logical --invert-assignments=false --invert-bwassign=false --remove-self-assignments=false --test-selection=false --timeout-coefficient 50 ./internal/<package>`,
-   the same kinds as the run) and see the survivor gone. No production code changes for a survivor: if the test shows the
+   the same kinds as the run; for momentum add
+   `--exclude-files 'backtest\.go$' --exclude-files 'history\.go$'`, the files the run skips) and see the survivor gone. No production code changes for a survivor: if the test shows the
    real code is wrong, that is a bug, with its own issue.
 3. **If no input can tell the two apart, it is equivalent.** Add its line
    to the baseline with `equivalent:` and the one-line reason (for example:
