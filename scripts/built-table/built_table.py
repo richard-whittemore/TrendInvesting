@@ -1,11 +1,9 @@
-#!/usr/bin/env python3
 """Generate or check the manual's status table from its row files (AGENTS.md rule 8)."""
 
 import argparse
 import re
 import sys
 from pathlib import Path
-
 
 MANUAL = Path("docs/manual")
 README = MANUAL / "README.md"
@@ -15,6 +13,11 @@ ROW_NAME = re.compile(r"[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*\.md")
 HEADER = b"| Piece | Built today | Not built yet |\n| --- | --- | --- |\n"
 
 
+def mentions_marker(line):
+    """Recognize even a malformed marker without matching plain built-table: text."""
+    return "<!--built-table" in "".join(line.decode(errors="surrogateescape").split()).lower()
+
+
 def read_row(path):
     """Read one three-cell Markdown row, counting escaped pipes as cell text."""
     data = path.read_bytes()
@@ -22,6 +25,8 @@ def read_row(path):
     if len(lines) != 1 or not data.endswith(b"\n"):
         raise ValueError(f"{path}: expected exactly one line")
     row = lines[0]
+    if mentions_marker(row):
+        raise ValueError(f"{path}: a row cannot contain a built-table marker")
     if not (row.startswith(b"| ") and row.endswith(b" |")
             and row.replace(rb"\|", b"").count(b"|") == 4):
         raise ValueError(f"{path}: expected a three-cell row starting with '| ' and ending with ' |'")
@@ -42,17 +47,29 @@ def row_files():
     return paths
 
 
+def header_cells(line):
+    """Normalize header text, ignoring optional outer pipes and keeping escaped pipes in cells."""
+    cells = re.split(r"(?<!\\)\|", line.decode(errors="surrogateescape"))
+    cells = [" ".join(cell.lower().split()) for cell in cells]
+    if not cells[0]:
+        cells.pop(0)
+    if cells and not cells[-1]:
+        cells.pop()
+    return cells
+
+
 def generate(original):
     """Replace only the table between a single ordered pair of marker lines."""
     lines = original.splitlines(keepends=True)
-    markers = [(i, line.rstrip(b"\r\n")) for i, line in enumerate(lines) if b"built-table:" in line]
+    markers = [(i, line.rstrip(b"\r\n")) for i, line in enumerate(lines) if mentions_marker(line)]
     if [marker for _, marker in markers] != [START, END]:
         raise ValueError(f"{README}: expected one built-table start marker followed by one end marker, "
-                         "each exactly as written, and no other line naming built-table:")
+                         "each exactly as written, and no other built-table marker comments")
 
     start, end = markers[0][0], markers[1][0]
     # A second copy of the table outside the markers would stand stale beside the generated one.
-    if any(line.rstrip(b"\r\n") == HEADER.split(b"\n")[0]
+    heading = header_cells(HEADER.splitlines()[0])
+    if any(header_cells(line) == heading
            for i, line in enumerate(lines) if not start < i < end):
         raise ValueError(f"{README}: a status table header stands outside the built-table markers")
     rows = [read_row(path) for path in row_files()]
