@@ -1004,15 +1004,18 @@ nesting scan that finds invalid UTF-8 does the same. If the decoder refuses
 the recording, the job names the corrupt file before using any row or
 counting the window as covered.
 
-When verifying an existing recording, the job also falls back to a whole
-read if the layout differs from the writer's or the streamed digest fails.
-It releases the last row and other fields first, then checks the size of
-the open file. **The whole-file fallback is limited to 256 MiB**, the same
-limit as the total bytes fetched across pages. Above that size the job
-refuses the recording as corrupt and names the file and the limit before
-reading it whole. At or below the limit, the whole reader decides as usual
-and memory grows with the file's size. The limit applies only to this
-verification fallback. A file that passes the streaming check can be larger.
+**Every whole-file fallback during verification is limited to 256 MiB**,
+the same limit as the total bytes fetched across pages. This includes
+nesting beyond 64 levels, invalid UTF-8 in the nesting scan, a layout
+different from the writer's, a failed streamed digest, or a single value
+that fills the 268,435,456-character buffer before it can be decoded.
+
+The job releases the last row and other fields first. It checks the size
+of the open file and reads at most one byte past the limit in case the
+file grows. Above the limit it refuses the recording as corrupt and names
+the file and the limit. At or below the limit, the whole reader decides
+as usual and memory grows with the file's size. A file that passes the
+streaming check can be larger.
 
 On synthetic sessions of 10,000 instruments, the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at

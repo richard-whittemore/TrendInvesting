@@ -2,6 +2,7 @@
 Synthetic data only."""
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -221,6 +222,56 @@ def outcome(call):
 
 
 class VerificationFallbackTest(unittest.TestCase):
+    def test_fallback_stops_one_byte_past_the_limit_if_the_file_grows_after_fstat(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = raw(d, document(grouped_rec(), record_first=False))
+            limit = os.path.getsize(path)
+            fstat = os.fstat
+
+            def grow(fd):
+                before = fstat(fd)
+                with open(path, "ab") as f:
+                    f.write(b" " * 4096)
+                self.reader = os.fdopen(os.dup(fd), "rb", buffering=0)
+                self.addCleanup(self.reader.close)
+                return before
+
+            with mock.patch.object(massive, "MAX_PAGED_BYTES", limit), mock.patch.object(os, "fstat", grow):
+                with self.assertRaisesRegex(record.Corrupt, "verification limit of {} bytes".format(limit)):
+                    history.verify_grouped(path, REUSED)
+                self.assertEqual(self.reader.tell(), limit + 1)
+
+    def test_numeric_header_streams_across_fraction_and_exponent_splits(self):
+        for number in (1.25, 1e+25, 1e-25):
+            with tempfile.TemporaryDirectory() as d:
+                rec = {"kind": "dividends", "session": REUSED.isoformat(), "ratio": number, "rows": []}
+                path = record.write(d, rec)
+                with open(path) as f:
+                    start = f.read().index(json.dumps(number))
+                for split in range(1, len(json.dumps(number)) + 1):
+                    with self.subTest(number=number, split=split), mock.patch.object(record, "CHUNK", start + split), \
+                            mock.patch.object(massive, "MAX_PAGED_BYTES", os.path.getsize(path) - 1):
+                        self.assertIsNone(record.verify(path))
+
+    def test_valid_recording_larger_than_the_limit_streams_in_both_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, grouped_rec(ratio=1.25))
+            with mock.patch.object(massive, "MAX_PAGED_BYTES", os.path.getsize(path) - 1), \
+                    mock.patch.object(record, "read_open", side_effect=AssertionError("read whole")) as whole:
+                for chunk in (record.CHUNK, 1):
+                    for verify, arg in ((record.verify, "bars"), (history.verify_grouped, REUSED)):
+                        with self.subTest(chunk=chunk, verify=verify.__name__), mock.patch.object(record, "CHUNK", chunk):
+                            self.assertIsNone(verify(path, arg))
+                whole.assert_not_called()
+
+    def test_invalid_token_is_refused_without_another_chunk(self):
+        for token in ("!", '{"x":!', "tru!", "{!", r'"\q'):
+            with self.subTest(token=token), mock.patch.object(record, "CHUNK", len(token)):
+                stream = io.StringIO(token + " " * 100)
+                with self.assertRaises(record._Layout):
+                    record._Text(stream).value()
+                self.assertEqual(stream.tell(), len(token))
+
     def check_fallback(self, rec, key, read, verify):
         cases = {"digest first": document(rec, record_first=False),
                  "wrong digest": document(rec, sha="0" * 64, sort=True),

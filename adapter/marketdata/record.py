@@ -16,6 +16,7 @@ once the sync succeeds that failure is raised as NotCleanedUp, which names
 the installed file (a failed sync is NotDurable, whatever the removal did).
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -180,22 +181,38 @@ def remove_temporary(tmp, failure=None):
 def read(path, *, max_bytes=None):
     """Read and check the recording, limiting the open file's size on a verification fallback
     (docs/manual/market-data.md, "Memory the data job needs")."""
-    with open(path) as f:
-        if max_bytes is not None and os.fstat(f.fileno()).st_size > max_bytes:
+    if max_bytes is None:
+        with open(path) as f:
+            return read_open(f, path)
+    with open(path, "rb", buffering=0) as f:
+        if os.fstat(f.fileno()).st_size > max_bytes:
             raise Corrupt("{} exceeds the whole-file verification limit of {} bytes".format(path, max_bytes))
-        return read_open(f, path)
+        return read_open(f, path, max_bytes=max_bytes)
 
 
-def read_open(f, path):
+def _limited_text(f, path, max_bytes):
+    # A restore can grow the file after fstat. Read one byte beyond the
+    # limit at most, without allocating the full limit for small files.
+    data = io.BytesIO()
+    while chunk := f.read(min(CHUNK, max_bytes + 1 - data.tell())):
+        data.write(chunk)
+        if data.tell() > max_bytes:
+            raise Corrupt("{} exceeds the whole-file verification limit of {} bytes".format(path, max_bytes))
+    data.seek(0)
+    with io.TextIOWrapper(data, encoding="utf-8") as text:
+        return text.read()
+
+
+def read_open(f, path, *, max_bytes=None):
     """The record in the open file ``f`` (named ``path`` for errors), checked
-    against its digest as read does.
+    against its digest as read does. A capped read takes an unbuffered binary file.
 
     Fails closed: text that is not one complete JSON document (empty,
     truncated, not UTF-8, or nested too deeply to decode), or a document
     that is not an object holding "record", raises Corrupt naming the path,
     as a digest mismatch does."""
     try:
-        doc = json.load(f)
+        doc = json.loads(f.read() if max_bytes is None else _limited_text(f, path, max_bytes))
     except (ValueError, RecursionError) as e:   # empty, truncated or too deeply nested text, or not JSON
         raise Corrupt("{} is not a recording: its text is not a complete JSON document ({})".format(path, e)) from e
     if not isinstance(doc, dict) or "record" not in doc:
@@ -206,10 +223,24 @@ def read_open(f, path):
     return doc["record"]
 
 
-# Characters read from a recording at a time by iter_rows.
+# Characters per streaming read, or bytes per verification fallback read.
 CHUNK = 1 << 16
 _DECODER = json.JSONDecoder()
 _SPACE = " \t\n\r"
+_NUMBER_TAIL = re.compile(r"\.|[eE][+-]?")
+
+
+def _incomplete(error):
+    """Whether more text could complete the token at the JSON decoder's error position."""
+    text, pos = error.doc, error.pos
+    if pos == len(text) or error.msg.startswith("Unterminated string"):
+        return True
+    if error.msg == "Expecting value":
+        literals = ("true", "false", "null", "NaN", "Infinity", "-Infinity")
+        return any(len(text) - pos < len(word) and word.startswith(text[pos:]) for word in literals)
+    if error.msg.startswith(r"Invalid \u"):
+        return re.fullmatch(r"u[0-9a-fA-F]{0,4}", text[pos:]) is not None
+    return error.msg == "Expecting ',' delimiter" and _NUMBER_TAIL.fullmatch(text, pos) is not None
 
 
 class _Layout(Exception):
@@ -220,11 +251,17 @@ class _Text:
     """A recording's text, read CHUNK characters at a time, each JSON value
     decoded whole once it has been read to its end."""
 
-    def __init__(self, f):
+    def __init__(self, f, max_chars=None):
         self.f, self.buf, self.pos, self.eof = f, "", 0, False
+        self.max_chars = max_chars
 
     def _more(self):
-        chunk = self.f.read(CHUNK)
+        size = CHUNK
+        if self.max_chars is not None:
+            size = min(size, self.max_chars - (len(self.buf) - self.pos))
+            if size <= 0:
+                raise _Layout()
+        chunk = self.f.read(size)
         if not chunk:
             self.eof = True
             return False
@@ -250,13 +287,16 @@ class _Text:
         while True:
             try:
                 value, end = _DECODER.raw_decode(self.buf, self.pos)
-                # A number at the end of what is read so far may go on in the next chunk.
-                if end < len(self.buf) or self.eof:
+                # raw_decode accepts the integer in "1." or "1e+" before the next digit arrives.
+                if self.eof or type(value) not in (int, float) or (
+                        end < len(self.buf) and not _NUMBER_TAIL.fullmatch(self.buf, end)):
                     self.pos = end
                     return value
-            except ValueError:
-                if self.eof:
+            except json.JSONDecodeError as error:
+                if self.eof or not _incomplete(error):
                     raise _Layout() from None
+            except ValueError:
+                raise _Layout() from None
             self._more()
 
 
@@ -299,7 +339,10 @@ def _stream_rows(path, header, key, *, allow_whole):
     (docs/manual/market-data.md, "Memory the data job needs")."""
     yielded = 0
     with open(path) as f:
-        text, digest, fields, stated = _Text(f), hashlib.sha256(), {}, None
+        # Every UTF-8 character takes at least one byte. If one value needs more
+        # characters, the verification fallback must refuse the file anyway.
+        text = _Text(f, None if allow_whole else massive.MAX_PAGED_BYTES)
+        digest, fields, stated = hashlib.sha256(), {}, None
         try:
             text.take("{")
             if text.value() != "record":
@@ -373,10 +416,11 @@ _STRING_STOP = re.compile(r'["\\]')   # a plain class, so skipping a string save
 
 
 def nested_deeper_than_stream_depth(path):
-    """Whether the text at ``path`` nests objects and arrays more than STREAM_DEPTH levels, anywhere: in a
-    row, in another field, or in a value a repeated key later replaces. Counted on the text, CHUNK
-    characters at a time, before anything is decoded, so no decoded value can hide a level. Text that is
-    not JSON is counted as far as it goes; the reader that follows refuses it."""
+    """Check the text at ``path`` for nesting beyond STREAM_DEPTH, CHUNK characters at a time
+    (docs/manual/market-data.md, "Memory the data job needs"). Decoding a row or field alone
+    omits its enclosing containers from the decoder's recursion depth, and a repeated key can
+    hide a deeply nested value. Count before decoding so neither can mask a whole-file refusal.
+    Malformed text is counted as far as it goes and the reader that follows refuses it."""
     depth, in_string, text = 0, False, ""
     with open(path) as f:
         while True:

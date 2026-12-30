@@ -13,6 +13,7 @@ import tempfile
 import tracemalloc
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from marketdata import __main__ as cli
 from marketdata import encode, history, massive, nyse_calendar, record, sectors
@@ -662,6 +663,18 @@ def grouped_session(bars):
 
 
 class VerificationFallbackMemoryTest(unittest.TestCase):
+    def test_oversized_malformed_rows_do_not_buffer_the_rest_of_the_file(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(massive, "MAX_PAGED_BYTES", 1024):
+            path = os.path.join(d, "bad.json")
+            for token in ('!', '"unterminated'):
+                with open(path, "w") as f:
+                    f.write('{"record":{"bars":[' + token + " " * (4 * 1024 * 1024))
+                for verify, arg in ((record.verify, "bars"), (history.verify_grouped, GROUPED_DAY)):
+                    with self.subTest(token=token, verify=verify.__name__):
+                        peak = traced(lambda: self.assertRaisesRegex(
+                            record.Corrupt, "verification limit of 1024 bytes", verify, path, arg))
+                        self.assertLess(peak, 1024 * 1024)
+
     def test_wrong_digest_releases_the_last_row_before_the_whole_read(self):
         # Enough small bars for the whole read to set the peak even with a large last bar.
         # Allow half that bar for variation between runs (manual, Market data, "Memory the data job needs").
