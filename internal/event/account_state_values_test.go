@@ -561,17 +561,68 @@ func stateFillInputTests(t *testing.T, boost string) {
 	}
 }
 
+// Across all book bases, each log binds a fill to one input and vice versa
+// even if the record omits the unchanged fill (ADR 0030 §2).
+func stateAcrossHistoryTests(t *testing.T, boost string) {
+	const window = "book[0].window_fills[1]"
+	t.Run("identical", func(t *testing.T) {
+		stateRoundTrip(t, boost)
+	})
+	t.Run("sameInput", func(t *testing.T) {
+		refuseBoth(t, stateAt(boost, window+".fill_id", `"q"`), window+".input_id")
+	})
+	t.Run("sameFill", func(t *testing.T) {
+		raw := stateAt(boost, window+".input_id", `"third"`)
+		refuseBoth(t, stateAt(raw, window+".input_sequence", "5"), window+".input_id")
+	})
+	t.Run("sameFillDifferentSequence", func(t *testing.T) {
+		refuseBoth(t, stateAt(boost, window+".input_sequence", "5"), window+".input_sequence")
+	})
+	const gate = "book[1].window_fills"
+	twoBases := stateAt(boost, "book", "["+stateBook+","+stateInitialBook+"]")
+	other := stateAt(stateLocalFillRef, "fill_id", `"q"`)
+	twoBases = stateAt(twoBases, gate, "["+other+"]")
+	t.Run("otherBasis/sameSequence", func(t *testing.T) {
+		refuseBoth(t, stateAt(twoBases, gate+"[0].input_id", `"third"`), gate+"[0].input_sequence")
+	})
+	t.Run("otherBasis/sameID", func(t *testing.T) {
+		refuseBoth(t, stateAt(twoBases, gate+"[0].input_sequence", "5"), gate+"[0].input_id")
+	})
+	t.Run("priorSameLog", func(t *testing.T) {
+		const path = "book[0].window_fills[0]"
+		refuseBoth(t, stateAt(boost, path+".fill_id", `"q"`), path+".input_id")
+	})
+	t.Run("differentPriorLogs", func(t *testing.T) {
+		const path = "book[0].window_fills[0]"
+		raw := stateAt(boost, path+".fill_id", `"q"`)
+		stateRoundTrip(t, stateAt(raw, path+".follow_approval.earlier_group.log_id", `"other"`))
+	})
+	t.Run("priorSameFill", func(t *testing.T) {
+		const path = "book[0].window_fills[0].input_id"
+		refuseBoth(t, stateAt(boost, path, `"other"`), path)
+	})
+}
+
 // ADR 0030 §§2, 4 keep application order and scope identities to their run.
 func stateHistoryTests(t *testing.T, boost string) {
+	t.Run("values/fillReference/acrossHistories", func(t *testing.T) {
+		stateAcrossHistoryTests(t, boost)
+	})
 	first := stateLocalFill()
 	last := stateAt(stateFill, "input_sequence", "8")
-	twoFills := stateAt(strings.ReplaceAll(boost, stateHistory, "[]"), "fills", "["+first+","+last+"]")
+	// Isolate each history so changing a prior input in distinctRuns
+	// leaves no conflicting copy in the other history (ADR 0030 §2).
+	emptyHistories := strings.ReplaceAll(boost, stateHistory, "[]")
+	twoFills := stateAt(emptyHistories, "fills", "["+first+","+last+"]")
 	for _, path := range []string{"book[0].window_fills", "book[0].fills_through_basis"} {
 		history := func(first, second string) string {
-			return stateAt(boost, path, "["+first+","+second+"]")
+			return stateAt(emptyHistories, path, "["+first+","+second+"]")
 		}
 		prior, local := statePriorFillRef, stateLocalFillRef
 		other := stateAt(local, "fill_id", `"q"`)
+		t.Run("values/fillReference/"+path+"/prior/twoUnlisted", func(t *testing.T) {
+			stateReusedInputTests(t, history(prior, stateAt(prior, "fill_id", `"q"`)), path)
+		})
 		t.Run("values/fillReference/"+path+"/local/twoUnlisted", func(t *testing.T) {
 			stateReusedInputTests(t, history(local, other), path)
 			distinct := stateAt(stateAt(other, "input_id", `"other"`), "input_sequence", "5")

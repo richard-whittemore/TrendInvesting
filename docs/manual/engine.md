@@ -1378,14 +1378,14 @@ even when its payload and hash match
 When the new recorder opts out and both runs omit the mark, the group
 commits and the original processing failure still stops replay.
 
-The v1 codec refuses two fills in the same state record's `fills` list
-that share an input ID or sequence number. It checks each cash history,
-`window_fills` and `fills_through_basis`, separately against that list.
-A same-run reference to an unchanged fill omitted from the list cannot
-reuse a listed fill's input ID or sequence number. Within either history,
-the codec also refuses two same-run references that share either field,
-even when both fills are omitted. A reference linked by `follow_approval`
-uses the earlier run's numbering (ADR 0030 §2).
+The v1 codec checks a state record's `fills` list and both cash histories
+(`window_fills` and `fills_through_basis`) across all book bases. Within
+one run, a fill ID must always point to the same input ID and sequence
+number. Two fills cannot share either, even if both are absent from
+`fills`. The same reference can appear in several histories, but only
+once in each. For references linked by `follow_approval`, the codec
+applies these checks separately for each earlier group's `log_id`.
+Different runs may reuse IDs and sequence numbers (ADR 0030 §2).
 
 Tests build synthetic Boost and Momentum recordings and call a read-only
 Go helper, `cmd/state-check`, through
