@@ -82,8 +82,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - In [account state tests](docs/manual/engine.md#account-state-in-tests),
   a writer records whether Boost or Momentum accepted the owner's approval.
   If the strategy refuses it, the log keeps the approval and records the
-  start as unusable. The engine stops before listening for
-  the adapter. Only tests enable this writer and the recorder checks below.
+  start as unusable. The engine stops before listening for the adapter.
+  The start is also unusable if the writer cannot build or record the
+  first account state after configuration, if processing input 2 fails,
+  or if a refusal at input 2 stops the run. In all these cases the
+  writer refuses every later input before the strategy sees it.
+  Only tests enable this writer and the recorder checks below.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
@@ -104,11 +108,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   every request, even the earlier one that released an order, with the stop.
   Over the socket, a clearance under the adapter's name is refused by
   the identity check whether its payload is clean or repeats a key. In
-  the operator inbox, a clearance that repeats a top-level field cannot be
-  decoded. Either way the run stops before it is applied: nothing is
-  recorded or delivered, and the log reads clean. A nested repeat or a
-  key outside ASCII in an inbox clearance is not yet tested at this
-  boundary.
+  the operator inbox, a clearance cannot be decoded if it repeats a
+  field (even with an escape), adds a spelling such as `Decision_id` or
+  `deciſion_id` that Go matches to `decision_id`, or repeats a key inside
+  an object in `client_order_ids`. The run stops before applying the
+  clearance. Nothing is recorded or delivered, and the log reads clean.
   After configuration, each success or ordinary error requires exactly
   one account state as the last decision. A second state stops the recorder
   before commit, even if the two states differ. The recorder rejects any
