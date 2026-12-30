@@ -554,15 +554,34 @@ the only previous engine on disk. Its `pending` file marks an unfinished
 engine install. A retry that needs to replace programs keeps the original
 snapshot and says so.
 
-Before replacing programs on an `--engine` install or rollback,
-`ti-release` checks `.engine-before/`, `.engine-before/initial/` and `pending`
-again after the wait for a maintenance window. If either directory appears,
-disappears, becomes a symbolic link, changes identity or cannot be checked,
-the run installs nothing and leaves any `pending` mark in place.
-The run stops if it cannot inspect the mark, if the mark has appeared
-or disappeared, or if its file type is wrong. Even if the mark
-came from an earlier run, the installer forces both `.engine-before/` and
-`releases/` to disk first. A crash may have left the mark visible before
+At the start of an `--engine` install or rollback, `ti-release` records
+the device and inode of both `.engine-before/` and `.engine-before/initial/`,
+the exact `engine-set` record and the SHA-256 of `checksums.txt` in
+`initial/`, and the device, inode and SHA-256 of `pending`. It also records
+which entries are absent. After the wait for a maintenance window it
+checks them again before keeping or replacing the snapshot. If an entry
+appears, disappears, becomes a symbolic link or the wrong type, fails
+inspection or differs from what was recorded, the run installs nothing
+and leaves any `pending` mark in place.
+
+When the installer takes a new snapshot, it tracks the new copy and the
+mark it creates. For either a new or an inherited snapshot, it repeats
+the checks before recovery and before removing `pending`, including
+on a same-tag retry. A mismatch
+or failed check stops that step and leaves the mark in place. The engine
+install is still unfinished. If the swap of programs has already begun,
+`bin/` may hold a mix of builds. Stop and have the owner check the release
+state before retrying.
+
+Only root can make these substitutions on the server. The checks cover
+one invocation. Each use looks up the path again, so a change between
+check and use can still go undetected (TOCTOU). A later invocation reads
+the identities afresh and cannot detect a substitution between runs.
+Both limits remain for follow-up.
+
+Before replacing programs, the installer forces both `.engine-before/`
+and `releases/` to disk even if the mark came from an earlier run.
+A crash may have left the mark visible before
 it reached disk. If the installer cannot confirm the mark or the flush
 fails, it leaves `bin/` and the snapshot alone. Check the disk, permissions
 and `sudo ti-release --status`. Resolve any malformed entries as in
@@ -574,7 +593,9 @@ three lines, in order, are `ti-engine <sha256|absent>`,
 `operator <sha256|absent>` and `BUILD <sha256|absent>`. Here `absent`
 means the file was not kept. There may have been no engine, no BUILD
 or no operator beside the engine. A missing or incomplete `engine-set`
-prevents recovery from that snapshot but does not block a fresh install.
+prevents recovery from that snapshot. An absent record or a short,
+readable record still permits a fresh install. An unreadable record,
+one containing a NUL byte or one longer than 256 bytes stops the run.
 
 `ti-release` builds the new snapshot in `.engine-before/initial.new`. It checks
 the copies against `bin/`, checks the files and `checksums.txt` against
@@ -630,16 +651,17 @@ replaces a snapshot file just before status opens it, status reports
 `invalid` without waiting for a writer. A symbolic link at `.engine-before`
 or `.engine-before/initial` also gives `invalid`.
 
-Before removing `pending`, including during cleanup, `ti-release` checks
-that it still owns the install lock. If another run took over, it leaves
+Before removing `pending`, including during cleanup, `ti-release` also
+checks that it still owns the install lock. If another run took over, it leaves
 the mark to the new holder. After removal it forces `.engine-before/` to
 disk. If removal or that flush fails, **the engine install counts as
 unfinished**, even if the mark is gone from `--status`. A crash could
 bring it back. Stop and have the owner check the disk, release records
 and installed programs before retrying or approving a fresh run.
 
-**What recovery checks.** Recovery checks `engine-set` and the saved
-files before reading `checksums.txt`. If any check fails, it names the
+**What recovery checks.** After the identity checks, recovery checks
+`engine-set` and the saved files before validating the contents of
+`checksums.txt`. If any check fails, it names the
 damage, leaves the installed engine, `operator` and BUILD as they are,
 keeps `pending` and says the build `could NOT be put back`.
 
