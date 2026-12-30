@@ -206,7 +206,8 @@ from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import WhileRunningRefused, check_at_start, check_while_running
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
-from relay import (AT_BROKER, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
+from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
+                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
                    _stated_twice, released_orders, released_quantity, run_logs)
@@ -230,7 +231,6 @@ log = logging.getLogger("ibkr")
 # The adapter's name in every input it sends (event.AdapterIBKR; ADR 0025
 # point 3).
 SOURCE = "ibkr"
-ENVELOPE_VERSION = 1
 # The adapter's files beside its pending file (relay.PendingInput's own
 # suffixes are .handover, .refused, .not-handed-over, .run, .run-ended,
 # .corrections, .late-fills and .lock, and relay.OUTBOX_SUFFIX the outbox's).

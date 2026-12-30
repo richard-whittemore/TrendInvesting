@@ -1,8 +1,7 @@
 """The event types and schema versions the adapter writes and reads, from the one table (adapter/marketdata/kinds.py).
 
 A module unpacks or indexes the pair it uses, so it does not write the
-version a second time (ADR 0015). loop.py still holds
-some versions of its own. Nothing of the adapter is imported here, so every
+version a second time (ADR 0015). Nothing of the adapter is imported here, so every
 module of it can import this one.
 """
 import importlib.util
