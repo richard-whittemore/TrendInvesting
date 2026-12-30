@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from marketdata import __main__ as cli
-from marketdata import encode, history, nyse_calendar, record, sectors
+from marketdata import encode, history, massive, nyse_calendar, record, sectors
 from marketdata.tests.test_marketdata import NOW, make_client, midnight_ms
 from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata.tests.test_tidata import BASE, Job, after_settle, spy
@@ -556,6 +556,57 @@ def traced(call):
         return tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
+
+
+# Fetch through write (manual, Market data, "Memory the data job needs").
+# Both runs peaked at 189.52 MB for 390,000 synthetic dividends. The parsed
+# rows of all pages stay in memory until the write, so the peak grows with
+# the answer. About 40% headroom pins that cost while catching another
+# whole parsed copy. A retry may add at most about one page (189.52 MB / 20).
+ACQUISITION_PAGES = 20
+DIVIDENDS_PER_PAGE = 19500
+ACQUISITION_BUDGET = 256 * 1024 * 1024
+RETRY_ALLOWANCE = 10 * 1024 * 1024
+
+
+def acquisition_peak(retry):
+    # Build the fake server's queue before tracing. Each response is encoded
+    # by FakeOpener and parsed afresh by the client inside the measurement.
+    pages = [{"status": "OK", "results": []}]   # no splits
+    for i in range(ACQUISITION_PAGES):
+        day = (dt.date(2024, 4, 1) + dt.timedelta(days=36 * i)).isoformat()
+        rows = [{"id": "D{:02d}-{:05d}".format(i, n), "ticker": "X{:05d}".format(n),
+                 "ex_dividend_date": day, "cash_amount": 1, "currency": "USD", "frequency": 12}
+                for n in range(DIVIDENDS_PER_PAGE)]
+        page = {"status": "OK", "results": rows}
+        if i + 1 < ACQUISITION_PAGES:
+            page["next_url"] = massive.BASE + massive.DIVIDENDS + "?cursor=" + str(i + 1)
+        if retry and i == ACQUISITION_PAGES // 2:
+            pages.append(429)
+        pages.append(page)
+    client, opener, _ = make_client(*pages)
+    with tempfile.TemporaryDirectory() as d:
+        paths = []
+        peak = traced(lambda: paths.extend(history.record_actions(
+            client, dt.date(2024, 3, 28), dt.date(2026, 3, 27), d, now=lambda: NOW)))
+        size = os.path.getsize(paths[1])
+    return peak, size, [req.full_url for req in opener.requests[1:]]
+
+
+class AcquisitionMemoryTest(unittest.TestCase):
+    def test_acquiring_and_recording_paged_dividends_with_and_without_a_retry(self):
+        plain, size, urls = acquisition_peak(False)
+        retry, retried_size, retried_urls = acquisition_peak(True)
+        print("dividend acquisition peak {:.2f} MB, with one 429 {:.2f} MB for a {:.1f} MB recording".format(
+            plain / 1e6, retry / 1e6, size / 1e6))
+        self.assertEqual(len(urls), ACQUISITION_PAGES)
+        middle = ACQUISITION_PAGES // 2
+        self.assertEqual(retried_urls, urls[:middle + 1] + urls[middle:])
+        self.assertGreater(size, 48 * 1000 * 1000)
+        self.assertEqual(retried_size, size)
+        self.assertLess(plain, ACQUISITION_BUDGET)
+        self.assertLess(retry, ACQUISITION_BUDGET)
+        self.assertLess(retry - plain, RETRY_ALLOWANCE)
 
 
 class RecordedWindowCheckMemoryTest(unittest.TestCase):
