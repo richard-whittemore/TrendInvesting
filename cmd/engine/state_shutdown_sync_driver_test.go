@@ -189,6 +189,7 @@ func (r *shutdownRun) install(t *testing.T, done <-chan struct{}) func() {
 		t.Helper()
 		join()
 		if stillRunning {
+			stillRunning = false // report once: the cleanup calls restore again
 			t.Fatal("engine still running, shared globals left installed")
 		}
 	}
