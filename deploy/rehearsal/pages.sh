@@ -47,12 +47,26 @@ check_ira_data_page() {
   esac
 }
 
-# Both hook queries share the settle deadline. Signal only systemctl
-# (docs/development.md, "Ending processes").
+# Use a monotonic clock so neither a clock step nor rounding to whole
+# seconds changes the five-second limit (lightsail-deployment.md,
+# "What was rehearsed, and what was not").
+settle_now() { python3 -IS -c 'import time; print(time.monotonic_ns())'; }
+
+settle_remaining() {
+  local now remaining
+  now=$(settle_now) || return 1
+  [[ $now =~ ^[0-9]+$ ]] || return 1
+  remaining=$(($1 - now))
+  # A zero duration disables timeout. Never start a query at the deadline.
+  (( remaining > 0 && remaining <= 5000000000 )) || return 1
+  printf '%d.%09d' "$((remaining / 1000000000))" "$((remaining % 1000000000))"
+}
+
+# Signal only systemctl (docs/development.md, "Ending processes").
 settle_query() {
-  local remaining=$(($1 - SECONDS))
+  local remaining
+  remaining=$(settle_remaining "$1") || return 1
   shift
-  (( remaining > 0 )) || return 1
   timeout --foreground --kill-after=1 "$remaining" systemctl "$@"
 }
 
@@ -60,7 +74,7 @@ settle_query() {
 # (docs/runbooks/lightsail-deployment.md, "What was rehearsed, and what was not").
 # The caller resets the episode only before the first start.
 rehearse_failed_restart() {
-  local engine=$1 hook=$2 reports=$3 first second n jobs state i deadline
+  local engine=$1 hook=$2 reports=$3 first second n jobs state i start deadline
   n=$(($(instances) + 1))
   if systemctl start "$engine" 2>/dev/null; then fail "$engine started without its environment file"; fi
   # Each state is read by a checked assignment: a failed query is no reading.
@@ -83,14 +97,15 @@ rehearse_failed_restart() {
   # the hook is sampled six times half a second apart (about 3 seconds) and
   # every sample must show no job, an inactive hook and no new instance.
   # Allow five seconds in all, including the queries and the five sleeps.
-  deadline=$((SECONDS + 5))
+  start=$(settle_now) && [[ $start =~ ^[0-9]+$ ]] || fail "cannot read the settle clock"
+  deadline=$((start + 5000000000))
   for i in 1 2 3 4 5 6; do
     jobs=$(settle_query "$deadline" list-jobs --no-legend --no-pager "$hook") || fail "cannot check jobs for $hook"
     test -z "$jobs" || fail "another hook was queued: $jobs"
     state=$(settle_query "$deadline" show -p ActiveState --value "$hook") || fail "cannot query $hook state"
     test "$state" = inactive || fail "$hook is not inactive"
     test "$(instances)" -eq "$n" || fail "the already-failed $engine started another hook"
-    (( SECONDS < deadline )) || fail "checking $hook after retry took 5 seconds"
+    settle_remaining "$deadline" >/dev/null || fail "cannot confirm $hook within 5 seconds after retry"
     test "$i" = 6 || sleep 0.5
   done
 }

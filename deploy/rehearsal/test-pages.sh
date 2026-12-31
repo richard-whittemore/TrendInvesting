@@ -154,7 +154,26 @@ right >"$probe/posts.pages"
 if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted only earlier bodies"; fi
 right >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
+# Go RFC3339Nano drops trailing zeroes (cmd/reporter/main.go, delivered).
+nano=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)))')
+for fraction in 1 12 123 1234 12345 123456 1234567 12345678 123456789; do
+  if ! (delivery "${valid/$sent_at/$nano.${fraction}Z}"); then wrong "refused a send time with ${#fraction} fractional digits"; fi
+done
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
+# Add one member to an otherwise valid delivery (cmd/reporter/state_test.go,
+# TestUnreadableDeliveryStateStopsTheFiring). A repeat may name bookkeeping,
+# and the alert part of a key may contain another pipe.
+with_member() { delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},$1}"; }
+if ! (with_member '"baselines":{"ntfy":"0001-01-01T00:00:00Z"},"repeats":{"runs|old|run":1}'); then
+  wrong "refused a zero baseline or a bookkeeping count"
+fi
+for member in '"foo":1' '"baselines":null' '"baselines":[]' '"baselines":{"ntfy":null}' '"baselines":{"ntfy":"invalid"}' \
+    '"repeats":null' '"repeats":[]' '"repeats":{"receipt:pushover:fixture:1|old":1}' \
+    '"repeats":{"cancel:receipt:pushover:fixture:1|old":1}' '"repeats":{"ntfy-old":1}' \
+    '"repeats":{"|old":1}' '"repeats":{"ntfy|":1}' '"repeats":{"ntfy|old":null}' \
+    '"repeats":{"ntfy|old":"1"}' '"repeats":{"ntfy|old":true}' '"repeats":{"ntfy|old":9223372036854775808}'; do
+  if (with_member "$member") >/dev/null 2>&1; then wrong "accepted invalid delivery member $member"; fi
+done
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
     "${valid/$sent_at/${sent_at%Z}.000000７８９Z}" \
     "${valid/keys/other}" "${valid/receipt:/cancel:receipt:}" "${valid/:-:/::}" "${valid/:-:/:bad!:}" \
@@ -162,10 +181,12 @@ for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-i
     "${valid/operational/capital-safety}" "$valid trailing" \
     "{\"keys\":[$channels,\"$receipt-other\"],\"sent\":{$sent}}" "{\"keys\":[$channels],\"other\":\"$receipt\",\"sent\":{$sent}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,$held_entry}}" \
-    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{$sent}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"repeats\":{\"held:old|$key\":1}}"; do
   if (delivery "$bad") >/dev/null 2>&1; then wrong "accepted invalid delivery $bad"; fi
 done
+duplicate="{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"sent\":{$sent}}"
+if said=$(delivery "$duplicate" 2>&1); then wrong "accepted duplicate sent members"; fi
+grep -qxF 'duplicate member in delivery record' <<<"$said" || wrong "wrong duplicate sent refusal: $said"
 
 # A reporter-stage boundary retry: the hook paged a near failure just
 # before 16:00 and held nothing, then the reporter held the same run just
@@ -192,6 +213,9 @@ hold() {
 }
 hold "$key" "$hook_at"
 expect "hook timestamp" "$hook_at" "$(held_at "$key" 2026-10-30T10:00:00Z)"
+refreshed=2026-10-30T09:55:00.12345679Z
+hold "$key" "$refreshed"
+expect "nanosecond refresh" "$refreshed" "$(held_at "$key" 2026-10-30T10:00:00Z "$hook_at")"
 for at in "$hook_at" 2026-10-30T09:55:00Z invalid; do
   hold "$key" "$at"
   if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
@@ -214,15 +238,27 @@ restart_case() (
   # After the refused retry the hook is sampled over a settle period; a
   # "late-" fault shows a second hook only at the third sample.
   late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
+  # Start three quarters of a second into a tick. Five 950 ms intervals
+  # cross five whole seconds but leave 250 ms for the last two queries
+  # (lightsail-deployment.md, "What was rehearsed, and what was not").
+  settle_now() {
+    if test "$fault" = clock-error && test "$naps" = 1; then return 1; fi
+    if test "$fault" = overrun && test "$naps" = 1; then echo 6750000000; return; fi
+    if test "$fault" = at-limit && test -e "$reports/last-state"; then echo 5750000000; return; fi
+    echo $((750000000 + naps * 950000000))
+  }
+  rm -f "$reports/last-state"
   sleep() {
     naps=$((naps + 1))
     test "$naps" -le 10 || fail "the settle period is not bounded"
-    if test "$fault" = overrun; then SECONDS=$((SECONDS + 6)); fi
-    if test "$fault" = budget && test "$naps" = 1; then SECONDS=$((SECONDS + 2)); fi
   }
   timeout() {
-    [[ $1 = --foreground && $2 = --kill-after=1 && $3 =~ ^[1-5]$ ]] || exit 2
-    if [[ $fault = budget && $naps -gt 0 && $3 -gt 3 ]]; then exit 2; fi
+    [[ $1 = --foreground && $2 = --kill-after=1 ]] || exit 2
+    [[ $3 =~ ^([0-4]\.[0-9]+|5\.0+)$ && ! $3 =~ ^0\.0+$ ]] || exit 2
+    if [[ $fault = budget && $naps = 5 && ! $3 =~ ^0\.250*$ ]]; then
+      echo "expected 0.25 seconds remaining, got $3" >&2
+      exit 2
+    fi
     shift 3
     if [[ $fault = stall-jobs && $2 = list-jobs || $fault = stall-state && $2 = show ]]; then return 124; fi
     "$@"
@@ -250,6 +286,7 @@ restart_case() (
         if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi
         test "$fault" != "query-$(awk "END {print NR}" "$reports/engine-shows")" ;;
       "show -p ActiveState --value $hook")
+        if test "$naps" = 5; then : >"$reports/last-state"; fi
         if late active; then echo activating; else echo inactive; fi
         test "$fault" != hook-query ;;
       "list-jobs --no-legend --no-pager $hook")
@@ -265,7 +302,7 @@ restart_case() (
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
 restart_case budget || wrong "settle queries did not share the remaining budget"
-for fault in overrun stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
+for fault in overrun at-limit clock-error stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
   if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
 done
 
