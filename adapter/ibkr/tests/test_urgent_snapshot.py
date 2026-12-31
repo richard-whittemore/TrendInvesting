@@ -322,8 +322,9 @@ class ExtraSnapshotTests(unittest.TestCase):
                 return get(0)
 
             with mock.patch.object(conn.inbox, "get", wake):
-                resync()
+                result = resync()
             self.assertGreater(self.clock(), deadline)
+            return result
 
         with mock.patch.object(conn, "resync_open_orders", side_effect=settle) as settled:
             loop.step()

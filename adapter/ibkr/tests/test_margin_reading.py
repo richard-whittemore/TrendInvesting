@@ -292,7 +292,12 @@ class ReadingTests(unittest.TestCase):
         loop.step()
         self.assertEqual(self.asked(), asked)
         self.assertEqual(self.sent(), [], "its late end was just taken: the link is not quiet yet")
+        # Minutes pass on the wall but not on the monotonic clock: the quiet is
+        # measured on the monotonic clock alone, so this tick is refused too.
         self.wall = ny(WEDNESDAY, 9, 50)
+        loop.step()
+        self.assertEqual((self.asked(), self.sent()), (asked, []), "the wall clock never ends the quiet")
+        self.wall = ny(WEDNESDAY, 9, 55)
         self.clock.now = deadline + 0.001
         loop.step()
         self.assertEqual(self.fake.called("req_account_updates")[asked:],
@@ -876,12 +881,17 @@ class ReadingTests(unittest.TestCase):
         self.assertLess(added, 100_000)
 
 
+# Adapter steps a scenario keeps taking after its last expected effect.
+SETTLE_STEPS = 200
+
+
 class MarginScenarioTest(ScenarioTest):
     def read_ticks(self, ticks, *, sale=False):
         """Advance after the start's reconciliation and each committed reading (ADR 0025 point 5, ADR 0026 point 6)."""
         s = self.s
         reconciled = len(s.of(RECONCILIATION_TYPE))
         clock = Clock()
+        settled = [0]
 
         def sleep(seconds):
             clock.now += seconds
@@ -896,7 +906,12 @@ class MarginScenarioTest(ScenarioTest):
                 return False
             committed = len(s.of(MARGIN_READING_TYPE))
             if committed == len(ticks):
-                return not sale or bool(s.gateway.placed and self.accepted())
+                if sale and not (s.gateway.placed and self.accepted()):
+                    return False
+                # Keep stepping after the last expected effect, so a second or a
+                # late sale in the same session is still seen by the caller.
+                settled[0] += 1
+                return settled[0] > SETTLE_STEPS
             at, values = ticks[committed]
             if s.clock.now() < at:
                 clock.now += connection.ACCOUNT_VALUES_QUIET + 0.001
