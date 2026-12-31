@@ -76,13 +76,24 @@ def handle(handler, method, body, log):
             status, out = 200, _issue_json(issue)
         elif issue is not None and sub is None and method == "PATCH":
             # Only the close the reporter makes (cmd/reporter/issues.go,
-            # CloseIssue) is applied; any other field is refused, never dropped.
-            change = json.loads(body or b"{}")
-            if set(change) <= {"state", "state_reason"}:
+            # CloseIssue) is applied: a JSON object whose state, if given, is
+            # "open" or "closed". state_reason is accepted and not kept (the
+            # stand-in records no reason). A body that is not such an object,
+            # another state or any other field is refused with 422, never
+            # dropped and never left unanswered.
+            try:
+                change = json.loads(body or b"{}")
+            except ValueError:
+                change = None
+            if (
+                isinstance(change, dict)
+                and set(change) <= {"state", "state_reason"}
+                and change.get("state", issue["state"]) in ("open", "closed")
+            ):
                 issue["state"] = change.get("state", issue["state"])
                 status, out = 200, _issue_json(issue)
             else:
-                status, out = 422, {"message": "Validation Failed: the stand-in applies only state"}
+                status, out = 422, {"message": "Validation Failed: the stand-in applies only a state of open or closed"}
         elif issue is not None and sub == "comments" and method == "GET":
             status, out = 200, [{"body": c, "user": {"id": SELF_ID}} for c in issue["comments"]]
         elif issue is not None and sub == "comments" and method == "POST":

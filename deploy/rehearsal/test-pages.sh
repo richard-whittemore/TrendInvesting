@@ -185,9 +185,14 @@ expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" 2026-10-30T10:0
 # starts a hook, and that hook must finish before the retry.
 restart_case() (
   local fault=$1 engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
-  local starts=0 waited=no
+  local starts=0 waited=no naps=0
   : >"$reports/hook-instances"
   : >"$reports/engine-shows"
+  : >"$reports/hook-samples"
+  # After the refused retry the hook is sampled over a settle period; a
+  # "late-" fault shows a second hook only at the third sample.
+  late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
+  sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the settle period is not bounded"; }
   instances() { awk "END {print NR}" "$reports/hook-instances"; }
   run_of() {
     if test "$fault" = stale; then printf '%032d\n' 1; else printf '%032d\n' "$starts"; fi
@@ -211,18 +216,21 @@ restart_case() (
         if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi
         test "$fault" != "query-$(awk "END {print NR}" "$reports/engine-shows")" ;;
       "show -p ActiveState --value $hook")
-        echo inactive
+        if late active; then echo activating; else echo inactive; fi
         test "$fault" != hook-query ;;
       "list-jobs --no-legend --no-pager $hook")
-        if test "$fault" = queued; then echo "17 $hook start waiting"; fi ;;
+        echo >>"$reports/hook-samples"
+        if late instance; then echo "$engine $(run_of)" >>"$reports/hook-instances"; fi
+        if test "$fault" = queued || late job; then echo "17 $hook start waiting"; fi ;;
       *) fail "unexpected systemctl $*" ;;
     esac
   }
   rehearse_failed_restart "$engine" "$hook" "$reports" || exit 1
-  test "$starts $waited" = "2 yes"
+  test "$starts $waited" = "2 yes" || exit 1
+  test "$fault" != ok || test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 6 || fail "the hook was not sampled over the settle period"
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
-for fault in inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query; do
+for fault in inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
   if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
 done
 

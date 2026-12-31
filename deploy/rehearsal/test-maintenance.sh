@@ -97,18 +97,28 @@ sample_case() (
     esac
     if test "$fault" = other; then echo InvocationID=other; else echo "InvocationID=$run"; fi >>"$sample"
   }
+  # The journal is read again, a bounded number of times, until the firing's
+  # end line is there: "late" shows it only at the third read.
+  # Each read runs in a command substitution, so the count is kept in a file.
+  local naps=0 reads=$reports/journal-reads
+  : >"$reads"
+  sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"; }
   journalctl() {
     test "$*" = "-q _SYSTEMD_INVOCATION_ID=$reporter_run -o cat --no-pager" || fail "unexpected journalctl $*"
-    echo "reporter: heartbeat sent"
+    echo >>"$reads"
+    if test "$fault" = empty; then return 0; fi
+    if test "$fault" = late && test "$(wc -l <"$reads")" -lt 3; then echo "reporter: heartbeat withheld"; return 0; fi
     if test "$fault" = soft; then
       echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
     fi
     if test "$fault" = journal; then return 1; fi
+    echo "$reporter_firing_end"
   }
   second_data_firing "$run"
 )
 sample_case ok || fail "refused a fresh failed sample"
-for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing; do
+sample_case late || fail "refused a firing whose end line reached the journal late"
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
 done
 
@@ -147,7 +157,11 @@ expiry_case() (
   instances() { echo 0; }
   systemctl() {
     case "$*" in
-      "start ti-data.service") ti-maintenance is-open || fail "failure outside window"; return 1 ;;
+      # "slow": the start takes the stand-in unit's whole TimeoutStartSec= (20 s).
+      "start ti-data.service")
+        ti-maintenance is-open || fail "failure outside window"
+        if test "$fault" = slow; then clock=$((clock + 20)); fi
+        return 1 ;;
       "show -p Result --value ti-data.service")
         if test "$fault" = timed-out; then echo timeout; else echo exit-code; fi ;;
       "show -p InvocationID --value ti-data.service") echo "$invocation" ;;
@@ -162,6 +176,9 @@ expiry_case() (
   }
   wait_hook() {
     test "$*" = "1 ti-unit-failed@ti-data.service.service" || fail "wrong hook"
+    # The hook may take its whole 15-second deadline, and must hold inside the window.
+    if test "$fault" = slow; then clock=$((clock + 15)); fi
+    ti-maintenance is-open || fail "the window expired before the hook's deadline"
     if test "$fault" = missing; then echo '{}' >"$reports/unit-failures.json"; return; fi
     printf '{"sent":{"held:%s|unit-failed:ti-data.service/%s":"2026-10-28T15:06:41Z"}}' \
       "$(window_until "$marker")" "$invocation" >"$reports/unit-failures.json"
@@ -194,6 +211,7 @@ expiry_case() (
   test "$delivered" = yes
 )
 expiry_case ok || fail "refused a held data failure released at expiry"
+expiry_case slow || fail "refused a slow data job start and hook inside the expiry window"
 for fault in missing paged early removed trailing touched hung timed-out; do
   if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
 done

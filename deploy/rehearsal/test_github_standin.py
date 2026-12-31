@@ -26,9 +26,10 @@ class Handler:
         pass
 
 
-def call(method, path, body=None):
+def call(method, path, body=None, raw=None):
     h = Handler(github_standin.PREFIX + "/repos/owner/repo" + path)
-    raw = json.dumps(body).encode() if body is not None else b""
+    if raw is None:
+        raw = json.dumps(body).encode() if body is not None else b""
     github_standin.handle(h, method, raw, lambda line, b: None)
     return h.status, json.loads(h.wfile.getvalue())
 
@@ -90,6 +91,24 @@ class StandIn(unittest.TestCase):
         self.assertEqual((issue["state"], issue["body"], [lb["name"] for lb in issue["labels"]]), ("open", "x", ["alert"]))
         self.assertEqual(call("PATCH", "/issues/1", {"state": "closed", "state_reason": "completed"})[0], 200)
         self.assertEqual(call("GET", "/issues/1")[1]["state"], "closed")
+
+    def test_issue_patch_refuses_a_body_that_is_not_an_object(self):
+        # Each refusal is an answer, never a dropped connection.
+        call("POST", "/issues", {"body": "x", "labels": ["alert"]})
+        for raw in (b'["state"]', b'"closed"', b"null", b"42", b"{not json"):
+            status, out = call("PATCH", "/issues/1", raw=raw)
+            self.assertEqual(status, 422, raw)
+            self.assertIn("message", out)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "open")
+
+    def test_issue_patch_accepts_only_open_or_closed(self):
+        call("POST", "/issues", {"body": "x", "labels": ["alert"]})
+        for state in ("reopened", "", None, 1, ["closed"]):
+            self.assertEqual(call("PATCH", "/issues/1", {"state": state})[0], 422, state)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "open")
+        self.assertEqual(call("PATCH", "/issues/1", {"state": "closed"})[0], 200)
+        self.assertEqual(call("PATCH", "/issues/1", {"state": "open"})[0], 200)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "open")
 
     def test_listing_honours_the_label_filter(self):
         call("POST", "/issues", {"title": "a", "body": "x", "labels": ["alert"]})

@@ -348,13 +348,22 @@ wait_hook() {
   fail "$unit did not complete within 15 seconds"
 }
 
+# The reporter logs no line of its own at the end of every firing (a clean
+# firing may log nothing), so the rehearsal's drop-in on the reporter unit
+# adds one: an ExecStopPost= that runs once the reporter has exited, in the
+# same invocation, and prints this line (rehearse_data_hold).
+reporter_firing_end='rehearsal: reporter firing ended'
+
 # A resolve-only sample error is soft (cmd/reporter/unitfailed.go, unitStep).
 # Silence counts only if this firing queried the same still-failed run, got
 # an answer report.ParseSystemdShow accepts whole (each line trimmed, blank
 # lines skipped, every other line a property name, '=' and a value, no
-# property twice), and logged no sampling error for the data job.
+# property twice), and logged no sampling error for the data job. The
+# absence of that error is read only from a journal that holds the firing's
+# end line, waited for up to 5 seconds: an empty or partly written journal
+# proves nothing (ADR 0019, "Alerting": fail closed).
 second_data_firing() {
-  local run=$1 sample=$reports/data-sample firing log
+  local run=$1 sample=$reports/data-sample firing log ended=no
   rm -f "$sample" || fail "cannot clear the previous reporter sample"
   systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
   awk -v run="$run" '
@@ -370,7 +379,12 @@ second_data_firing() {
   ' "$sample" || fail "the second reporter firing did not sample failed ti-data.service/$run in an answer the reporter reads whole: $(cat "$sample")"
   firing=$(systemctl show -p InvocationID --value ti-reporter@boost.service) || fail "cannot read the second reporter firing's invocation"
   [[ $firing =~ ^[0-9a-f]{32}$ ]] || fail "invalid reporter invocation: $firing"
-  log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+  for _ in $(seq 10); do
+    log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+    if grep -qxF "$reporter_firing_end" <<<"$log"; then ended=yes; break; fi
+    sleep 0.5
+  done
+  test "$ended" = yes || fail "the second reporter firing's journal has no end line within 5 seconds: $log"
   if awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { found = 1 } END { exit !found }' <<<"$log"; then
     fail "the second reporter firing could not sample ti-data.service: $log"
   fi
@@ -399,7 +413,7 @@ ExecStart=/bin/sh -c 'echo "ti-data: HTTP 403 for session 2026-10-23, marker-W" 
 UNIT
   install -D -m 0755 /deploy/rehearsal/data-sample.sh "$stand/systemctl"
   install -d "$dropin"
-  printf '[Service]\nEnvironment=PATH=%s:/usr/bin:/bin\n' "$stand" >"$dropin/data-sample.conf"
+  printf '[Service]\nEnvironment=PATH=%s:/usr/bin:/bin\nExecStopPost=/bin/echo %s\n' "$stand" "$reporter_firing_end" >"$dropin/data-sample.conf"
   systemctl daemon-reload
   data_window "$1" /run/ti-maintenance/maintenance.json
   systemctl reset-failed ti-data.service
@@ -411,10 +425,13 @@ UNIT
 }
 
 # Exercise both ways a hold ends (docs/manual/alerts-and-dashboard.md,
-# "Maintenance windows"). Allow the expiry hook its full 15-second deadline.
+# "Maintenance windows"). The expiry window outlasts the slowest start the
+# drill accepts (the stand-in's TimeoutStartSec=, 20 seconds; a start that
+# ends by that timeout is Result=timeout and fails the drill) plus the hook's
+# full 15-second deadline, so the hook always holds inside it.
 data_window() {
   local mode=$1 marker=$2 duration=10m before until_time data_run key held left original rc=0 result
-  if test "$mode" = expiry; then duration=20s; fi
+  if test "$mode" = expiry; then duration=40s; fi
   before=$(instances)
   window_baseline
   ti-maintenance start "$duration" >/dev/null || fail "ti-maintenance start failed"
@@ -447,7 +464,7 @@ data_window() {
       ti-maintenance end >/dev/null || fail "ti-maintenance end failed" ;;
     expiry)
       left=$(ti-maintenance left) || fail "cannot read time left in the window"
-      [[ $left =~ ^[1-9][0-9]?$ && $left -le 20 ]] || fail "no open expiry window after the hold: $left"
+      [[ $left =~ ^[1-9][0-9]?$ && $left -le 40 ]] || fail "no open expiry window after the hold: $left"
       sleep "$((left + 1))"
       ti-maintenance status | grep -qx 'maintenance window closed' || fail "the window did not expire"
       check_window_pages 0 "before the first firing after expiry"
