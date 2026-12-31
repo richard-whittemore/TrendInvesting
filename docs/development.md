@@ -688,9 +688,10 @@ Use the partition from another successful shard's `engine-K.json` to find the
 slow shard's tests. Remeasure them and the largest recorded tests with the
 commands below. Update `scripts/go-test-shards/engine-times.json` in the
 same pull request and check the new shard times on both architectures.
-The file holds CI-scaled weights, so scale remeasured or newly added local
-seconds by their group's factor (the rescale steps below) before merging
-them, or the merged entries skew the next partition.
+The file holds CI-scaled weights, so remeasured or newly added entries in
+raw local seconds are only approximate beside them. After merging any, check
+every shard's CI wall time on both architectures against the budget; if the
+shards drift apart, refresh the whole file and rescale it (below).
 If one test dominates a shard, split it into independent top-level tests.
 Subtests always run with their parent.
 
