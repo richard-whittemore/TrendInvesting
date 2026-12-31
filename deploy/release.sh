@@ -3105,6 +3105,19 @@ if ! flush "$releases/$prev"; then
     done
   fi
   next="Check the disk, ${first}then finish it: sudo ti-release$(finish_flag) $prev$at_fresh_run, which records it and finishes the rollback$weekend_note"
+  # A copy left whose checksum is gone stops the finishing command for the
+  # owner (restored_kept), and removing it by hand would pass over that stop,
+  # so everything stays in place; a checksum left alone can still be checked
+  # against the installed program, so its removal stays above (fail closed,
+  # docs/manual/server.md, "After an install or rollback that died").
+  for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
+    k=$releases/$prev/$(kept_name "$p")
+    if test -f "$k" && test ! -e "$k.sha256" && test ! -L "$k.sha256"; then
+      next="Check the disk, keep every copy and checksum left in $releases/$prev in place, and stop and ask the owner to decide which program should be installed: a copy kept with $prev has no checksum, so the finishing command, sudo ti-release$(finish_flag) $prev$at_fresh_run, stops until then$weekend_note"
+      break
+    fi
+  done
   # The hand-installed build has no tag to install again, and what is left
   # with it may be the only record of a program, so nothing is removed.
   if test "$prev" = initial; then next="Check the disk, keep any copies and checksums left in $releases/initial, and stop and ask the owner: there is no tag to finish it with"; fi

@@ -6059,9 +6059,13 @@ says "$what" "could not be forced to disk after a kept copy or its checksum coul
 if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
 expect "$what: the mark" marked "$(marked)"
 # The copy is left without its checksum, so the finishing command stops for
-# the owner until that copy is gone: the message puts the removal first
-# (docs/manual/server.md, "After an install or rollback that died").
-says "$what" "Check the disk, remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
+# the owner, and removing that copy by hand would pass over that stop: the
+# message says to keep everything in place and ask the owner, and never to
+# remove it (fail closed, docs/manual/server.md, "After an install or rollback
+# that died").
+says "$what" "Check the disk, keep every copy and checksum left in $TI_PREFIX/releases/v1.1.0 in place, and stop and ask the owner to decide which program should be installed: a copy kept with v1.1.0 has no checksum, so the finishing command, sudo ti-release v1.1.0, stops until then"
+if grep -qF "remove what" "$work/out"; then fail "$what says to remove what is left: $(cat "$work/out")"; fi
+if grep -qF "by hand once the installed programs are known good" "$work/out"; then fail "$what says to remove a copy by hand: $(cat "$work/out")"; fi
 # The finishing command replaces the weekend programs put back from the copies
 # kept with v1.1.0, so the message says to run it at a weekend
 # (docs/manual/server.md, "After an install or rollback that died").
@@ -6069,6 +6073,7 @@ says "$what" "it also replaces the weekend programs put back from the copies kep
 expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
 says "$what: the finishing command before the removal" "no checksum was recorded for that copy"
 expect "$what: the mark before the removal" marked "$(marked)"
+# Only once the owner has decided is the copy removed by hand.
 rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed"
 expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
 expect "$what: current after it" v1.1.0 "$(state current)"
@@ -6084,6 +6089,9 @@ run v1.3.0 >/dev/null
 expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256 FAKE_SYNC_PREVIOUS=v1.3.0 FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
 says "$what" "removed the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed but not its checksum"
 says "$what" "could not be forced to disk after a kept copy or its checksum could not be removed"
+# Only a checksum is left, which the installed program can be checked against,
+# so the message still puts its removal first.
+says "$what" "Check the disk, remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
 expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
 says "$what: the finishing command before the removal" "its copy is missing, though its checksum was recorded"
 rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256"
