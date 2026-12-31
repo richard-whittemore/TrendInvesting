@@ -367,7 +367,7 @@ def _exact_financial_text(path, text):
     if fault:
         raise relay.OutboxInvalid(f"pending {path} {fault}")
     try:
-        json.loads(text, parse_float=_finite_exact)
+        json.loads(text, parse_float=_finite_exact, parse_int=_whole_exact)
     except relay.engine_log.Inexact as err:
         token, value = err.args
         token = token if len(token) <= 40 else f"{token[:40]}\u2026 ({len(token)} characters)"
@@ -379,9 +379,11 @@ def _exact_financial_text(path, text):
 def _finite_exact(token):
     """engine_log's exact float, except that a number past a float's range reads as its infinity.
 
-    That number keeps the named refusal its judged field gets, and a queued
-    copy of it cannot be written (relay.FileNotEncodable), so it is never
-    saved rounded (ADR 0019; docs/manual/ibkr-adapter.md, "The margin ratio").
+    This check does not refuse that number. In a judged field its own
+    figure check names the refusal; in a field the guard does not judge it
+    passes here and is stopped later, when its queued copy cannot be
+    written (relay.FileNotEncodable), so it is never saved rounded (ADR
+    0019; docs/manual/ibkr-adapter.md, "The margin ratio").
     """
     try:
         return relay.engine_log._exact_float(token)
@@ -389,6 +391,26 @@ def _finite_exact(token):
         if math.isfinite(err.args[1]):
             raise
         return err.args[1]
+
+
+def _whole_exact(token):
+    """A whole JSON number, or Inexact when its float, which the engine reads, is not that number.
+
+    The engine reads every JSON number as a float64, so a whole number such
+    as 2**53 + 1 would be read, and later saved, as its neighbour. Unlike a
+    decimal past a float's range, a whole number past it is read here as an
+    exact integer, so no later write refuses it as an infinity: it is
+    refused here, as reading as one (fail closed, AGENTS.md; ADR 0015; ADR
+    0019; docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    value = int(token)
+    try:
+        as_float = float(value)
+    except OverflowError:
+        raise relay.engine_log.Inexact(token, math.inf) from None
+    if as_float != value:
+        raise relay.engine_log.Inexact(token, as_float)
+    return value
 
 
 def start_refusals(pending, outbox, delivery, *, saved=None):

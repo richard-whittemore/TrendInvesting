@@ -459,6 +459,40 @@ class PendingFinancialTextTests(unittest.TestCase):
                                        "cannot hold exactly", outbox_guard._CHECK_ANY)
                 self.assertNotIn("released no orders", message)
 
+    def test_an_inexact_pending_whole_number_stops_the_start(self):
+        # A whole number is read as a float too: 2**53 + 1 reads as 2**53. It
+        # is stated in a field no figure check reads, beside the unjudged name.
+        for kind, (item, _, name) in self.inputs().items():
+            with self.subTest(kind=kind):
+                path = self.rewritten(item, name, b'"note": 9007199254740993, ' + name)
+                message = self.refused(f"pending {path} states the number 9007199254740993 that the adapter "
+                                       "cannot hold exactly: as a float it reads as 9007199254740992.0",
+                                       outbox_guard._CHECK_ANY)
+                self.assertNotIn("released no orders", message)
+
+    def test_a_small_pending_whole_number_still_passes_the_guard(self):
+        for kind, (item, _, name) in self.inputs().items():
+            with self.subTest(kind=kind):
+                adapter = self.fresh()
+                self.rewritten(item, name, b'"note": 5, ' + name)
+                self.assertEqual(outbox_guard.start_refusals(adapter.pending, adapter.outbox, adapter.delivery)[0],
+                                 [])
+
+    def test_a_whole_number_past_a_floats_range_stops_the_start(self):
+        # json keeps such a whole number exact, so no later write refuses it
+        # as an infinity, but the engine cannot read it as a float64.
+        token = "1" + "0" * 400
+        for kind, (item, _, name) in self.inputs().items():
+            with self.subTest(kind=kind):
+                path = self.rewritten(item, name, b'"note": ' + token.encode() + b", " + name)
+                self.refused(f"pending {path} states the number {token[:40]}\u2026 (401 characters) that the "
+                             "adapter cannot hold exactly: as a float it reads as inf", outbox_guard._CHECK_ANY)
+
+    def test_a_decimal_past_a_floats_range_is_left_to_the_queued_copy(self):
+        # Read as its infinity here; its queued copy cannot be written
+        # (relay.FileNotEncodable).
+        self.assertIsNone(outbox_guard._exact_financial_text("p", '{"x": 1e400}'))
+
     def test_a_case_variant_of_a_nested_field_stops_the_start(self):
         for kind, (item, _, name) in self.inputs().items():
             with self.subTest(kind=kind):

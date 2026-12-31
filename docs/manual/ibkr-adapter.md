@@ -369,7 +369,10 @@ summary is no longer used.
   case-insensitive match"), or if it states a number more exactly than
   the adapter can hold ("states the number 100.50000000000000000001 that
   the adapter cannot hold exactly"): the adapter would otherwise read, and
-  later save, a different figure from the one the file states. Nothing is
+  later save, a different figure from the one the file states. Whole
+  numbers are checked too: the engine reads every number as a
+  floating-point number, so 9007199254740993 (one more than 2 to the 53rd)
+  is refused, as is a whole number too large for one at all. Nothing is
   removed, replayed or rewritten. Leave the files intact and give the
   message to the developer. If the pending ID is ambiguous, changes or
   cannot be verified, **check IBKR for any order the input released**.
