@@ -117,7 +117,7 @@ check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main-ci' | head -n 1 |
   || fail "the go-amd64 job installs the verified shellcheck after the step that runs make check-main-ci"
 
 # A push to a pull request cancels the unfinished jobs of the head it replaced,
-# and marking a draft ready cancels its light-set jobs, which the full run
+# and marking a draft ready cancels its light-set jobs, which the ready run
 # repeats; a re-run keeps its event, so re-running an older run does the same
 # to the newer run, which only blocks the merge. No other event cancels a job:
 # a reopened pull request's jobs are for the same head, and they and a run on
@@ -141,7 +141,8 @@ printf '    needs:\n      - first\n\n      - second\n      # last job\n      - r
 second
 rule-surface-append-only" ] || fail "a blank line or comment cut short the needs list"
 
-needed=$(needed_jobs "$ci")
+# Several jobs need the same changed-paths output (docs/development.md, "What CI runs").
+needed=$(needed_jobs "$ci" | sort -u)
 [ -n "$needed" ] || fail "cannot read the gating jobs from ci.yml"
 for name in $needed; do
   job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")

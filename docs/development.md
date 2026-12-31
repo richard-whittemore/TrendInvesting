@@ -54,7 +54,7 @@ The guard does not trace products across statements or function calls, including
 inlined callees. CI runs the Go suite on amd64 and arm64 against the same committed
 goldens; sensitive fixtures remain necessary to expose semantic divergence.
 The required check `go` succeeds only when every job that gates a merge succeeds
-("What CI runs", below), both architectures' among them.
+("What CI runs", below), including both architectures on full runs.
 
 ## Source comment standard
 
@@ -117,13 +117,13 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Local checks
 
-Before pushing, run the tests for what you changed and `make lint`. CI runs the
-full suite on every push to a pull request that is not a draft, and it gates the
-merge (`AGENTS.md`, rule 2); a draft runs the light set only ("What CI runs"). A
+Before pushing, run the tests for what you changed and `make lint`. CI gates
+the merge (`AGENTS.md`, rule 2). Drafts and docs-only pull requests run the
+light set. Other ready pull requests run the full suite ("What CI runs"). A
 new push cancels the unfinished jobs of the head it replaced, whose `go` check
 then fails; the merge reads only the current head's result. Marking a draft
 ready for review cancels the unfinished light-set jobs of its last run, which
-the full run repeats on the same head; that run's `go (draft)` check also
+the ready run repeats on the same head; that run's `go (draft)` check also
 fails, which can only hold a merge back. Only a run for a push to the pull
 request (`synchronize`) or for marking it ready (`ready_for_review`) cancels a
 job, and only an unfinished job of another run of the same pull request
@@ -262,41 +262,46 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 CI splits `make check` across parallel amd64 runners.
 
-A ready pull request starts 26 jobs and a push to `main` starts 25.
-At most 22 can run at once on a ready pull request. Three summaries wait
-for their matrices and `go` waits for the summaries. A draft runs only the
-**light set**. The **full set** runs once the pull request is ready for review.
+A ready pull request runs 26 jobs unless it changes only documentation.
+A docs-only pull request or a draft starts four jobs. A push to `main`
+always runs the full suite (25 jobs). CodeQL's `CodeQL` and `Analyze (go)`
+checks run separately under GitHub's default setup and are unchanged.
 
 | Set | Jobs | Runs on |
 |---|---|---|
-| light | `go-amd64` (including lint and the race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
-| full | the five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, the five `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
+| light | `go-amd64` (including `manualaudit`, `coverageaudit` and the other race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only` and `go` | Every run except that `rule-surface-append-only` skips pushes to `main`. |
+| full (additional jobs) | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, seven `deploy-amd64-shard` jobs and `deploy-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
-A draft's push starts four jobs. Marking the pull request ready for review
-(`ready_for_review`) starts a full run on the same head, and so does every later
-push while it is not a draft. The workflow listens to `opened`, `synchronize`,
-`reopened` and `ready_for_review` only, so an edit to the title or body starts
-no run and cancels none. Converting a pull request back to a draft starts no run
-either; its next push runs the light set. CodeQL (GitHub's default setup, with
-the `CodeQL` and `Analyze (go)` checks) is not part of this workflow and runs as
-before.
+The changed-paths step in `rule-surface-append-only` uses that job's full
+checkout. It runs `scripts/ci-jobs/changed_paths.py` from the event's base
+commit so a change to the classifier cannot grant itself a skip. If that
+copy is unavailable, CI selects the full set. The script compares the PR
+head to the merge base of the event's two commits. Git lists NUL-separated
+paths with rename detection off so both the old and new names count.
+`docs_only=true` requires a nonempty list where each path is under `docs/`,
+ends in `.md` or has a basename starting with `README`. Files ending in
+`.go`, `.py` or `.sh`, files named `Makefile` or `go.mod`, and paths under
+`.github/workflows/` always require a full run on a ready pull request.
+An unavailable, ambiguous or incomplete diff and a missing output also
+select the full set. The full-set jobs use a status function in their
+conditions so the skipped rule-surface check on `main` never skips them.
 
-On a draft the summary job is named `go (draft)`. It passes when the light set
-succeeded and every full-set job was skipped, and says so. It never reports as
-`go`, so a draft's run, or a re-run of one after the pull request was marked
-ready (a re-run keeps its event, draft included), cannot supply the `go` that
-`main` requires. Everywhere else the job is `go`, and it fails unless every job
-it needs succeeded: a skipped full-set job fails it. The draft decision reads
-`github.event.pull_request.draft` from the event, as the full set's conditions
-do, and never a job's result, so a light job that failed, or a job skipped
-because the one it needs failed, is never taken for a draft's skip. Whoever
-merges (the merge gate included) waits for the `go` of the run that marking
-the pull request ready started: the draft's `go (draft)` result counts for
-nothing there.
+The workflow listens to `opened`, `synchronize`, `reopened` and
+`ready_for_review`. Marking a draft ready starts a fresh run on the same
+head. Editing the title or body or converting back to draft starts no run
+and cancels none. The next push uses the new draft status.
+
+A draft's summary is named `go (draft)`. Even a re-run retains its event
+and cannot supply the required `go`. On a ready docs-only pull request the
+same light checks run under the usual `go` name. Both summaries require
+every light job to succeed and every full-set dependency to report
+`skipped`, including the three matrix summaries. On every other run `go`
+requires all full-set dependencies to succeed. A skipped job never serves
+as evidence of a draft or a docs-only change.
 
 | Job | Runs |
 |---|---|
-| `go-amd64` | `make check-main-ci` runs the same checks as local `check-main` with `rest-test` in place of `coverage`. It uploads `rest.out` on full runs. |
+| `go-amd64` | `make check-main-ci` runs the same checks as local `check-main` with `rest-test` in place of `coverage`. It uploads `rest.out` on ready pull requests and pushes to `main`. |
 | `go-amd64-engine-shard` | Five runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
 | `go-amd64-coverage` | Requires `go-amd64` and all five engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
@@ -340,10 +345,9 @@ that could hide recipes, and rules with multiple targets. It also rejects
 The amd64 test jobs use the same wrapper and `TMPDIR` rule as a local
 `make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
 then `deploy-test`. The main-branch ruleset requires only the job `go`, which
-needs nine jobs directly and checks their results for the event. A
-full-set job's one condition, that the run is a push or a pull request that is
-not a draft, is the only job condition under which its checks count as run;
-`go` fails wherever it skipped them on a run that can merge. `make ci-jobs-test` (part of `make check`) reads
+needs nine jobs directly and checks their results against the event and
+changed-paths output. Only the full-set conditions above allow a conditional
+job's checks to count toward the full suite. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs directly or through the deploy summary, when a check in
 the test's own list is gone from `check-run`, when a step that runs one has
@@ -357,7 +361,7 @@ test expects, or when a job is missing from its `needs`. So a new shared check i
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`,
 and to its light or full set there. The same test evaluates each job's
 condition, the summary's name and every concurrency setting for each event: a
-draft's run starts at most five jobs and a ready one all of them; `go` is
+draft or docs-only run starts four jobs and other ready runs start all of them; `go` is
 named `go` only where it can merge, and its check script, run with every
 result for each needed job, passes only as described above; a push or marking
 the draft ready cancels only that pull request's unfinished jobs, and nothing
@@ -722,7 +726,7 @@ and one that takes more than 14 minutes fails (supervisor decision
 2026-12-31 12:35Z). The 20-minute `go test` timeout is unchanged. The fail
 line is to come down to 12 minutes once the rebalance holds for three runs
 on `main`. The budget applies only to a single shard (`--select K`), as run
-on both CI architectures for ready pull requests and pushes to `main`.
+on both CI architectures for full runs.
 Local `make test` and `make check` use `--select all`, where the shards
 share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
@@ -1319,7 +1323,7 @@ Greptile reviews only when asked (owner decision, 2026-12-16: its free plan allo
 
 - An independent Claude review of every PR head: Fable for a `priority/p1` pull request that touches orders, sales, cash or the risk gate, Opus for every other (owner decision, 2026-12-16, until the usage limit resets on 2026-12-22; before it, Fable reviewed every head). The reviewer reads whole files, not only the diff, and works from the brief in `.greptile/rules.md` (the file keeps its old path because `tools/review.py prepare` reads it there; the brief is the project's review guidance, not a Greptile setting; `tools/review.py` and `tools/gate.py` are the orchestrating session's own tools, kept outside this repository). A fix head gets a review of its delta against the head that was reviewed.
 - Every finding is addressed or answered, and no review thread is left unresolved.
-- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not run on that head: any `Greptile Review` check run there, whatever its outcome (a failed or unfinished one included), rules the waiver out. Separately, and with or without the waiver, an earlier commit of the pull request whose newest `Greptile Review` check succeeded counts as Greptile's review of the head, when posted Claude reviews chain from that commit to the head with no gap (a full review reaches back to the merge base, a delta review to the commit it names, and a review that states no base to the previous head `tools/review.py` posted a review of, or the merge base for the first; any other review that states no base covers only its own commit, so a hand-posted review without a base can break the chain). That ancestor cover stands even over a failed or unfinished Greptile run on the head itself, and the gate then neither waits for nor reads that run, so whoever merges reads the head's Greptile result, if any, first. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset, and the waiver still holds only on a head where Greptile left no check run. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
+- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not run on that head: any `Greptile Review` check run there, whatever its outcome (a failed or unfinished one included), rules the waiver out. Separately, and with or without the waiver, an earlier commit of the pull request whose newest `Greptile Review` check succeeded counts as Greptile's review of the head, when posted Claude reviews chain from that commit to the head with no gap (a full review reaches back to the merge base, a delta review to the commit it names, and a review that states no base to the previous head `tools/review.py` posted a review of, or the merge base for the first; any other review that states no base covers only its own commit, so a hand-posted review without a base can break the chain). That ancestor cover stands even over a failed or unfinished Greptile run on the head itself, and the gate then neither waits for nor reads that run, so whoever merges reads the head's Greptile result, if any, first. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset, and the waiver still holds only on a head where Greptile left no check run. The gate also requires the applicable CI checks ("What CI runs") and CodeQL to pass.
 - Every unresolved review thread among the pull request's latest 60 blocks the gate, whoever opened it (a Claude, Astra, Greptile or CodeRabbit thread alike), and the main ruleset requires every review thread resolved. Whoever merges still confirms that the pull request has no unresolved review thread.
 - A Dependabot pull request is never merged as opened. CodeQL runs as GitHub's default setup, which scans pull requests ["excluding pull requests from forks"](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-default-setup). The docs don't name Dependabot there, but GitHub [treats Dependabot's workflow runs like a fork's](https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions), and on this repository a Dependabot head gets a neutral `CodeQL` result and no `Analyze (go)` run. `main` requires `Analyze (go)`, so that head can't satisfy it. Instead, carry every pending bump on one normal pull request cut from `main`: pinned and checksummed ([dependency policy](dependency-policy.md)), passing `make check`, with a Claude review of the diff and the changelogs. Once that pull request has merged, close each Dependabot pull request with a link to it: a Dependabot pull request closed earlier is not offered again for that version, so a stalled combined pull request would lose the bump. If Dependabot pull requests should merge directly, the owner can switch CodeQL to [advanced setup](https://docs.github.com/en/code-security/concepts/code-scanning/setup-types#about-advanced-setup): a checked-in workflow that runs on `pull_request` and keeps the required check names. That changes a repository setting, so it is the owner's decision.
 - Push once per review round: batch all fixes for a round into one push, so each head costs one review.

@@ -853,9 +853,10 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. On `main` and non-draft pull requests,
-CI splits `make check` across parallel amd64 jobs. It checks that each test
-in `make deploy-test` belongs to exactly one of seven shards. It also runs
+`CONTRIBUTING.md` covers the toolchain. On `main` and ready pull requests that
+change more than documentation, CI splits `make check` across parallel
+amd64 jobs. It checks that each test in `make deploy-test` belongs to
+exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. Each shard's time limit is warn 12 /
@@ -871,10 +872,15 @@ before checking the floor.
 Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
 25-minute timeout, and a shard over 12 minutes gets a warning annotation on
 the run while the check stays green.
-A draft runs `make check-main-ci`
-on amd64, workflow and shell lint and the rule-surface check. The engine
-shards and coverage floor wait until the pull request is ready for
-review, along with the rest of the full set (`docs/development.md`, "What CI runs").
+
+A [docs-only pull request](docs/manual/ci.md) runs `go-amd64` (including
+`manualaudit` and `coverageaudit`), `workflow-and-shell-lint`,
+`rule-surface-append-only` and the required `go` check. CodeQL's
+`Analyze (go)` runs separately as usual. CI skips the engine and deploy
+shards, their summaries, the coverage floor, `marketdata-amd64` and
+`go-arm64`. An uncertain diff on a ready pull request runs the full set.
+Drafts run the same light checks under `go (draft)`. Marking a draft ready
+starts a fresh [CI run](docs/development.md#what-ci-runs).
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
