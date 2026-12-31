@@ -540,12 +540,17 @@ the key while the bytes state another, so nothing in it is trusted.
   that is not a plain lower-case name reads `a key`), or, for a key outside
   ASCII, `... a key outside ASCII, which encoding/json can match to another
   key, at <path>`. It never shows a value.
-- If a repeated key in another frame triggers a stop while the engine is
-  recording this refusal, that frame remains the first stop cause. If the
-  write or flush then fails, the adapter gets `engine: recording failed`
-  unless the request has already timed out.
-  Any sequence in that reply belongs to the last operator or Flex input
-  confirmed in the same exchange. Recover the log to see where it ends.
+- The engine reads one adapter frame at a time on its one connection, so
+  another frame reaches it during this recording only after the adapter's
+  request has timed out. If that frame repeats a key, it stops the run and
+  stays the first stop cause. If the write or flush then fails, the adapter
+  gets no second reply: the engine's final error in the service journal
+  names the stop first, then `the decision still running then failed to
+  record: engine: recording failed, ...`. Recover the log to see where it
+  ends. Without a timeout the overlap cannot happen on the socket; a test
+  injects it to pin the guard's reply, `engine: recording failed`, whose
+  only sequence is that of the last operator or Flex input confirmed in
+  the same exchange.
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).
