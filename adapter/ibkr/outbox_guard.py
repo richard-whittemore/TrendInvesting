@@ -286,6 +286,33 @@ def _shown_id(ident):
     return relay._shown_name(ident) if relay._is_text(ident) else "no usable ID"
 
 
+def _saved_text(path):
+    """The file's text as saved, or None when it cannot be read again as UTF-8 (then nothing is judged the same)."""
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
+def _states_exactly(item, text):
+    """Whether text, the saved copy item was read from, states each number exactly as item's float holds it.
+
+    A saved number whose text states more than its float holds (0.0049999999999999999999
+    reads as 0.005) reads the same as the commit, so a refused copy is shown as
+    committed with the same content only when its own text is read exactly, as
+    cleanup reads it; any other text, or one that no longer reads as item,
+    leaves the commit unjudged (fail closed, AGENTS.md; ADR 0019;
+    docs/manual/ibkr-adapter.md, "Never late").
+    """
+    if text is None:
+        return False
+    try:
+        return relay._same_json(relay.engine_log.exact_loads(text), item)
+    except (ValueError, RecursionError, TypeError, OverflowError):
+        return False
+
+
 def start_refusals(pending, outbox, delivery):
     """Keep refused content for comparison and all locations, including passing copies of the same ID."""
     refusals, locations = [], defaultdict(list)
@@ -297,17 +324,18 @@ def start_refusals(pending, outbox, delivery):
     # (docs/manual/market-data.md, "What happens to the file").
     contents, held = defaultdict(set), {}
 
-    def judge(item, source, where):
+    def judge(item, source, where, text):
         ident = item.get("id")
+        exact = _states_exactly(item, text)
         if relay._is_text(ident):
             locations[ident].append(where)
             if source != "staged" or ident in contents:
-                contents[ident].add(relay._canonical_json(list(_content(item, source))))
+                contents[ident].add(relay._canonical_json(list(_content(item, source))) if exact else None)
         else:
             ident = None
         why = _problem(item, source)
         if why:
-            refusals.append(Refusal(ident, where, why, _content(item, source)))
+            refusals.append(Refusal(ident, where, why, _content(item, source) if exact else None))
 
     # Read first, strictly: a settlement that cannot be read stops the start
     # before delivery.resume can finish a half-made move and strike its
@@ -326,14 +354,14 @@ def start_refusals(pending, outbox, delivery):
         refusals.append(Refusal(None, where, f"cannot be judged: holds {_shown_value(waiting)}, not an input object",
                                 None))
     elif waiting is not None:
-        judge(waiting, "pending", f"pending {pending.path}")
-    for index, entry in enumerate(outbox.load(), 1):
-        judge(entry, "outbox", f"outbox {outbox.path} element {index}")
+        judge(waiting, "pending", f"pending {pending.path}", _saved_text(pending.path))
+    for index, (entry, text) in enumerate(outbox.load_texts(), 1):
+        judge(entry, "outbox", f"outbox {outbox.path} element {index}", text)
         held[entry["id"]] = entry
 
-    def staged(entry, path, line):
+    def staged(entry, path, line, text):
         where = f"staged {path} line {line}"
-        judge(entry, "staged", where)
+        judge(entry, "staged", where, text)
         # A staged copy and the outbox copy under one ID are one input only
         # when they are equal as whole entries; otherwise which is right is
         # a person's to decide (docs/manual/redelivery.md, "What can go wrong").
@@ -343,9 +371,9 @@ def start_refusals(pending, outbox, delivery):
             contents[entry["id"]].add(None)
 
     if delivery is not None:
-        delivery.scan_staged_at_start(staged)
-    refusals[:] = [r._replace(content=None) if r.ident is not None and len(contents[r.ident]) > 1 else r
-                   for r in refusals]
+        delivery.scan_staged_at_start(staged, texts=True)
+    refusals[:] = [r._replace(content=None) if r.ident is not None and (
+        len(contents[r.ident]) > 1 or None in contents[r.ident]) else r for r in refusals]
     # Validate before delivery.resume can strike entries (docs/manual/redelivery.md).
     # On a margin refusal _handover reports damaged records alongside the refusal.
     if not refusals:

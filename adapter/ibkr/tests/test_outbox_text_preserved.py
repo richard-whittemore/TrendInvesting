@@ -218,8 +218,8 @@ class BatchedMarginReadingTests(unittest.TestCase):
 
     fresh, waiting, refused = guard.StartTests.fresh, guard.StartTests.waiting, guard.StartTests.refused
 
-    def shapes(self, adapter):
-        reading = guard.reading("margin")
+    def shapes(self, adapter, reading=None):
+        reading = reading or guard.reading("margin")
         envelope = adapter._envelope(reading, relay.read_engine_log(self.site.engine_log))
         return {"run": dict(reading, run=RUN),
                 "envelope": dict(reading, envelope=dict(envelope, correlation_id=RUN))}
@@ -248,6 +248,48 @@ class BatchedMarginReadingTests(unittest.TestCase):
                 with self.assertRaisesRegex(outbox_guard.WhileRunningRefused, BATCHED):
                     outbox_guard.check_while_running(adapter.pending, adapter.outbox, adapter.delivery)
                 self.assertEqual(guard.evidence(adapter), before)
+
+    def test_a_refused_copy_whose_text_states_more_than_its_float_is_never_shown_as_committed(self):
+        # The commit states 0.005; a saved copy stating RAW reads as the same
+        # float, so only its text can tell them apart, as cleanup tells them
+        # (docs/manual/ibkr-adapter.md, "Never late" and the stop table).
+        for where in ("outbox", "staged only", "staged exact, outbox raw", "pending"):
+            with self.subTest(where=where):
+                adapter = self.fresh()
+                if where == "pending":
+                    figure = guard.reading("margin", excess=0, nl=0.005)
+                    self.waiting(figure, committed=True)
+                    files = [Path(adapter.pending.path)]
+                    words = ("zero rule",)
+                else:
+                    figure = guard.reading("margin", excess=0.005)
+                    self.engine.decide(adapter._envelope(figure, relay.read_engine_log(self.site.engine_log)))
+                    batched = self.shapes(adapter, figure)["run"]
+                    files = []
+                    if where == "staged only":
+                        # Staged as text, so its record names the digest of the RAW line.
+                        guard.stage(adapter, [batched], queued=0,
+                                    encode=lambda e: json.dumps(e).replace("0.005", RAW.decode()))
+                    else:
+                        if where.startswith("staged"):
+                            guard.stage(adapter, [batched], queued=0)
+                        adapter.outbox.append(batched)
+                        files.append(Path(adapter.outbox.path))
+                    words = (BATCHED,)
+                for path in files:
+                    data = path.read_bytes()
+                    self.assertEqual(data.count(b"0.005"), 1)
+                    path.write_bytes(data.replace(b"0.005", RAW))
+                message = self.refused('"margin"', *words, "could not be judged against the engine log")
+                self.assertNotIn("committed, same content", message)
+
+    def test_an_exact_copy_of_the_commit_is_still_shown_as_committed(self):
+        # Control: a refused copy stating the committed number exactly.
+        adapter = self.fresh()
+        figure = guard.reading("margin", excess=0.005)
+        self.engine.decide(adapter._envelope(figure, relay.read_engine_log(self.site.engine_log)))
+        adapter.outbox.append(self.shapes(adapter, figure)["run"])
+        self.refused('"margin"', BATCHED, "committed, same content")
 
     def test_an_ordinary_margin_reading_and_a_batched_snapshot_still_pass(self):
         # Control: only a margin reading's batch membership is refused.
