@@ -108,7 +108,8 @@ the same file contract, with these differences:
 - first, before any request to Massive, the latest settled session's
   sector labels (sectors.record_sectors: the sources serve only that
   session's files, so a morning whose Massive requests fail still keeps the
-  labels a later catch-up needs; a source that fails is named);
+  labels a later catch-up needs; a source that fails is named). A vocabulary
+  refusal records the evidence and stops this firing (ADR 0026 point 8);
 - per session after the last stream the grouped bars are recorded once
   (history.backfill, the request Boost's job makes; a session either job
   has recorded is not fetched again, and a retracted session is never
@@ -1204,6 +1205,9 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             continue
         except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
+        except sectors.RecordedRefusal as e:
+            raise Refused("the sector recording of {} is refused: {}; keep the refusal and show the owner "
+                          '(docs/manual/market-data.md, "A job for the IRAs")'.format(session, e)) from None
         except sectors.RefusedRecording as e:
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
             # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job

@@ -32,7 +32,7 @@ Run from `adapter/`. Every command takes `--out DIR`, the recordings folder.
 | `python3 -m marketdata backfill --out DIR --sessions 260` | one whole-market bar file per past session (about 54 minutes at Massive's 5 requests a minute; resumable) | yes |
 | `python3 -m marketdata actions --out DIR --lookback-days 400` | every split and every dividend dated in the window | yes |
 | `python3 -m marketdata fx --out DIR` | ECB reference-rate history for dividend conversion | no |
-| `python3 -m marketdata sectors --out DIR` | iShares' IWV holdings file and Nasdaq's stock screener, for sector labels, for the latest settled session only | no |
+| `python3 -m marketdata sectors --out DIR` | iShares' IWV holdings file and Nasdaq's stock screener, for the latest settled session, or the first refusal if a source's vocabulary fails to map | no |
 | `python3 -m marketdata encode --out DIR --first YYYY-MM-DD --asof YYYY-MM-DD --configuration-hash H --strategy-version V --run-id R --stream FILE ...` (all of these but `--asof` are required: the engine's configuration hash, strategy version and run identity come from its durable log; `--run-id` takes the run's name, the value the data job stamps on every envelope as its correlation id: the `TI_RUN` of the run that began the chain, which is its durable log's file name without `.log`, for a paper run and a dry-run first run alike. It is not the run's identity, the Run approval's ID or, for a dry-run first run, the configuration's hash and as-of time, which the job uses only to find the run's folder) | the engines' input stream (below) | no, and it never uses the network |
 | `python3 -m marketdata retract --out DIR --session YYYY-MM-DD --reason TEXT` | that the exchange cancelled a session (below) | no |
 | `python3 -m marketdata verify --out DIR --first YYYY-MM-DD --asof YYYY-MM-DD` (give `--asof` the last recorded session, since its default, today, reports today's unrecorded session as missing) | Checks whole-market recordings and gaps, reports the first failure of each independent check per file and exits 1 on failure. A span with no NYSE session is refused. See [Checking recordings before an upgrade](#checking-recordings-before-an-upgrade). | no, and it never uses the network |
@@ -668,16 +668,26 @@ cap, as the backtest did ([momentum-universe](momentum-universe.md)).
 `encode` refuses a session whose iShares file has no `Sector` column, whose
 screener response has no `sector` field, or in which either
 source's stocks map to no Morningstar sector at all: a renamed column or vocabulary is an
-outage to fix, not a month of unlabelled stocks. A download whose own
-sectors all fail to map is not written and stops the data job for a person,
-as such a recording found on disk does, rather than being reported as a
-source that is down: while the data timers stay stopped, the session is not
-encoded with an earlier session's labels. Only a firing for the latest
-settled session downloads labels, so once the next session settles a
-catch-up of the refused session downloads nothing and encodes it with the
-week's earlier labels; the owner decides that before the timers start again
-(see "the sectors-... download of ... is refused and nothing was written"
-in the stops below).
+outage to fix, not a month of unlabelled stocks.
+
+If a downloaded source has unambiguous rows but none of their sectors
+maps, the IRA job and `marketdata sectors` save the first refusal for
+session D in `sector-refusal_<D>.json` in the shared recordings folder.
+They exit 1 without installing either new label file. A source already
+recorded stays unchanged. A later refusal for D keeps the first record.
+Look in the later firing's message for the source and reason that time.
+
+The refusal names the source, the URL read, the download completion time
+in UTC and the reason. It holds the SHA-256 of the decoded text encoded
+as UTF-8 and the count of distinct sector names in unambiguous rows.
+For inspection it keeps the first 100 names after cutting each to 100
+characters and sorting by Unicode code point. The recording's own digest
+covers all those fields. Ordinary parse errors, late downloads and
+unavailable sources leave no such record.
+
+**Never point standalone `marketdata encode --stream` into a run folder.**
+It does not check refusal records. The adapter can pick up a file by
+name even if no manifest lists it.
 
 An iShares equity row whose `Ticker` has no letter or digit (iShares writes
 `-` for some holdings) labels no stock and is skipped, so its sector cannot
@@ -714,8 +724,9 @@ records nothing and refuses the session the same way ("... is no longer the
 latest session"), also when that download fails at or after the next close
 (a body that cannot be decoded, or a redirect followed at the deadline). A rerun checks existing recordings and fetches only missing
 sources. If both recordings pass, the check succeeds even after the window closes.
-When it asks both and one fails, it records neither, so the other is asked
-for again too.
+When it asks both and one fails, it installs neither label file, so the
+next attempt asks both again. A vocabulary refusal still leaves its own
+record as described above.
 
 For both sources, verification and replay require the recorded URL to use
 HTTPS on `www.ishares.com` or `api.nasdaq.com`, as for the final download
@@ -1524,10 +1535,12 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
 4. For the latest settled session, the job first records its sector labels.
    The sources serve only that session's files. This keeps the labels even
    if an earlier recording stops the job or Massive fails. A source that is
-   down gives a warning. A recording already on disk that fails its checks
-   stops the job. Between the next close and settlement, two verified
-   recordings let the job continue without a fetch or a missing-label
-   warning. The job then asks the ECB for exchange rates for dividends paid
+   down gives a warning. A refused vocabulary stops this firing before
+   it asks the ECB or Massive, even with eligible earlier labels. See
+   [Encoding](#encoding) for the evidence it saves. A recording already
+   on disk that fails its checks stops the job. Between the next close
+   and settlement, two verified recordings let the job continue without
+   a fetch or a missing-label warning. The job then asks the ECB for exchange rates for dividends paid
    in another currency ("Dividend currencies", below). A failed download
    gives a warning, but a revised or broken rate history stops the job.
 
@@ -1754,19 +1767,57 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   show the owner the file and the reason for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
-- "the sector recording of ... is refused: the sectors-iwv download of ...
-  is refused and nothing was written: none of the ... source's sectors map
-  onto a Morningstar sector" (or `sectors-nasdaq`): the source answered, but
-  none of its sectors maps onto a Morningstar name, so it has likely
-  renamed its vocabulary. There is no file to keep or restore: the message's
-  "keep the sector recording as it is" means only that nothing should be
-  written by hand. Stop every data timer and show the owner the message. It
-  clears only when a firing for that session, still before the next
-  session's close, downloads a vocabulary that maps again (or the mapping in
-  the code is updated for the new names). If the window closes first, the
-  owner decides before any timer starts again: accept that a catch-up
-  encodes the session with the week's earlier labels, or keep the session
-  unpublished.
+- **“refusal recorded in” or “already stands”** naming
+  `sector-refusal_<D>.json` means the source answered but none of its
+  sectors mapped. Keep the record and show the owner the message. A failed
+  `ti-data@` service run pages through the data-job failure alert once per
+  episode. Further failures count toward hourly reminders until the reporter
+  sees the unit well. A command run by hand has no such alert.
+
+  **What to do now.** This version records and reads refusals. The automatic
+  hold on later firings and the owner command are still pending. Until
+  both are installed, keep the data timers stopped during recovery. A later
+  firing that encounters an outage can still use earlier labels. Before
+  the next session closes, retry just the sources as the job's user,
+  replacing `YYYY-MM-DD` with D.
+
+  ```
+  sudo -u ti-trader env PYTHONPATH=/opt/trend-investing/bin/ti-data \
+    python3 -m marketdata sectors --out /var/lib/trend-investing/data --asof YYYY-MM-DD
+  ```
+
+  The reader considers the refusal cleared once **both** of D's label
+  files verify. Keep the refusal even then. If the window closes first,
+  leave the timers stopped and bring the evidence to the owner. Do not
+  create a decision by hand.
+
+  ADR 0026's rule for both IRAs holds D's input and every later input
+  past the 09:00 cutoff until the pair verifies or the owner records
+  `accept-earlier-labels --session D --reason TEXT` after the window
+  closes. It also covers a hand-run older session. The reader requires
+  a `sector-decision_<D>.json` bound to the refusal's digest. A decision
+  permits the usual fallback. It does not force earlier labels or bypass
+  replay. A download completed in time can finish validation after the
+  close. An adapter may already have taken a published file. It cannot
+  be recalled. Even with the publication check, another instance can
+  record a refusal between the last check and a link or manifest rename.
+  That publication can get through.
+- **“the refusal could not be recorded”** means the job stopped before
+  installing the record. Stop every data timer, keep the message, fix
+  the disk fault and show the owner. If the recordings folder cannot
+  be listed or a refusal or decision cannot be checked, leave all files
+  unchanged and show the owner the named path.
+- **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
+  is installed. Follow [When a file is installed](#recording). After a
+  failed directory sync check that the record reads and fix the disk.
+  After a cleanup failure remove only the named temporary file once the
+  fault is fixed.
+
+  A kill before the link can leave only a `.part` file. A failed install
+  or a power cut that loses the unsynced name can likewise leave no
+  refusal. Only another download with the bad vocabulary can record it
+  again. An HTTP 503 cannot, and the job can then publish from earlier
+  labels. No new download for D can start at or after the next close.
 - `cannot list sector recordings in ...` or `invalid sector recording name ...`
   means the job could not read the whole directory or found a filename
   outside the exact date format. Follow the sector recording stop above.
@@ -1785,9 +1836,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   with the recordings unchanged.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
-  so they have been failing for about a week. (A single bad morning shows
-  only the warning "the sector labels of ... were not recorded", and the
-  universe is written with the last labels of that week.) Before 08:00 the job
+  so they have been failing for about a week. A single morning with a
+  source down usually gives only the warning "the sector labels of ...
+  were not recorded" and the job uses the week's last labels. A refused
+  vocabulary stops that firing even with earlier labels. Before 08:00 the job
   holds the stream and the next firing (or `sudo systemctl start ti-data@trad-ira`)
   asks the sources again.
 - "no universe is recorded for ... session(s)": the labels were still

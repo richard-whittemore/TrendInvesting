@@ -68,7 +68,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the job checks sector recordings across the full seven-day look-back.
   It refuses a new stream if the encoder sees different sector files or
   a different set of sessions without a universe.
-  It applies the same Nasdaq row checks at download, verification and replay.
+  If a downloaded sector source maps none of its unambiguous labels, the
+  firing stops and saves the first refusal in `sector-refusal_<session>.json`.
+  Later firings do not yet enforce that record before publication.
+  The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
   A failed recording lookup or incomplete directory read stops publication.

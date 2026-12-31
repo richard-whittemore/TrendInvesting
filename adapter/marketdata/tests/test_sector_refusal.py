@@ -3,6 +3,8 @@ refuses stops the firing for a person and nothing is published, while a source t
 recording is fetched is only a warning (docs/manual/market-data.md, "A job for the IRAs"). Synthetic data only;
 no network."""
 import datetime as dt
+import hashlib
+import io
 import json
 import os
 import tempfile
@@ -11,15 +13,49 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from marketdata import massive, record, sectors
+from marketdata import __main__, massive, nyse_calendar, record, sectors, tidata
 from marketdata.tests.test_compact import FakeRanker
 from marketdata.tests.test_encode import bars_for, build
-from marketdata.tests.test_sectors import screener
+from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata.tests.test_tidata import after_settle
 from marketdata.tests.test_tidata_momentum import FakeMassive, MomentumJob, sector_pages
 
 D = dt.date
 DAY = D(2026, 11, 27)
+FIRING = dt.datetime(2026, 11, 30, 6, 15, tzinfo=nyse_calendar.NEW_YORK)
+CLOSE = dt.datetime(2026, 11, 30, 16, tzinfo=nyse_calendar.NEW_YORK)
+REFUSAL = "sector-refusal_2026-11-27.json"
+DECISION = "sector-decision_2026-11-27.json"
+
+
+def renamed_iwv(url):
+    return iwv_csv(("AAA", "Énergie", "Equity")), sectors.IWV_URL + "?redirected"
+
+
+def unavailable(url):
+    raise massive.MarketDataError("HTTP 503")
+
+
+def morning_job(root, get):
+    job = MomentumJob(root, client=FakeMassive(), ranker=FakeRanker(), sectors_get=get)
+    # Preloaded synthetic bars and actions include later sessions. Only the 11-25 labels are available.
+    build(str(job.data), sector_session="2026-11-25")
+    return job
+
+
+def fire(job, when=FIRING):
+    return job.main(when, "--backfill-from", "2026-11-23")
+
+
+def sector_command(job):
+    original = sectors.record_sectors
+
+    def download(*args, **kwargs):
+        return original(*args, get=job.sectors_get, now=lambda: FIRING, **kwargs)
+
+    with mock.patch.object(sectors, "record_sectors", download), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+        status = __main__.main(["sectors", "--out", str(job.data), "--asof", DAY.isoformat()])
+    return status, err.getvalue()
 
 
 class SectorRefusalTest(unittest.TestCase):
@@ -195,6 +231,7 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertIn("none of the screener source's sectors map onto a Morningstar sector", err)
         self.assertNotIn("were not recorded", err)
         self.assertEqual(sorted(p.name for p in self.data.glob("sectors-*_2026-11-27.json")), [])
+        self.assertTrue((self.data / REFUSAL).is_file())
         self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
 
     def test_a_source_down_while_fetching_still_only_warns(self):
@@ -207,6 +244,354 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertNotIn("refused", err)
         # As before: with no labels within the week, the firing before the last morning one waits for them.
         self.assertIn("the sector labels of 2026-11-27 are not recorded yet", err)
+
+
+class DownloadRefusalTest(unittest.TestCase):
+    """A parsed source that maps no labels stops the firing (ADR 0026 point 8, 2026-10-18)."""
+
+    def test_a_refused_vocabulary_is_recorded_before_the_firing_stops(self):
+        def renamed_nasdaq(url):
+            if url == sectors.IWV_URL:
+                return sector_pages(url)
+            return screener(("AAA", "Banks"), ("BBB", "Oil")), url
+
+        for case in ("iShares", "screener", "one installed", "command"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                iwv = case != "screener"
+                get = renamed_iwv if iwv else renamed_nasdaq
+                job = morning_job(root, get)
+                if case == "one installed":
+                    rows = json.loads(screener(("CCC", "Energy")))["data"]["rows"]
+                    record.write(job.data, {"kind": "sectors-nasdaq", "source": sectors.NASDAQ_SOURCE,
+                                            "session": DAY.isoformat(), "url": sectors.NASDAQ_URL,
+                                            "fetched_at": "2026-11-27T22:05:00Z", "rows": rows})
+                before = {p: p.read_bytes() for p in job.data.iterdir()}
+                if case == "command":
+                    status, err = sector_command(job)
+                else:
+                    status, out, err = fire(job)
+                    self.assertIn("ti-data refused: Refused:", err)
+                    self.assertEqual(out, "")
+                    self.assertFalse(job.stream_dir().exists())
+                self.assertEqual(status, 1, err)
+                self.assertIn(REFUSAL, err)
+                self.assertNotIn("nothing was written", err)
+                self.assertNotIn("stop every data timer", err)
+                self.assertEqual(set(job.data.iterdir()), set(before) | {job.data / REFUSAL})
+                for path, contents in before.items():
+                    self.assertEqual(path.read_bytes(), contents)
+                text, url = get(sectors.IWV_URL if iwv else sectors.NASDAQ_URL)
+                name = "iShares" if iwv else "screener"
+                self.assertEqual(record.read(job.data / REFUSAL), {
+                    "kind": "sector-refusal", "session": DAY.isoformat(),
+                    "source": sectors.IWV_SOURCE if iwv else sectors.NASDAQ_SOURCE,
+                    "fetched_at": "2026-11-30T11:15:00Z", "url": url,
+                    "body_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                    "reason": "none of the {} source's sectors map onto a Morningstar sector".format(name),
+                    "sectors": ["Énergie"] if iwv else ["Banks", "Oil"], "sectors_total": 1 if iwv else 2})
+
+    def test_refusal_counts_distinct_unambiguous_names_and_bounds_the_sample(self):
+        names = ["B{:03d}".format(n) for n in reversed(range(101))]
+        rows = [("T" + name, name, "Equity") for name in names]
+        text = iwv_csv(*rows, ("Y", "A" * 101, "Equity"), ("Z", names[0], "Equity"),
+                       ("X.X", "Energy", "Equity"), ("XX", "Ambiguous", "Equity"))
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(sectors.RefusedRecording):
+                sectors.record_sectors(d, DAY, get=lambda url: (text, url), now=lambda: FIRING)
+            evidence = record.read(Path(d) / REFUSAL)
+            self.assertEqual(evidence["sectors_total"], 102)
+            self.assertEqual(evidence["sectors"], ["A" * 100] + sorted(names)[:99])
+
+    def test_a_refusal_that_cannot_be_recorded_still_stops_the_firing(self):
+        for target, method, error in ((record._CANONICAL, "iterencode", TypeError("serialization")),
+                                      (tempfile, "mkstemp", OSError("temporary file")),
+                                      (record, "_scan", record.Corrupt("validation")),
+                                      (os, "fsync", OSError("file sync")), (os, "link", OSError("link"))):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, renamed_iwv)
+                status, _, err = fire(job, after_settle(D(2026, 11, 25)))
+                self.assertEqual(status, 0, err)
+                manifest = job.stream_dir() / tidata.MANIFEST
+                published = manifest.read_bytes()
+
+                # Install the fault only once the instance's own folders are synced.
+                def fail_install(url):
+                    fault.start()
+                    return renamed_iwv(url)
+                job.sectors_get = fail_install
+                fault = mock.patch.object(target, method, side_effect=error)
+                before = set(job.data.iterdir())
+                try:
+                    status, out, err = fire(job)
+                finally:
+                    fault.stop()
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertIn("ti-data refused: Refused:", err)
+                self.assertIn("is refused, and the refusal could not be recorded", err)
+                self.assertIn(str(error), err)
+                self.assertIn("stop every data timer", err)
+                self.assertEqual(set(job.data.iterdir()), before)
+                self.assertEqual(manifest.read_bytes(), published)
+                self.assertFalse(job.path(DAY).exists())
+                job.sectors_get = renamed_iwv
+                with mock.patch.object(target, method, side_effect=error):
+                    status, err = sector_command(job)
+                self.assertEqual(status, 1, err)
+                self.assertIn("the refusal could not be recorded", err)
+                self.assertIn("stop every data timer", err)
+                self.assertEqual(set(job.data.iterdir()), before)
+
+    def test_a_failure_that_is_not_a_vocabulary_refusal_records_no_refusal(self):
+        def corrupt(url):
+            raise record.Corrupt("fetch failed")
+
+        for error, get in ((sectors.Unusable, lambda url: ("html", url)), (sectors.Backdated, renamed_iwv),
+                           (record.Corrupt, corrupt), (massive.MarketDataError, unavailable)):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as d:
+                clock = iter([FIRING, FIRING, CLOSE if error is sectors.Backdated else FIRING])
+                with self.assertRaises(error) as caught:
+                    sectors.record_sectors(d, DAY, get=get, now=lambda: next(clock))
+                self.assertIs(type(caught.exception), error)
+                self.assertEqual(os.listdir(d), [])
+                self.assertEqual(sectors.standing_refusals(d), (set(), set()))
+
+    def test_a_lost_refusal_is_found_again_only_from_the_same_bad_vocabulary(self):
+        for loss in ("kill before link", "failed install", "lost unsynced name"):
+            for get in (renamed_iwv, unavailable):
+                with self.subTest(loss=loss, get=get), tempfile.TemporaryDirectory() as root:
+                    job = morning_job(root, get)
+                    if loss == "failed install":
+                        job.sectors_get = renamed_iwv
+                        with mock.patch("os.link", side_effect=OSError("link failed")):
+                            status, _, err = fire(job)
+                        self.assertEqual(status, 1, err)
+                        self.assertIn("could not be recorded", err)
+                        job.sectors_get = get
+                    elif loss == "kill before link":
+                        # Leave the temporary file as it was at the commit point (ADR 0018).
+                        with mock.patch("os.link", side_effect=KeyboardInterrupt), mock.patch.object(record, "remove_temporary"):
+                            with self.assertRaises(KeyboardInterrupt):
+                                sectors.record_sectors(job.data, DAY, get=renamed_iwv, now=lambda: FIRING)
+                        self.assertEqual(record.read(next(job.data.glob("*.part"))), refusal())
+                    # Losing the unsynced name leaves just the original recordings on restart.
+                    self.assertEqual(sectors.standing_refusals(job.data), (set(), set()))
+                    status, _, err = fire(job, FIRING.replace(hour=7))
+                    if get is renamed_iwv:
+                        self.assertEqual(status, 1, err)
+                        self.assertEqual(sectors.standing_refusals(job.data), ({REFUSAL}, {REFUSAL}))
+                        self.assertFalse(job.stream_dir().exists())
+                    else:
+                        self.assertEqual(status, 0, err)
+                        self.assertTrue(job.path(DAY).is_file())
+                        self.assertTrue((job.data / "universe_2026-11-27.json").is_file())
+                        self.assertEqual(sectors.standing_refusals(job.data), (set(), set()))
+
+    def test_a_refusal_whose_directory_sync_or_cleanup_fails_stops_and_the_next_firing_finds_it(self):
+        for failure in ("NotDurable", "NotCleanedUp", "surviving name"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, renamed_iwv)
+                sync = record._sync_dir
+
+                def fail_sync(path):
+                    if Path(path) == job.data:
+                        raise OSError("sync failed")
+                    return sync(path)
+
+                with mock.patch.object(record, "_sync_dir", fail_sync if failure == "NotDurable" else sync), \
+                        mock.patch.object(os, "remove", side_effect=OSError("cleanup") if failure == "NotCleanedUp"
+                                          else os.remove):
+                    status, _, err = fire(job)
+                self.assertEqual(status, 1, err)
+                if failure != "surviving name":
+                    self.assertIn(failure, err)
+                self.assertIn(REFUSAL, err)
+                if failure == "NotCleanedUp":
+                    self.assertIn(str(next(job.data.glob("*.part"))), err)
+                self.assertFalse(job.stream_dir().exists())
+                before = (job.data / REFUSAL).read_bytes()
+                with self.assertRaisesRegex(massive.MarketDataError, "503"):
+                    sectors.record_sectors(job.data, DAY, get=unavailable, now=lambda: FIRING.replace(hour=7))
+                self.assertEqual(sectors.standing_refusals(job.data), ({REFUSAL}, {REFUSAL}))
+                self.assertEqual((job.data / REFUSAL).read_bytes(), before)
+
+
+def refusal():
+    text, url = renamed_iwv(sectors.IWV_URL)
+    return {"kind": "sector-refusal", "session": DAY.isoformat(), "source": sectors.IWV_SOURCE,
+            "fetched_at": "2026-11-30T11:15:00Z", "url": url,
+            "body_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "reason": "none of the iShares source's sectors map onto a Morningstar sector",
+            "sectors": ["Énergie"], "sectors_total": 1}
+
+
+def document(rec):
+    return {"record": rec, "sha256": hashlib.sha256(record.canonical(rec).encode()).hexdigest()}
+
+
+def decision():
+    return {"kind": "sector-decision", "session": DAY.isoformat(), "decision": "earlier-labels",
+            "decided_at": "2026-11-30T21:00:00Z", "reason": "checked the earlier labels",
+            "refusal_sha256": document(refusal())["sha256"]}
+
+
+class StandingRefusalTest(unittest.TestCase):
+    """The shared reader keeps every name, even after clearance (ADR 0026, note of 2026-12-31)."""
+
+    def test_only_a_verified_pair_or_a_bound_decision_clears_the_record(self):
+        for case in ("neither", "one", "pair", "decision", "both"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                d = Path(root)
+                record.write(d, refusal())
+                if case in ("decision", "both"):
+                    record.write(d, decision())
+                if case in ("pair", "both"):
+                    sectors.record_sectors(d, DAY, get=sector_pages, now=lambda: FIRING)
+                if case == "one":
+                    body, url = sector_pages(sectors.IWV_URL)
+                    record.write(d, {"kind": "sectors-iwv", "session": DAY.isoformat(), "source": sectors.IWV_SOURCE,
+                                     "fetched_at": "2026-11-30T11:15:00Z", "url": url, "body": body})
+                other = "sector-refusal_2026-11-30.json"
+                record.write(d, dict(refusal(), session="2026-11-30", fetched_at="2026-11-30T22:15:00Z"))
+                before = {p: p.read_bytes() for p in d.iterdir()}
+                standing = {other, REFUSAL} if case in ("neither", "one") else {other}
+                self.assertEqual(sectors.standing_refusals(d), ({REFUSAL, other}, standing))
+                self.assertEqual({p: p.read_bytes() for p in d.iterdir()}, before)
+
+    def test_a_damaged_or_unreadable_refusal_or_decision_stops_the_job(self):
+        for name, rec in ((REFUSAL, refusal()), (DECISION, decision())):
+            for fault in ("listing", "alias", "directory", "fifo", "symlink", "read", "digest", "duplicate",
+                          "wrong kind", "wrong session", "missing field", "blank reason", "extra field"):
+                with self.subTest(name=name, fault=fault), tempfile.TemporaryDirectory() as root:
+                    d = Path(root)
+                    path = d / name
+                    if name == DECISION:
+                        record.write(d, refusal())
+                    else:
+                        record.write(d, decision())  # A bound decision cannot excuse a damaged refusal.
+                    doc = document(rec)
+                    if fault == "alias":
+                        path = d / (name + ".bak")
+                        path.write_text(json.dumps(doc))
+                    elif fault == "directory":
+                        path.mkdir()
+                    elif fault == "fifo":
+                        os.mkfifo(path)
+                    elif fault == "symlink":
+                        (d / "target").write_text(json.dumps(doc))
+                        path.symlink_to("target")
+                    elif fault == "duplicate":
+                        path.write_text('{"sha256":"' + doc["sha256"] + '",' + json.dumps(doc)[1:])
+                    else:
+                        bad = dict(rec)
+                        if fault == "wrong kind":
+                            bad["kind"] = "other"
+                        if fault == "wrong session":
+                            bad["session"] = "2026-11-25"
+                        if fault == "missing field":
+                            del bad["reason"]
+                        if fault == "blank reason":
+                            bad["reason"] = "  "
+                        if fault == "extra field":
+                            bad["other"] = True
+                        doc = document(bad)
+                        if fault == "digest":
+                            doc["sha256"] = "0" * 64
+                        path.write_text(json.dumps(doc))
+
+                    def guarded_open(file, *a, **kw):
+                        if Path(file) == path:
+                            if fault == "read":
+                                raise PermissionError("cannot read")
+                            if fault == "fifo":
+                                self.fail("a FIFO must be refused before open")
+                        return open(file, *a, **kw)
+
+                    with mock.patch.object(sectors, "open", guarded_open, create=True), \
+                            mock.patch("os.listdir", side_effect=OSError("listing") if fault == "listing" else os.listdir):
+                        with self.assertRaises(sectors.RefusedRecording) as caught:
+                            sectors.standing_refusals(d)
+                    self.assertIn(str(d if fault == "listing" else path), str(caught.exception))
+
+    def test_bad_evidence_and_bad_decisions_are_refused_even_with_a_good_digest(self):
+        for fields in ({"source": "other"}, {"url": "http://invalid"}, {"body_sha256": "bad"},
+                       {"fetched_at": "2026-11-27T17:59:59Z"}, {"fetched_at": "2026-11-30T21:00:00Z"},
+                       {"sectors_total": True}, {"sectors": []}, {"sectors": ["X" * 101]},
+                       {"sectors": ["Z", "A"], "sectors_total": 2}, {"sectors": ["X", "X"], "sectors_total": 2},
+                       {"sectors_total": 3}):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as root:
+                record.write(root, dict(refusal(), **fields))
+                with self.assertRaisesRegex(sectors.RefusedRecording, REFUSAL):
+                    sectors.standing_refusals(root)
+        for fields in ({"decision": "other"}, {"decided_at": "2026-11-30T21:0:00Z"},
+                       {"decided_at": "2026-11-30T20:59:59Z"}, {"refusal_sha256": "0" * 64}, {}):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as root:
+                if fields:
+                    record.write(root, refusal())
+                record.write(root, dict(decision(), **fields))
+                with self.assertRaisesRegex(sectors.RefusedRecording, DECISION):
+                    sectors.standing_refusals(root)
+
+    def test_a_failed_label_lookup_or_verification_cannot_clear_a_refusal(self):
+        for kind in ("sectors-iwv", "sectors-nasdaq"):
+            for fault in ("lookup", "digest"):
+                with self.subTest(kind=kind, fault=fault), tempfile.TemporaryDirectory() as root:
+                    record.write(root, refusal())
+                    sectors.record_sectors(root, DAY, get=sector_pages, now=lambda: FIRING)
+                    path = Path(root) / (kind + "_2026-11-27.json")
+                    if fault == "digest":
+                        path.write_text("{}")
+                    lstat = os.lstat
+
+                    def lookup(p):
+                        if Path(p) == path and fault == "lookup":
+                            raise PermissionError("lookup")
+                        return lstat(p)
+                    with mock.patch("os.lstat", lookup), self.assertRaisesRegex(sectors.RefusedRecording, path.name):
+                        sectors.standing_refusals(root)
+
+    def test_repeated_refusal_keeps_the_first_record_and_names_a_late_decision(self):
+        def get(url):
+            if url == sectors.IWV_URL:
+                return sector_pages(url)
+            return screener(("CCC", "Oil")), url
+
+        for case in ("standing", "late decision", "failed check"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, get)
+                first = Path(record.write(job.data, refusal()))
+                original = first.read_bytes()
+                validate = sectors._download_vocabulary
+                done = CLOSE - dt.timedelta(seconds=1)
+                late = dict(decision(), decided_at="2026-11-30T21:00:01Z")
+
+                def check(kind, rows, day, text, url, completed):
+                    if case == "late decision" and kind == "sectors-nasdaq":
+                        self.assertEqual(completed, done)
+                        record.write(job.data, late)
+                        self.assertTrue((job.data / DECISION).is_file())
+                    return validate(kind, rows, day, text, url, completed)
+
+                read = OSError("listing failed") if case == "failed check" else sectors.standing_refusals
+                with mock.patch.object(sectors, "_download_vocabulary", check), \
+                        mock.patch.object(sectors, "standing_refusals", side_effect=read):
+                    status, out, err = fire(job, done)
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertIn("ti-data refused: Refused:", err)
+                self.assertIn(REFUSAL, err)
+                self.assertIn("screener", err)
+                if case == "failed check":
+                    self.assertIn("stop every data timer", err)
+                    self.assertIn("listing failed", err)
+                else:
+                    self.assertNotIn("stop every data timer", err)
+                if case == "late decision":
+                    self.assertIn(DECISION, err)
+                    self.assertEqual(record.read(job.data / DECISION), late)
+                if case == "standing":
+                    self.assertIn("already stands", err)
+                self.assertEqual(first.read_bytes(), original)
+                self.assertFalse(list(job.data.glob("sectors-*_2026-11-27.json")))
+                self.assertFalse(job.stream_dir().exists())
 
 
 if __name__ == "__main__":
