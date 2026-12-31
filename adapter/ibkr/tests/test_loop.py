@@ -5892,6 +5892,14 @@ class LoopTests(unittest.TestCase):
         self.settle(loop)
         self.assertEqual([e["type"] for e in second.received], ["operator.run.approved"])
         self.assertEqual(loop.outbox.load(), [])
+        with self.subTest("the same report reappears after settlement"):
+            loop.outbox.append(behind)
+            with self.removals_watched() as spies:
+                loop.step()
+            spies["strike"].assert_called_once_with(loop.outbox, behind["id"])
+            spies["_settled"].assert_called_once_with(loop, behind["id"], answered=False)
+            spies["exchange"].assert_not_called()
+            self.assertEqual(loop.outbox.load(), [])
 
     def test_run_ended_keeps_an_input_recorded_for_the_fresh_run_and_it_is_delivered(self):
         # The session's close, a producer of its own, records its input for
@@ -6348,7 +6356,7 @@ class LoopTests(unittest.TestCase):
                                                                     side_effect=getattr(owner, name)))
             yield spies
 
-    def assert_kept_unsent(self, loop, ident, engine=None, watched=()):
+    def assert_kept_unsent(self, loop, ident, engine=None, watched=(), *, listed=False):
         """step() stops for a person at the copy under ident: one line naming it masked and the files, nothing written,
         struck, settled, recorded or sent."""
         engine = engine or self.engine
@@ -6372,11 +6380,104 @@ class LoopTests(unittest.TestCase):
         summary = message[:-len(stop)]
         if outbox_guard._CHECK_PENDING in summary:
             summary = summary[:summary.index(outbox_guard._CHECK_PENDING)]
-        self.assertIn(relay_module._shown_id(ident), summary)
-        self.assertIn("differs from .run-ended", summary)
+        self.assertEqual(summary, "outbox {} differs from .run-ended{}, kept unsent: ".format(
+            relay_module._shown_id(ident), " (listed)" if listed else ""))
         self.assertLessEqual(len(summary), 120, summary)
         self.assertNotIn("resolve --run-ended", message)
         return message
+
+    def test_a_changed_copy_of_an_entry_a_settlement_lists_stops_the_adapter(self):
+        # Compare the entire listed entry, including the fields replaced at
+        # send time for a stream (docs/manual/redelivery.md, "What can go wrong").
+        from test_delivery import FRIDAY, session_envelopes
+        from test_outbox_guard import PAGE_REASON, snapshot
+        base = self.unjudged_copy()
+        changed = dict(base, payload=dict(base["payload"], amount=2))
+        other = self.unjudged_copy("cost:other")
+        envelope = session_envelopes([FRIDAY])[0]
+        ordinary = dict(id=envelope["id"], event_type=envelope["type"], schema_version=envelope["schema_version"],
+                        event_time=envelope["event_time"], payload=envelope["payload"])
+        stream = dict(ordinary, envelope=envelope)
+        variants = [
+            ("excess", snapshot(excess=40), snapshot(excess=50)),
+            ("added run", base, dict(base, run="run-1")),
+            ("changed run", dict(base, run="run-1"), dict(base, run="run-2")),
+            ("false and zero", base, dict(base, payload=dict(base["payload"], waived=0))),
+            ("missing and null", base, dict(base, payload={"amount": 1, "waived": False})),
+            ("stream against ordinary", ordinary, stream),
+        ]
+        for field, value in (("correlation_id", "another-run"), ("sequence", 2),
+                             ("recorded_at", "2027-01-14T22:05:01Z")):
+            variants.append((field, stream, dict(stream, envelope=dict(envelope, **{field: value}))))
+        for name, listed, queued in variants:
+            with self.subTest(variant=name):
+                self.setUp()
+                loop = self.started_behind(self.loop(), [], queued, listed=[listed])
+                self.assert_kept_unsent(loop, queued["id"], listed=True)
+
+        for position, lines, queued, exact in (
+                ("later line", [[other], [base]], changed, False),
+                ("later line", [[other], [base]], base, True),
+                ("second in line", [[other, base]], changed, False),
+                ("second in line", [[other, base]], base, True),
+                ("stream", [[stream]], stream, True)):
+            with self.subTest(position=position, exact=exact):
+                self.setUp()
+                loop = self.loop()
+                for i, entries in enumerate(lines):
+                    self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy(f"ahead:{i}")),
+                                                entries, run=f"run-{i}")
+                loop.outbox.append(queued)
+                loop.start()
+                if not exact:
+                    self.assert_kept_unsent(loop, queued["id"], listed=True)
+                    continue
+                with self.removals_watched() as spies:
+                    loop.step()
+                spies["strike"].assert_called_once_with(loop.outbox, queued["id"])
+                spies["_settled"].assert_called_once_with(loop, queued["id"], answered=False)
+                spies["record_run"].assert_not_called()
+                spies["exchange"].assert_not_called()
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertEqual(self.engine.received, [])
+
+        with self.subTest("an unrelated unsafe ID after an exact listed match"):
+            self.setUp()
+            loop = self.loop()
+            self.settle_as_resolve_does(self.envelope_of(loop, other), [base])
+            self.started_behind(loop, [], base, listed=[self.unjudged_copy("unsafe-\udfff")])
+            self.assert_drain_stopped_for_invalid_id(loop, base)
+
+        with self.subTest("an earlier strike in the same drain stands"):
+            self.setUp()
+            loop = self.started_behind(self.loop(), [], changed, ahead=[other], listed=[other, base])
+            expected = saved_evidence(loop.pending, loop.outbox)
+            expected[loop.outbox.path] = ("[" + loop.outbox.load_texts()[1][1] + "]").encode("utf-8")
+            with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
+                loop.step()
+            self.assertIn('outbox "cost:1" differs from .run-ended (listed), kept unsent', str(caught.exception))
+            spies["strike"].assert_called_once_with(loop.outbox, other["id"])
+            spies["_settled"].assert_called_once_with(loop, other["id"], answered=False)
+            spies["record_run"].assert_not_called()
+            spies["exchange"].assert_not_called()
+            self.assertEqual(loop.outbox.load(), [changed])
+            self.assertEqual(saved_evidence(loop.pending, loop.outbox), expected)
+            self.assertEqual(self.engine.received, [])
+
+        with self.subTest("the complete pending warning fits the failed-unit page"):
+            self.setUp()
+            ident = "cost:" + ACCOUNT + "\n" + "x" * 80
+            loop = self.started_behind(self.loop(), [], dict(changed, id=ident), listed=[dict(base, id=ident)])
+            with mock.patch.object(loop_module, "_pending_there", return_value=True):
+                message = self.assert_kept_unsent(loop, ident, listed=True)
+            self.assertNotIn(ACCOUNT, message)
+            self.assertEqual(len(relay_module._shown_id(ident)), 64)
+            warning = outbox_guard._CHECK_PENDING
+            self.assertEqual(message.index(warning), 119)
+            line = "adapter stopped: OutboxInvalid: " + message
+            self.assertEqual(line.index(warning) + len(warning), 297)
+            self.assertIn(warning, line[:PAGE_REASON])
+            self.assertEqual(line[:PAGE_REASON][296], ".")
 
     def test_a_changed_copy_under_a_settled_input_id_stops_the_adapter_and_is_neither_struck_nor_sent(self):
         # An ordinary or batch copy is struck unsent under a settled input's
