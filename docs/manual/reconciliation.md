@@ -603,9 +603,17 @@ today, they are read but not written.
 For each deposit or withdrawal, the reader keeps two figures exact
 ("Amounts are kept exact", below). One is the amount IBKR reports. The
 other is the account's equity just before the transfer, as calculated from
-snapshots and transfers. If the ledger would round either figure or cannot
-hold it, the reader sets the cash reading aside. It names the transfer ID
-and the figure it cannot record, and writes none of that reading's transfers.
+snapshots and transfers. Before working out equity, the reader checks the
+amount of every new transfer due to be recorded. It adds and subtracts the
+transfers exactly, including those already in the ledger. The engine must
+be able to read both figures exactly. Equity must be finite and above zero
+both before and after the transfer.
+
+If a figure fails these checks, the reader sets the cash reading aside, names the
+transfer ID and the figure, and leaves the cash ledger and its coverage
+unchanged. It still reads the costs. Each morning that the statement
+includes the same problem, the refusal repeats and holds back every other
+transfer in that reading. The cash those transfers moved stays unexplained.
 
 **Account Capabilities (built, pending installation).** To see what IBKR
 reports, add **Account Information** with **Account Capabilities** to each
@@ -760,8 +768,9 @@ Flex reader checks the cash ledger, the costs ledger and the dividends file
 the same way before it adds to them: a line that states a field twice, even
 with the same value, or under another spelling, is not as the reader writes
 it. The reader then adds nothing to that file and its status says
-"set-aside", naming the line. A damaged costs or dividends file is set aside
-alone; a damaged cash ledger sets aside the whole reading. The adapter's cash
+"set-aside", naming the line. Each file is checked separately. A damaged
+cash ledger stops the transfers but the reader still reads the statement's
+costs and, when enabled, dividends. The adapter's cash
 check after the close reads the cash and costs ledgers by the same rule, so
 it fails rather than count one of the two values. The engine, the reporter and
 the dashboard read the cash ledger by the same rule too, and refuse the whole
@@ -772,6 +781,13 @@ and costs ledgers, a time in any form but the reader's own
 (`2026-06-02T04:00:00Z`: no offset, no part second) and a currency that is not
 three capital letters; and, in the cash ledger, a note or an equity before
 basis stated with no value.
+
+**Numbers already in the cash ledger.** The Flex reader checks each
+amount and equity before the transfer, including whole numbers. Each must
+equal the shortest decimal the engine reads back. For example, `1.0050`
+equals `1.005`, but the reader refuses a line stating `1.0049999999999999`.
+It also checks that equity stays finite and above zero. A refusal names
+the line and the transfer ID when it can be read.
 
 **A ledger that is not UTF-8 text (built 2026-12-16).** The Flex reader
 refuses a cash ledger, a costs ledger or a dividends file holding a byte that
@@ -822,8 +838,8 @@ cash ledger's is: the first costs reading (an installation whose cash ledger
 was read before the costs were, or a lost costs period file) must start on
 or before the New York day you approved the first run, or the costs alone
 are set aside as a coverage gap until a statement reaching back to that day
-is read. A reading that gets no statement at all (a rejected token, a
-service error, a damaged cash ledger) sets aside both. A reading stopped
+is read. A reading that gets no statement at all (a rejected token or a
+service error) sets aside both. A reading stopped
 before its costs step leaves the previous costs status as it was, so the
 costs fall behind and the reporter says so ("behind as of <day>").
 
@@ -1026,6 +1042,11 @@ and fees have no fill, so they are always the ledger's.
   says so: `"equity_before_basis": "next-snapshot-less-amount"`. Until that
   first snapshot exists the reading is set aside (below), and the first
   reading after it writes the transfer.
+
+If a snapshot states net liquidation as a whole number, it must fit the
+engine's number exactly before the reader uses it, even if subtracting a
+transfer would leave a figure that fits. The reader keeps all the digits
+of the snapshot when working out equity, including any fraction of a cent.
 
 Both approximations take the close snapshot as read after the transfer, as
 the next morning's reading is; a transfer IBKR times later on the close's own
@@ -1681,8 +1702,8 @@ of its own, leave the file as it is and tell the developer.
 | `ti-flex@<instance>` failed; its status file says **the ledger line N is not a cash movement as this reader writes it**, or the ledger **is not UTF-8 text** or **does not end with a whole line** | The ledger is never appended to while a line in it cannot be read: each line's fields and their types are checked (an amount and an equity before as numbers, the currency as three capital letters), each field must be stated once, no transaction ID may hold `:restated:`, and each time must be written in full, leading zeros included | Leave the file as it is, never edit it by hand, and tell the developer (the note above this table; do not restore the server for it) |
 | `ti-flex@<instance>` failed: "the secrets file ... does not hold exactly one filled-in TI_IBKR_FLEX_TOKEN line" (or `TI_IBKR_FLEX_QUERY_ID`, or the account's line; the message names the file, which for an IRA is its account file), or "the account file ... holds no TI_IBKR_FLEX_TOKEN line" | Refused before anything is asked of IBKR | Fill the line in (above, "What you set up once"), or turn the reader's timer off until you have: `sudo systemctl disable --now ti-flex@<instance>.timer` |
 | `ti-flex@<instance>` failed; its status file says **transfer N ... is after the first run's approval, but no close snapshot is committed yet** | Set aside: the equity before it cannot be known until the first close snapshot. Nothing written | Nothing: the first reading after the first close snapshot writes it. If it persists past that close, check the engine and the adapter ran the close |
-| `ti-flex@<instance>` failed; its status file says the transfer **is in** another currency, is **of nothing**, **would take the equity before it to zero or below**, or **has a transaction ID holding ':restated:'** | Refused: none of these is a cash movement the engine can apply. No transfer of that reading is written; its costs are still read | Check the transfer in IBKR's activity statement and tell the developer |
-| `ti-flex@<instance>` failed and its status file says **the cash ledger cannot record** the amount of transfer N or the equity before transfer N **exactly** | The reader leaves the cash ledger and its coverage unchanged. It still reads the costs | Check the named transfer in IBKR's activity statement and tell the developer which figure the reader refused. Leave the ledger unchanged |
+| `ti-flex@<instance>` failed and its status file says the transfer **is in** another currency, is **of nothing**, **requires finite equity above zero before and after**, or **has a transaction ID holding ':restated:'** | The engine cannot apply the movement. The reader writes no transfers from that statement and still reads the costs | Check the transfer in IBKR's activity statement and tell the developer |
+| `ti-flex@<instance>` failed and its status file says the reader cannot use the snapshot's **net liquidation**, calculate the **equity before transfer N** or record the equity or **amount of transfer N** exactly | The reader leaves the cash ledger and its coverage unchanged. It still reads the costs | Check the named transfer in IBKR's activity statement and tell the developer which figure the reader refused. Leave the ledger unchanged |
 | `ti-flex@<instance>` failed; its status file says **the account snapshot ... is at version N, which this reader does not read** | Refused rather than read as if no snapshot were there, which would misdate every transfer. Nothing written | Tell the developer: the reader must be updated with the adapter |
 | `ti-flex@<instance>` failed; its status file says **the chain of runs ... ends without a first run's approval stating the starting book** | Refused: without the starting book's time the reader cannot tell a transfer in the first book from one after it | Tell the developer; check `run.env` names the account's current run |
 | `ti-flex@<instance>` failed; its status file says a log **holds its Run approval ... not as its second record straight after its configuration** | Refused: the reader walks the whole chain of runs to the first run, and that log's approval is not the one the engine applied, so it names no earlier run (ADR 0027, amended 2026-10-17). Nothing is written to the cash ledger, and every reading is refused the same way while the log is in the chain, even when the adapter itself starts | Keep the log unchanged and stop for a person ([IBKR adapter](ibkr-adapter.md#every-stop-and-the-command-that-settles-it)) |

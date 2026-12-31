@@ -233,7 +233,7 @@ import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections import deque, namedtuple
 from datetime import datetime, time as clock, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_PREC, Decimal, Inexact, InvalidOperation, Overflow, localcontext
 from zoneinfo import ZoneInfo
 
 from json_names import stated_once
@@ -953,7 +953,8 @@ def _strict_stamp(text):
 
 def read_chain(engine_log_path):
     """(approved_at, snapshots) of the chain of runs: the first run's approval time, the starting book's cutoff, and
-    [(as_of, net liquidation, currency)] of every committed account snapshot, in time order.
+    [(as_of, net liquidation, currency)] of every committed account snapshot, in time order. Net liquidation is
+    the stated integer or the float's shortest decimal. _equity_before checks the chosen integer basis (ADR 0019).
 
     StatementRefused for an account snapshot at a version the reader does not know (ADR 0015: a version is read
     only as it is stated, never skipped as if absent), one without what the reader needs, or a chain that ends
@@ -980,11 +981,11 @@ def read_chain(engine_log_path):
                 payload = envelope["payload"]
                 as_of = _parse_stamp(payload.get("as_of")) if isinstance(payload, dict) else None
                 value = payload.get("net_liquidation") if isinstance(payload, dict) else None
-                if (as_of is None or not _number(value) or value <= 0
+                if (as_of is None or not (type(value) is int or _number(value)) or value <= 0
                         or not isinstance(payload.get("currency"), str)):
                     raise StatementRefused("the account snapshot {} in {} has no as-of time, positive net "
                                            "liquidation and currency".format(envelope["id"], path))
-                found.append((as_of, Decimal(repr(float(value))), payload["currency"]))
+                found.append((as_of, value if isinstance(value, int) else _stated(value), payload["currency"]))
     if first is None:
         raise StatementRefused("the chain of runs from {} ends without a first run's approval stating the starting "
                                "book, so the first book's time is not known".format(engine_log_path))
@@ -1012,14 +1013,13 @@ def _number(value):
         return False
 
 
-def _exactly_written(amount):
-    """Whether amount, a Decimal as IBKR states it, is exactly the JSON number its record writes, float(amount),
-    which the engine reads as that float's shortest round-trip decimal (internal/event DecimalRat). An amount that
-    is not finite, that underflows (1e-400 written 0.0), or that has more places than a float carries
-    (1.0049999999999999 written 1.005, the same number as 1.005) is not: written, the engine could not tell it
-    from another figure, so it must be refused, never rounded (ADR 0019, "Quantities and unexplained cash
-    residuals both have zero tolerance")."""
-    return amount.is_finite() and _stated(float(amount)) == amount
+def _exactly_written(figure):
+    """Whether a Decimal figure (an amount IBKR states or an equity the reader computes) equals its float's
+    shortest round-trip decimal, as the engine reads it (internal/event DecimalRat). Refuse nonfinite figures,
+    underflow (1e-400 written 0.0) and lost digits (1.0049999999999999 written 1.005). The engine could not
+    distinguish the rounded figure from another (ADR 0019, "Quantities and unexplained cash residuals both
+    have zero tolerance")."""
+    return figure.is_finite() and _stated(figure) == figure
 
 
 def _stated(number):
@@ -1097,7 +1097,8 @@ def _interval(snapshots, at):
 
 def _equity_before(snapshots, transfers, posting):
     """(equity before posting, its currency, basis) from snapshots and transfers [(as_of, transaction ID, amount)];
-    StatementRefused when no snapshot is committed yet."""
+    StatementRefused when no snapshot is committed yet or the calculation cannot be made exactly
+    (docs/manual/reconciliation.md, "The equity before a transfer")."""
     key = (posting.as_of, posting.transaction_id)
     day = posting.as_of.astimezone(NEW_YORK).date()
     snapshot, basis = _interval(snapshots, posting.as_of)
@@ -1106,19 +1107,30 @@ def _equity_before(snapshots, transfers, posting):
                                "committed yet to give the equity before it; the first reading after the first close "
                                "snapshot writes it".format(posting.transaction_id, _stamp(posting.as_of)))
     as_of, value, currency = snapshot
+    if isinstance(value, int):
+        if not _number(value) or float(value) != value:
+            raise StatementRefused("transfer {} cannot use the snapshot's net liquidation of {} {} exactly".format(
+                posting.transaction_id, value, currency))
+        value = Decimal(value)
     if basis == SAME_DAY_SNAPSHOT_LESS_AMOUNT:
         # At or after the close: that day's close snapshot, read later, already holds it.
-        evening = sum((amount for at, ident, amount in transfers
-                       if (at, ident) >= key and at >= as_of and at.astimezone(NEW_YORK).date() == day),
-                      Decimal(0))
-        return value - evening, currency, basis
-    if basis is None:
-        since = sum((amount for at, ident, amount in transfers if at >= _held_until(as_of) and (at, ident) < key),
-                    Decimal(0))
-        return value + since, currency, None
-    upto = sum((amount for at, ident, amount in transfers if (at, ident) >= key and at < _held_until(as_of)),
-               Decimal(0))
-    return value - upto, currency, NEXT_SNAPSHOT_LESS_AMOUNT
+        amounts = (amount for at, ident, amount in transfers
+                   if (at, ident) >= key and at >= as_of and at.astimezone(NEW_YORK).date() == day)
+    elif basis is None:
+        amounts = (amount for at, ident, amount in transfers if at >= _held_until(as_of) and (at, ident) < key)
+    else:
+        amounts = (amount for at, ident, amount in transfers if (at, ident) >= key and at < _held_until(as_of))
+    # Keep every digit through both the sum and the snapshot adjustment (ADR 0019, zero tolerance).
+    try:
+        with localcontext() as exact:
+            exact.prec = MAX_PREC
+            exact.traps[Inexact] = exact.traps[Overflow] = exact.traps[InvalidOperation] = True
+            total = sum(amounts, Decimal(0))
+            equity = value + total if basis is None else value - total
+    except ArithmeticError:
+        raise StatementRefused("cannot calculate the equity before transfer {} of {} {} exactly".format(
+            posting.transaction_id, posting.amount, posting.currency)) from None
+    return equity, currency, basis
 
 
 def _record(posting, equity, currency, basis, note=None):
@@ -1133,6 +1145,29 @@ def _record(posting, equity, currency, basis, note=None):
     return record
 
 
+def _positive_equity_after(equity, amount):
+    """Whether equity stays finite and positive in float64 (ADR 0007, internal/event CashMovementPayload.Validate)."""
+    after = float(equity) + float(amount)
+    return math.isfinite(after) and after > 0
+
+
+def _cash_float(text):
+    """Read a cash ledger float token only at its stated value (ADR 0019, zero tolerance).
+
+    None fails the field check but lets read_ledger name the transfer on the refused line.
+    """
+    try:
+        figure = Decimal(text)
+    except InvalidOperation:
+        return None
+    return float(figure) if _exactly_written(figure) else None
+
+
+def _cash_number(value):
+    """A finite number read by _cash_float or an integer with the same round trip (ADR 0019, DecimalRat)."""
+    return _number(value) and (isinstance(value, float) or _exactly_written(Decimal(value)))
+
+
 def _payload_as_written(payload):
     """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID
     (_own_transaction_id), an as-of stamp, a finite non-zero amount, a finite positive equity before that the amount
@@ -1143,18 +1178,19 @@ def _payload_as_written(payload):
     amount, equity = payload["amount"], payload["equity_before"]
     return (_own_transaction_id(payload["transaction_id"])
             and _stamp_as_written(payload["as_of"])
-            and _number(amount) and amount != 0 and _number(equity) and equity > 0 and equity + amount > 0
+            and _cash_number(amount) and amount != 0 and _cash_number(equity) and equity > 0
+            and _positive_equity_after(equity, amount)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
             and payload.get("equity_before_basis", BASES[0]) in BASES)
 
 
-def _ledger_record(line):
+def _ledger_record(line, *, parse_float=float):
     """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON, an
     object in it states a field twice (stated_once), or a string in it holds half a surrogate pair alone: none is a
     record as this reader writes it. The engine would read the half as U+FFFD, so an ID holding one would be another
     ID there (internal/event flexTextAsWritten)."""
     try:
-        record = json.loads(line, object_pairs_hook=stated_once)
+        record = json.loads(line, object_pairs_hook=stated_once, parse_float=parse_float)
         # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
         json.dumps(record, ensure_ascii=False).encode("utf-8")
         return record
@@ -1186,7 +1222,7 @@ def read_ledger(path):
         raise StatementRefused("the ledger {} does not end with a whole line".format(path))
     records = {}
     for n, line in enumerate(lines[:-1], 1):
-        record = _ledger_record(line)
+        record = _ledger_record(line, parse_float=_cash_float)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
                 or record.get("note", NOTES[0]) not in NOTES
@@ -1194,8 +1230,10 @@ def read_ledger(path):
                 or not isinstance(payload, dict) or not _payload_as_written(payload)
                 or record["id"] != ID_PREFIX + payload["transaction_id"] or record["id"] in records
                 or record["event_time"] != payload["as_of"]):
-            raise StatementRefused("the ledger {} line {} is not a cash movement as this reader writes it; it is "
-                                   "never appended to until it is put back".format(path, n))
+            ident = payload.get("transaction_id") if isinstance(payload, dict) else None
+            transfer = " (transfer {})".format(ident) if _own_transaction_id(ident) else ""
+            raise StatementRefused("the ledger {} line {} is not a cash movement as this reader writes it{}; it is "
+                                   "never appended to until it is put back".format(path, n, transfer))
         records[record["id"]] = record
     return records
 
@@ -1257,7 +1295,7 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
     resolutions = resolutions or {}
     transfers = sorted((p for p in statement.postings if p.kind == TRANSFER), key=lambda p: (p.as_of, p.transaction_id))
     known = {r["payload"]["transaction_id"]: (_parse_stamp(r["payload"]["as_of"]), r["payload"]["transaction_id"],
-                                              Decimal(repr(float(r["payload"]["amount"]))))
+                                              _stated(r["payload"]["amount"]))
              for r in ledger.values()}
     already = sorted(known.values())
     sides = {p.transaction_id: _after_approval(p, approved_at, resolutions) for p in transfers
@@ -1275,6 +1313,12 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
             ids=[p.transaction_id for p in unknown])
     for posting in transfers:
         if posting.transaction_id in sides and sides[posting.transaction_id][0]:
+            # A later transfer can enter an earlier one's equity (reconciliation.md, "The equity before a transfer").
+            if posting.amount == 0:
+                raise StatementRefused("transfer {} is of nothing".format(posting.transaction_id))
+            if not _exactly_written(posting.amount):
+                raise StatementRefused("the cash ledger cannot record the amount of transfer {} ({} {}) exactly".format(
+                    posting.transaction_id, posting.amount, posting.currency))
             known[posting.transaction_id] = (posting.as_of, posting.transaction_id, posting.amount)
     moved = sorted(known.values())
     written, skipped, date_only, resolved = [], [], [], []
@@ -1282,7 +1326,7 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
         recorded = ledger.get(ID_PREFIX + posting.transaction_id)
         if recorded is not None:
             stated = recorded["payload"]
-            if (Decimal(repr(float(stated["amount"]))) != posting.amount or stated["currency"] != posting.currency
+            if (_stated(stated["amount"]) != posting.amount or stated["currency"] != posting.currency
                     or stated["as_of"] != _stamp(posting.as_of)):
                 raise StatementRefused(
                     "transaction {} is in the ledger as {} {} on {}, but IBKR now states {} {} on {}; the ledger is "
@@ -1298,8 +1342,6 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
                             "dated {}, before the first run's approval at {}, so it is in the starting book".format(
                                 _stamp(posting.as_of), _stamp(approved_at))))
             continue
-        if posting.amount == 0:
-            raise StatementRefused("transfer {} is of nothing".format(posting.transaction_id))
         if RESTATED in posting.transaction_id:
             # A cost's restatement could have the same record ID, and the engine journals both ledgers by record ID.
             raise StatementRefused("transfer {} has a transaction ID holding {!r}, which marks a restatement's record "
@@ -1308,15 +1350,12 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
         if currency != posting.currency:
             raise StatementRefused("transfer {} is in {}, but the account's net liquidation is in {}".format(
                 posting.transaction_id, posting.currency, currency))
-        if not equity > 0 or not equity + posting.amount > 0:
-            raise StatementRefused("transfer {} of {} would take the equity before it, {}, to zero or below".format(
-                posting.transaction_id, posting.amount, equity))
-        if not _exactly_written(posting.amount):
-            raise StatementRefused("the cash ledger cannot record the amount of transfer {} ({} {}) exactly".format(
-                posting.transaction_id, posting.amount, currency))
         if not _exactly_written(equity):
             raise StatementRefused("the cash ledger cannot record the equity before transfer {} ({} {}) exactly".format(
                 posting.transaction_id, equity, currency))
+        if equity <= 0 or not _positive_equity_after(equity, posting.amount):
+            raise StatementRefused("transfer {} of {} with equity before it of {} requires finite equity above zero "
+                                   "before and after".format(posting.transaction_id, posting.amount, equity))
         if posting.as_of < approved_at and not by_owner:
             date_only.append(posting.transaction_id)
         written.append(_record(posting, equity, currency, basis, _written_first(snapshots, already, posting)))
@@ -1689,13 +1728,14 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
             try:
                 if not held:
                     raise FlexUnavailable(None, busy)
-                ledger = read_ledger(ledger_path)
                 coverage = read_coverage(coverage_path)
                 resolutions = read_resolutions(ledger_path + RESOLUTIONS_SUFFIX)
                 activity = _account_statement(fetch_statement(token, query_id, get=get, sleep=sleep, pacer=pacer),
                                               account_id)
                 statement = _cash_statement(activity, account_id)
                 approved_at, snapshots = read_chain(engine_log_path)
+                # Costs need the statement and approval even if the cash ledger is refused (ADR 0019, 2026-12-04).
+                ledger = read_ledger(ledger_path)
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
                 written, skipped, date_only, resolved = new_movements(statement, ledger, approved_at, snapshots,
                                                                       resolutions)
