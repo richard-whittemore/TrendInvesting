@@ -51,8 +51,11 @@ ENGINE_FAIL_MINUTES = 14
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
 
-# Only flags forwarded to the test binary also accept the `test.` prefix
-# (Go's cmd/go/internal/test/flagdefs.go and docs/development.md, "Sharded Go tests").
+# The go test and build flags that take a value: written without `=`, each
+# consumes the next argument, so this set must match go test's own parsing
+# (Go's cmd/go/internal/test/flagdefs.go and work/build.go) and is re-checked
+# when the Go version moves. Only flags forwarded to the test binary also
+# accept the `test.` prefix (docs/development.md, "Sharded Go tests").
 TEST_VALUE_FLAGS = {
     "bench", "benchtime", "blockprofile", "blockprofilerate", "count", "coverprofile", "cpu",
     "cpuprofile", "fuzz", "fuzzminimizetime", "fuzztime", "list", "memprofile", "memprofilerate",
@@ -73,26 +76,37 @@ class ShardError(Exception):
 def validate_flags(flags):
     """Check caller flags before go list and return the flags for test discovery
     (docs/development.md, "Sharded Go tests"). A separate value belongs to its
-    flag even when it looks like another flag or the separator."""
+    flag even when it looks like another flag or the separator. Anything that
+    would let a shard pass without running its own tests is refused: -args, a
+    second separator, -c, a package argument, -run or -list, and a count
+    below one."""
     listing = []
     tokens = iter(flags)
     for token in tokens:
-        if token in ("-json", "-v"):
-            continue  # These wrap or bury the listed names.
-        listing.append(token)
+        if token == "--":
+            raise ShardError("a second -- would send the runner's flags to the test binary")
         if not token.startswith("-"):
-            continue
+            raise ShardError(f"{token}: the runner chooses the packages; pass only flags")
         flag = token[2:] if token.startswith("--") else token[1:]
         name, equals, value = flag.partition("=")
         if flag == "args":
             raise ShardError(f"{token} would send the runner's flags to the test binary")
         if name == "c" and (not equals or value.lower() in ("1", "t", "true")):
             raise ShardError(f"{token} would compile the tests without running them")
+        if name in ("run", "test.run", "list", "test.list"):
+            raise ShardError(f"{token} would replace the shard's own test selection")
         if not equals and name in VALUE_FLAGS:
-            argument = next(tokens, None)
-            if argument is None:
+            value = next(tokens, None)
+            if value is None:
                 raise ShardError(f"{token} requires a value")
-            listing.append(argument)
+            token = [token, value]
+        else:
+            token = [token]
+        if name in ("count", "test.count") and not (value.isdecimal() and int(value) >= 1):
+            raise ShardError(f"{token[0]} {value} would run no tests; a count must be at least 1")
+        if name in ("json", "v", "test.v"):
+            continue  # These wrap or bury the listed names.
+        listing.extend(token)
     return listing
 
 

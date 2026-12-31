@@ -684,6 +684,29 @@ class MainTest(unittest.TestCase):
                 go.assert_not_called()
                 self.assertIn(flag, str(error.exception))
 
+    def test_flags_that_would_skip_the_shards_tests_fail_before_any_go_command(self):
+        # Each would pass a shard without running its own tests, or name a bool
+        # flag as value-taking (docs/development.md, "Sharded Go tests").
+        for extra, named in ((["-skip", "x", "--"], "--"), (["./other"], "./other"),
+                             (["-skip", "x", "./other"], "./other"), (["-run", "TestZ"], "-run"),
+                             (["-test.run=TestZ"], "-test.run"), (["-list", "."], "-list"),
+                             (["--test.list=."], "--test.list"), (["-count=0"], "-count"),
+                             (["-count", "0"], "-count"), (["-test.count=-1"], "-test.count"),
+                             (["-buildvcs", "-skip"], "-skip")):
+            with self.subTest(extra=extra), mock.patch.object(run, "go") as go, \
+                    mock.patch.object(signal, "signal"):
+                args = self.command(select=1, flags=[*FLAGS, *extra])[2:]
+                with self.assertRaises(run.ShardError) as error:
+                    run.main(args)
+                go.assert_not_called()
+                self.assertIn(named, str(error.exception))
+
+    def test_listing_drops_every_spelling_of_json_and_v(self):
+        result = self.run_main(select=1, flags=["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listing, = [args for args in self.invocations() if "-list" in args]
+        self.assertEqual(listing[1:-4], ["-skip", "x"])
+
     def test_listing_keeps_flag_values_that_look_like_output_flags(self):
         result = self.run_main(select=1, flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
         self.assertEqual(result.returncode, 0, result.stderr)
