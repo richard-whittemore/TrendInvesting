@@ -29,7 +29,7 @@ const unitCommandTimeout = 15 * time.Second
 
 // unitSendTimeout is the hook's default bound on one send to one channel
 // (-send-timeout). The hook unit's TimeoutStartSec covers the page's worst
-// case counted from it, unitCommandTimeout and unitLockWait
+// case counted from it, unitCommandTimeout, unitLockWait and unitReasonWait
 // (docs/manual/server.md, "A failed unit").
 const unitSendTimeout = 30 * time.Second
 
@@ -89,18 +89,18 @@ func unitCommand(bin string, args ...string) (string, error) {
 // it, so each failure pages once between them. unsaved is whether a save
 // under this lock failed: a page sent after it says so, since it is never
 // withheld for it (ADR 0019, "Alerting": a duplicate is better than a missed
-// failure). settledRun and settledLine are the hook's run and its own last
-// line as the hook saw it settle under this lock (settleOwnLines), never
-// saved: that run's page gives the line without reading the journal again.
+// failure). settleRun is the hook's own failed run, whose page waits for the
+// run's late journal line (settledReason), and settleNow the hook's clock,
+// read again after that wait; neither is saved, and a firing sets neither.
 type unitState struct {
-	path        string
-	seen        map[string]bool
-	sent        map[string]time.Time
-	repeats     map[string]int
-	baselines   map[string]time.Time
-	unsaved     bool
-	settledRun  string
-	settledLine string
+	path      string
+	seen      map[string]bool
+	sent      map[string]time.Time
+	repeats   map[string]int
+	baselines map[string]time.Time
+	unsaved   bool
+	settleRun string
+	settleNow func() time.Time
 }
 
 // unitRecordUnsavedNote ends the text of a unit-failure page or reminder sent
@@ -138,9 +138,11 @@ func (u *unitState) record() error {
 
 // unitLockWait bounds how long a unit-failure page waits for the record's
 // lock: the Gateway's bookkeeping bound, 10 seconds. The bound is short so
-// that the page's own delivery (a journal read and a send to each channel, one
+// that the page's own delivery (its journal reads, for the hook's own run with
+// the wait for its late line, unitReasonWait, and a send to each channel, one
 // after another) fits the hook's and the firing's start timeouts. A holder
-// that is healthy but slow (its sends and journal reads run under the lock)
+// that is healthy but slow (its sends, journal reads and that wait run under
+// the lock)
 // can outlast it; the waiting party then sends an unrecorded duplicate page
 // (pageUnrecorded). That is accepted: a repeated page is acceptable, a missed
 // one isn't. Tests shorten it.
@@ -394,12 +396,10 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 			return nil
 		}
 		// The run's own last line can reach the journal after systemd's
-		// result line, so it is waited for, boundedly, here under the lock:
-		// no firing can open the episode meanwhile, so the escalation's
-		// clock still starts at the hook's first observation, at, and the
-		// route below is decided after the wait (docs/manual/server.md, "A
-		// failed unit"; alerts-and-dashboard.md, "Paging invariant").
-		u.settledRun, u.settledLine = run, settleOwnLines(*journalctl, unit, run)
+		// result line: its page waits for it, under the lock and only once
+		// the page is to be sent (pageRun, docs/manual/server.md, "A failed
+		// unit").
+		u.settleRun, u.settleNow = run, now
 		// The hold and the route share one classification, near when either
 		// the hook's own observation or the reading under the lock is near, as
 		// a firing's is (alerts-and-dashboard.md, "Maintenance windows" and
@@ -766,7 +766,7 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
 	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
-	base := a
+	base, all := a, senders
 	var policyErr error
 	if policy != nil {
 		senders, a, every, policyErr = policy.routeAndCancel(senders, a, u.seen, u.sent, at, every)
@@ -775,8 +775,24 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	if allTook(senders, key, u.seen) {
 		return errors.Join(policyErr, u.record())
 	}
-	reason := report.UnitFailedReason(u.settledLine, secrets)
-	if u.settledLine == "" || u.settledRun != invocation {
+	var reason string
+	if u.settleRun != "" && u.settleRun == invocation && u.settleNow != nil {
+		// The hook's own run, about to be paged: with its observation and
+		// route saved first, so a hook stopped during the wait leaves the
+		// failure known to the next firing, the run's own late line is
+		// waited for under the lock, so no firing begins the episode
+		// meanwhile, and the route is decided again after the wait, so a
+		// deadline passed during it is kept (docs/manual/server.md, "A
+		// failed unit"; alerts-and-dashboard.md, "Paging invariant"; ADR
+		// 0019, "Alerting": delivery state is durable).
+		policyErr = errors.Join(policyErr, u.record())
+		reason = settledReason(journalctl, unit, invocation, secrets)
+		if at = u.settleNow(); policy != nil {
+			var routeErr error
+			senders, a, every, routeErr = policy.routeAndCancel(all, base, u.seen, u.sent, at, every)
+			policyErr = errors.Join(policyErr, routeErr)
+		}
+	} else {
 		reason = unitReason(journalctl, unit, invocation, secrets)
 	}
 	full := report.UnitFailedAlert(hostName(), unit, invocation, reason, at)
@@ -833,7 +849,7 @@ func unitReason(journalctl, unit, invocation string, secrets []string) string {
 }
 
 // unitReasonWait and unitReasonPause bound the hook's wait for a run's own
-// last line (settleOwnLines); unitReasonQuiet is how long that line must stay
+// last line (settledReason); unitReasonQuiet is how long that line must stay
 // the same to count as the run's final one. unitReasonNow and unitReasonSleep
 // are the wait's clock and pause; tests replace them, so no test depends on
 // wall time.
@@ -848,26 +864,32 @@ var (
 	unitReasonSleep = time.Sleep
 )
 
-// settleOwnLines is the failed run's own last journal line once it has
-// settled, or "" when the run has none. A run that executed may write its
-// reason through its output stream, which journald can take in after PID 1's
-// own result line, and the hook cannot make the journal catch up
-// (journalctl --sync needs root). So unless PID 1's lines show a start it
+// settledReason is the hook's reason for its own failed run (unitReason),
+// once the run's own last journal line has settled. A run that executed may
+// write its reason through its output stream, which journald can take in
+// after PID 1's own result line, and the hook cannot make the journal catch
+// up (journalctl --sync needs root). So unless PID 1's lines show a start it
 // refused, the run's own last line is read again, unitReasonPause apart,
 // until it has stayed the same for unitReasonQuiet or about unitReasonWait
 // is up, plus at most one more read. A read that fails, or one that finds
 // nothing after a line was seen, ends the wait with the last line seen, so a
-// line once read is never lost (docs/manual/server.md, "A failed unit").
-func settleOwnLines(journalctl, unit, invocation string) string {
+// line once read is never lost. A run with no line of its own is explained
+// by PID 1's first "Failed" line, read again after the wait, or else the one
+// read before it (docs/manual/server.md, "A failed unit").
+func settledReason(journalctl, unit, invocation string, secrets []string) string {
 	if !invocationShape.MatchString(invocation) {
-		return ""
+		return unitReason(journalctl, unit, invocation, secrets)
 	}
 	last, err := ownLastLine(journalctl, unit, invocation)
 	if err != nil {
-		return ""
+		return unitReason(journalctl, unit, invocation, secrets)
 	}
-	if refusedStart(journalctl, unit, invocation) {
-		return last
+	failed, refused, _ := systemdFailed(journalctl, unit, invocation)
+	if refused {
+		if last == "" {
+			last = failed
+		}
+		return report.UnitFailedReason(last, secrets)
 	}
 	start := unitReasonNow()
 	changed := start
@@ -875,17 +897,27 @@ func settleOwnLines(journalctl, unit, invocation string) string {
 		unitReasonSleep(unitReasonPause)
 		line, err := ownLastLine(journalctl, unit, invocation)
 		if err != nil || line == "" && last != "" {
-			return last
+			break
 		}
 		if line != last {
 			last, changed = line, unitReasonNow()
 			continue
 		}
 		if line != "" && unitReasonNow().Sub(changed) >= unitReasonQuiet {
-			return last
+			break
 		}
 	}
-	return last
+	if last != "" {
+		return report.UnitFailedReason(last, secrets)
+	}
+	again, _, err := systemdFailed(journalctl, unit, invocation)
+	switch {
+	case err == nil && again != "":
+		failed = again
+	case err != nil && failed == "":
+		return "(the unit's journal could not be read)"
+	}
+	return report.UnitFailedReason(failed, secrets)
 }
 
 // ownLastLine is the run's own last journal line, or "" when the journal has
@@ -905,23 +937,25 @@ func ownLastLine(journalctl, unit, invocation string) (string, error) {
 // never executed and wrote nothing to wait for. Any other line, such as a
 // timeout or out-of-memory result, can follow a run that executed
 // (docs/manual/server.md, "A failed unit").
-var refusedStarts = []string{"Failed to load environment files", "Failed at step ", "Failed to spawn"}
+var refusedStarts = []string{"Failed to load environment files", "Failed to spawn"}
 
-// refusedStart reports whether PID 1's lines about the run positively show a
-// start it refused. A read that fails shows nothing.
-func refusedStart(journalctl, unit, invocation string) bool {
+// systemdFailed is PID 1's first "Failed" line about the run ("" when it has
+// none) and whether its lines positively show a start it refused. A read that
+// fails shows neither.
+func systemdFailed(journalctl, unit, invocation string) (failed string, refused bool, err error) {
 	systemd, err := unitCommand(journalctl, "-q", "_PID=1", "UNIT="+unit, "INVOCATION_ID="+invocation, "-n", "50", "-o", "cat", "--no-pager")
 	if err != nil {
-		return false
+		return "", false, err
 	}
 	for _, line := range journalLines(systemd) {
-		for _, refused := range refusedStarts {
-			if strings.Contains(line, refused) {
-				return true
-			}
+		if failed == "" && strings.Contains(line, "Failed") {
+			failed = line
+		}
+		for _, r := range refusedStarts {
+			refused = refused || strings.Contains(line, r)
 		}
 	}
-	return false
+	return failed, refused, nil
 }
 
 // journalLines are the non-blank lines journalctl printed, without its own

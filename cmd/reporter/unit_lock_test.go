@@ -255,12 +255,16 @@ func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
 
 // The unit-failure page's lock bound leaves the page's own delivery inside the
 // hook's TimeoutStartSec, counted at its worst: a systemctl call naming the
-// failed run when systemd did not, the lock's wait, the wait for the run's own
-// late line (its two first reads, about unitReasonWait of re-reads and one
-// more read), the two journal reads of the page's reason (the run's own line,
-// then systemd's), each command's second to end after its timeout, and a full
-// send attempt on each of the three channels, one after another. So a held lock or a slow journal never
-// costs a channel its attempt. The Gateway's bound is its own.
+// failed run when systemd did not, the lock's wait, the page's reason with
+// the wait for the run's own late line (the run's own line and systemd's
+// read first, about unitReasonWait of re-reads and one more read, then
+// systemd's again for a run with no line of its own), each command's second
+// to end after its timeout, and a full send attempt on each of the three
+// channels, one after another. So a held lock or a slow journal never costs a
+// channel its attempt. Closing the incidents of earlier episodes comes after
+// the page is sent and saved (closeOver) and is not counted: one cut off by
+// the timeout is tried again by the next firing. The Gateway's bound is its
+// own.
 func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	values := directive(t, hookUnitPath, "[Service]", "TimeoutStartSec")
 	if len(values) != 1 {
@@ -270,7 +274,7 @@ func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s: TimeoutStartSec=%s: %v", hookUnitPath, values[0], err)
 	}
-	const commands = 6 // systemctl show, three reads settling the run's own line, then two journal reads
+	const commands = 5 // systemctl show, the run's own line, systemd's, one more read of the run's own and systemd's again
 	budget := unitLockWait + unitReasonWait + commands*(unitCommandTimeout+time.Second) + 3*unitSendTimeout
 	if budget >= timeout {
 		t.Errorf("worst case: unitLockWait %s + unitReasonWait %s + %d commands of %s (and a second each to end) + three %s sends = %s, not inside %s TimeoutStartSec %s",

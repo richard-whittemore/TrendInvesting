@@ -3117,16 +3117,18 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 3.3 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
+usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 3 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
 
 The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
-minutes). Its worst case, counted from its own bounds, is about 3.3 minutes:
+minutes). Its worst case, counted from its own bounds, is about 3 minutes:
 up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
-record's lock, then under it the wait for the run's own late line (two
-journal reads of up to 15 seconds each, about 3 seconds of re-reads and one
-more read of up to 15 seconds), two journal reads of up to 15 seconds each
-for the reason, then
-up to 30 seconds on each of the three channels in turn. The longer timeout
+record's lock, then under it the reason with the wait for the run's own late
+line (the run's own line and systemd's, read first, about 3 seconds of
+re-reads and one more read, then systemd's again for a run with no line of
+its own: four journal reads of up to 15 seconds each), then
+up to 30 seconds on each of the three channels in turn. Closing the incidents
+of earlier failures comes after the page is sent and saved and is not counted:
+one cut off by the timeout is closed by the next reporter firing. The longer timeout
 means a slow journal or a held lock never costs a channel its attempt. It is a
 change to the unit file, so it reaches the server when the release is
 installed in the usual window (`provision.sh services`), not by itself.
@@ -3214,11 +3216,16 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   the same for a second, for at most about 3 seconds plus one more read; a
   read that fails, or finds nothing after a line was seen, ends the wait
   with the last line seen. The page then gives the run's latest line, or
-  systemd's line if the run has none. No firing can begin the failure
+  systemd's line if the run has none (read again after the wait, else the
+  one read before it). The hook waits only when it is about to send that
+  run's page, and only after saving its sight of the failure, so a hook
+  stopped during the wait leaves the failure for the next reporter firing
+  to page; a later run of a failure already paged, a held failure or one
+  with no working channel never waits. No firing can begin the failure
   episode during the wait, so Pushover's deadline still counts from the
-  hook's first sight of the failure, and the page's route is decided after
-  the wait. The page is sent either way. A reporter firing that pages a run
-  the hook did not reads the reason once, without this wait.
+  hook's first sight of the failure, and the page's route is decided again
+  after the wait. The page is sent either way. A reporter firing that pages
+  a run the hook did not reads the reason once, without this wait.
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
   whole answer as unreadable if any nonblank line lacks `=`, has an empty
