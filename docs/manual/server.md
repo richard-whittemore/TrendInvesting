@@ -3122,7 +3122,9 @@ usually within a minute of the stop, not after two sessions of silence. The wors
 The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
 minutes). Its worst case, counted from its own bounds, is about 2.5 minutes:
 up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
-record's lock, two journal reads of up to 15 seconds each for the reason, then
+record's lock, two journal reads of up to 15 seconds each for the reason (and,
+for a run whose own line is late, about 3 seconds more of re-reads, plus at
+most one more slow read), then
 up to 30 seconds on each of the three channels in turn. The longer timeout
 means a slow journal or a held lock never costs a channel its attempt. It is a
 change to the unit file, so it reaches the server when the release is
@@ -3204,6 +3206,10 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   nothing (a start systemd refused, such as a missing `run.env`) is explained
   by systemd's own line about that run, such as "Failed to load environment
   files: No such file or directory"; it is never a line from an earlier run.
+  A run that did execute can have its own line reach the journal a moment
+  after systemd's "Failed with result" line, so when the run's own line is
+  missing at first the hook reads it again for up to 3 seconds before it
+  uses systemd's line; the page is sent either way.
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
   whole answer as unreadable if any nonblank line lacks `=`, has an empty

@@ -787,11 +787,25 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil, policy.nearAt(at), nil), u.record())
 }
 
+// unitReasonWait and unitReasonPause bound how long the hook waits for a run's
+// own lines that the journal has not taken in yet, and unitReasonNow and
+// unitReasonSleep are its clock and pause; tests replace them.
+const (
+	unitReasonWait  = 3 * time.Second
+	unitReasonPause = 250 * time.Millisecond
+)
+
+var (
+	unitReasonNow   = time.Now
+	unitReasonSleep = time.Sleep
+)
+
 // unitReason is the failed run's own last journal line
 // (_SYSTEMD_INVOCATION_ID), cleaned for a page. A run that wrote nothing (a
 // start systemd refused, such as a missing EnvironmentFile) is explained by
 // systemd's own first "Failed" line about that run (UNIT= and INVOCATION_ID=
-// from PID 1). It is never a line from an earlier run, nor journalctl's own
+// from PID 1), as is a run that executed but whose own line the journal had
+// not taken in within unitReasonWait. It is never a line from an earlier run, nor journalctl's own
 // notice that it found nothing ("-- No entries --"): it is run with -q, and a
 // line it prints beginning "-- " is not the run's.
 func unitReason(journalctl, unit, invocation string, secrets []string) string {
@@ -809,12 +823,55 @@ func unitReason(journalctl, unit, invocation string, secrets []string) string {
 	if err != nil {
 		return "(the unit's journal could not be read)"
 	}
-	for _, line := range journalLines(systemd) {
+	pid1 := journalLines(systemd)
+	// A run that executed may have written its reason through its output
+	// stream, which journald can take in after PID 1's own result line and
+	// after this hook's first read: the hook cannot force the journal to
+	// catch up (journalctl --sync needs root). So for a run that executed,
+	// the run's own lines are read again for a few seconds before systemd's
+	// line is used; a start systemd refused wrote nothing to wait for, and
+	// the page is sent either way (docs/manual/server.md, "A failed unit").
+	if runExecuted(pid1) {
+		if line, ok := lateOwnLine(journalctl, unit, invocation); ok {
+			return report.UnitFailedReason(line, secrets)
+		}
+	}
+	for _, line := range pid1 {
 		if strings.Contains(line, "Failed") {
 			return report.UnitFailedReason(line, secrets)
 		}
 	}
 	return report.UnitFailedReason("", secrets)
+}
+
+// runExecuted reports whether PID 1's lines about a run show that its main
+// process ran and ended, rather than a start systemd refused.
+func runExecuted(pid1 []string) bool {
+	for _, line := range pid1 {
+		if strings.Contains(line, "Main process exited") || strings.Contains(line, "Failed with result 'exit-code'") ||
+			strings.Contains(line, "Failed with result 'signal'") || strings.Contains(line, "Failed with result 'core-dump'") {
+			return true
+		}
+	}
+	return false
+}
+
+// lateOwnLine re-reads the run's own last line, pausing unitReasonPause
+// between reads, until one is found or unitReasonWait has passed. A read that
+// fails ends the wait, so the page falls back to systemd's line.
+func lateOwnLine(journalctl, unit, invocation string) (string, bool) {
+	start := unitReasonNow()
+	for unitReasonNow().Sub(start)+unitReasonPause <= unitReasonWait {
+		unitReasonSleep(unitReasonPause)
+		own, err := unitCommand(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+invocation, "-n", "1", "-o", "cat", "--no-pager")
+		if err != nil {
+			return "", false
+		}
+		if lines := journalLines(own); len(lines) > 0 {
+			return lines[0], true
+		}
+	}
+	return "", false
 }
 
 // journalLines are the non-blank lines journalctl printed, without its own
