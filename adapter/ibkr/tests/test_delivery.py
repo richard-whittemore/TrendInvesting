@@ -1887,36 +1887,37 @@ class DeliveryTests(unittest.TestCase):
     # -- a fresh run strikes an earlier run's batch -------------------------
     def test_a_stop_while_a_fresh_run_strikes_an_earlier_batch_never_parts_its_snapshot_from_its_stream(self):
         self.queue_unsent()
+        outbox = self.pending + ".outbox"
+        earlier = [e["id"] for e in Outbox(outbox).load()]
         log, engine = self.fresh_run()
         fresh = self.loop(engine=engine, engine_log=log)
-        fresh.start()
 
         class Stop(Exception):
             pass
-        real = Outbox._write
-        writes = []
+        real = Outbox._write_text
+        struck = []
 
-        def stop_on_the_second(outbox, entries):
-            writes.append(entries)
-            if len(writes) == 2:
+        def stop_at_the_strike(box, text, path):
+            # The power goes as the one write removing the earlier batch is
+            # made, before it replaces the file (Outbox._write_text).
+            if path == outbox and not struck and set(earlier) <= {e["id"] for e in box.load()} and \
+                    not set(earlier) & {e["id"] for e in json.loads(text)}:
+                struck.append(text)
                 raise Stop("the power went")
-            real(outbox, entries)
-        with mock.patch.object(Outbox, "_write", stop_on_the_second):
-            try:
-                fresh.step()
-            except Stop:
-                pass
+            real(box, text, path)
+        with mock.patch.object(Outbox, "_write_text", stop_at_the_strike):
+            with self.assertRaises(Stop):
+                fresh.start()
+                self.settle(fresh)
         fresh.close()
-        left = [e["id"] for e in Outbox(self.pending + ".outbox").load()]
-        snapshot = "ibkr:account.broker.snapshot:1"
-        self.assertIn(left, [[], [snapshot + ":account.snapshot", snapshot, snapshot + ":account.reconciliation",
-                                  "marketdata:bar:SPY:2027-01-14", snapshot + ":market.mark.recorded:SPY",
-                                  "marketdata:session-closed:2027-01-14"]],
-                      "the earlier batch is whole in the outbox or wholly gone")
+        self.assertEqual(len(struck), 1, "the earlier batch's strike was made, and stopped")
+        self.assertEqual([e["id"] for e in Outbox(outbox).load()], earlier,
+                         "the earlier batch is whole in the outbox")
         resumed = self.loop()
         resumed.start()
         self.settle(resumed)
         self.assertEqual(self.types()[:6], FIRST + DAY, "the resumed run gets its stream behind its snapshot")
+        self.assertEqual([i for i in self.ids() if i in earlier], earlier, "each of the batch's inputs once, in order")
 
     # -- a compact stream repeats each retraction its calendar covers --------
     def compact_files(self, reason=None):

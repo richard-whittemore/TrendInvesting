@@ -834,6 +834,45 @@ class StartTests(unittest.TestCase):
                              "released.\n", exception=relay.HandoverRecordInvalid)
                 loop.close()
 
+    def test_ambiguous_pending_identity_requires_checking_any_order(self):
+        unrelated = dict(reading("other"), event_type="test.input", payload={})
+        for name, entry in (("id", reading("other", excess=0)), ("ID", reading("other", excess=0)),
+                            ("id", reading("other")), ("ID", reading("other")), ("id", unrelated)):
+            with self.subTest(name=name, kind=entry["event_type"], payload=entry["payload"]):
+                loop = self.released()
+                self.waiting(entry, committed=True)
+                path = Path(loop.pending.path)
+                path.write_text('{"' + name + '":"tick",' + path.read_text()[1:])
+                message = self.refused(outbox_guard._CHECK_ANY)
+                self.assertNotIn("released no orders", message)
+
+    def test_changed_or_unverifiable_pending_identity_requires_checking_any_order(self):
+        for case in ("replaced", "missing", "null", "unreadable"):
+            with self.subTest(case=case):
+                loop = self.released()
+                path = Path(loop.pending.path)
+                original = path.read_bytes()
+                self.waiting(reading("other"), committed=True)
+                replacement = path.read_bytes()
+                path.write_bytes(original)
+                trusted = outbox_guard._trusted_log
+
+                def change_after_guard(log):
+                    current = trusted(log)
+                    if case == "missing":
+                        path.unlink()
+                    else:
+                        path.write_bytes({"replaced": replacement, "null": b"null", "unreadable": b"{"}[case])
+                    return current
+
+                with mock.patch.object(outbox_guard, "_trusted_log", side_effect=change_after_guard), \
+                        no_effects(loop), self.assertRaises(relay.OutboxInvalid) as caught:
+                    loop.start()
+                message = str(caught.exception)
+                self.assertIn(outbox_guard._CHECK_ANY, message)
+                self.assertNotIn("released no orders", message)
+                self.assertIn(STOP, message)
+
     def test_real_marks_on_current_earlier_and_unrelated_stops(self):
         for source in ("current", "earlier", "unrelated"):
             with self.subTest(source=source):
@@ -1239,7 +1278,8 @@ class StartTests(unittest.TestCase):
 
     def test_loader_failure_reading_pending_is_not_masked_by_the_diagnostic_read(self):
         loop = self.fresh()
-        with mock.patch.object(loop.pending, "load", side_effect=relay.OutboxInvalid("bad pending input")):
+        self.waiting(reading())
+        with mock.patch.object(loop.pending, "_read_input", side_effect=relay.OutboxInvalid("bad pending input")):
             message = self.refused("bad pending input", loop.pending.path)
         self.assertTrue(message.startswith("bad pending input"))
 
