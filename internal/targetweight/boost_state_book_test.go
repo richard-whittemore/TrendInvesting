@@ -320,6 +320,16 @@ func testBookEvidence(t *testing.T) {
 		{"cash_lossy", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
 			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":1234567890123456.785`)
 		}},
+		{"cash_alias", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"Total_Cash":1e-400`)
+		}},
+		{"cutoff_fraction", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
+			at := bookAt.UTC().Format(time.RFC3339)
+			return rawSnapshot(t, in, `"as_of":"`+at+`"`, `"as_of":"`+strings.TrimSuffix(at, "Z")+`.0000000001Z"`)
+		}},
+		{"cutoff_alias", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"as_of":`, `"As_Of":`)
+		}},
 		{"positions_missing", "positions", func(t *testing.T, in event.Envelope) event.Envelope {
 			return editRaw(t, in, func(m map[string]json.RawMessage) { delete(m, "positions") })
 		}},
@@ -369,26 +379,30 @@ func editRaw(t *testing.T, in event.Envelope, change func(map[string]json.RawMes
 	return in
 }
 
-// A refused snapshot after the owner's starting book would leave the
-// stated daily basis claiming the starting cash as read while restart
-// pairs the refused snapshot and finds its pair missing. A missing pair
-// must remain visible (ADR 0030 §2), so the writer fails closed: nothing
-// is recorded, before or after a restart.
+// A refused first snapshot after the owner's starting book commits with
+// the starting bases unchanged: the refusal restates nothing, the input
+// itself records it, and a resumed run reproduces the same bytes and
+// memory (ADR 0030 §2; docs/manual/restart.md, "Resuming after a crash").
 func testBookRefusedAfterStartingCash(t *testing.T) {
 	fixture, live := startBook(t, true)
-	before := bytes.Clone(live.log.Bytes())
 	x, _ := refusedSnapshot(t, live.Handler, "account", 3)
-	live.failBook(t, x, "missing pair")
-	resumed := fixture.start(t, before)
-	if m := resumed.book.memory(); m.LatestSnapshotID != "" || m.BasisID != "" {
+	if s, _ := live.commitBook(t, x); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
+		t.Fatalf("books %+v", s.Book)
+	}
+	committed := bytes.Clone(live.log.Bytes())
+	resumed := fixture.start(t, committed)
+	if m := resumed.book.memory(); m.LatestSnapshotID != x.ID || m.BasisID != "" {
 		t.Fatalf("resumed memory %+v", m)
 	}
-	resumed.failBook(t, x, "missing pair")
-	// A dry run states no starting cash, so the refusal commits.
-	_, dry := startBook(t, false)
-	x, _ = refusedSnapshot(t, dry.Handler, "account", 3)
-	if s, _ := dry.commitBook(t, x); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
-		t.Fatalf("books %+v", s.Book)
+	for _, r := range []*laterRun{live, resumed} {
+		mark := laterInput(t, r.Handler, "mark")
+		mark.Sequence = 4
+		if s, _ := r.commitBook(t, mark); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
+			t.Fatalf("a mark restated a book: %+v", s.Book)
+		}
+	}
+	if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
+		t.Fatal("the resumed run committed different bytes")
 	}
 }
 
@@ -449,12 +463,6 @@ func testBookRefused(t *testing.T) {
 					gateBefore, hadGate := r.gate.BookSnapshot()
 					snapshotBefore := r.snapshot
 					x, reason := refusedSnapshot(t, r.Handler, fault, seq)
-					if opening == "starting_book" && prior == "first" {
-						// The stated daily basis reads the starting cash, so a
-						// refused latest snapshot fails closed (ADR 0030 §2).
-						r.failBook(t, x, "missing pair")
-						return
-					}
 					s, refusal := r.commitBook(t, x)
 					if !strings.Contains(refusal, reason) || !reflect.DeepEqual(s.Book, []event.StateBook{}) || !reflect.DeepEqual(s.Standing, []event.StateStanding{}) {
 						t.Fatalf("refusal %q, books %+v, standing %+v", refusal, s.Book, s.Standing)
@@ -756,6 +764,15 @@ func TestBoostBookPairing(t *testing.T) {
 				}
 				if name == "refused_after_complete" && r.book.latestSnapshotID != steps[2].in.ID {
 					t.Fatalf("latest %q", r.book.latestSnapshotID)
+				}
+				if name == "refused_after_complete" {
+					// The stated daily basis reads the completed pair's cash,
+					// so the refused latest snapshot's missing pair would be
+					// hidden: the writer stops (ADR 0030 §2).
+					res := StateResult{Opening: r.rec.Entries()[0].Envelope, Input: steps[2].in, Err: errors.New("refused")}
+					if err := r.book.write(res, boostStateFrame{}, &event.AccountStatePayload{}); err == nil || !strings.Contains(err.Error(), "missing pair") {
+						t.Fatalf("write after a completed pair = %v", err)
+					}
 				}
 			})
 		}

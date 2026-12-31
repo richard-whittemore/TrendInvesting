@@ -120,8 +120,9 @@ func (b *boostBook) observe(r StateResult) error {
 // readBoostBasis decodes an accepted snapshot at the version it arrived at
 // (ADR 0015). It first refuses evidence it could only state altered: text
 // the decoder would rewrite, a missing or null positions member (which
-// would read as no holdings) and a total cash token whose float is not the
-// figure stated (ADR 0030 §2; ADR 0015, fail closed).
+// would read as no holdings), a cutoff or cash member absent under its
+// exact name, a fractional-second cutoff and a total cash token whose
+// float is not the figure stated (ADR 0030 §2; ADR 0015, fail closed).
 func readBoostBasis(in event.Envelope) (boostBasis, error) {
 	if err := event.RefuseRewrittenText(in.Payload); err != nil {
 		return boostBasis{}, fmt.Errorf("snapshot %s: %w", in.ID, err)
@@ -130,17 +131,44 @@ func readBoostBasis(in event.Envelope) (boostBasis, error) {
 	if json.Unmarshal(in.Payload, &members) != nil || !bytes.HasPrefix(bytes.TrimSpace(members["positions"]), []byte("[")) {
 		return boostBasis{}, fmt.Errorf("snapshot %s states no positions array", in.ID)
 	}
+	// The cutoff and the cash are published as the input wrote them, so
+	// each must be its exact member: the decoder folds a key's ASCII case
+	// and drops a fraction beyond nanoseconds, which would publish a value
+	// the input never stated.
+	if err := boostWholeSecondCutoff(members["as_of"]); err != nil {
+		return boostBasis{}, fmt.Errorf("snapshot %s as_of: %w", in.ID, err)
+	}
 	if in.SchemaVersion == event.AccountSnapshotCashVersion {
-		if token, ok := members["total_cash"]; ok {
-			if err := boostExactCash(token); err != nil {
-				return boostBasis{}, fmt.Errorf("snapshot %s total cash %s: %w", in.ID, token, err)
-			}
+		token, ok := members["total_cash"]
+		if !ok {
+			return boostBasis{}, fmt.Errorf("snapshot %s states no total cash", in.ID)
+		}
+		if err := boostExactCash(token); err != nil {
+			return boostBasis{}, fmt.Errorf("snapshot %s total cash %s: %w", in.ID, token, err)
 		}
 		p, err := decodeInput[event.AccountCashSnapshotPayload](in, event.AccountSnapshotCashVersion)
 		return boostBasis{in: in, p: p, cash: true}, err
 	}
 	p, err := decodeVersions[event.AccountPositionsSnapshotPayload](in, boostSnapshotVersions)
 	return boostBasis{in: in, p: event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: p}}, err
+}
+
+// boostWholeSecondCutoff refuses an as_of member that is absent, not a
+// string, or carries a nonzero fraction of a second: the gate orders by the
+// whole second IBKR stamps, and the decoder would truncate a fraction
+// finer than a nanosecond to a whole second the input never stated
+// (ADR 0015, fail closed; ADR 0030 §2).
+func boostWholeSecondCutoff(token json.RawMessage) error {
+	var text string
+	if token == nil || json.Unmarshal(token, &text) != nil {
+		return errors.New("is not stated as a string")
+	}
+	if i := strings.IndexByte(text, '.'); i >= 0 {
+		if rest := strings.TrimLeft(text[i+1:], "0"); rest != "" && rest[0] >= '1' && rest[0] <= '9' {
+			return fmt.Errorf("%q is not a whole second", text)
+		}
+	}
+	return nil
 }
 
 // boostExactCash refuses a total cash token the writer could not publish as
@@ -253,10 +281,12 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 			return fmt.Errorf("refused snapshot %s moved the Boost gate's book", in.ID)
 		}
 		// Restart pairs the refused snapshot, whose pair is missing. A
-		// stated daily basis that still reads cash would hide that, and "a
-		// missing pair must remain visible" (ADR 0030 §2), so stop rather
-		// than restate nothing.
-		if b.basis == nil && b.startingBook || b.basis != nil && b.reading != nil {
+		// stated daily basis read from an accepted snapshot's pair would
+		// hide that, and "a missing pair must remain visible" (ADR 0030 §2),
+		// so stop rather than restate nothing. The owner's starting book is
+		// no such pair: a refused first snapshot commits and leaves it in
+		// force, and restart reads the missing pair from the refused input.
+		if b.basis != nil && b.reading != nil {
 			return fmt.Errorf("refused snapshot %s is the latest, with a missing pair, but the stated daily basis reads cash", in.ID)
 		}
 		return nil

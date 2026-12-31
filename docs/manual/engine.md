@@ -1209,7 +1209,11 @@ evidence it could not state exactly: a source other than this run's
 adapter (recorded inputs skip the socket's check, so the builder repeats
 it), text the decoder would rewrite (invalid UTF-8 or a lone surrogate
 escape), a missing or null `positions` member (an explicit empty list
-is a valid cash-only book), or a `total_cash` that does not read back as
+is a valid cash-only book), an `as_of` or `total_cash` member missing
+under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
+an `as_of` with a nonzero fraction of a second (the decoder truncates a
+fraction finer than a nanosecond, so `00.0000000001Z` would read as the
+whole second), or a `total_cash` that does not read back as
 the figure written (an underflow such as `1e-400`, a subnormal, or a
 decimal a 64-bit float rounds). Explicit zero and fractional cents stay
 valid. The `daily` entry
@@ -1222,12 +1226,13 @@ input leaves `book` empty.
 A snapshot Boost refuses, for another account, an unread version, an
 invalid or undecodable payload, a cutoff no later than the last, or a
 change between cash and no cash, commits a state with an empty `book`,
-in a dry run or after an accepted snapshot whose daily cash is unread.
-The builder never decodes it. When the stated `daily` entry still reads
-cash, as the owner's starting book does before any accepted snapshot,
-a refused snapshot stops the recorder before commit instead: restart
-would pair the refused snapshot and find its cash missing, and the state
-must not hide that missing pair. It
+in a dry run, right after the owner's starting book, or after an
+accepted snapshot whose daily cash is unread. The builder never decodes
+it. After the starting book the owner's books stay in force, and restart
+still finds the refused snapshot's pair missing from that input itself.
+Only a stated `daily` entry that reads an accepted snapshot's paired
+cash would hide that missing pair, so a refused snapshot then stops the
+recorder before commit instead. It
 remembers only that this is now the latest snapshot, as restart does
 when it looks for the paired cash reading (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
