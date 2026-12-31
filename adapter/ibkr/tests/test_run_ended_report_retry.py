@@ -281,8 +281,26 @@ class ReportRetryTests(unittest.TestCase):
                 self.settled_cancel_then(other)
                 self.assert_refused_unchanged()
 
-    def test_a_queued_report_without_a_text_client_order_id_is_refused(self):
-        for cid in ("missing", "", ["tw-paper-1"], 7):
+    def test_a_repeated_cancel_at_a_different_quantity_scale_is_refused(self):
+        self.settled_cancel_then(lifecycle("repeat", "canceled", fractional=True))
+        self.assert_refused_unchanged()
+
+    def test_matching_cancellations_without_a_valid_broker_order_id_are_refused(self):
+        for broker_id in ("missing", None, 7, "", "  ", "order:11:bad", "order:11:²"):
+            with self.subTest(broker_id=broker_id):
+                self.left_by_an_earlier_run()
+                cancel = lifecycle("cancel", "canceled")
+                if broker_id == "missing":
+                    del cancel["payload"]["order_id"]
+                else:
+                    cancel["payload"]["order_id"] = broker_id
+                self.outbox.append(cancel)
+                self.interrupt("clear")
+                self.outbox.append(dict(cancel, id="repeat"))
+                self.assert_refused_unchanged()
+
+    def test_a_queued_report_without_a_usable_client_order_id_is_refused(self):
+        for cid in ("missing", "", ["tw-paper-1"], 7, "  ", " " + ORDER, ORDER + "\t"):
             for beside in (False, True):
                 with self.subTest(cid=cid, beside=beside):
                     bad = lifecycle("bad", "canceled")
@@ -293,6 +311,40 @@ class ReportRetryTests(unittest.TestCase):
                     added = [lifecycle("repeat", "canceled"), bad] if beside else [bad]
                     self.settled_cancel_then(*added)
                     self.assert_refused_unchanged()
+
+    def test_a_changed_copy_under_the_waiting_report_id_is_refused(self):
+        for change in ("status", "status and null client ID", "version type", "envelope source", "retirement"):
+            with self.subTest(change=change):
+                self.left_by_an_earlier_run()
+                self.outbox.append(lifecycle("cancel", "canceled"))
+                self.interrupt("strike_all")
+                queued = self.outbox.load()
+                copy = queued[0]
+                self.assertEqual(copy["id"], self.ident)
+                if change == "envelope source":
+                    copy["envelope"] = dict(self.waiting, source="other")
+                elif change == "retirement":
+                    copy["event_type"] = relay.RETIRED_TYPE
+                elif change == "version type":
+                    copy["schema_version"] = 2.0
+                else:
+                    copy["payload"]["status"] = "invalid"
+                    if change == "status and null client ID":
+                        copy["payload"]["client_order_id"] = None
+                self.outbox._write(queued + [lifecycle("repeat", "canceled")])
+                self.assert_refused_unchanged()
+
+    def test_a_queued_copy_with_reordered_payload_fields_still_finishes_the_retry(self):
+        self.left_by_an_earlier_run()
+        self.interrupt("strike_all")
+        before = Path(self.pending.run_ended_path).read_bytes()
+        [copy] = self.outbox.load()
+        copy["payload"] = dict(reversed(list(copy["payload"].items())))
+        self.outbox._write([copy])
+        self.resolve()
+        self.assertEqual(Path(self.pending.run_ended_path).read_bytes(), before)
+        self.assertIsNone(self.pending.load())
+        self.assertEqual(self.outbox.load(), [])
 
     def test_nan_or_an_infinity_in_a_repeated_cancel_is_refused_with_nothing_changed(self):
         for value in (float("nan"), float("inf"), float("-inf")):

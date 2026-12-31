@@ -390,10 +390,17 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   one it encoded before setting anything aside.
   After an interruption, rerun `resolve --run-ended` before starting the
   adapter. A retry never adds a line for a lifecycle report or fill already
-  settled. It refuses new outbox entries or set-aside texts without changing
-  anything, except when the only additions are cancellations of orders
-  already terminal in that settlement. It strikes those cancellations
-  unsent and finishes clearing the input.
+  settled. It refuses new set-aside texts and accepts only repeat
+  cancellations as additions. The order's last lifecycle status in that
+  settlement must be `canceled`. Both cancellations must have a valid
+  IBKR order ID and match exactly on account, client order ID, IBKR order
+  ID, instrument, side, quantity, scale and limit price. The command
+  strikes those repeats unsent and clears the input.
+  A cancellation after `invalid` or a missing, blank or malformed IBKR
+  order ID stops the retry before any write. So does a new report with a
+  missing, non-text, blank or whitespace-padded `client_order_id`, or a
+  changed queued copy under the waiting input's ID. Leave the adapter
+  stopped, keep the files intact and escalate to the developer.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

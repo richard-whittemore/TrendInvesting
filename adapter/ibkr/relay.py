@@ -3056,9 +3056,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     would name no run, which run_ended refuses). A retry must match the
     recorded input and any of its recorded outbox entries still queued,
     type for type as JSON (AGENTS.md rule 5). A settled lifecycle or fill
-    input is never recorded again. Refuse new entries or set-aside texts
-    unless the only additions are cancellations of orders already terminal
-    in that settlement. Strike those without adding a line
+    input is never recorded again. Its queued copy must match it, and
+    new queued reports must name a client order ID without outer whitespace.
+    Refuse new entries or set-aside texts unless every addition repeats
+    a cancellation that is the order's last lifecycle status in that
+    settlement. Both reports must name a valid IBKR order ID and match
+    field for field on REPEAT_CANCEL_IDENTITY. A cancellation after invalid
+    is refused. Strike accepted repeats without adding a line
     (docs/manual/redelivery.md, "Who runs the commands"). If the pending file has
     changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
@@ -3190,6 +3194,27 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # AGENTS.md).
         texts = outbox.load_texts()
         queued = [e for e, _ in texts]
+        by_id = {e["id"]: e for e in queued} if previous else {}
+        settled_report = bool(previous) and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE)
+
+        def settled_report_refused():
+            return ResolveRefused(
+                "this command changed nothing: input {} is already settled in .run-ended and this retry "
+                "would list new entries. Leave the adapter stopped, keep the files intact, check IBKR's "
+                "orders and executions and give this message to the developer".format(_shown_id(input_id)))
+
+        if settled_report and input_id in by_id:
+            # The strike includes the input ID regardless of the queued
+            # entry's type. Check its whole envelope or the same fields as
+            # the restart drain before classifying it (ADR 0025 point 3).
+            copy = by_id[input_id]
+            if "envelope" in copy:
+                matches = _same_json(copy["envelope"], waiting)
+            else:
+                from loop import AdapterLoop
+                matches = AdapterLoop._is_settled_copy(copy, waiting)
+            if not matches:
+                raise settled_report_refused()
         retirements, malformed = _queued_retirements(queued)
         if malformed and not set_aside_malformed:
             raise _not_a_queued_retirement(outbox.path, malformed[0])
@@ -3209,37 +3234,28 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # settlement leaves (ADR 0019).
         prior_entries = [entry for e in previous for entry in e["outbox"]]
         unstruck = []
-        if prior_entries:
-            by_id = {e["id"]: e for e in queued}
-            for entry in prior_entries:
-                ident = entry["id"]
-                if ident not in by_id:
-                    continue
-                if not _same_json(by_id[ident], entry):
-                    raise ResolveRefused(
-                        "outbox entry {} does not match the settlement record in {}; check the adapter's "
-                        "folder before starting".format(_shown_id(ident), pending.run_ended_path))
-                unstruck.append(ident)
+        for entry in prior_entries:
+            ident = entry["id"]
+            if ident not in by_id:
+                continue
+            if not _same_json(by_id[ident], entry):
+                raise ResolveRefused(
+                    "outbox entry {} does not match the settlement record in {}; check the adapter's "
+                    "folder before starting".format(_shown_id(ident), pending.run_ended_path))
+            unstruck.append(ident)
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]
-        settled_report = bool(previous) and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE)
-
-        def settled_report_refused():
-            return ResolveRefused(
-                "this command changed nothing: input {} is already settled in .run-ended and this retry "
-                "would list new entries. Leave the adapter stopped, keep the files intact, check IBKR's "
-                "orders and executions and give this message to the developer".format(_shown_id(input_id)))
-
         if settled_report:
             # A queued report naming no order cannot be shown to repeat one
             # the settlement holds, so a retry of a settled report refuses it
             # before anything is read by order (fail closed, AGENTS.md).
             for e in queued:
                 if (e["id"] != input_id and e["id"] not in recorded and e["id"] not in aside
-                        and e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
-                        and not _is_text(e["payload"].get("client_order_id"))):
-                    raise settled_report_refused()
+                        and e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)):
+                    cid = e["payload"].get("client_order_id")
+                    if not _is_text(cid) or cid != cid.strip():
+                        raise settled_report_refused()
         behind = [e for e in queued if e["id"] != input_id and e["id"] not in recorded and e["id"] not in aside
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)
@@ -3271,11 +3287,22 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                             and _is_text(payload.get("client_order_id")):
                         last_report[payload["client_order_id"]] = payload
 
+            def has_broker_order_id(report):
+                from reports import _order_key
+                order_id = report.get("order_id")
+                try:
+                    return _is_text(order_id) and _order_key(order_id) is not None
+                except ValueError:
+                    # Some digit strings cannot be read as integers by the
+                    # journal (reports.OrderReportJournal._seed).
+                    return False
+
             def repeats_a_settled_cancel(entry):
                 payload = entry["payload"]
                 last = last_report.get(payload["client_order_id"])
                 return (entry["event_type"] == LIFECYCLE_TYPE and payload.get("status") == "canceled"
                         and last is not None and last.get("status") == "canceled"
+                        and has_broker_order_id(last) and has_broker_order_id(payload)
                         and all(_same_json(payload.get(f), last.get(f)) for f in REPEAT_CANCEL_IDENTITY))
 
             if unnamed or not all(repeats_a_settled_cancel(e) for e in behind):

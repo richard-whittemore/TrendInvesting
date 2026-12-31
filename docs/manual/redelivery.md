@@ -356,13 +356,27 @@ already settled in `PENDING_FILE.run-ended`, a retry never adds a line.
 Repeating the input could make an older working status appear after a
 cancellation at the next start. The command refuses a retry that would
 list new outbox entries or name new set-aside texts, with one exception.
-If the only additions are cancellations (lifecycle status `canceled`) of
-orders whose last lifecycle status in that settlement is already terminal
-(`canceled` or `invalid`), it strikes those cancellations unsent and
-finishes the original settlement. The status can come from the settled
-input or its listed reports. If the command refuses with **“this retry
-would list new entries”**, it changes nothing. Leave the adapter stopped
-and follow the troubleshooting row below.
+If every addition repeats a settled cancellation, the command strikes
+those repeats unsent and finishes the original settlement. For each
+client order ID, it reads the settled input and then its listed reports
+in order. The last lifecycle status for that ID must be `canceled`.
+A cancellation after `invalid` is refused. Both cancellations must carry
+a valid IBKR `order_id` of the form `order:<clientId>:<orderId>` with
+both numbers present. The account, client order ID, IBKR order ID,
+instrument, side, quantity, quantity scale and limit price must match
+as JSON, including each value's type. A change of scale is refused
+even if the number of shares is the same.
+
+Before deciding which run owns a new queued report, the command refuses
+a missing or non-text `client_order_id`, a blank one or one with leading
+or trailing whitespace. Any queued copy under the waiting input's ID
+must match the settled input as JSON. For a copy with an envelope, the
+whole envelope must match. For an ordinary or batch entry, the settled
+source must be `ibkr` and the ID, type, schema version, event time and
+payload must match. Object field order can differ. If the command refuses
+with **“this retry would list new entries”**, it changes nothing. Leave
+the adapter stopped, keep the files intact and escalate to the developer
+as described below.
 
 If the final check just before removal finds a change or cannot read the
 file, the command reports **“input … is settled”** even though it exits
@@ -667,7 +681,7 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | The adapter stops (at startup or while running) or `resolve --run-ended` refuses, naming `.run-ended` and one or two line numbers | An outbox ID occurs twice or also names a settled input, one ID names different inputs, or a repeat for the same input and run adds no new outbox entry or set-aside text. The message counts blank lines. Delivery stays paused and the command leaves the evidence intact. | Leave the adapter stopped. Keep the files as they are. Check IBKR's open orders, executions and order history for the orders involved. Give the developer the message and the line numbers. |
-| `resolve --run-ended` refuses with "already settled in .run-ended and this retry would list new entries" | The waiting report already has a settlement. The retry would add a report, retirement or set-aside text, or a queued report naming no client order ID, beyond the one allowed repeat: a cancellation of an order whose last status in the settlement is that same cancellation, for the same account, order and IBKR order. Nothing was set aside, recorded, struck or cleared. | Leave the adapter stopped and keep the files intact. Check IBKR's open orders, executions and order history for the orders involved. Give the developer the message. |
+| `resolve --run-ended` refuses with "already settled in .run-ended and this retry would list new entries" | The waiting lifecycle report or fill already has a settlement. The command refuses new set-aside texts and accepts only repeat cancellations as additions. The order's last lifecycle status in that settlement must be `canceled`. The account, client order ID, IBKR order ID, instrument, side, quantity, scale and limit price must match exactly. The command strikes those repeats unsent without adding a line. A cancellation after `invalid` or a missing, blank or malformed IBKR order ID on either cancellation stops the retry. So does a new report with a missing, non-text, blank or whitespace-padded `client_order_id`, or a changed queued copy under the waiting input's ID. Nothing was set aside, recorded, struck or cleared on refusal. | Leave the adapter stopped, keep the files intact and escalate to the developer with the message. Check IBKR's open orders, executions and order history for the orders involved. |
 | The adapter stops with "input ... is in .run-ended: replay stopped." | A settlement names the ID awaiting the current run's reply, either as its input or in its list of outbox entries. At startup or on a later drain, the adapter stops before asking for that reply again and leaves the input pending. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. Do not run `resolve --run-ended` for this [stop](ibkr-adapter.md#every-stop-and-the-command-that-settles-it). |
 | The adapter stops with "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The replay check rejects a missing, empty or non-text pending ID. It also rejects a lone surrogate in the pending ID or any input or outbox ID in the settlement file. The engine would read it as a replacement character, so two different IDs could mean the same input. The check leaves the input pending and sends or removes nothing. Earlier startup cleanup may already have changed the outbox. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. |
 | The adapter stops with "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent" | The next outbox entry or an input or outbox entry in `.run-ended` has an ID the engine would read differently. Even with no input pending, the adapter stops before comparing IDs and leaves the chosen entry in the outbox unsent. Earlier work in the same drain still stands. | If the message says a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit none of the files it names and give the message to the developer. |
