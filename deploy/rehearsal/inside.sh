@@ -987,9 +987,10 @@ test "$(echo "$ids" | uniq | wc -l)" -eq 3 || fail "engine client IDs not unique
 grep -q 'TI_ADAPTER_CLIENT_ID' /etc/systemd/system/ti-data.service /etc/systemd/system/ti-data@.service && fail "the data step names an IB Gateway client ID"
 pass "three distinct engine client IDs, and none for the data step"
 
-# The adapter's state directory and its configuration, created once and kept.
-test "$(stat -c %U:%a /var/lib/trend-investing/adapters/boost)" = ti-trader:750 || fail "adapter state directory not ti-trader 0750"
 for a in boost trad-ira roth-ira; do
+  # The directory mode lets only ti-trader or root remove or replace the pending
+  # lock (docs/manual/ibkr-adapter.md, "The settling commands at a glance").
+  test "$(stat -c %U:%G:%a "/var/lib/trend-investing/adapters/$a")" = ti-trader:ti-trader:750 || fail "the $a adapter directory is not ti-trader:ti-trader 0750"
   test "$(stat -c %U:%a "/var/lib/trend-investing/flex/$a")" = ti-trader:750 || fail "the $a Flex reader's ledger directory not ti-trader 0750"
 done
 # One templated Flex reader for every account; the Boost-only pair is gone.
@@ -998,7 +999,6 @@ test ! -e /etc/systemd/system/ti-flex-boost.service && test ! -e /etc/systemd/sy
 grep -q '"paper_sending_enabled": false' /etc/trend-investing/adapters/boost.json || fail "adapter configuration not created from the example"
 cmp -s /root/deploy/etc/adapters/roth-ira.json.example /etc/trend-investing/adapters/roth-ira.json || fail "Roth adapter configuration not installed"
 cmp -s /root/deploy/etc/adapters/trad-ira.json.example /etc/trend-investing/adapters/trad-ira.json || fail "the IRA adapter's configuration not created from its example"
-test "$(stat -c %U:%a /var/lib/trend-investing/adapters/trad-ira)" = ti-trader:750 || fail "the IRA adapter's state directory not ti-trader 0750"
 # The Traditional IRA's Flex reader fires 15 minutes after Boost's (lessons L3).
 test "$(grep -c '^OnCalendar=Mon\.\.Fri 0[567]:45 America/New_York$' /etc/systemd/system/ti-flex@trad-ira.timer.d/stagger.conf)" = 3 || fail "the IRA Flex reader's staggered times are not installed"
 pass "adapter state directories and configurations in place (Boost's and the Traditional IRA's), sending off, and the IRA Flex reader's staggered times installed"

@@ -1393,7 +1393,7 @@ names an account or a unit.
 | `/var/lib/trend-investing/reports/` | the reporters' records (the only folder their units may write): each account's state, `<instance>.reporter.json`, and its `<instance>.ran` marker; the clock's and the Gateways' (`host-clock.json`, `host-gateway.json`, `host-gateway-trad-ira.json`); and the failed units' (`unit-failures.json`) |
 | `/var/lib/trend-investing/flex/<instance>/` | the Flex reader's ledgers and status: the deposits and withdrawals (`cash-movements.jsonl`), the costs and the executions proof (`executions.json`) |
 | `/var/lib/trend-investing/memory/` | the memory samples and the CPU steal check's saved readings (`cpu-steal.json`) |
-| `/var/lib/trend-investing/adapters/<instance>/` | the adapter's pending file (`pending.json`) and the files beside it (the only folder its unit may write) |
+| `/var/lib/trend-investing/adapters/<instance>/` | the adapter's pending file (`pending.json`) and the files beside it (the only folder its unit may write). On every run, `provision.sh services` uses `install -d` to set the folder's owner and group to `ti-trader:ti-trader` and its mode to `0750`, even if the folder already exists |
 | `/var/lib/ti-gateway/`, `/var/log/ti-gateway/` | the joint Gateway's own files, with the application both Gateways run, and IBC's log |
 | `/var/lib/ti-gateway-trad-ira/`, `/var/log/ti-gateway-trad-ira/` | the same for the Traditional IRA's Gateway |
 | `/var/lib/ti-gateway-heal/` | the Gateway healer's record of its last restart (root only) |
