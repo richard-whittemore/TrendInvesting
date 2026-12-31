@@ -137,12 +137,281 @@ def write(directory, record):
     for chunk in _CANONICAL.iterencode(record):
         digest.update(chunk.encode())
     doc = {"sha256": digest.hexdigest(), "record": record}
+
+    def produce(f):
+        json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
+    return _install(directory, record, produce)
+
+
+# The encoder of the file's text, as json.dump(doc, f, sort_keys=True) in
+# write gives it: json.dumps's defaults with sorted keys.
+_FILE = json.JSONEncoder(sort_keys=True)
+
+
+class RowSpool:
+    """Rows of one recording held in an anonymous temporary file as they
+    arrive, for write_spooled, so a whole-market answer is never held in
+    memory (docs/manual/market-data.md, "Memory the data job needs"). Each
+    row is kept as its canonical text, one per line (canonical's text holds
+    no newline). The file is in ``directory`` when it exists, on the
+    recordings' own disk, else in the system's temporary directory; it has no
+    name there once created (POSIX), so nothing is left behind if the job
+    dies. The spool keeps its own count and SHA-256 of the bytes it wrote,
+    and write_spooled refuses (Corrupt, nothing installed) a spool whose file
+    no longer holds exactly those bytes, since a lost or altered row would
+    otherwise become a complete-looking recording (docs/manual/market-data.md,
+    "Memory the data job needs"). Use it as a context manager: on leaving,
+    the file is closed, and if that fails while another exception is
+    leaving, that exception is raised with a note, never the close failure."""
+
+    def __init__(self, directory):
+        self._file = tempfile.TemporaryFile(dir=directory if os.path.isdir(directory) else None)
+        self._digest, self._count = hashlib.sha256(), 0
+
+    def add(self, row):
+        """Spools one row, its canonical text encoded and written a piece at a
+        time (_canonical_pieces) so a large row, or one long string in it, is
+        never held whole as text. A row JSON cannot
+        encode fails here, before anything is installed; the count and digest
+        cover only rows added whole, so its partial text fails the replay."""
+        digest = self._digest.copy()
+        for chunk in _canonical_pieces(row):
+            data = chunk.encode()
+            digest.update(data)
+            self._file.write(data)
+        digest.update(b"\n")
+        self._file.write(b"\n")
+        self._digest, self._count = digest, self._count + 1
+
+    def replay(self, digest, f):
+        """Writes the spooled rows, in the order added, to ``f`` in the
+        recording file's form, separated as write separates them, feeding
+        their canonical text to ``digest``. A row whose text in the file is
+        surely within MAX_VALUE_BYTES is decoded once; one that may be longer
+        (the file's text adds a space after each comma and colon) is copied a
+        piece at a time, never decoded or held whole, and the recording's
+        check refuses it if it is longer. Raises Corrupt, before anything is
+        installed, unless the file holds exactly the rows added: the same
+        count and SHA-256, every row ending in its newline."""
+        self._file.flush()
+        self._file.seek(0)
+        check, count = hashlib.sha256(), 0
+        try:
+            while line := self._file.readline(MAX_VALUE_BYTES + 1):
+                check.update(line)
+                if count:
+                    digest.update(b",")
+                    f.write(", ")
+                # The file's text adds at most one space per comma and colon.
+                ends = line.endswith(b"\n")
+                if ends and len(line) - 1 + line.count(b",") + line.count(b":") <= MAX_VALUE_BYTES:
+                    digest.update(line[:-1])
+                    f.write(_FILE.encode(json.loads(line[:-1])))
+                elif not ends and len(line) <= MAX_VALUE_BYTES:
+                    raise Corrupt("the row spool does not hold the rows added to it: its last row has no "
+                                  "newline; nothing installed")
+                else:
+                    spaced = _Spaced()
+                    while True:
+                        body = line[:-1] if ends else line
+                        digest.update(body)
+                        for at in range(0, len(body), CHUNK):
+                            f.write(spaced.feed(body[at:at + CHUNK]))
+                        if ends:
+                            break
+                        line = self._file.readline(CHUNK)
+                        if not line:
+                            raise Corrupt("the row spool does not hold the rows added to it: its last row has "
+                                          "no newline; nothing installed")
+                        check.update(line)
+                        ends = line.endswith(b"\n")
+                count += 1
+        except (ValueError, RecursionError) as e:   # altered text; the digest check would refuse it too
+            raise Corrupt("the row spool does not hold the rows added to it: row {} is not canonical JSON ({}); "
+                          "nothing installed".format(count + 1, e)) from e
+        if count != self._count or check.digest() != self._digest.digest():
+            raise Corrupt("the row spool does not hold the rows added to it: {} rows read of {} added, or their "
+                          "bytes differ; nothing installed".format(count, self._count))
+
+    def close(self):
+        self._file.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, failure, trace):
+        try:
+            self.close()
+        except OSError as e:
+            if failure is None:
+                raise
+            failure.add_note("the row spool could not be closed: {}".format(e.strerror or e))
+        return False
+
+
+
+def _canonical_pieces(o):
+    """Yield canonical(``o``) byte for byte for accepted rows (docs/manual/market-data.md,
+    "Memory the data job needs"). Refuse types outside the exact built-in
+    scalars and containers below (TypeError) and nesting beyond MAX_DEPTH
+    containers including the row (ValueError). ASCII escaping is per character,
+    so even long keys and values can be escaped CHUNK characters at a time.
+    Sorting retains key references proportional to the field count of each
+    open object."""
+    return _pieces(o, {})
+
+
+def _pieces(o, markers):
+    kind = type(o)
+    if kind is str:
+        if len(o) <= CHUNK:
+            yield _ESCAPE(o)
+            return
+        yield '"'
+        for at in range(0, len(o), CHUNK):
+            yield _ESCAPE(o[at:at + CHUNK])[1:-1]
+        yield '"'
+        return
+    if o is None:
+        yield "null"
+        return
+    if kind is bool:
+        yield "true" if o else "false"
+        return
+    if kind is int:
+        yield int.__repr__(o)
+        return
+    if kind is float:
+        yield _float_text(o)
+        return
+    if kind is not list and kind is not tuple and kind is not dict:
+        raise TypeError("Object of type {} is not JSON serializable".format(kind.__name__))
+    # Each open container has one marker, including the row itself.
+    if len(markers) >= MAX_DEPTH:
+        raise ValueError("row nesting exceeds {} containers".format(MAX_DEPTH))
+    if not o:
+        yield "{}" if kind is dict else "[]"
+        return
+    if id(o) in markers:
+        raise ValueError("Circular reference detected")
+    markers[id(o)] = o
+    if kind is dict:
+        # Check before sorting so a subclass cannot supply its own comparisons.
+        for key in o:
+            k = type(key)
+            if k is not str and k is not int and k is not float and k is not bool and key is not None:
+                raise TypeError("keys must be str, int, float, bool or None, not {}".format(k.__name__))
+        yield "{"
+        for n, key in enumerate(sorted(o)):
+            value = o[key]
+            if type(key) is not str:
+                key = _CANONICAL.encode(key)
+            if n:
+                yield ","
+            yield from _pieces(key, markers)
+            yield ":"
+            yield from _pieces(value, markers)
+        yield "}"
+    else:
+        yield "["
+        for n, value in enumerate(o):
+            if n:
+                yield ","
+            yield from _pieces(value, markers)
+        yield "]"
+    del markers[id(o)]
+
+
+def _float_text(value):
+    text = float.__repr__(value)
+    return _SPECIAL_FLOATS.get(text, text)
+
+
+_SPECIAL_FLOATS = {"nan": "NaN", "inf": "Infinity", "-inf": "-Infinity"}
+_ESCAPE = json.encoder.encode_basestring_ascii
+
+
+# Outside a string, canonical's text and the file's differ only in the
+# space after each comma and colon (json.dumps's default separators).
+_SEPARATOR = re.compile(r'[",:]')
+
+
+class _Spaced:
+    """Turns canonical's text into the recording file's, a piece at a time:
+    the same ASCII text with a space after each comma and colon outside
+    strings, as write's json.dump gives it. Keeps the string and escape state
+    between pieces."""
+
+    def __init__(self):
+        self.quoted = self.escaped = False
+
+    def feed(self, data):
+        text, out, pos, last = data.decode("ascii"), [], 0, 0
+        if self.escaped and text:   # the character after a backslash that ended the last piece
+            pos, self.escaped = 1, False
+        while pos < len(text):
+            match = (_STRING_STOP if self.quoted else _SEPARATOR).search(text, pos)
+            if match is None:
+                break
+            pos, char = match.end(), match.group()
+            if char == '"':
+                self.quoted = not self.quoted
+            elif char == "\\":
+                if pos < len(text):
+                    pos += 1
+                else:
+                    self.escaped = True
+            else:
+                out.append(text[last:pos] + " ")
+                last = pos
+        out.append(text[last:])
+        return "".join(out)
+
+
+def write_spooled(directory, header, key, spool):
+    """Install the record ``header`` with ``spool``'s rows (a RowSpool) as
+    its ``key`` list, byte for byte the file write would install for that
+    record, digest included, and return its path (ADR 0018, as write). The
+    rows are re-read from the spool (RowSpool.replay): their canonical text
+    feeds the digest, and a spool that no longer holds the rows added to it
+    is refused before the link. The spool is closed before the link, so a
+    failure to close it installs nothing."""
+    if key in header:
+        raise ValueError("the header holds the {} the spool supplies".format(key))
+    names = sorted([*header, key])
+    fields = {name: (_CANONICAL.encode(header[name]), _FILE.encode(header[name])) for name in header}
+
+    def produce(f):
+        digest = hashlib.sha256(b"{")
+        f.write('{"record": {')
+        for n, name in enumerate(names):
+            digest.update(("," if n else "").encode() + _CANONICAL.encode(name).encode() + b":")
+            f.write((", " if n else "") + _FILE.encode(name) + ": ")
+            if name != key:
+                digest.update(fields[name][0].encode())
+                f.write(fields[name][1])
+                continue
+            digest.update(b"[")
+            f.write("[")
+            spool.replay(digest, f)
+            digest.update(b"]")
+            f.write("]")
+        digest.update(b"}")
+        f.write('}, "sha256": ' + _FILE.encode(digest.hexdigest()) + "}")
+        spool.close()
+    return _install(directory, header, produce)
+
+
+def _install(directory, record, produce):
+    """write's installation: ``produce(f)`` writes the document to the
+    temporary file, which is checked and installed (ADR 0018). ``record``
+    names the file and its kind; it need not hold the rows."""
     created = make_dirs(directory)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
         with os.fdopen(fd, "w+") as f:
-            json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
+            produce(f)
             # Check the serialized document before the ADR 0018 commit point.
             # Escapes, separators and the enclosing objects count toward the limits.
             f.seek(0)
@@ -482,6 +751,13 @@ def _stream_rows(text, key):
 
 # Count objects and arrays from the document itself, before decoding any row.
 STREAM_DEPTH = 64
+# The deepest row the encoder spools, in containers including the row: the
+# recording file wraps each row in three more (the document, its record
+# and the row list), and the install check refuses a file nested beyond
+# STREAM_DEPTH, so a deeper row is refused as it arrives, not only after
+# the whole answer is fetched (docs/manual/market-data.md, "Memory the
+# data job needs").
+MAX_DEPTH = STREAM_DEPTH - 3
 _BRACKET = re.compile(r'[\[\]{}"]')
 _STRING_STOP = re.compile(r'["\\]')   # a plain class, so skipping a string saves no state per character
 

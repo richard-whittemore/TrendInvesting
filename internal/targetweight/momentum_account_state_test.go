@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
 // Use the short lookbacks of momentum_stream_test.go with fractional shares
@@ -130,7 +131,7 @@ func TestMomentumFirstState(t *testing.T) {
 			checkEarlierGroupRefusal(t, a, "carried rebalance")
 		})
 	}
-	t.Run("accepted_first", func(t *testing.T) { checkMomentumApproval(t, openingIRAApproval()) })
+	t.Run("refused/accepted_first", func(t *testing.T) { checkMomentumApproval(t, openingIRAApproval()) })
 	for _, state := range []string{"halted_unscoped", "degraded_scoped"} {
 		t.Run("incident_refused/"+state, func(t *testing.T) {
 			a := priorIRAApproval()
@@ -284,7 +285,7 @@ func TestMomentumBookState(t *testing.T) {
 		checkEarlierGroupRefusal(t, a, "comparison basis")
 	})
 	for _, kind := range []string{"empty", "holdings_d7f"} {
-		t.Run("opening/"+kind, func(t *testing.T) {
+		t.Run("refused/opening/"+kind, func(t *testing.T) {
 			a := openingIRAApproval()
 			if kind == "empty" {
 				a.StartingBook.TotalCash = 0
@@ -614,8 +615,23 @@ func TestMomentumOpeningRefusesGateEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		// The gate refuses a margin reading for the IRA, so only a broker
-		// reading can reach it here (ADR 0026 point 6).
+		// The IRA refuses margin readings (ADR 0026 point 6). Substitute a
+		// synthetic margin gate whose only evidence is a clear reading.
+		{"margin_reading", reading, func(t *testing.T, h *Handler) {
+			limits := h.cfg.Limits
+			limits.ExcessLiquidityWarning, limits.ExcessLiquidityUrgent, limits.ExcessLiquidityStaleMinutes = 0.4, 0.2, 30
+			g, err := risklimit.NewGate(h.cfg.AccountID, limits, h.cfg.Mode, time.Duration(h.cfg.Execution.MaxSnapshotAge)*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = g.ObserveMarginReading("reading", event.MarginReadingPayload{
+				AccountID: h.cfg.AccountID, AsOf: refusalAt, Currency: "USD", NetLiquidation: 10000, ExcessLiquidity: 9000,
+			})
+			if err != nil || !g.HasMarginReading() || !reflect.DeepEqual(g.StandingSnapshot(), h.gate.StandingSnapshot()) {
+				t.Fatalf("expected a margin reading alone: %v", err)
+			}
+			h.gate = g
+		}},
 		{"broker_reading", reading, func(t *testing.T, h *Handler) {
 			if _, err := h.gate.ObserveBroker("reading", event.BrokerSnapshotPayload{
 				AccountID: h.cfg.AccountID, AsOf: refusalAt, NetLiquidation: 10000, ExcessLiquidity: 100, QuantityScale: event.FractionalQuantityScale,
@@ -635,6 +651,14 @@ func TestMomentumOpeningRefusesGateEvidence(t *testing.T) {
 		{"incident", earlier, func(t *testing.T, h *Handler) {
 			if err := h.gate.RestoreIncident(*openingIncident(true)); err != nil {
 				t.Fatal(err)
+			}
+		}},
+		{"halted_without_incident", earlier, func(t *testing.T, h *Handler) {
+			if err := h.gate.RestoreIncidentState("", event.EngineStateHalted, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if g := h.gate.StandingSnapshot(); g.State != event.EngineStateHalted || g.IncidentID != "" {
+				t.Fatal("expected a halt without an incident ID")
 			}
 		}},
 		{"carried", earlier, func(_ *testing.T, h *Handler) { h.momentum.carried = carriedIRAApproval().Momentum.RebalanceInProgress }},

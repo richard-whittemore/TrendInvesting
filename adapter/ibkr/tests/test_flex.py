@@ -19,7 +19,7 @@ import threading
 import unittest
 import unittest.mock
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 tests_dir = Path(__file__).resolve().parent
@@ -1311,6 +1311,155 @@ class ReadOnceTests(ReadOnceHarness):
 
     def test_a_withdrawal_to_zero_sets_the_reader_aside(self):
         self.assert_set_aside(self.statement(("900000210", "20270115;101500", "-11030")), "900000210", "zero")
+
+    def test_a_deposit_that_would_be_written_as_zero_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000240", "20270114", "1e-400")),
+                              "900000240", "1E-400", "exactly")
+
+    def test_a_deposit_that_would_be_rounded_to_1_005_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000241", "20270114", "1.0049999999999999")),
+                              "900000241", "1.0049999999999999", "exactly")
+
+    def test_a_withdrawal_the_ledger_cannot_hold_exactly_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000242", "20270114", "-1.0049999999999999")),
+                              "900000242", "-1.0049999999999999", "exactly")
+
+    def test_a_deposit_past_float_range_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000243", "20270114", "1e400")),
+                              "900000243", "1E+400", "exactly")
+
+    def test_equity_before_a_transfer_the_ledger_cannot_hold_exactly_sets_the_reader_aside(self):
+        statement = self.statement(("900000244", "20270114;100000", "0.0000000000001"),
+                                   ("900000245", "20270114;110000", "-100"))
+        self.assert_set_aside(statement, "900000245", "8530.0000000000001", "exactly")
+
+    def assert_cash_refused(self, statement, *said):
+        """The cash ledger and its period stand still while the statement's costs are read (ADR 0019)."""
+        coverage = Path(str(self.ledger) + flex.COVERAGE_SUFFIX)
+        before = coverage.read_bytes() if coverage.exists() else None
+        self.assert_set_aside(statement, *said)
+        self.assertEqual(coverage.read_bytes() if coverage.exists() else None, before)
+        self.assertEqual(self.costs_status()["state"], "read")
+
+    def test_a_later_inexact_amount_is_named_before_the_earlier_equity_is_calculated(self):
+        statement = self.statement(("900000247", "20270114;163000", "100"),
+                                   ("900000248", "20270114;170000", "1.0049999999999999"))
+        self.assert_cash_refused(statement, "amount of transfer 900000248", "1.0049999999999999", "exactly")
+
+    def test_an_amount_beyond_decimal_range_sets_aside_only_cash(self):
+        self.assert_cash_refused(self.statement(("900000249", "20270114", "1e1000000")),
+                                 "amount of transfer 900000249", "1E+1000000", "exactly")
+        self.assertEqual(self.costs_status()["costs_written"], 4)
+
+    def test_equity_after_a_deposit_must_be_finite_for_the_engine(self):
+        self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 1e308),))
+        self.assert_cash_refused(self.statement(("900000250", "20270114", "1e308")),
+                                 "transfer 900000250", "finite")
+
+    def test_a_ledger_with_overflowing_equity_after_a_deposit_is_refused(self):
+        self.assertTrue(self.read(FakeFlex(statements=(self.statement(("900000250", "20270114", "100")),))))
+        record, = self.records()
+        record["payload"].update(equity_before=1e308, amount=1e308)
+        self.ledger.write_text(json.dumps(record) + "\n")
+        with self.assertRaisesRegex(flex.StatementRefused, "transfer 900000250"):
+            flex.read_ledger(self.ledger)
+        self.assert_cash_refused(self.statement(("900000251", "20270115", "100")),
+                                 "line 1", "transfer 900000250")
+
+    def test_previous_close_plus_a_tiny_deposit_is_never_rounded(self):
+        statement = self.statement(("900000252", "20270114;100000", "1e-25"),
+                                   ("900000253", "20270114;110000", "-100"))
+        for _ in range(2):
+            self.assert_cash_refused(statement, "equity before transfer 900000253", "8530." + "0" * 24 + "1", "exactly")
+
+    def test_a_tiny_deposit_already_in_the_ledger_is_never_lost_from_equity(self):
+        first = self.statement(("900000252", "20270114;100000", "1e-25"))
+        self.assertTrue(self.read(FakeFlex(statements=(first,))))
+        self.assertEqual(self.payloads()["900000252"]["amount"], 1e-25)
+        later = self.statement(("900000253", "20270114;110000", "-100"), period=("20270112", "20270116"))
+        self.assert_cash_refused(later, "equity before transfer 900000253", "exactly")
+
+    def test_same_day_close_less_a_tiny_deposit_is_never_rounded(self):
+        self.assert_cash_refused(self.statement(("900000254", "20270114;163000", "1e-25")),
+                                 "equity before transfer 900000254", "11029." + "9" * 25, "exactly")
+
+    def test_next_close_less_an_owner_resolved_tiny_deposit_is_never_rounded(self):
+        statement = self.evening_approval().replace(b'amount="2500"', b'amount="1e-25"')
+        self.assertFalse(self.read(FakeFlex(statements=(statement,))))
+        self.assertEqual(self.status()["ambiguous"], ["900000230"])
+        flex.record_resolutions(str(self.ledger), {"900000230": flex.AFTER_APPROVAL})
+        self.assert_cash_refused(statement, "equity before transfer 900000230", "9029." + "9" * 25, "exactly")
+
+    def test_decimal_arithmetic_failure_names_the_transfer_and_still_reads_costs(self):
+        statement = self.statement(("900000255", "20270114;100000", "2000"),
+                                   ("900000256", "20270114;110000", "-100"))
+        with localcontext() as context:
+            context.Emax = 3
+            self.assert_cash_refused(statement, "equity before transfer 900000256", "exactly")
+
+    def test_two_transfers_between_fractional_closes_keep_exact_equities(self):
+        self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 100000.30),
+                                            ("s2", "2027-01-14T21:00:00Z", 100000.55)))
+        statement = self.statement(("900000257", "20270114;100000", "100.25"),
+                                   ("900000258", "20270114;110000", "-100"))
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))))
+        self.assertEqual([r["payload"]["equity_before"] for r in self.records()], [100000.30, 100100.55])
+
+    def test_a_long_snapshot_decimal_is_never_shortened_to_fit_the_next_equity(self):
+        self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 22969.469999999998),))
+        statement = self.statement(("900000257", "20270114;100000", "100.01"),
+                                   ("900000258", "20270114;110000", "-100"))
+        self.assert_cash_refused(statement, "equity before transfer 900000258", "23069.479999999998", "exactly")
+
+    def test_an_integer_snapshot_must_fit_before_any_transfer_adjustment(self):
+        # Subtracting one from the first value would conceal the inexact basis (ADR 0019). The last equals
+        # its float, but the float's shortest decimal, as the engine reads it, is 1000000000000000100.
+        for value in (9007199254740993, 10 ** 23, 10 ** 400, 1000000000000000128):
+            with self.subTest(value=value):
+                self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-14T21:00:00Z", value),))
+                _, snapshots = flex.read_chain(str(self.log))
+                self.assertEqual(snapshots[0][1], value)
+                self.assert_cash_refused(self.statement(("900000259", "20270114;163000", "1")),
+                                         "transfer 900000259", "net liquidation", str(value), "exactly")
+
+    def test_a_previous_close_integer_beyond_float_precision_is_not_rounded(self):
+        self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 9007199254740993),))
+        self.assert_cash_refused(self.statement(("900000260", "20270114", "10")),
+                                 "transfer 900000260", "9007199254740993", "exactly")
+
+    def test_an_exact_large_integer_snapshot_is_usable(self):
+        self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 9007199254740994),))
+        self.assertTrue(self.read(FakeFlex(statements=(self.statement(("900000261", "20270114", "10")),))))
+        self.assertEqual(self.payloads()["900000261"]["equity_before"], 9007199254740994)
+
+    def test_cash_ledger_amount_and_equity_tokens_must_round_trip_exactly(self):
+        first = self.statement(("900000262", "20270114", "1.005"))
+        self.assertTrue(self.read(FakeFlex(statements=(first,))))
+        good = self.ledger.read_text()
+        later = self.statement(("900000262", "20270114", "1.005"), ("900000263", "20270114;120000", "10"),
+                               period=("20270112", "20270116"))
+        for field, original in (("amount", "1.005"), ("equity_before", "8530.0")):
+            for token in ("1.0049999999999999", "9007199254740993", "1e-400", "1e1000000"):
+                with self.subTest(field=field, token=token):
+                    self.ledger.write_text(good.replace('"{}":{}'.format(field, original),
+                                                        '"{}":{}'.format(field, token)))
+                    with self.assertRaisesRegex(flex.StatementRefused, "transfer 900000262"):
+                        flex.read_ledger(self.ledger)
+                    self.assert_cash_refused(later, "line 1", "transfer 900000262")
+
+    def test_equivalent_cash_ledger_numbers_are_kept_as_written(self):
+        statement = self.statement(("900000262", "20270114", "1.005"))
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))))
+        line = self.ledger.read_text().replace('"amount":1.005', '"amount":1.0050').replace(
+            '"equity_before":8530.0', '"equity_before":8530')
+        self.ledger.write_text(line)
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))))
+        self.assertEqual(self.ledger.read_text(), line)
+
+    def test_an_exact_deposit_is_written(self):
+        statement = self.statement(("900000246", "20270114", "1000.25"))
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))))
+        self.assertEqual(self.payloads()["900000246"]["amount"], 1000.25)
 
     def test_a_type_the_reader_does_not_know_is_counted_and_said(self):
         self.assertTrue(self.read(FakeFlex(statements=(self.statement(
