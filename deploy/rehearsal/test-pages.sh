@@ -84,11 +84,20 @@ reset
 # UnitFailedAlert supplies the ntfy and GitHub bodies, and pushoverPage
 # leads with the title (internal/report/unit_failed.go, cmd/reporter/notify.go).
 # page_records ntfy-body pushover-title pushover-message github-title github-body:
-# the unit each part of the three pages names.
+# the unit each part of the three pages names. Pushover's page ends with the
+# alert key (cmd/reporter/notify.go, pushoverPage) and the issue's body holds
+# the key's marker (cmd/reporter/issues.go, issueMarker): pkey and markers
+# say which failed run each of them is keyed to.
+marker_of() { python3 -I -c 'import hashlib, sys; print("<!-- ti-alert-key:" + hashlib.sha256(sys.argv[1].encode()).hexdigest() + " -->")' "$1"; }
+older=unit-failed:ti-data.service/ffffffffffffffffffffffffffffffff
+right_marker=$(marker_of "$key")
+older_marker=$(marker_of "$older")
+pkey=$key
+markers=$right_marker
 page_records() {
   printf '["/rehearsal","The unit %s is failed as of now."]\n' "$1"
-  printf '["/1/messages.json","title=host:+%s+failed&message=host:+%s+failed"]\n' "$2" "$3"
-  printf '["/gh/repos/owner/repo/issues","{\\"title\\":\\"host: %s failed\\",\\"body\\":\\"The unit %s is failed as of now.\\"}"]\n' "$4" "$5"
+  printf '["/1/messages.json","title=host:+%s+failed&message=host:+%s+failed%%0A%%0AAlert%%3A+%s+%%28host%%29"]\n' "$2" "$3" "$pkey"
+  printf '["/gh/repos/owner/repo/issues","{\\"title\\":\\"host: %s failed\\",\\"body\\":\\"The unit %s is failed as of now.\\\\n\\\\n%s\\"}"]\n' "$4" "$5" "$markers"
 }
 data=ti-data.service
 right() { page_records "$data" "$data" "$data" "$data" "$data"; }
@@ -128,6 +137,16 @@ for target in ntfy pushover-title pushover github-title github; do
     github) page_records "$data" "$data" "$data" "$data" wrong.service ;;
   esac >>"$probe/posts.pages"
   if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted a misdirected $target page"; fi
+done
+# A page that names the right unit but an earlier failed run is that run's.
+for target in pushover-key github-marker github-two-markers; do
+  right >"$probe/posts.pages"
+  case $target in
+    pushover-key) pkey=$older right ;;
+    github-marker) markers=$older_marker right ;;
+    github-two-markers) markers="$older_marker\\\\n$right_marker" right ;;
+  esac >>"$probe/posts.pages"
+  if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted an earlier run's $target"; fi
 done
 right >"$probe/posts.pages"
 if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted only earlier bodies"; fi

@@ -95,7 +95,7 @@ class StandIn(unittest.TestCase):
     def test_issue_patch_refuses_a_body_that_is_not_an_object(self):
         # Each refusal is an answer, never a dropped connection.
         call("POST", "/issues", {"body": "x", "labels": ["alert"]})
-        for raw in (b'["state"]', b'"closed"', b"null", b"42", b"{not json"):
+        for raw in (b"", b'["state"]', b'"closed"', b"null", b"42", b"{not json"):
             status, out = call("PATCH", "/issues/1", raw=raw)
             self.assertEqual(status, 422, raw)
             self.assertIn("message", out)

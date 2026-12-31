@@ -112,8 +112,10 @@ sample_case() (
   local naps=0 reads=$reports/journal-reads
   : >"$reads"
   # "id-late": the recorded ID appears only during the second wait.
+  # "overrun": the first wait outlasts the 5 seconds.
   sleep() {
     naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"
+    if test "$fault" = overrun; then SECONDS=$((SECONDS + 6)); fi
     if test "$fault" = id-late && test "$naps" -eq 2; then echo "$reporter_run" >"$reports/reporter-firing"; fi
   }
   # "unsynced": the reporter's error is stored only once journald is synced,
@@ -121,6 +123,18 @@ sample_case() (
   # "reread-fails": the read after the sync fails.
   local synced=$reports/journal-synced
   rm -f "$synced"
+  # Every journal command runs under timeout(1); a "stall-" fault is one
+  # that does not return, which timeout(1) reports as status 124.
+  timeout() {
+    [[ $1 =~ ^[1-9][0-9]*$ && $1 -le 10 ]] || fail "timeout without a bound: $*"
+    shift
+    case $fault in
+      stall-read) if test "$2" = -q && ! test -e "$synced"; then return 124; fi ;;
+      stall-sync) if test "$2" = --sync; then return 124; fi ;;
+      stall-reread) if test "$2" = -q && test -e "$synced"; then return 124; fi ;;
+    esac
+    "$@"
+  }
   journalctl() {
     if test "$*" = --sync; then
       if test "$fault" = sync-fails; then return 1; fi
@@ -133,6 +147,13 @@ sample_case() (
       echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
     fi
     if test "$fault" = empty; then return 0; fi
+    # "emptied": the journal holds nothing after the sync. "soft-then-gone":
+    # the error is read while waiting and is gone from the read after the sync.
+    if test "$fault" = emptied && test -e "$synced"; then return 0; fi
+    if test "$fault" = soft-then-gone && ! test -e "$synced"; then
+      echo "reporter: a resolve-only unit's page or resolve could not be completed: reporter: systemctl show ti-data.service failed"
+    fi
+    if test "$fault" = overrun && test "$(wc -l <"$reads")" -lt 3; then return 0; fi
     if test "$fault" = late && test "$(wc -l <"$reads")" -lt 3; then echo "reporter: heartbeat withheld"; return 0; fi
     if test "$fault" = soft; then
       echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
@@ -145,7 +166,7 @@ sample_case() (
 sample_case ok || fail "refused a fresh failed sample"
 sample_case late || fail "refused a firing whose end line reached the journal late"
 sample_case id-late || fail "refused a firing whose invocation was recorded late"
-for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails id-bad; do
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails id-bad emptied soft-then-gone overrun stall-read stall-sync stall-reread; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
 done
 
@@ -229,19 +250,67 @@ expiry_case() (
     if test "$fault" = hung && test "$*" = "systemctl start ti-data.service"; then return 124; fi
     "$@"
   }
+  # The delivery record is checked after the release and again after the
+  # second firing; "discarded" is a second firing that empties it and posts
+  # nothing (cmd/reporter/unitfailed.go relies on it to send no second page).
   check_window_delivery() {
     test "$fired $*" = "1 ti-data.service unit-failed:ti-data.service/$invocation operational" || fail "wrong release"
-    delivered=yes
+    test -s "$reports/unit-failures.json" || fail "the delivery record is gone"
+    delivered=$((delivered + 1))
   }
-  second_data_firing() { test "$1" = "$invocation" || fail "wrong invocation"; }
+  second_data_firing() {
+    test "$1" = "$invocation" || fail "wrong invocation"
+    if test "$fault" = discarded; then : >"$reports/unit-failures.json"; fi
+  }
+  delivered=0
   data_window expiry "$marker" || exit 1
-  test "$delivered" = yes
+  test "$delivered" = 2
 )
 expiry_case ok || fail "refused a held data failure released at expiry"
 expiry_case slow || fail "refused a slow data job start and hook inside the expiry window"
-for fault in missing paged early removed trailing touched hung timed-out; do
+for fault in missing paged early removed trailing touched hung timed-out discarded; do
   if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
 done
+# The engine drill's second firing after the window must leave the delivery
+# record as the release firing wrote it.
+engine_case() (
+  local fault=$1 delivered=0 firings=0 record=$reports/engine-record
+  local engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  note() { :; }
+  pass() { :; }
+  instances() { echo 0; }
+  window_baseline() { :; }
+  ti-maintenance() { if test "$1" = status; then echo 'maintenance window open until then'; fi; }
+  window_until() { echo 2026-10-28T15:21:40Z; }
+  runuser() { :; }
+  ny_clock() { echo 2026-10-31T08:00:00-04:00; }
+  fail_engine() { :; }
+  wait_hook() { :; }
+  run_of() { echo 0123456789abcdef0123456789abcdef; }
+  engine_class() { echo operational; }
+  # Held until the release firing, the second start, has run.
+  held_at() { if test "$firings" -lt 2; then echo "2026-10-28T15:06:4${firings}Z"; fi; }
+  systemctl() {
+    test "$*" = "start ti-reporter@boost.service" || fail "unexpected systemctl $*"
+    firings=$((firings + 1))
+    case $firings in
+      2) echo delivered >"$record" ;;
+      3) if test "$fault" = discarded; then : >"$record"; fi ;;
+    esac
+  }
+  check_window_pages() { :; }
+  check_window_delivery() {
+    test -s "$record" || fail "the delivery record is gone"
+    delivered=$((delivered + 1))
+  }
+  rm -f "$record"
+  rehearse_engine_window || exit 1
+  test "$delivered" = 2
+)
+engine_case ok || fail "refused an engine failure held and released once"
+if engine_case discarded 2>/dev/null; then fail "accepted a second firing that discards the delivery record"; fi
+
 rm -f "$TI_MAINTENANCE_FILE"
 rm -rf "$reports"
 unset reports

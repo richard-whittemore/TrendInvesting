@@ -162,11 +162,18 @@ PY
 }
 
 # With TI_ESCALATE_AFTER=0 both classes reach Pushover. Check the class on
-# the receipt (cmd/reporter/receipts.go, keepReceipt) for this very run.
+# the receipt (cmd/reporter/receipts.go, keepReceipt) for this very run, and
+# that the pages are keyed to this run, not an earlier one of the same unit:
+# the issue's one marker (cmd/reporter/issues.go, issueMarker and markerIn)
+# and the key on Pushover's last line (cmd/reporter/notify.go, pushoverPage).
+# A unit-failure key holds no account number, so the phone's masking
+# (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone")
+# leaves it whole: a masked or cut key is refused.
 check_window_delivery() {
   local unit=$1 key=$2 class=$3 record=$reports/unit-failures.json
   check_window_pages 1 "$unit delivery"
   python3 -I -c '
+import hashlib
 import json
 import re
 import sys
@@ -193,9 +200,16 @@ subject, = form["title"]
 message, = form["message"]
 if not subject.endswith(title) or not message.splitlines()[0].endswith(title):
     sys.exit(f"wrong Pushover page for {unit}")
+last = message.splitlines()[-1]
+if last != f"Alert: {key}" and not last.startswith(f"Alert: {key} ("):
+    sys.exit(f"wrong Pushover alert key for {unit}")
 issue = json.loads(posted("/gh/repos/owner/repo/issues"))
 if not issue["title"].endswith(title) or not issue["body"].startswith(head):
     sys.exit(f"wrong GitHub issue for {unit}")
+prefix = "<!-- ti-alert-key:"
+marker = prefix + hashlib.sha256(key.encode()).hexdigest() + " -->"
+if issue["body"].count(prefix) != 1 or marker not in issue["body"].splitlines():
+    sys.exit(f"wrong GitHub alert marker for {unit}")
 
 def checked_object(pairs):
     obj = dict(pairs)
@@ -319,6 +333,7 @@ rehearse_engine_window() {
     check_window_delivery "$engine" "$key" "$class"
     systemctl start ti-reporter@boost.service || fail "the second reporter firing after the window failed"
     check_window_pages 1 "second firing after the window"
+    check_window_delivery "$engine" "$key" "$class"
     pass "an off-session engine failure stays held until the first firing after maintenance and pages once"
     return
   done
@@ -364,10 +379,12 @@ reporter_firing_id() { echo "$reports/reporter-firing"; }
 # lines skipped, every other line a property name, '=' and a value, no
 # property twice), and logged no sampling error for the data job. The
 # absence of that error is read only from a journal that holds the firing's
-# end line, waited for up to 5 seconds, and is then synced and read again: an
-# empty or partly written journal proves nothing (ADR 0019, "Alerting": fail closed).
+# end line, waited for up to 5 seconds (queries included), and is then synced
+# and read again: an empty or partly written journal proves nothing, and an
+# error seen in either reading counts (ADR 0019, "Alerting": fail closed).
+# Every journal command is bounded by timeout(1).
 second_data_firing() {
-  local run=$1 sample=$reports/data-sample firing='' log='' ended=no idfile
+  local run=$1 sample=$reports/data-sample firing='' log='' waited='' ended=no idfile deadline
   idfile=$(reporter_firing_id)
   rm -f "$sample" "$idfile" || fail "cannot clear the previous reporter sample"
   systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
@@ -382,15 +399,17 @@ second_data_firing() {
     }
     END { exit !(!bad && props["ActiveState"] == "failed" && ("InvocationID" in props) && props["InvocationID"] == run) }
   ' "$sample" || fail "the second reporter firing did not sample failed ti-data.service/$run in an answer the reporter reads whole: $(cat "$sample")"
+  deadline=$((SECONDS + 5))
   for _ in $(seq 10); do
     if test -z "$firing" && test -s "$idfile"; then
       firing=$(cat "$idfile") || fail "cannot read the second reporter firing's invocation"
       [[ $firing =~ ^[0-9a-f]{32}$ ]] || fail "invalid reporter invocation: $firing"
     fi
     if test -n "$firing"; then
-      log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+      log=$(timeout "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal within 5 seconds"
       if grep -qxF "$reporter_firing_end" <<<"$log"; then ended=yes; break; fi
     fi
+    if (( SECONDS >= deadline )); then break; fi
     sleep 0.5
   done
   test -n "$firing" || fail "the second reporter firing recorded no invocation within 5 seconds"
@@ -398,10 +417,12 @@ second_data_firing() {
   # The end line comes from its own process, and journald does not order
   # separate streams: sync it and read the firing's journal once more, so the
   # reporter's own lines are stored before their absence is trusted.
-  journalctl --sync || fail "cannot sync the journal after the second reporter firing"
-  log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
-  if awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { found = 1 } END { exit !found }' <<<"$log"; then
-    fail "the second reporter firing could not sample ti-data.service: $log"
+  waited=$log
+  timeout 10 journalctl --sync || fail "cannot sync the journal after the second reporter firing"
+  log=$(timeout 10 journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+  grep -qxF "$reporter_firing_end" <<<"$log" || fail "the second reporter firing's journal lost its end line after the sync: $log"
+  if awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { found = 1 } END { exit !found }' <<<"$waited"$'\n'"$log"; then
+    fail "the second reporter firing could not sample ti-data.service: $waited"$'\n'"$log"
   fi
 }
 
@@ -495,6 +516,9 @@ data_window() {
   check_window_delivery ti-data.service "$key" operational
   second_data_firing "$data_run"
   check_window_pages 1 "second firing with the data job still failed"
+  # The second firing posts nothing, and must keep the deliveries that stop
+  # the next one paging again (cmd/reporter/unitfailed.go).
+  check_window_delivery ti-data.service "$key" operational
   if test "$mode" = expiry; then
     cmp -s "$marker" "$original" || fail "a reader removed or changed the expired marker"
   fi

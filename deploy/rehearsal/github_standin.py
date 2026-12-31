@@ -82,7 +82,7 @@ def handle(handler, method, body, log):
             # another state or any other field is refused with 422, never
             # dropped and never left unanswered.
             try:
-                change = json.loads(body or b"{}")
+                change = json.loads(body)
             except ValueError:
                 change = None
             if (
