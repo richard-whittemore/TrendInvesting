@@ -116,6 +116,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   approval, down to its bytes, ID, schema version, source, strategy
   version, configuration, input number and times, that the handler
   accepted.
+  The writer gives the handler its own copy of the bytes, and the
+  builder requires that its own handler, and only it, accepted the
+  approval during the writer's call for that input.
   The builder stops before commit for a refused first dry bar, a recovered
   decision or an incident still in force. It also stops if an accepted
   approval lacks a new book with readable cash in `USD`, or if the

@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,31 @@ type StateResult struct {
 	Decisions           []event.Envelope
 	Err                 error
 	ApprovalDisposition string
+	// acceptedBy lists each Handler that accepted an approval during this
+	// writer call to the inner Apply, in order. Only the writer sets it, so
+	// a builder can tell its bound handler's acceptance in this call from a
+	// nil error, which alone cannot (ADR 0030 §1).
+	acceptedBy []*Handler
+}
+
+// acceptance is the evidence slot the writer hands the inner Apply for one
+// call. It lives only in memory and only for that call, so a fresh handler
+// rebuilds it on replay (ADR 0030 §4). Only Handler.Apply writes it: no code
+// outside this package can name acceptanceKey. A run applies one input at
+// a time, so the slot is single-threaded by contract and has no mutex.
+type acceptance struct{ by []*Handler }
+
+// acceptanceKey is the context key of the writer's evidence slot.
+type acceptanceKey struct{}
+
+// noteAcceptance records h in ctx's evidence slot, if ctx carries one.
+func noteAcceptance(ctx context.Context, h *Handler) {
+	if ctx == nil {
+		return
+	}
+	if ev, ok := ctx.Value(acceptanceKey{}).(*acceptance); ok {
+		ev.by = append(ev.by, h)
+	}
 }
 
 type stateWriter struct {
@@ -73,7 +99,19 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	if w.noUsableStart {
 		return nil, fmt.Errorf("targetweight: input %s at sequence %d follows a start that left this run with no usable starting state, so it decides nothing (ADR 0030 §§2–3)", in.ID, in.Sequence)
 	}
-	out, applyErr := w.inner.Apply(ctx, in)
+	// The inner handler gets bytes of its own, as the recorder gives the
+	// writer, so no decorator editing its argument in place can change what
+	// the builder states (ADR 0030 §1; journal's cloneEnvelope rule, ADR 0017).
+	// A fresh slot per call names the handlers that accepted an approval in
+	// this call. A nil ctx carries no slot, so an accepted opening is refused.
+	handed := in
+	handed.Payload = bytes.Clone(in.Payload)
+	ev := &acceptance{}
+	innerCtx := ctx
+	if ctx != nil {
+		innerCtx = context.WithValue(ctx, acceptanceKey{}, ev)
+	}
+	out, applyErr := w.inner.Apply(innerCtx, handed)
 	if in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
 		w.opening = in
 		return out, applyErr
@@ -85,7 +123,7 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 		}
 		return out, applyErr
 	}
-	result := StateResult{Opening: w.opening, Input: in, Decisions: out, Err: applyErr}
+	result := StateResult{Opening: w.opening, Input: in, Decisions: out, Err: applyErr, acceptedBy: ev.by}
 	var start *event.StateStart
 	if in.Sequence == 2 {
 		start = &event.StateStart{ConfigurationInputID: w.opening.ID, ApprovalDisposition: "dry"}

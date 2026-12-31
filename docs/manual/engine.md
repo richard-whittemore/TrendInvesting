@@ -1083,6 +1083,22 @@ rewrites the log byte for byte and rebuilds the identity from the
 recorded approval bytes, including an approval whose keys arrived in
 another order.
 
+The writer gives the handler its own copy of the input's bytes, as the
+recorder gives the writer, so a handler or wrapper that edits its
+argument in place cannot change what the builder states. For each input
+the writer also hands the handler a fresh, private note, in memory only,
+in which the handler names itself when it accepts an approval during
+that call. Nothing outside the engine's own package can write the note,
+and it adds nothing to the log. The opening builder states the books
+only if the note names exactly one handler, the one it is bound to.
+Otherwise it stops before commit with "this Boost handler did not accept
+this approval in this Apply". Tests check a wrapper that sends the
+approval to another handler, drops or reuses an earlier call's context,
+lets two handlers accept, or returns acceptance without calling the
+handler, and a builder bound to a handler that accepted the same input
+outside the writer. A replay makes a fresh note for each call, so a
+committed opening still resumes byte for byte.
+
 A refused approval leaves both comparisons empty.
 
 Only the configuration remains for replay if the builder stops before
@@ -1096,6 +1112,9 @@ builder also stops in these cases.
 - The dry bar or accepted approval has a different configuration hash
   or strategy version from this run. The build must match too.
 - The accepted approval names a source other than the engine.
+- An approval this builder's handler did not accept in this Apply: the
+  writer's note for the call names no handler, another handler, or more
+  than one.
 - The risk gate already took a margin reading, even if the alarm stayed clear.
 - The starting book's `currency` differs from `USD`, even in case.
 - Starting cash is [IBKR's unset marker of either sign or a nonzero

@@ -624,7 +624,8 @@ func TestBoostOpeningResult(t *testing.T) {
 			if _, err := h.Apply(t.Context(), in); err != nil {
 				t.Fatal(err)
 			}
-			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"}
+			// The writer would note h as the handler that accepted in this call.
+			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}}
 			switch tc.fault {
 			case "foreign_hash":
 				r.Input.ConfigurationHash = event.HashPayload([]byte("foreign"))
@@ -811,7 +812,7 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 	t.Run("honest", func(t *testing.T) {
 		h, w, opening, honest, _ := boostSubstitution(t, "first_holdings", func(*event.OperatorRunApprovedPayload, *event.Envelope) {})
 		checkBoostCommitted(t, h, w, opening, honest, boostApproval(h, "first_holdings"))
-		s, err := BoostState(h)(StateResult{Opening: opening, Input: honest, ApprovalDisposition: "accepted"})
+		s, err := BoostState(h)(StateResult{Opening: opening, Input: honest, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -904,7 +905,7 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		if _, err := h.Apply(t.Context(), in); err != nil {
 			t.Fatal(err)
 		}
-		s, err := BoostState(h)(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"})
+		s, err := BoostState(h)(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -991,7 +992,7 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		if s, err := build(StateResult{Opening: w.opening, Input: second, ApprovalDisposition: "accepted"}); err == nil || !strings.Contains(err.Error(), identity) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
 			t.Fatalf("want the identity refusal for the second approval, got %v", err)
 		}
-		s, err := build(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"})
+		s, err := build(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1090,4 +1091,329 @@ func checkNoAcceptedIdentity(t *testing.T, h *Handler) {
 	if h.approved || h.accepted != (approvalIdentity{}) {
 		t.Fatalf("a handler that accepted no approval holds identity %+v", h.accepted)
 	}
+}
+
+// forgingHandler is a decorator around the handler it embeds whose Apply is
+// the test's own. It calls only the exported Apply of any handler.
+type forgingHandler struct {
+	*Handler
+	apply func(ctx context.Context, in event.Envelope) ([]event.Envelope, error)
+}
+
+func (f *forgingHandler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	return f.apply(ctx, in)
+}
+
+// armedBoost returns an armed Boost handler that has applied the configuration
+// directly, outside any writer.
+func armedBoost(t *testing.T) (*Handler, event.Envelope) {
+	t.Helper()
+	h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+	h.AwaitApproval()
+	if out, err := h.Apply(t.Context(), opening); err != nil || len(out) != 0 {
+		t.Fatalf("configuration: %d decisions, %v", len(out), err)
+	}
+	return h, opening
+}
+
+// boostCashPair is an honest first_holdings approval and a valid substitute
+// with cash 9000.25, the same ID and schema version and a recomputed
+// payload hash, so only the builder can stop it.
+func boostCashPair(t *testing.T, h *Handler) (honest, sub event.Envelope) {
+	t.Helper()
+	honest = boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+	a := boostApproval(h, "first_holdings")
+	a.StartingBook.TotalCash = 9000.25
+	sub = honest
+	reencode(t, a, &sub)
+	if len(sub.Payload) != len(honest.Payload) || bytes.Equal(sub.Payload, honest.Payload) {
+		t.Fatal("fixture must differ from the honest approval in bytes of the same length")
+	}
+	return honest, sub
+}
+
+// A Boost accepted opening states comparison books only if the handler the
+// builder is bound to accepted, in the writer's own call for input 2, the
+// bytes the writer received and the recorder records (ADR 0030 §§1–2, 4).
+func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
+	const (
+		thisApply = "this Boost handler did not accept this approval in this Apply"
+		identity  = "the accepted approval is not the one this Boost handler accepted"
+	)
+	t.Run("honest", func(t *testing.T) {
+		h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+		w.AwaitApproval()
+		honest, _ := boostCashPair(t, h)
+		checkBoostCommitted(t, h, w, opening, honest, boostApproval(h, "first_holdings"))
+	})
+	t.Run("dry_bar", func(t *testing.T) {
+		h, w := boostOpening(t, false)
+		in := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
+		out, err := w.Apply(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkOpeningBooks(t, checkBoostStart(t, h, in, out, "dry"), nil)
+	})
+	t.Run("refused_approval", func(t *testing.T) {
+		h, w := boostOpening(t, true)
+		in := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+		in.ConfigurationHash = event.HashPayload([]byte("foreign"))
+		out, err := w.Apply(t.Context(), in)
+		if err == nil || h.approved {
+			t.Fatalf("want the approval refused: %v", err)
+		}
+		checkOpeningBooks(t, checkBoostStart(t, h, in, out, "required-approval-not-accepted"), nil)
+	})
+	// An approval the handler accepts before the decorator fails is a
+	// refused start: the builder never reaches the accepted case.
+	t.Run("accept_then_error", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		_, sub := boostCashPair(t, h)
+		d := &forgingHandler{Handler: h}
+		d.apply = func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := h.Apply(ctx, in)
+			if in.Sequence == 2 && err == nil {
+				return out, errors.New("decorator failed after the handler accepted")
+			}
+			return out, err
+		}
+		w := WithAccountState(d, BoostState(h))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h, w, opening, sub, "required-approval-not-accepted", true, "unsupported Boost opening input or disposition")
+		if !h.approved {
+			t.Fatal("the handler did not accept the approval")
+		}
+	})
+	inPlace := func(h *Handler, honest []byte) *forgingHandler {
+		d := &forgingHandler{Handler: h}
+		d.apply = func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			if in.Sequence == 2 {
+				copy(in.Payload, honest)
+			}
+			return h.Apply(ctx, in)
+		}
+		return d
+	}
+	t.Run("in_place/opening", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		honest, sub := boostCashPair(t, h)
+		w := WithAccountState(inPlace(h, honest.Payload), BoostState(h))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h, w, opening, sub, "accepted", false, identity)
+		if h.accepted != acceptedIdentity(honest) {
+			t.Fatal("the handler did not accept the honest bytes written in place")
+		}
+	})
+	t.Run("in_place/builder_bytes", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		honest, sub := boostCashPair(t, h)
+		want := bytes.Clone(sub.Payload)
+		var built []byte
+		build := BoostState(h)
+		w := WithAccountState(inPlace(h, honest.Payload), func(r StateResult) (event.AccountStatePayload, error) {
+			if r.Input.Sequence == 2 {
+				built = bytes.Clone(r.Input.Payload)
+			}
+			return build(r)
+		})
+		w.AwaitApproval()
+		if _, err := w.Apply(t.Context(), opening); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Apply(t.Context(), sub)
+		if !bytes.Equal(built, want) {
+			t.Fatalf("the builder read %s, want the bytes the writer received", built)
+		}
+	})
+	t.Run("identity_cleared", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		in := boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
+		d := &forgingHandler{Handler: h}
+		d.apply = func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := h.Apply(ctx, in)
+			if in.Sequence == 2 {
+				h.accepted = approvalIdentity{}
+			}
+			return out, err
+		}
+		w := WithAccountState(d, BoostState(h))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h, w, opening, in, "accepted", false, identity)
+	})
+	t.Run("no_acceptance_in_this_apply", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		in := boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
+		d := &forgingHandler{Handler: h}
+		d.apply = func(ctx context.Context, e event.Envelope) ([]event.Envelope, error) {
+			if e.Sequence != 1 {
+				return nil, nil
+			}
+			out, err := h.Apply(ctx, e)
+			// h accepts the same input directly, outside the writer's call.
+			if _, err := h.Apply(context.Background(), in); err != nil {
+				t.Fatal(err)
+			}
+			return out, err
+		}
+		w := WithAccountState(d, BoostState(h))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h, w, opening, in, "accepted", false, thisApply)
+		if h.accepted != acceptedIdentity(in) {
+			t.Fatal("the handler's identity must match the input, so only the call evidence refuses it")
+		}
+	})
+	t.Run("other_handler", func(t *testing.T) {
+		h2, opening := armedBoost(t)
+		honest, _ := boostCashPair(t, h2)
+		if _, err := h2.Apply(t.Context(), honest); err != nil {
+			t.Fatal(err)
+		}
+		h1, _, _ := newBoostOpening(t, event.TradingModeDryRun)
+		w := WithAccountState(h1, BoostState(h2))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h2, w, opening, honest, "accepted", false, thisApply)
+		if !h1.approved {
+			t.Fatal("the writer's handler did not accept the approval")
+		}
+	})
+	t.Run("other_handler_substituted", func(t *testing.T) {
+		h2, opening := armedBoost(t)
+		honest, sub := boostCashPair(t, h2)
+		if _, err := h2.Apply(t.Context(), sub); err != nil {
+			t.Fatal(err)
+		}
+		h1, _, _ := newBoostOpening(t, event.TradingModeDryRun)
+		w := WithAccountState(&substituteHandler{Handler: h1, honest: honest}, BoostState(h2))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h2, w, opening, sub, "accepted", false, thisApply)
+		if !h1.approved || h2.accepted != acceptedIdentity(sub) {
+			t.Fatal("fixture: h1 must accept the honest approval and h2 the substitute")
+		}
+	})
+	// An embedding decorator D inherits h2's arming and stamp and forwards
+	// to h1; none of its variants can name h2 as the accepting handler.
+	for _, tc := range []struct {
+		name     string
+		approved bool // h2 accepted the substitute directly beforehand
+		apply    func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, config *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error)
+	}{
+		{"forwarded_ctx", true, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, _ *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence == 2 {
+					in = honest
+				}
+				return h1.Apply(ctx, in)
+			}
+		}},
+		{"dropped_ctx", true, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, _ *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence == 2 {
+					in = honest
+				}
+				return h1.Apply(context.Background(), in)
+			}
+		}},
+		{"second_apply_refused", true, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, _ *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence != 2 {
+					return h1.Apply(ctx, in)
+				}
+				if _, err := h2.Apply(ctx, sub); err == nil || !strings.Contains(err.Error(), "an approval comes once") {
+					t.Errorf("want h2 to refuse a second approval, got %v", err)
+				}
+				return h1.Apply(ctx, honest)
+			}
+		}},
+		{"two_acceptances", false, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, _ *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence != 2 {
+					return h1.Apply(ctx, in)
+				}
+				if _, err := h2.Apply(ctx, sub); err != nil {
+					t.Fatal(err)
+				}
+				return h1.Apply(ctx, honest)
+			}
+		}},
+		{"config_ctx_reused", false, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, config *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence != 2 {
+					*config = ctx
+					return h1.Apply(ctx, in)
+				}
+				return h2.Apply(*config, sub)
+			}
+		}},
+		{"accepted_in_config_call", false, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, _ *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence != 1 {
+					return h1.Apply(ctx, honest)
+				}
+				out, err := h1.Apply(ctx, in)
+				if _, err := h2.Apply(ctx, sub); err != nil {
+					t.Fatal(err)
+				}
+				return out, err
+			}
+		}},
+	} {
+		t.Run("embedding_decorator/"+tc.name, func(t *testing.T) {
+			h2, opening := armedBoost(t)
+			honest, sub := boostCashPair(t, h2)
+			if tc.approved {
+				if _, err := h2.Apply(t.Context(), sub); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h1, _, _ := newBoostOpening(t, event.TradingModeDryRun)
+			h1.AwaitApproval()
+			var config context.Context
+			d := &forgingHandler{Handler: h2, apply: tc.apply(t, h1, h2, honest, sub, &config)}
+			w := WithAccountState(d, BoostState(h2))
+			w.AwaitApproval()
+			checkBoostOpeningRefusal(t, h2, w, opening, sub, "accepted", false, thisApply)
+			if h2.accepted != acceptedIdentity(sub) {
+				t.Fatal("fixture: h2 must hold the substitute's identity, so only the call evidence refuses it")
+			}
+		})
+	}
+	// The note emits nothing: a handler applied with and without a slot in
+	// its context returns identical output, a refusal included.
+	t.Run("plain_apply_unchanged", func(t *testing.T) {
+		plain, _ := armedBoost(t)
+		slotted, _ := armedBoost(t)
+		honest, sub := boostCashPair(t, plain)
+		second := sub
+		second.ID = "approval-2"
+		ev := &acceptance{}
+		ctx := context.WithValue(t.Context(), acceptanceKey{}, ev)
+		for _, in := range []event.Envelope{honest, second} {
+			out1, err1 := plain.Apply(t.Context(), in)
+			out2, err2 := slotted.Apply(ctx, in)
+			if !reflect.DeepEqual(out1, out2) || (err1 == nil) != (err2 == nil) || err1 != nil && err1.Error() != err2.Error() {
+				t.Fatalf("%s: output differs with a slot: %v / %v, %v / %v", in.ID, out1, out2, err1, err2)
+			}
+		}
+		if plain.accepted != slotted.accepted || !plain.approved || len(ev.by) != 1 || ev.by[0] != slotted {
+			t.Fatalf("want one note of the slotted handler, got %v", ev.by)
+		}
+		// A nil context reaches the handler without a panic.
+		var none context.Context
+		fresh, _ := armedBoost(t)
+		if _, err := fresh.Apply(none, honest); err != nil || !fresh.approved {
+			t.Fatalf("nil context: %v", err)
+		}
+	})
+	// A nil context carries no evidence: the opening is refused, not a panic.
+	t.Run("nil_ctx", func(t *testing.T) {
+		h, w := boostOpening(t, true)
+		honest, _ := boostCashPair(t, h)
+		var none context.Context
+		out, err := w.Apply(none, honest)
+		if !h.approved {
+			t.Fatalf("the handler did not accept the approval: %v", err)
+		}
+		checkNoBoostStart(t, w, honest, out, err, thisApply)
+	})
 }
