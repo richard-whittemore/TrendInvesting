@@ -583,6 +583,73 @@ class OwnerLinkTests(unittest.TestCase):
         self.assertEqual(self.entries(), before)
         self.assertFalse(os.path.lexists(self.pending.run_ended_path))
 
+    def run_ended_with_run_record_changed_during(self, target, attribute, change):
+        """resolve --run-ended with change(path) applied to the .run record at the first call of target.attribute.
+
+        Returns the refusal and the folder's entries just after the change.
+        """
+        _, journal = self.earlier_input_and_fresh_log()
+        Path(self.pending.lock_path).touch()
+        real = getattr(target, attribute)
+        changed = []
+
+        def substitute(*args, **kwargs):
+            if not changed:
+                change(Path(self.pending.run_path))
+                changed.append(self.entries())
+            return real(*args, **kwargs)
+
+        with mock.patch.object(target, attribute, substitute), self.assertRaises(relay.ResolveRefused) as caught:
+            relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
+        return caught.exception, changed[0]
+
+    def run_record_changes(self):
+        """A replacement with the same contents, a replacement naming another run, and an in-place rewrite."""
+        def same_contents(path):
+            self.pending.record_run("session:0", "earlier", "earlier.log")
+
+        def another_run(path):
+            self.pending.record_run("session:0", "another", "another.log")
+
+        def in_place(path):
+            with open(path, "r+", encoding="utf-8") as f:
+                f.write(json.dumps({"input_id": "session:0", "log": "another.log", "run": "another"}))
+                f.truncate()
+
+        return (("replaced, same contents", same_contents), ("replaced, another run", another_run),
+                ("rewritten in place", in_place))
+
+    def test_run_ended_refuses_a_run_record_changed_before_the_settlement_is_recorded(self):
+        # The run settled is only the .run record inspected and read: one
+        # replaced or rewritten while the command examines the logs refuses
+        # it with nothing recorded, struck or removed (docs/manual/
+        # redelivery.md, "Who runs the commands"; fail closed, AGENTS.md
+        # rule 5).
+        for name, change in self.run_record_changes():
+            with self.subTest(name):
+                self.pending = relay.PendingInput(str(self.folder / name.replace(" ", "-").replace(",", "")))
+                err, after = self.run_ended_with_run_record_changed_during(relay, "released_client_order_ids",
+                                                                           change)
+                self.assertNotIsInstance(err, relay.SettledNotCleared)
+                self.assertIn("run record {} changed".format(self.pending.run_path), str(err))
+                self.assertEqual(self.entries(), after)
+                self.assertFalse(os.path.lexists(self.pending.run_ended_path))
+
+    def test_run_ended_never_clears_a_run_record_changed_after_the_settlement_is_recorded(self):
+        # A .run changed after the settlement is recorded is never removed:
+        # the settlement stays in force and the pending file and the new
+        # record stay in place (docs/manual/redelivery.md, "Who runs the
+        # commands"; fail closed, AGENTS.md rule 5).
+        for name, change in self.run_record_changes():
+            with self.subTest(name):
+                self.pending = relay.PendingInput(str(self.folder / name.replace(" ", "-").replace(",", "")))
+                err, after = self.run_ended_with_run_record_changed_during(relay.Outbox, "strike_all", change)
+                self.assertIsInstance(err, relay.SettledNotCleared)
+                self.assertIn("input session:0 is settled", str(err))
+                self.assertEqual(Path(self.pending.run_path).read_bytes(), after[Path(self.pending.run_path).name][1])
+                self.assertTrue(os.path.lexists(self.pending.path))
+                self.assertEqual([e["run"] for e in self.pending.run_ended()], ["earlier"])
+
     def test_run_record_that_is_a_regular_file_reads_for_the_owner_as_the_adapter_reads_it(self):
         self.earlier_input_and_fresh_log()
         self.assertEqual(self.pending.run_of_for_owner(),
@@ -1004,6 +1071,31 @@ class RunEndedPendingReadTests(unittest.TestCase):
         record["run"] = ""
         Path(pending.run_path).write_text(json.dumps(record), encoding="utf-8")
         assert_refused_with_no_write(self, args, pending.run_path, "no record of the run it was sent to")
+
+    def test_run_ended_refuses_a_recorded_run_padded_with_space(self):
+        # A run's identity has no surrounding space (run_identity), so the
+        # fresh run's own identity padded with space is no record of a run:
+        # it never reads as an earlier run's (fail closed, AGENTS.md rule 5).
+        for padded in ("{} ", " {}", " {} "):
+            with self.subTest(padded=padded):
+                path, args = self.site()
+                pending = relay.PendingInput(path)
+                record = json.loads(Path(pending.run_path).read_bytes())
+                record["run"] = padded.format(relay.run_identity(args[5]))
+                Path(pending.run_path).write_text(json.dumps(record), encoding="utf-8")
+                assert_refused_with_no_write(self, args, pending.run_path, "is not a record of the run")
+
+    def test_run_ended_refuses_a_run_record_too_deeply_nested_to_read(self):
+        # A .run record nested past the decoder's recursion limit is refused
+        # by name in one line, never a traceback (fail closed, AGENTS.md
+        # rule 5).
+        path, args = self.site()
+        pending = relay.PendingInput(path)
+        # Nested far enough that the decoder raises RecursionError whatever
+        # its own depth limit.
+        depth = 10 ** 6
+        Path(pending.run_path).write_text("[" * depth + "]" * depth, encoding="utf-8")
+        assert_refused_with_no_write(self, args, pending.run_path, "too deeply nested")
 
     def test_run_ended_refuses_a_settlement_it_cannot_read_back(self):
         # The settlement's line is read back as run_ended reads it before

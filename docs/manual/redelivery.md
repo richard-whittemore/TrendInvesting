@@ -296,7 +296,17 @@ values. The adapter's own start read keeps its rules ([IBKR
 adapter](ibkr-adapter.md), "What can go wrong").
 `resolve --run-ended` checks the pending input again before recording
 the settlement. A replacement or a change to the input at this check
-stops the command without changing anything.
+stops the command without changing anything. It checks the input's
+`.run` record of the run it was sent to at the same moments: a `.run`
+replaced (even by a file with the same contents) or rewritten since the
+command read it refuses with **“the run record … changed”** before
+anything is written, and after the settlement is recorded it stops with
+**SettledNotCleared**, leaving the pending file and the new `.run` in
+place. A `.run` whose run has space before or after it is not a run the
+adapter recorded and refuses as **“… is not a record of the run an
+input was sent to”**, and one nested too deeply to read refuses as
+**“… is too deeply nested to read”**, each naming `.run` with nothing
+changed.
 
 `resolve --run-ended` reads only a pending file that is missing or holds
 one input object. A file that is there but holds anything else (`null`,

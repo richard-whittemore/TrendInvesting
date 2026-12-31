@@ -523,7 +523,7 @@ Keep all records and saved builds while investigating. Compare the installed pro
 
 If anything differs or the history is uncertain, keep the folder and ask the owner to investigate before proceeding.
 
-Each record, including the first `current`, is written to a fresh file and flushed to disk, then renamed into place. The release directory is flushed before the next step. If you see `could not record`, check the disk and run `sudo ti-release --status` before retrying. The rename may already have happened. On a reinstall, `.replaced` protects the original until both records and the replacement files have been flushed. An interruption can leave it without a `TAG` note.
+Each record, including the first `current`, is written to a fresh file and flushed to disk, then renamed into place. The release directory is flushed before the next step. If you see `could not record`, check the disk and run `sudo ti-release --status` before retrying. The rename may already have happened. On a reinstall, `.replaced` protects the original until both records and the replacement files have been flushed. An interruption can leave it without a `TAG` note. If the engine snapshot check at the start of an `--engine` run fails, `ti-release` leaves any existing `.replaced` and `.staging` directories untouched.
 
 **If both `.replaced` and `releases/<tag>` exist, stop and keep both.** Moving `.replaced` onto an occupied folder nests the original inside the replacement. A later cleanup could delete both. Ask the owner to check the disk, confirm no run is active and resolve any stale lock as the runbook directs.
 
@@ -1393,7 +1393,7 @@ names an account or a unit.
 | `/var/lib/trend-investing/reports/` | the reporters' records (the only folder their units may write): each account's state, `<instance>.reporter.json`, and its `<instance>.ran` marker; the clock's and the Gateways' (`host-clock.json`, `host-gateway.json`, `host-gateway-trad-ira.json`); and the failed units' (`unit-failures.json`) |
 | `/var/lib/trend-investing/flex/<instance>/` | the Flex reader's ledgers and status: the deposits and withdrawals (`cash-movements.jsonl`), the costs and the executions proof (`executions.json`) |
 | `/var/lib/trend-investing/memory/` | the memory samples and the CPU steal check's saved readings (`cpu-steal.json`) |
-| `/var/lib/trend-investing/adapters/<instance>/` | the adapter's pending file (`pending.json`) and the files beside it (the only folder its unit may write) |
+| `/var/lib/trend-investing/adapters/<instance>/` | the adapter's pending file (`pending.json`) and the files beside it (the only folder its unit may write). `provision.sh services` creates it with `install -d`, owner and group `ti-trader:ti-trader` and mode `0750`, and runs the same command on every later run. If you find another owner or mode there, stop the adapter and ask the developer before changing it |
 | `/var/lib/ti-gateway/`, `/var/log/ti-gateway/` | the joint Gateway's own files, with the application both Gateways run, and IBC's log |
 | `/var/lib/ti-gateway-trad-ira/`, `/var/log/ti-gateway-trad-ira/` | the same for the Traditional IRA's Gateway |
 | `/var/lib/ti-gateway-heal/` | the Gateway healer's record of its last restart (root only) |

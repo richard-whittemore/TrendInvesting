@@ -4318,6 +4318,25 @@ fi
 exec "$REAL_PYTHON" "$@"
 STUB
 chmod +x "$work/path/python3"
+# An early snapshot read failure may release only this run's lock, even
+# with keep_replaced inherited (docs/manual/server.md, "Release state").
+for inherited in 0 1; do
+  fresh_server
+  cp -R "$work/saved-server/." "$TI_PREFIX"
+  mv "$release_dir/v1.1.0" "$release_dir/.replaced"
+  snap=$release_dir/.engine-before/initial
+  mkdir -p "$snap"
+  engine_set "$snap"
+  : >"$snap/checksums.txt"
+  what="snapshot read failure with inherited keep_replaced=$inherited"
+  server_files >"$work/before"
+  expect "$what" 1 "$(keep_replaced=$inherited FAIL_RECORD=$snap/checksums.txt FAIL_AT=f.read run --engine v1.3.0)"
+  says "$what" "$snap/checksums.txt changed or could not be checked. Nothing installed."
+  if grep -Eq 'release lock|maintenance window' "$work/out"; then fail "$what reported cleanup: $(cat "$work/out")"; fi
+  test -d "$release_dir/.replaced" || fail "$what deleted the kept build at .replaced"
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "$what changed the saved release state"
+done
 # Fail a read instead of blocking the rehearsal on a FIFO.
 real_awk=$(command -v awk)
 cat >"$work/path/awk" <<STUB

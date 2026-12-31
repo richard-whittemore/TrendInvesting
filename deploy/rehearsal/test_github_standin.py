@@ -2,6 +2,7 @@
 reporter uses, so a reporter that fails to label its alerts fails a rehearsal
 (ADR 0019, "Alerting")."""
 
+import hashlib
 import io
 import json
 import unittest
@@ -25,9 +26,10 @@ class Handler:
         pass
 
 
-def call(method, path, body=None):
+def call(method, path, body=None, raw=None):
     h = Handler(github_standin.PREFIX + "/repos/owner/repo" + path)
-    raw = json.dumps(body).encode() if body is not None else b""
+    if raw is None:
+        raw = json.dumps(body).encode() if body is not None else b""
     github_standin.handle(h, method, raw, lambda line, b: None)
     return h.status, json.loads(h.wfile.getvalue())
 
@@ -35,6 +37,78 @@ def call(method, path, body=None):
 class StandIn(unittest.TestCase):
     def setUp(self):
         github_standin.issues.clear()
+
+    def test_pages_pair_the_request_path_with_its_own_body(self):
+        pages = io.StringIO()
+        for endpoint, raw in [
+            ("/rehearsal", b"reason\nsecond line"),
+            ("/1/messages.json", b"message=unit+failed"),
+            ("/gh/repos/owner/repo/issues", b'{"body":"failed"}'),
+        ]:
+            github_standin.record_page(pages, endpoint, raw)
+        self.assertEqual([json.loads(row) for row in pages.getvalue().splitlines()], [
+            ["/rehearsal", "reason\nsecond line"],
+            ["/1/messages.json", "message=unit+failed"],
+            ["/gh/repos/owner/repo/issues", '{"body":"failed"}'],
+        ])
+
+    def test_original_alert_must_still_be_open(self):
+        key = "unit-failed:ti-engine@boost.service/first"
+        marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+        for _ in range(2):
+            call("POST", "/issues", {"body": "failure\n\n" + marker, "labels": ["alert"]})
+
+        def original():
+            return call("GET", "/issues/1")[1]
+
+        self.assertTrue(github_standin.open_alert(original(), 1, key))
+        self.assertFalse(github_standin.open_alert(original(), 1, key + "-other"))
+        self.assertFalse(github_standin.open_alert(call("GET", "/issues/2")[1], 1, key))
+        call("PATCH", "/issues/1", {"state": "closed"})
+        self.assertFalse(github_standin.open_alert(original(), 1, key))
+        call("PATCH", "/issues/1", {"state": "open"})
+        call("POST", "/issues/1/labels", {"labels": ["alert-resolved"]})
+        self.assertFalse(github_standin.open_alert(original(), 1, key))
+
+    def test_original_alert_is_judged_by_its_one_marker(self):
+        # The reporter reads an issue's first marker (cmd/reporter/issues.go,
+        # markerIn), so a conflicting marker before the expected one hides it.
+        key = "unit-failed:ti-engine@boost.service/first"
+        marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+        other = "<!-- ti-alert-key:" + hashlib.sha256(b"other").hexdigest() + " -->"
+        call("POST", "/issues", {"body": other + "\n" + marker, "labels": ["alert"]})
+        call("POST", "/issues", {"body": marker + "\n" + marker, "labels": ["alert"]})
+        self.assertFalse(github_standin.open_alert(call("GET", "/issues/1")[1], 1, key))
+        self.assertFalse(github_standin.open_alert(call("GET", "/issues/2")[1], 2, key))
+
+    def test_issue_patch_refuses_fields_it_does_not_apply(self):
+        # The reporter's only issue edit is a close (cmd/reporter/issues.go,
+        # CloseIssue); any other field would be silently dropped, so it is refused.
+        call("POST", "/issues", {"body": "x", "labels": ["alert"]})
+        for change in ({"body": "y"}, {"labels": []}, {"state": "closed", "title": "t"}):
+            self.assertEqual(call("PATCH", "/issues/1", change)[0], 422)
+        issue = call("GET", "/issues/1")[1]
+        self.assertEqual((issue["state"], issue["body"], [lb["name"] for lb in issue["labels"]]), ("open", "x", ["alert"]))
+        self.assertEqual(call("PATCH", "/issues/1", {"state": "closed", "state_reason": "completed"})[0], 200)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "closed")
+
+    def test_issue_patch_refuses_a_body_that_is_not_an_object(self):
+        # Each refusal is an answer, never a dropped connection.
+        call("POST", "/issues", {"body": "x", "labels": ["alert"]})
+        for raw in (b"", b'["state"]', b'"closed"', b"null", b"42", b"{not json"):
+            status, out = call("PATCH", "/issues/1", raw=raw)
+            self.assertEqual(status, 422, raw)
+            self.assertIn("message", out)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "open")
+
+    def test_issue_patch_accepts_only_open_or_closed(self):
+        call("POST", "/issues", {"body": "x", "labels": ["alert"]})
+        for state in ("reopened", "", None, 1, ["closed"]):
+            self.assertEqual(call("PATCH", "/issues/1", {"state": state})[0], 422, state)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "open")
+        self.assertEqual(call("PATCH", "/issues/1", {"state": "closed"})[0], 200)
+        self.assertEqual(call("PATCH", "/issues/1", {"state": "open"})[0], 200)
+        self.assertEqual(call("GET", "/issues/1")[1]["state"], "open")
 
     def test_listing_honours_the_label_filter(self):
         call("POST", "/issues", {"title": "a", "body": "x", "labels": ["alert"]})
