@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 adapter_dir = str(Path(__file__).resolve().parents[1])
 if adapter_dir not in sys.path:
@@ -22,6 +23,7 @@ if adapter_dir not in sys.path:
 
 import relay
 import test_loop
+import test_relay
 from relay import Outbox, PendingInput
 
 ENTRY = {"id": "tick:1", "event_type": "t", "schema_version": 1, "event_time": "2027-01-14T21:00:00Z",
@@ -32,6 +34,44 @@ BAD = {"nan": float("nan"), "infinity": float("inf"), "negative infinity": float
 def snapshot(folder):
     """Every file in folder with its bytes, so a test can tell a file written from one left alone."""
     return {name: (Path(folder) / name).read_bytes() for name in sorted(os.listdir(folder))}
+
+
+WRITERS = ((Outbox, "set_aside"), (PendingInput, "record_run_ended"), (Outbox, "strike_all"), (PendingInput, "clear"))
+
+
+@contextlib.contextmanager
+def writers_watched():
+    """Spy on the four writes resolve --run-ended makes, each still made, so a test can require none was called."""
+    with contextlib.ExitStack() as stack:
+        yield [stack.enter_context(mock.patch.object(owner, name, autospec=True, side_effect=getattr(owner, name)))
+               for owner, name in WRITERS]
+
+
+def assert_refused_with_no_write(test, args, path, reason, expected=None, today=test_loop.SESSION):
+    """relay.main(args) refuses in one stderr line naming path and reason, prints nothing, and writes nothing.
+
+    The folder of args' pending file must hold its lock already, so the
+    command's own lock creation is not a change. expected is the folder's
+    bytes the command must leave, by default the bytes before it ran; a test
+    that rewrites the pending file while the command reads passes the bytes it
+    wrote (docs/manual/redelivery.md, "Who runs the commands").
+    """
+    folder = Path(args[2]).parent
+    before = snapshot(folder) if expected is None else expected
+    out, err = io.StringIO(), io.StringIO()
+    with writers_watched() as spies, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = relay.main(args, today=today)
+    test.assertEqual(code, 1, err.getvalue())
+    test.assertEqual(out.getvalue(), "")
+    lines = err.getvalue().splitlines()
+    test.assertEqual(len(lines), 1, err.getvalue())
+    test.assertTrue(lines[0].startswith("refused: "), lines[0])
+    test.assertIn(path, lines[0])
+    test.assertIn(reason, lines[0])
+    for (_, name), spy in zip(WRITERS, spies):
+        test.assertEqual(spy.call_count, 0, name)
+    test.assertEqual(snapshot(folder), before, "nothing on disk changed")
+    return lines[0]
 
 
 class WriteRefusalTests(unittest.TestCase):
@@ -172,6 +212,61 @@ class ResolveRefusalTests(unittest.TestCase):
         self.assertIn("fill:tw-paper-1:1", err.getvalue())
         self.assertNotIn("session:1", err.getvalue())
         self.assertEqual(snapshot(folder), before)
+
+    def settlement_with_a_report_and_a_malformed_retirement(self):
+        """The first run's input, a report on its order queued behind it, and an eligible malformed retirement."""
+        second, _ = self.loops.damaged_retirement_left_by_the_first_run(lambda e: e.update(schema_version=True))
+        report = dict(id="ibkr:execution.order.lifecycle:early", event_type=relay.LIFECYCLE_TYPE, schema_version=2,
+                      event_time="2026-10-16T20:00:01Z", payload=test_relay.lifecycle_payload("tw-paper-1", "submitted"))
+        Outbox(self.loops.pending + relay.OUTBOX_SUFFIX).append(report)
+        Path(self.loops.pending + ".lock").touch()
+        return self.loops.set_aside_args(second), report
+
+    def test_run_ended_appends_the_settlement_text_encoded_before_anything_is_set_aside(self):
+        args, report = self.settlement_with_a_report_and_a_malformed_retirement()
+        pending = PendingInput(self.loops.pending)
+        events = []
+        encoded, set_aside = relay._encoded, Outbox.set_aside
+
+        def encode(value, path, *rest, **options):
+            text = encoded(value, path, *rest, **options)
+            if path == pending.run_ended_path:
+                events.append(("encode", text))
+            return text
+
+        def aside(box, texts):
+            events.append(("set_aside", None))
+            return set_aside(box, texts)
+
+        with mock.patch.object(relay, "_encoded", encode), mock.patch.object(Outbox, "set_aside", aside), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(relay.main(args, today=test_loop.SESSION), 0)
+        kinds = [kind for kind, _ in events]
+        self.assertIn("set_aside", kinds)
+        self.assertNotIn("encode", kinds[kinds.index("set_aside"):], "nothing is encoded after the set-aside")
+        [text] = [t for kind, t in events if kind == "encode"]
+        self.assertEqual(Path(pending.run_ended_path).read_text(encoding="utf-8"), text + "\n")
+        [settled] = pending.run_ended()
+        self.assertEqual(settled["outbox"], [report])
+        self.assertEqual(json.dumps(settled, sort_keys=True, separators=(",", ":")), text)
+
+    def test_run_ended_refuses_when_the_settlement_cannot_be_encoded(self):
+        args, _ = self.settlement_with_a_report_and_a_malformed_retirement()
+        pending = PendingInput(self.loops.pending)
+        reached = []
+        encoded = relay._encoded
+
+        def encode(value, path, *rest, **options):
+            if path == pending.run_ended_path:
+                reached.append(value)
+                raise RecursionError("maximum recursion depth exceeded")
+            return encoded(value, path, *rest, **options)
+
+        with mock.patch.object(relay, "_encoded", encode):
+            line = assert_refused_with_no_write(self, args, pending.run_ended_path, "too deeply nested to encode")
+        self.assertTrue(line.startswith("refused: nothing is settled: "), line)
+        self.assertEqual(len(reached), 1, "the settlement's own encode was the one that failed")
+        self.assertEqual(reached[0]["input"]["id"], "session:1")
 
     def test_a_retry_met_by_a_pending_file_holding_nan_says_the_file_holds_it(self):
         self.loops.left_waiting_by_the_first_run("session:1", commits=True)

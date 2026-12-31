@@ -651,6 +651,39 @@ class _StatedTwice(ValueError):
         self.name = name
 
 
+def _run_ended_text(entry, path):
+    """A settlement as its one line in the run-ended record: keys sorted, no spaces (PendingInput.record_run_ended)."""
+    return _encoded(entry, path, entry["input"].get("id"), sort_keys=True, separators=(",", ":"))
+
+
+def _owner_read(read, path):
+    """read(), with a pending file JSON cannot read one way refused as ResolveRefused naming path.
+
+    The owner command refuses, before any write, a file the decoder cannot
+    read (malformed, an integer past the interpreter's digit limit, nesting
+    past its recursion limit), so no traceback escapes it (fail closed,
+    AGENTS.md rule 5; docs/manual/redelivery.md, "Who runs the commands").
+    OutboxInvalid and ResolveRefused, which are ValueErrors, already carry
+    their own reason and pass through as they are.
+    """
+    try:
+        return read()
+    except (OutboxInvalid, ResolveRefused):
+        raise
+    except (ValueError, RecursionError) as err:
+        raise ResolveRefused("{} cannot be read as JSON: {}; nothing is settled: check it against the engine's "
+                             "logs and the adapter's folder before starting".format(path, err)) from err
+
+
+_JSON_TYPE = ((type(None), "null"), (bool, "true or false"), (list, "an array"), (str, "a string"),
+              ((int, float), "a number"))
+
+
+def _json_type(value):
+    """The JSON name of a decoded value that is not an object, for a refusal that never prints the value itself."""
+    return next(name for kind, name in _JSON_TYPE if isinstance(value, kind))
+
+
 def _encoded(value, path, input_id=None, ids=None, **options):
     """value as JSON text, or FileNotEncodable naming path and the input, before anything is opened or written.
 
@@ -1363,10 +1396,16 @@ class PendingInput:
         _check_settlement_ownership(self.run_ended_path, entries)
         return [entry for _, entry in entries]
 
-    def record_run_ended(self, entry):
-        """Append one settled input durably; never removed, so it is never sent or journalled again."""
-        text = _encoded(entry, self.run_ended_path, entry["input"].get("id"), sort_keys=True,
-                        separators=(",", ":"))
+    def record_run_ended(self, entry, text=None):
+        """Append one settled input durably; never removed, so it is never sent or journalled again.
+
+        text, when given, is entry already encoded by _run_ended_text, and is
+        what is appended: resolve_run_ended encodes the settlement before it
+        sets anything aside, so the line written is the one it checked
+        (docs/manual/redelivery.md, "Who runs the commands").
+        """
+        if text is None:
+            text = _run_ended_text(entry, self.run_ended_path)
         with open(self.run_ended_path, "a", encoding="utf-8") as f:
             f.write(text + "\n")
             f.flush()
@@ -2986,7 +3025,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     nothing changed) when run as root or as any user but the one
     that owns the adapter's files (`sudo -u ti-trader` on the server),
     while an adapter holds the pending file, an empty
-    reason, no input awaiting its reply, another input than the one
+    reason, no input awaiting its reply, a pending file that is there but
+    holds no input object (null included: only a missing file is no input)
+    or that cannot be read as JSON at any read before the first write, a
+    settlement too deeply nested to encode, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
@@ -3027,7 +3069,16 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         raise ResolveRefused("a reason is required: it is kept with the settlement")
     held, inspected = _lock_for_owner(pending, "settles an earlier run's input")
     try:
-        waiting = pending.load_for_owner(inspected)
+        waiting = _owner_read(lambda: pending.load_for_owner(inspected), pending.path)
+        # Only a pending file that is absent reads as no input: one that is
+        # there and holds anything but an object (null included) is not one
+        # the adapter wrote, so it never stands for a settled input (fail
+        # closed, AGENTS.md rule 5).
+        if inspected is not None and not isinstance(waiting, dict):
+            raise ResolveRefused(
+                "the pending file {} holds {}, not an input object: it is not as the adapter writes it; nothing is "
+                "settled: check it against the engine's logs and the adapter's folder before starting".format(
+                    pending.path, _json_type(waiting)))
         if waiting is None:
             # A stop after the clear and before the notice is printed: the
             # input's own settlements still name what they set aside, so each
@@ -3055,7 +3106,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
             return checked
 
-        ended = _earlier_run(pending, engine_log_path, unchanged())
+        ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path))
         if ended is None:
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
@@ -3152,7 +3203,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("nothing is settled: {}".format(unread))
         named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
-        settlement = None
+        settlement = text = None
         if input_id not in recorded or behind or unnamed:
             settlement = {
                 "input": waiting, "refused": RUN_ENDED, "reason": reason, "run": ended.run,
@@ -3162,20 +3213,31 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             if unnamed:
                 settlement["set_aside"] = unnamed
             # Encoded before anything is set aside, recorded or struck, so a
-            # pending file holding NaN or an infinity refuses the settlement
-            # with nothing changed (fail closed, AGENTS.md).
-            for report in behind:
-                _encoded(report, outbox.path, report["id"])
-            _encoded(waiting, pending.path, input_id)
-            _encoded(settlement, pending.run_ended_path)
+            # pending file holding NaN or an infinity, or a value too deeply
+            # nested to encode, refuses the settlement with nothing changed
+            # (fail closed, AGENTS.md). The settlement's line is encoded here
+            # once, as record_run_ended writes it, and that text is the one
+            # appended.
+            target = outbox.path
+            try:
+                for report in behind:
+                    _encoded(report, target, report["id"])
+                target = pending.path
+                _encoded(waiting, target, input_id)
+                target = pending.run_ended_path
+                text = _run_ended_text(settlement, target)
+            except RecursionError:
+                raise ResolveRefused("nothing is settled: {} would hold a value too deeply nested to encode; check "
+                                     "it against the engine's logs and the adapter's folder before starting".format(
+                                         target)) from None
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
-        unchanged()
+        _owner_read(unchanged, pending.path)
         if malformed:
             outbox.set_aside(malformed_texts)
         if settlement is not None:
-            pending.record_run_ended(settlement)
+            pending.record_run_ended(settlement, text=text)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
