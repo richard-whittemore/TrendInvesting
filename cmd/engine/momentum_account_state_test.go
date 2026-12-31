@@ -136,14 +136,6 @@ func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
 	}
 	want.CashAccount = []event.StateCashAccount{cash}
 	if accepted {
-		if inc := s.approval.IncidentInForce; inc != nil {
-			g := &want.Standing[0]
-			g.State, g.IncidentID, g.OrdersUnknown = inc.State, &inc.IncidentID, inc.OrdersUnknown
-			g.ScopeInstrumentIDs = append(g.ScopeInstrumentIDs, inc.ScopeInstrumentIDs...)
-			g.ScopeCashComponents = append(g.ScopeCashComponents, inc.ScopeCashComponents...)
-			g.ScopeOrderIDs = append(g.ScopeOrderIDs, inc.ScopeOrderIDs...)
-			g.ScopeOrderInstruments = append(g.ScopeOrderInstruments, inc.ScopeOrderInstruments...)
-		}
 		book := s.approval.StartingBook
 		for i := range 2 {
 			b := &want.Book[i]
@@ -361,7 +353,7 @@ func TestMomentumFirstState(t *testing.T) {
 	}
 	t.Run("accepted_first", func(t *testing.T) { replayMomentumOpening(t, firstFixture(t, "momentum", "empty")) })
 	for _, kind := range []string{"halted_unscoped", "degraded_scoped"} {
-		t.Run("incident/"+kind, func(t *testing.T) { replayMomentumOpening(t, priorMomentumOpening(t, kind)) })
+		t.Run("incident_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "restored incident") })
 	}
 	for _, kind := range []string{"no_book", "stated_book", "later_input"} {
 		t.Run("carried_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "carried rebalance") })

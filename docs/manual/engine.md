@@ -1096,17 +1096,26 @@ with an empty release set.
 When Momentum accepts an approval with a starting book and no carried
 rebalance, the daily and cumulative comparisons both start at the approval
 time. They keep the owner's whole shares, even on D7-F, and total cash,
-including zero. The gate has no snapshot and the holdings earn no fill
-credit. On a fresh run the state records the incident the gate restored.
-Halted covers the whole account. Degraded retains its instrument, cash and
-order scope, order assignments and any unknown orders. Neither restores
-a sale. Tests replay these starts and dry calendars byte for byte.
+including zero. The book must be in `USD`, and its cash cannot be IBKR's
+unset marker of either sign or a nonzero subnormal. The gate has no
+snapshot and the holdings earn no fill credit. Tests replay these starts
+and dry calendars byte for byte.
+
+As for Boost, the dry calendar or accepted approval must match the run's
+configuration hash and full strategy version, including the build, and an
+accepted approval must come from the engine. Its acceptance must name the
+approval's ID, input number and account and the same carried rebalance.
+A dry calendar, a refused approval or a refused calendar stops before
+commit if it repeats a key or uses a non-ASCII key at any depth, because
+recovery would refuse that log.
 
 If Momentum refuses the approval, or refuses a calendar while waiting for
 approval, the writer records an unusable start with no inherited facts.
 A later approval cannot repair it. If Momentum accepts a carried rebalance
-or needs a comparison book from an earlier log, the recorder stops before
-committing the approval or its acceptance. The previous log's name and
+or restores an incident, or needs a comparison book from an earlier log,
+the recorder stops before committing the approval or its acceptance. An
+incident's ID and order scope belong to the earlier run, and its sale needs
+the trigger evidence. The previous log's name and
 final hash alone cannot identify the group that supplied each fact.
 Only the configuration remains. Other inputs that reach this builder
 also stop before commit. For example, after a successful opening, a failed

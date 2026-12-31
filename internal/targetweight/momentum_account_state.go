@@ -3,6 +3,7 @@ package targetweight
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -26,10 +27,7 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 		standing := event.StateStanding{AccountID: g.AccountID, State: g.State, MarginLevel: g.AlarmLevel,
 			ScopeInstrumentIDs: g.ScopeInstrumentIDs, ScopeCashComponents: g.ScopeCashComponents,
 			ScopeOrderIDs: g.ScopeOrderIDs, ScopeOrderInstruments: g.ScopeOrderInstruments, OrdersUnknown: g.OrdersUnknown}
-		if g.IncidentID != "" {
-			standing.IncidentID = &g.IncidentID
-		}
-		// An IRA restores no incident sale (ADR 0026, point 4). Every
+		// The opening restores no incident, so it has no sale. Every
 		// opening has its own empty release set (ADR 0030 §2).
 		return event.AccountStatePayload{
 			AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID,
@@ -85,19 +83,36 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 	if h.momentum == nil || in.Sequence != 2 {
 		return a, unsupported
 	}
+	// A usable start must belong to this run, down to the build (ADR 0030 §§1, 4).
+	matchesRun := in.ConfigurationHash == h.hash && in.StrategyVersion == h.strategyVersion
 	switch {
-	case r.ApprovalDisposition == "required-approval-not-accepted" && r.Err != nil && !h.approved &&
+	case r.ApprovalDisposition == "required-approval-not-accepted" && r.Err != nil && !h.approved && len(r.Decisions) == 0 &&
 		(in.Type == event.OperatorRunApprovedEventType || (in.Type == event.SessionCalendarEventType && h.awaiting)):
-		// The handler restored nothing. Never decode refused facts (ADR 0030 §2).
-		return a, nil
-	case in.Type == event.SessionCalendarEventType && r.ApprovalDisposition == "dry" && h.cfg.Mode == event.TradingModeDryRun && r.Err == nil:
-		return a, nil
+		// The handler restored nothing. Never decode refused facts, but
+		// recovery checks their keys at every depth (ADR 0030 §§2, 4).
+		return a, event.RefuseAmbiguousPayload(in.Type, in.Payload)
+	case in.Type == event.SessionCalendarEventType && r.ApprovalDisposition == "dry" && h.cfg.Mode == event.TradingModeDryRun && r.Err == nil &&
+		len(r.Decisions) == 0:
+		if !matchesRun {
+			return a, errors.New("dry calendar does not match this Momentum handler")
+		}
+		return a, event.RefuseAmbiguousPayload(in.Type, in.Payload)
 	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "accepted" && r.Err == nil && h.approved:
 		if len(r.Decisions) != 1 || r.Decisions[0].Type != event.RunApprovalAcceptedEventType {
 			return a, unsupported
 		}
+		// Only the engine records approvals (docs/manual/restart.md, "Resuming after a crash").
+		if in.Source != "engine" {
+			return a, errors.New("accepted approval must come from the engine")
+		}
+		if !matchesRun {
+			return a, errors.New("accepted approval does not match this Momentum handler")
+		}
 		approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
 		if err != nil {
+			return a, err
+		}
+		if err := h.momentumAcceptanceMatches(r.Decisions[0], in); err != nil {
 			return a, err
 		}
 		// The approval link alone cannot identify the committed group
@@ -105,11 +120,31 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 		if h.momentum.carried != nil {
 			return a, fmt.Errorf("%s not yet stated by this slice: %w for carried rebalance", in.Type, errEarlierGroupUndecided)
 		}
+		// Its ID and order scope are an earlier run's, which a reference
+		// across runs must name with the earlier group, and its sale needs
+		// trigger evidence (ADR 0030 §§2, 4).
+		if g := h.gate.StandingSnapshot(); g.IncidentID != "" || approval.IncidentInForce != nil {
+			return a, fmt.Errorf("%s not yet stated by this slice: %w for restored incident", in.Type, errEarlierGroupUndecided)
+		}
 		if approval.StartingBook == nil {
 			return a, fmt.Errorf("%s not yet stated by this slice: %w for comparison basis", in.Type, errEarlierGroupUndecided)
 		}
-		return approval, nil
+		return approval, errors.Join(startingBookRefusals(approval.StartingBook, "Momentum")...)
 	default:
 		return a, unsupported
 	}
+}
+
+// momentumAcceptanceMatches requires the acceptance to name this approval,
+// its account and its carried rebalance (ADR 0030 §3).
+func (h *Handler) momentumAcceptanceMatches(d event.Envelope, in event.Envelope) error {
+	p, err := event.DecodeRunApprovalAccepted(d.Payload, d.SchemaVersion)
+	if err != nil {
+		return err
+	}
+	if p.AccountID != h.cfg.AccountID || p.ApprovalID != in.ID || p.ApprovalSequence != in.Sequence ||
+		!reflect.DeepEqual(p.RebalanceInProgress, h.momentum.carried) {
+		return errors.New("the run approval acceptance does not name this approval")
+	}
+	return nil
 }
