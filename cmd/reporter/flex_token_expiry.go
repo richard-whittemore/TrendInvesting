@@ -52,10 +52,13 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		if a.Severity == report.Routine {
 			channels = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == "pushover" })
 		}
+		channels, held := skipHeldClose(channels, a.Key, heldClose(a.Key, seen, sent))
+		if held != nil {
+			failures = append(failures, held)
+		}
 		// An alert is observed when first sent, even with the paging policy
 		// bypassed, so the clock marks it open until it is resolved.
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
-			dropPendingClose(a.Key, seen, sent, repeats)
 			sent[observed] = at
 		}
 		if err := deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, save, p, unsavedCorrections...); err != nil {

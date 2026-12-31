@@ -2072,11 +2072,17 @@ The reason for closing an issue depends on the alert.
 
   If the issue closes but the last save is lost, the next such firing
   drops the delivery without a second closing comment. If the fault comes
-  back first, a delivery kept only for its close counts for nothing: the
-  phone gets a fresh alert under the usual delivery rules, and GitHub opens
-  a new issue for the new incident. If the old issue never closed (its
-  close was held or GitHub was out), the new incident is added to that
-  open issue instead, and the phone channels still page afresh;
+  back while GitHub's delivery is still kept for its close, the phone
+  channels get a fresh alert under the usual delivery rules, but GitHub is
+  not told of the new incident: every such firing fails with a GitHub
+  delivery failure, `github-issues: <alert key> fired again while the
+  close of its earlier GitHub issue is held until a firing's state is
+  saved; this incident is not on GitHub until that close is saved`, and
+  the summary notice is also shown in the unit's output. The kept delivery
+  is left as it is, also while GitHub is left out or set aside, so once
+  the alert ends again a firing that reaches GitHub closes the old issue
+  as above; the incident after that opens its own issue. Read the phone
+  alert and the journal for the incident meanwhile;
 - a page the reporter resolves for the other channels, such as a failed unit
   that recovers, a Gateway that logs in again or a clock check that passes
   again, closes its issue in the same firing. If the `github-issues` channel

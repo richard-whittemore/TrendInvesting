@@ -321,9 +321,8 @@ func TestOneFailedSaveBeforeTheClosesHoldsEveryCloseOfTheFiring(t *testing.T) {
 }
 
 // Lose every write after GitHub closes the issue. The record the next
-// firing loads must already let the phone page a new incident, which also
-// opens its own issue (ADR 0019, "Alerting"; alerts-and-dashboard.md, "How
-// an issue closes").
+// firing loads must already let the phone page a new incident (ADR 0019,
+// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
 func TestAResolveCloseWhoseLastSaveFailedIsOnlyClosedAgain(t *testing.T) {
 	for _, fault := range []string{"fault ended", "fault back, phone paged"} {
 		t.Run(fault, func(t *testing.T) {
@@ -358,12 +357,10 @@ func TestAResolveCloseWhoseLastSaveFailedIsOnlyClosedAgain(t *testing.T) {
 				}
 				pages++
 			}
-			b.fire(t, 2, false)
-			if back {
-				b.want(t, "next firing", readingTitle, false, true)
-			} else {
-				b.want(t, "next firing", readingTitle, false)
-			}
+			// A recurrence while the close is held fails on GitHub
+			// (TestARecurrenceWhileItsGitHubCloseIsHeldFailsOnGitHub).
+			b.fire(t, 2, back)
+			b.want(t, "next firing", readingTitle, false)
 			if count(b.gh.methods, "PATCH ") != 1 {
 				t.Fatal("GitHub was asked to close twice")
 			}
@@ -380,37 +377,127 @@ func TestAResolveCloseWhoseLastSaveFailedIsOnlyClosedAgain(t *testing.T) {
 	}
 }
 
-// GitHub alone: a close the last save lost is no delivery of the alert's
-// next incident, which opens its own issue (ADR 0019, "Alerting": once per
-// incident; alerts-and-dashboard.md, "How an issue closes").
-func TestAPendingCloseIsNoDeliveryOfTheNextIncident(t *testing.T) {
+// heldCloseBench is a bench whose alert ended and whose issue GitHub
+// closed, with every save after the close lost, so the GitHub delivery is
+// still on record as a held close; recur makes the alert fire again on
+// GitHub alone.
+func heldCloseBench(t *testing.T, alert string) (b *resolveBench, title string, recur func()) {
+	t.Helper()
+	if alert == "reading" {
+		b = newResolveBench(t, "")
+		b.startReader(t)
+		b.fire(t, 0, false)
+		b.want(t, "first incident", readingTitle, true)
+		b.reading(t)
+		title = readingTitle
+		recur = func() {
+			if err := os.Remove(b.ledger + ".status.json"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	} else {
+		b = noticeBench(t)
+		title = noticeTitle
+		recur = func() { b.channels("," + issuesChannel) }
+	}
+	restore := b.loseSavesAfterClose(t)
+	b.fire(t, 1, true)
+	restore()
+	b.want(t, "lost final save", title, false)
+	return b, title, recur
+}
+
+// benchAlertKey is the alert key of a bench alert.
+func benchAlertKey(alert string) string {
+	if alert == "reading" {
+		return report.FlexReadingMissingKey("boost")
+	}
+	return summaryNoChannelPrefix
+}
+
+// A recurrence while the GitHub delivery of the alert's earlier incident is
+// still held for its close fails on GitHub, naming the held close, and keeps
+// that record, so the recurrence is never counted as told on GitHub (ADR
+// 0019, "Alerting": once per incident; alerts-and-dashboard.md, "How an
+// issue closes").
+func TestARecurrenceWhileItsGitHubCloseIsHeldFailsOnGitHub(t *testing.T) {
+	for _, alert := range []string{"reading", "notice"} {
+		t.Run(alert, func(t *testing.T) {
+			b, title, recur := heldCloseBench(t, alert)
+			recur()
+			at := nyAt(2026, 10, 23, 10, 10)
+			var out bytes.Buffer
+			err := run(b.args, env(b.settings), func() time.Time { return at }, &out, &http.Client{Transport: pageSpy{inner: b, spy: b.spy}})
+			if err == nil || !strings.Contains(err.Error(), heldCloseFailure) {
+				t.Fatalf("recurrence error = %v, want the held close named; log %q", err, out.String())
+			}
+			b.want(t, "recurrence", title, false)
+			if !keeps(t, b.state, benchAlertKey(alert)) {
+				t.Fatal("the held close's GitHub record was dropped")
+			}
+			b.fire(t, 3, true)
+			b.want(t, "recurrence again", title, false)
+			if !keeps(t, b.state, benchAlertKey(alert)) {
+				t.Fatal("the held close's GitHub record was dropped")
+			}
+		})
+	}
+}
+
+// The summary notice's recurrence while its GitHub close is held is shown in
+// the unit's output: the held close told no one of it (saySummaryRoute).
+func TestASummaryNoticeRecurrenceWhileItsCloseIsHeldIsEchoed(t *testing.T) {
+	b, _, recur := heldCloseBench(t, "notice")
+	recur()
+	out := b.fire(t, 2, true)
+	if !strings.Contains(out, "reporter: Incident alerts are unaffected, but the daily summary is not sent.") {
+		t.Fatalf("notice not echoed: %q", out)
+	}
+}
+
+// A recurrence while GitHub is left out keeps the held close, so the first
+// firing with GitHub back after the alert ends again closes the old issue
+// (alerts-and-dashboard.md, "How an issue closes").
+func TestARecurrenceWhileGitHubIsLeftOutKeepsTheHeldClose(t *testing.T) {
 	for _, alert := range []string{"reading", "notice"} {
 		t.Run(alert, func(t *testing.T) {
 			var b *resolveBench
-			title := readingTitle
+			title, phones := readingTitle, "ntfy,pushover"
+			var recur, end func()
 			if alert == "reading" {
-				b = newResolveBench(t, "")
+				b = newResolveBench(t, phones)
 				b.startReader(t)
 				b.fire(t, 0, false)
 				b.want(t, "first incident", title, true)
 				b.reading(t)
-			} else {
-				title = noticeTitle
-				b = noticeBench(t)
-			}
-			restore := b.loseSavesAfterClose(t)
-			b.fire(t, 1, true)
-			restore()
-			b.want(t, "lost final save", title, false)
-			if alert == "reading" {
-				if err := os.Remove(b.ledger + ".status.json"); err != nil {
-					t.Fatal(err)
+				recur = func() {
+					if err := os.Remove(b.ledger + ".status.json"); err != nil {
+						t.Fatal(err)
+					}
 				}
+				end = func() { b.reading(t) }
 			} else {
-				b.channels("," + issuesChannel)
+				title, phones = noticeTitle, "ntfy"
+				b = noticeBench(t)
+				server := b.settings["TI_NTFY_SERVER"]
+				recur = func() { delete(b.settings, "TI_NTFY_SERVER") }
+				end = func() { b.settings["TI_NTFY_SERVER"] = server }
 			}
+			b.channels(phones)
+			b.fire(t, 1, false)
+			b.want(t, "GitHub left out", title, true)
+			recur()
 			b.fire(t, 2, false)
-			b.want(t, "next incident", title, false, true)
+			if !keeps(t, b.state, benchAlertKey(alert)) {
+				t.Fatal("a recurrence with GitHub left out dropped the held close")
+			}
+			end()
+			b.channels(phones + "," + issuesChannel)
+			b.fire(t, 3, false)
+			b.want(t, "GitHub back", title, false)
+			if keeps(t, b.state, benchAlertKey(alert)) {
+				t.Fatal("closed GitHub delivery still recorded")
+			}
 		})
 	}
 }

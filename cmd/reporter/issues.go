@@ -578,8 +578,8 @@ type issueCloses struct {
 // forget cancels receipts and forgets phone deliveries and the observed
 // clock now so a recurrence pages afresh. The GitHub delivery is kept until
 // a firing with a GitHub channel closes its issue, even while that channel
-// is set aside or left out; it then counts for no new incident
-// (dropPendingClose).
+// is set aside or left out; a recurrence before then fails on GitHub
+// (skipHeldClose).
 func (c *issueCloses) forget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
 	paging, trackers := splitTrackers(senders)
 	failed, err := resolveAll(paging, key, seen, at)
@@ -597,20 +597,34 @@ func (c *issueCloses) forget(key string, senders []sender, setAside []channelFau
 	return err
 }
 
-// dropPendingClose is called just before a Flex alert or the summary notice
-// is sent. A GitHub delivery with no observed clock is one forget kept only
-// for its close, so it is dropped: the incident is sent to GitHub as a new
-// one and opens its own issue once the old one closed (ADR 0019,
-// "Alerting": once per incident; alerts-and-dashboard.md, "How an issue
-// closes").
-func dropPendingClose(key string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) {
-	if !sent[channelKey("observed", key)].IsZero() {
-		return
-	}
+// heldCloseFailure begins the GitHub failure of an alert that fires again
+// while the GitHub delivery of its earlier incident is held for its close.
+const heldCloseFailure = "fired again while the close of its earlier GitHub issue is held until a firing's state is saved"
+
+// heldClose reports whether the GitHub delivery of key is an earlier
+// incident's, kept by forget only for its close: forget drops the observed
+// clock, and an alert's own GitHub delivery is recorded no earlier than its
+// observed clock. The summary notice records no delivery time, so its
+// observed clock is set only while no close is held (saySummaryRoute).
+func heldClose(key string, seen map[string]bool, sent map[string]time.Time) bool {
 	k := channelKey(issuesChannel, key)
-	delete(seen, k)
-	delete(sent, k)
-	delete(repeats, k)
+	observed := sent[channelKey("observed", key)]
+	return seen[k] && (observed.IsZero() || !sent[k].IsZero() && sent[k].Before(observed))
+}
+
+// skipHeldClose is senders without the GitHub channel, and that channel's
+// failure, when the alert keyed key fires while its earlier incident's
+// GitHub close is held (heldClose). The firing fails on GitHub instead of
+// counting the held record as this incident's delivery, every other channel
+// is still sent the alert, and the record is left for its close (ADR 0019,
+// "Alerting": a page is never withheld; alerts-and-dashboard.md, "How an
+// issue closes").
+func skipHeldClose(senders []sender, key string, held bool) ([]sender, error) {
+	if !held || !hasIssuesSender(senders) {
+		return senders, nil
+	}
+	rest := slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { _, ok := s.(*issuesSender); return ok })
+	return rest, fmt.Errorf("%s: %s %s; this incident is not on GitHub until that close is saved", issuesChannel, key, heldCloseFailure)
 }
 
 // close drops only successful GitHub deliveries. A failed close is tried

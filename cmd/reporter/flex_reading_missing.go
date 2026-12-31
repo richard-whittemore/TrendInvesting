@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -24,12 +25,12 @@ func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender
 		return nil
 	}
 	if a, missing := report.FlexReadingMissing(instance, ledger, os.ReadFile, at, now); missing {
+		channels, held := skipHeldClose(senders, a.Key, heldClose(a.Key, seen, sent))
 		// Observed when first sent, so the clock marks it open until resolved.
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
-			dropPendingClose(a.Key, seen, sent, repeats)
 			sent[observed] = at
 		}
-		if err := deliver(senders, a, seen, sent, repeats, at, 7*24*time.Hour, record, p); err != nil {
+		if err := errors.Join(deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, record, p), held); err != nil {
 			return []error{err}
 		}
 		return nil
