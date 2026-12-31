@@ -177,8 +177,9 @@ write of it survives, a later page of the same outage can be classed afresh.
   periods, restart windows and explicit maintenance holds still apply.
 - If a scheduled window is removed or a reset wait ends early, the reporter
   moves the saved end time back to the first check that finds the hold has
-  ended. From that check, Pushover waits at most the configured escalation
-  delay. Detection grace and each channel's reminder interval still apply.
+  ended, and a `TI_ESCALATE_AFTER` duration counts afresh from that check.
+  Detection grace, the default `session` restriction, any later window or
+  hold, and each channel's reminder interval still apply.
   After a backward clock step, a delivery time during reset night alone
   cannot waive logout grace. It may belong to an immediate reset notice.
 - If the reporter cannot save the first or replacement restart baseline,

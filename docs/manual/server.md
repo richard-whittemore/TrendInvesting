@@ -2479,8 +2479,9 @@ grace or any duration set in `TI_ESCALATE_AFTER`. The default `session`
 setting still waits for a nearby session. Restart windows, maintenance holds
 and scheduled IBKR quiet periods still apply. If a scheduled window is
 removed or a reset wait ends early, the reporter moves the saved end time
-back to the first check that finds the hold has ended. From that check,
-Pushover waits at most the configured escalation delay.
+back to the first check that finds the hold has ended, and a
+`TI_ESCALATE_AFTER` duration counts afresh from that check. Detection grace,
+the default `session` setting and any later window or hold still apply.
 
 If the reporter cannot save the first restart baseline or replace a
 missing, invalid or reset count, the firing fails with the
