@@ -1353,9 +1353,30 @@ class PendingInput:
         """
         try:
             with open(self.run_path, encoding="utf-8") as f:
-                entry = json.load(f)
+                return self._read_run(f)
         except FileNotFoundError:
             return None
+
+    def run_of_for_owner(self):
+        """run_of for an owner command: only the regular file inspected, never a link, a FIFO or a folder.
+
+        The .run record is inspected without following a link (_owner_stat)
+        and read only from that file (_read_for_owner), so a link, a FIFO or
+        a folder there refuses as ResolveRefused before the command's first
+        write, and a FIFO is never opened (docs/manual/redelivery.md, "Who
+        runs the commands"; fail closed, AGENTS.md rule 5). An absent record
+        is None, as run_of reads it. The record is then read as run_of
+        reads it.
+        """
+        inspected = _owner_stat(self.run_path)
+        if inspected is None:
+            return None
+        return self._read_for_owner(self.run_path, "run record", inspected, self._read_run)
+
+    def _read_run(self, f):
+        """The record f holds, exactly as record_run writes it, else HandoverRecordInvalid (fail closed, AGENTS.md)."""
+        try:
+            entry = json.load(f)
         except ValueError as err:
             raise HandoverRecordInvalid("{} is not JSON: {}".format(self.run_path, err)) from None
         if (not isinstance(entry, dict) or tuple(sorted(entry)) != RUN_FIELDS
@@ -2964,13 +2985,14 @@ def earlier_run(pending, engine_log_path):
     return _earlier_run(pending, engine_log_path, pending.load())
 
 
-def _earlier_run(pending, engine_log_path, waiting):
+def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
+    """earlier_run for waiting; owner reads the .run record as an owner command must (PendingInput.run_of_for_owner)."""
     if waiting is None:
         return None
     input_id = waiting.get("id")
     if input_id in {i.id for i in read_engine_log(engine_log_path).inputs}:
         return None
-    sent_to = pending.run_of()
+    sent_to = pending.run_of_for_owner() if owner else pending.run_of()
     if sent_to is not None and sent_to["input_id"] != input_id:
         sent_to = None
     if sent_to is not None and sent_to["run"] == run_identity(engine_log_path):
@@ -3047,8 +3069,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     nested to encode or read back, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
-    and an input with no record of the run it was sent to (the settlement
-    would name no run, which run_ended refuses). A retry must match the
+    an input with no record of the run it was sent to (the settlement
+    would name no run, which run_ended refuses), and a .run record that is
+    not a regular file (a link, dangling or not, a FIFO or a folder), read
+    only as the file inspected (PendingInput.run_of_for_owner). A retry must match the
     recorded input and any of its recorded outbox entries still queued,
     type for type as JSON (AGENTS.md rule 5). If the pending file has
     changed at the check before recording, the command also refuses
@@ -3130,7 +3154,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
             return checked
 
-        ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path))
+        ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path), owner=True)
         if ended is None:
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
