@@ -13,29 +13,90 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
-// TestStateCrashReplay checks re-delivery on request after a committed
-// group survives a crash (ADR 0027, amendment "re-delivery on request" of
-// 2026-10-17, accepted 2026-10-18; ADR 0030 §4).
-// Each checkpoint starts from its own copy, before any repeat or conflict.
-func TestStateCrashReplay(t *testing.T) {
-	for _, tc := range []struct {
-		name                        string
-		setup                       func(*testing.T, *replyPlan)
-		sent, applied, wire, stored uint64
-	}{
-		{"order/operator_flex", shiftedRelease, 5, 7, 2, 7},
-		{"order/boost_dry", boostRelease, 6, 6, 2, 6},
-		{"order/momentum_paper", momentumRelease, 401, 401, 3, 402},
-		{"order/momentum_calendar", dualClose, 401, 401, 3, 402},
-		{"engine_state", haltReply, 3, 3, 1, 2},
-		{"refused/operator_flex", shiftedRefusal, 3, 5, 0, 0},
-		{"refused/lifecycle", unshiftedRefusal, 3, 3, 0, 0},
-		{"refused/second_bar", secondBar, 5, 5, 1, 4},
-		{"quiet_mark", quietReplies, 3, 3, 0, 0},
-	} {
+// The TestStateCrashReplay tests check re-delivery on request after a
+// committed group survives a crash (ADR 0027, amendment "re-delivery on
+// request" of 2026-10-17, accepted 2026-10-18; ADR 0030 §4). Each
+// checkpoint starts from its own copy, before any repeat or conflict. The
+// cases are spread over several top-level tests so the engine shards can
+// balance them (docs/development.md, "Sharded Go tests").
+func TestStateCrashReplayBoost(t *testing.T) {
+	// Every reply case but the two slow Momentum ones runs here, so a new
+	// case is covered by default.
+	crashReplies(t, func(name string) bool { return !slices.Contains(momentumReplies, name) })
+	// Each fill case runs here for Boost and in its own test for Momentum.
+	if len(crashFills) != 4 {
+		t.Fatal("each fill case needs its own Momentum test")
+	}
+	for _, fill := range crashFills {
+		crashFill(t, "boost", fill)
+	}
+}
+
+var momentumReplies = []string{"order/momentum_paper", "order/momentum_calendar"}
+
+func TestStateCrashReplayMomentumPaper(t *testing.T) {
+	crashReplies(t, func(name string) bool { return name == "order/momentum_paper" })
+}
+
+func TestStateCrashReplayMomentumCalendar(t *testing.T) {
+	crashReplies(t, func(name string) bool { return name == "order/momentum_calendar" })
+}
+
+func TestStateCrashReplayMomentumFillAccepted(t *testing.T) {
+	crashFill(t, "momentum", crashFills[0])
+}
+
+func TestStateCrashReplayMomentumFillRefused(t *testing.T) {
+	crashFill(t, "momentum", crashFills[1])
+}
+
+func TestStateCrashReplayMomentumFillBuyRest(t *testing.T) {
+	crashFill(t, "momentum", crashFills[2])
+}
+
+func TestStateCrashReplayMomentumFillSellRest(t *testing.T) {
+	crashFill(t, "momentum", crashFills[3])
+}
+
+type crashReply struct {
+	name                        string
+	setup                       func(*testing.T, *replyPlan)
+	sent, applied, wire, stored uint64
+}
+
+var crashReplyCases = []crashReply{
+	{"order/operator_flex", shiftedRelease, 5, 7, 2, 7},
+	{"order/boost_dry", boostRelease, 6, 6, 2, 6},
+	{"order/momentum_paper", momentumRelease, 401, 401, 3, 402},
+	{"order/momentum_calendar", dualClose, 401, 401, 3, 402},
+	{"engine_state", haltReply, 3, 3, 1, 2},
+	{"refused/operator_flex", shiftedRefusal, 3, 5, 0, 0},
+	{"refused/lifecycle", unshiftedRefusal, 3, 3, 0, 0},
+	{"refused/second_bar", secondBar, 5, 5, 1, 4},
+	{"quiet_mark", quietReplies, 3, 3, 0, 0},
+}
+
+type crashFillCase struct {
+	name, id string
+	sell     bool
+}
+
+var crashFills = []crashFillCase{
+	{"accepted", "fill:part", false}, {"refused", "fill:unknown", false},
+	{"buy_rest", "fill:rest", false}, {"sell_rest", "fill:rest", true},
+}
+
+// crashReplies runs the reply cases that include selects, in table order.
+func crashReplies(t *testing.T, include func(string) bool) {
+	ran := false
+	for _, tc := range crashReplyCases {
+		if !include(tc.name) {
+			continue
+		}
+		ran = true
 		crashCheckpoints(t, tc.name, func(t *testing.T) *redeliveryPlan {
 			strategy, variant := "boost", "config"
-			if tc.name == "order/momentum_paper" || tc.name == "order/momentum_calendar" {
+			if slices.Contains(momentumReplies, tc.name) {
 				strategy, variant = "momentum", "empty"
 			}
 			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: firstFixture(t, strategy, variant)}, dual: tc.name == "order/momentum_calendar"}
@@ -55,19 +116,15 @@ func TestStateCrashReplay(t *testing.T) {
 			return p
 		})
 	}
-	for _, strategy := range []string{"boost", "momentum"} {
-		for _, fill := range []struct {
-			name, id string
-			sell     bool
-		}{
-			{"accepted", "fill:part", false}, {"refused", "fill:unknown", false},
-			{"buy_rest", "fill:rest", false}, {"sell_rest", "fill:rest", true},
-		} {
-			crashCheckpoints(t, fill.name+"/fill_"+strategy, func(t *testing.T) *redeliveryPlan {
-				return redeliveryFills(t, strategy, fill.id, fill.sell)
-			})
-		}
+	if !ran {
+		t.Fatal("no crash reply case selected")
 	}
+}
+
+func crashFill(t *testing.T, strategy string, fill crashFillCase) {
+	crashCheckpoints(t, fill.name+"/fill_"+strategy, func(t *testing.T) *redeliveryPlan {
+		return redeliveryFills(t, strategy, fill.id, fill.sell)
+	})
 }
 
 // The probe cursor n precedes the frozen suffix only at immediate.
