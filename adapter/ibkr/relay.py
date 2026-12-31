@@ -179,6 +179,7 @@ from zoneinfo import ZoneInfo
 from masking import mask_account_numbers
 from sender import SessionOver, UnsendableOrder
 from quantities import INT64_MAX, SCALE, shares, valid_scale
+from reports import _order_key
 import report_versions
 from wire import kinds, marketdata_module
 
@@ -3052,6 +3053,69 @@ def _earlier_logs(pending, engine_log_path, waiting):
     return run_logs(engine_log_path, since, settled=pending.settled_orders())[1:]
 
 
+def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed, listed):
+    """Refuse (ResolveRefused) a retry of a settled report's settlement that would add anything to it.
+
+    previous holds the settlement lines already recorded for input_id, a
+    lifecycle or fill report. The restart journal seeds each line's input
+    before its outbox entries (loop.AdapterLoop._journalled,
+    reports.OrderReportJournal._seed), so a further line would repeat the
+    report after a later status of its order, a terminal one included, and
+    bring back a working status for an ended order. So a retry lists
+    nothing new: an entry behind the input (behind), a set-aside text no
+    line names (unnamed), or a queued report, not yet listed (listed), on
+    an order the settlement itself names (its input, its outbox entries or
+    its unsent orders, by client order ID or by IBKR order ID, which the
+    journal keys an order by) refuses it. That last holds whatever the
+    session-bounded log search (run_logs) returns: the settlement's own
+    cancellation can end the order and leave its run's log out of the
+    search. A report whose IBKR order ID cannot be read as numbers counts
+    as naming one. No addition is exempt: the refusal is a stop for a
+    person, made before any write, with nothing changed
+    (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+    AGENTS.md rule 5).
+    """
+    cids, keys = set(), set()
+    for line in previous:
+        cids.update(line["unsent"])
+        for record in [line["input"]] + line["outbox"]:
+            payload = record.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            if _is_text(payload.get("client_order_id")):
+                cids.add(payload["client_order_id"])
+            try:
+                key = _order_key(payload["order_id"]) if "order_id" in payload else None
+            except ValueError:
+                key = None
+            if key is not None:
+                keys.add(key)
+
+    def names_a_settled_order(entry):
+        payload = entry["payload"]
+        if _is_text(payload.get("client_order_id")) and payload["client_order_id"] in cids:
+            return True
+        if "order_id" not in payload:
+            return False
+        try:
+            return _order_key(payload["order_id"]) in keys
+        except ValueError:
+            return True
+
+    new = [e for e in queued if e["id"] != input_id and e["id"] not in listed
+           and e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)
+           and names_a_settled_order(e)]
+    if behind or unnamed or new:
+        shown = [_shown_id(e["id"]) for e in behind] + [_shown_id(e["id"]) for e in new if e not in behind]
+        if unnamed:
+            shown.append("{} set-aside text(s)".format(len(unnamed)))
+        raise ResolveRefused(
+            "this command changed nothing: input {} is already settled in .run-ended and this retry would list new "
+            "entries ({}), which would repeat that report after a later status of its order. Leave the adapter "
+            "stopped and start nothing; keep the files as they are, check IBKR's orders and executions and give "
+            "this message to the supervisor".format(_shown_id(input_id), ", ".join(shown)))
+
+
 def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, set_aside_malformed=False):
     """Settle the input an earlier run left awaiting its reply: refused, with what it released, for "run ended".
 
@@ -3093,7 +3157,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     not a regular file (a link, dangling or not, a FIFO or a folder), read
     only as the file inspected (PendingInput.run_of_for_owner). A retry must match the
     recorded input and any of its recorded outbox entries still queued,
-    type for type as JSON (AGENTS.md rule 5). If the pending file has
+    type for type as JSON (AGENTS.md rule 5). A retry for a settled
+    lifecycle or fill input that would list anything new refuses with
+    nothing changed (_refuse_settled_report_additions). If the pending file has
     changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
@@ -3271,6 +3337,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("nothing is settled: {}".format(unread))
         named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
+        if previous and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE):
+            _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed, recorded | aside)
         settlement = text = None
         if input_id not in recorded or behind or unnamed:
             settlement = {
