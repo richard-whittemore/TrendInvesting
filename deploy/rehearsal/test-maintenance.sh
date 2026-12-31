@@ -52,6 +52,19 @@ for bad in nonsense 2026-10-30T09:30:00; do
   if engine_class "$bad" >"$work/out" 2>&1; then fail "accepted invalid reading $bad"; fi
   if grep -q 'NYSE calendar unavailable' "$work/out"; then fail "blamed the calendar for $bad"; fi
 done
+# The record readers decode strictly (cmd/reporter/main.go, the strict state
+# decoder): a duplicate member would hide a capital-safety hold behind an
+# operational one, and a hold names its window's end (cmd/reporter/maintenance.go).
+reports=$work/reports
+mkdir -p "$reports"
+hk='unit-failed:ti-engine@boost.service/abc'
+printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
+if held_at "$hk" >/dev/null 2>&1; then fail "held_at accepted a duplicate hold member"; fi
+printf '{"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+if held_at "$hk" >/dev/null 2>&1; then fail "held_at accepted a malformed window end"; fi
+rm -rf "$reports"
+unset reports
+
 # The window drills begin from a Boost Flex reader that has begun a reading
 # now (internal/event/flex.go, DecodeFlexStatus: a known state, checked_at in
 # whole seconds), so the reporter's missing-reading alert

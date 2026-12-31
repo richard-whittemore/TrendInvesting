@@ -91,9 +91,27 @@ check_window_pages() {
     fail "$2: expected $delta new page(s) per channel (ntfy $ntfy from $ntfy0, Pushover $push from $push0, GitHub issues $issues from $issues0)"
 }
 
+# Before a boundary retry discards an attempt, what is wrong under either
+# class still fails (ADR 0019, "Alerting": delivery is deduplicated): a
+# GitHub reminder comment, more than one page on a channel, or a page
+# alongside a hold.
+check_retry_evidence() {
+  local held=$1 ntfy push issues
+  ntfy=$(ntfy_pages)
+  push=$(pushover_pages)
+  issues=$(github_issues)
+  test "$(github_comments)" = "$comments0" || fail "$2: a GitHub comment was posted before the retry"
+  { test "$ntfy" -le "$((ntfy0 + 1))" && test "$push" -le "$((push0 + 1))" && test "$issues" -le "$((issues0 + 1))"; } ||
+    fail "$2: more than one page on a channel before the retry (ntfy $ntfy from $ntfy0, Pushover $push from $push0, GitHub issues $issues from $issues0)"
+  test -z "$held" || { test "$ntfy" = "$ntfy0" && test "$push" = "$push0" && test "$issues" = "$issues0"; } ||
+    fail "$2: $key was both held and paged before the retry"
+}
+
 # cmd/reporter/maintenance.go, holdAlert: the value dates the decision.
-# The timestamp in the key is the window's end. With a previous decision,
-# require a later one for this invocation (the reporter refreshed the hold).
+# The timestamp in the key is the window's end, a valid instant. With a
+# previous decision, require a later one for this invocation (the reporter
+# refreshed the hold). A duplicate member fails, as the reporter's strict
+# decoder does (cmd/reporter/main.go): it could hide a capital-safety hold.
 held_at() {
   python3 -I - "$reports/unit-failures.json" "$@" <<'PY'
 from datetime import datetime
@@ -106,10 +124,23 @@ def instant(value):
         sys.exit("hold time has no time zone")
     return at
 
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        sys.exit("duplicate member in delivery record")
+    return obj
+
 with open(sys.argv[1]) as record:
-    sent = json.load(record).get("sent", {})
-holds = [at for key, at in sent.items()
-         if key.startswith("held:") and key.partition("|")[2] == sys.argv[2]]
+    sent = json.load(record, object_pairs_hook=unique).get("sent", {})
+holds = []
+for key, at in sent.items():
+    window, _, alert = key.partition("|")
+    if window.startswith("held:") and alert == sys.argv[2]:
+        try:
+            instant(window.removeprefix("held:"))
+        except ValueError:
+            sys.exit(f"malformed window end in {key}")
+        holds.append(at)
 if holds:
     at, = holds
     current = instant(at)
@@ -131,6 +162,7 @@ check_window_delivery() {
 import json
 import re
 import sys
+import time
 
 path, key, kind = sys.argv[1:]
 def checked_object(pairs):
@@ -149,9 +181,14 @@ if not isinstance(keys, list) or len(keys) != 4 or len(set(keys)) != 4 or not ex
     sys.exit("expected three channel deliveries and one receipt")
 receipt, = set(keys) - expected
 # notify.go receiptShape, or receipts.go noReceipt for the stand-in.
-pattern = r"receipt:pushover:(?:-|[A-Za-z0-9]{1,64}):[1-9][0-9]*:" + re.escape(kind + "|" + key)
-if not re.fullmatch(pattern, receipt):
+# The stamp is the send time in Unix seconds (receipts.go, receiptChannel),
+# so it lies within the last hour of the drill.
+pattern = r"receipt:pushover:(?:-|[A-Za-z0-9]{1,64}):([1-9][0-9]*):" + re.escape(kind + "|" + key)
+match = re.fullmatch(pattern, receipt)
+if not match:
     sys.exit("invalid Pushover receipt key")
+if not 0 <= time.time() - int(match.group(1)) < 3600:
+    sys.exit("Pushover receipt stamp is not a send time in Unix seconds")
 ' "$record" "$key" "$class" || fail "invalid $class delivery record for $key"
 }
 
@@ -183,7 +220,7 @@ rehearse_maintenance_window() {
 # with a fresh failure and fresh channel counts instead of guessing its class.
 rehearse_engine_window() {
   local marker=/run/ti-maintenance/maintenance.json n
-  local attempt clock0 clock1 clock2 held key class
+  local attempt clock0 clock1 clock2 held hook_held key class
   for attempt in 1 2; do
     if test "$attempt" = 2; then
       note "session boundary during the engine drill, retrying with a new failure"
@@ -204,6 +241,7 @@ rehearse_engine_window() {
     class=$(engine_class --held "$held" "$clock0" "$clock1") || fail "cannot classify the engine hook for $key"
     case $class in
       retry)
+        check_retry_evidence "$held" "engine hook across a session boundary"
         ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
         continue ;;
       capital-safety)
@@ -215,13 +253,17 @@ rehearse_engine_window() {
       *) fail "unknown engine class: $class" ;;
     esac
 
+    hook_held=$held
     systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed"
     clock2=$(ny_clock)
     held=$(held_at "$key") || fail "cannot read the reporter's record"
     ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
     test ! -e "$marker" || fail "ti-maintenance end left the marker"
     class=$(engine_class --held "$held" "$clock1" "$clock2") || fail "cannot classify the reporter firing for $key"
-    if test "$class" = retry; then continue; fi
+    if test "$class" = retry; then
+      check_retry_evidence "$held" "reporter across a session boundary"
+      continue
+    fi
     if test "$class" = capital-safety; then
       check_window_delivery "$engine" "$key" "$class"
       pass "a session-near engine failure pages each channel immediately and only once inside maintenance"
@@ -230,11 +272,17 @@ rehearse_engine_window() {
 
     check_window_pages 0 "off-session reporter inside maintenance"
     test -n "$held" || fail "the reporter lost the hold on $key"
+    # Each failed-unit decision refreshes the hold (cmd/reporter/unitfailed.go),
+    # so the hook's own timestamp is no evidence of the reporter's decision.
+    test -z "$hook_held" || held_at "$key" "$hook_held" >/dev/null || fail "the reporter did not refresh the hook's hold on $key"
     systemctl start ti-reporter@boost.service || fail "the reporter's firing after the window failed"
     held=$(held_at "$key") || fail "cannot read the reporter's record after maintenance"
     test -z "$held" || fail "the reporter still held $key after maintenance"
     class=$(engine_class "$clock2" "$(ny_clock)") || fail "cannot classify the firing after maintenance for $key"
-    if test "$class" = retry; then continue; fi
+    if test "$class" = retry; then
+      check_retry_evidence "" "firing after maintenance across a session boundary"
+      continue
+    fi
     check_window_delivery "$engine" "$key" "$class"
     systemctl start ti-reporter@boost.service || fail "the second reporter firing after the window failed"
     check_window_pages 1 "second firing after the window"
@@ -246,14 +294,15 @@ rehearse_engine_window() {
 
 # Wait for the nth hook start. ExecStartPre records it, and only inactive
 # with a successful result confirms it finished (deploy/systemd/ti-unit-failed@.service).
+# Each systemctl query is bounded by what is left of the 15 seconds.
 wait_hook() {
   local n=$1 unit=$2 state result deadline=$((SECONDS + 15))
   for _ in $(seq 150); do
     if test "$(instances)" -ge "$n"; then
-      state=$(systemctl show -p ActiveState --value "$unit") || fail "cannot query $unit state"
+      state=$(timeout "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" systemctl show -p ActiveState --value "$unit") || fail "cannot query $unit state within the 15 seconds"
       case $state in
         inactive)
-          result=$(systemctl show -p Result --value "$unit") || fail "cannot query $unit result"
+          result=$(timeout "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" systemctl show -p Result --value "$unit") || fail "cannot query $unit result within the 15 seconds"
           test "$result" = success || fail "$unit finished with Result=$result"
           if (( SECONDS < deadline )); then return; fi ;;
         activating|deactivating) ;;

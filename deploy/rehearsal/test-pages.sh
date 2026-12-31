@@ -95,9 +95,11 @@ if (check_window_pages 1 "repeat") >/dev/null; then wrong "missed a duplicate re
 printf '%s\n' "$issues" "$comment" "$issues" >"$probe/posts.github"
 
 # The stand-in omits a receipt, so keepReceipt records the noReceipt
-# sentinel (cmd/reporter/receipts.go). Only keys in the delivery list count.
+# sentinel (cmd/reporter/receipts.go), stamped with the send time in Unix
+# seconds. Only keys in the delivery list count.
 channels="\"ntfy|$key\",\"pushover|$key\",\"github-issues|$key\""
-receipt="receipt:pushover:-:1793200000:operational|$key"
+stamp=$(date +%s)
+receipt="receipt:pushover:-:$stamp:operational|$key"
 delivery() {
   printf '%s\n' "$1" >"$record"
   check_window_delivery ti-data.service "$key" operational
@@ -108,7 +110,8 @@ if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
     "${valid/keys/other}" "${valid/receipt:/cancel:receipt:}" "${valid/:-:/::}" "${valid/:-:/:bad!:}" \
-    "${valid/1793200000/bad}" "${valid/operational/capital-safety}" "$valid trailing" \
+    "${valid/:$stamp:/:bad:}" "${valid/:$stamp:/:9223372036854775808:}" "${valid/:$stamp:/:$((stamp * 1000)):}" "${valid/:$stamp:/:1600000000:}" \
+    "${valid/operational/capital-safety}" "$valid trailing" \
     "{\"keys\":[$channels,\"$receipt-other\"]}" "{\"keys\":[$channels],\"other\":\"$receipt\"}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{}}" \
@@ -135,17 +138,25 @@ expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" "$hook_at")"
 
 # The oneshot can fail after writing its record (ti-unit-failed@.service).
 instances() { echo 1; }
-systemctl() {
-  case "$*" in
-    "show -p ActiveState --value test.service") echo "$stub_state" ;;
-    "show -p Result --value test.service") echo "$stub_result" ;;
-    *) return 1 ;;
-  esac
-}
-stub_state=inactive
-stub_result=success
+# An executable stand-in, since wait_hook bounds each query with timeout(1).
+mkdir "$probe/bin"
+cat >"$probe/bin/systemctl" <<'STUB'
+#!/bin/bash
+if test "$stub_state" = stall; then sleep 30; fi
+case "$*" in
+  "show -p ActiveState --value test.service") echo "$stub_state" ;;
+  "show -p Result --value test.service") echo "$stub_result" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$probe/bin/systemctl"
+PATH=$probe/bin:$PATH
+export stub_state=inactive stub_result=success
 if ! (wait_hook 1 test.service); then wrong "refused a successful hook"; fi
 if (stub_state=failed wait_hook 1 test.service) >/dev/null; then wrong "accepted a failed hook"; fi
+start=$SECONDS
+if (stub_state=stall wait_hook 1 test.service) >/dev/null; then wrong "accepted a stalled systemctl query"; fi
+test "$((SECONDS - start))" -le 17 || wrong "a stalled systemctl query outlasted the 15-second deadline"
 stub_result=exit-code
 if (wait_hook 1 test.service) >/dev/null; then wrong "ignored a failed hook result"; fi
 

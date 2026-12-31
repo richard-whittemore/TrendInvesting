@@ -449,7 +449,8 @@ pass "a start refused for a missing environment file pages with systemd's own re
 pages=$(wc -l <"$probe/posts")
 issues=$(github_issues)
 comments=$(github_comments)
-systemctl start "$hook" || fail "systemctl start $hook failed"
+# Queued without blocking, so wait_hook's 15 seconds bound the run.
+systemctl start --no-block "$hook" || fail "systemctl start $hook failed"
 wait_hook 5 "$hook"
 test "$(sed -n 5p "$reports/hook-instances" | cut -d' ' -f1)" = "$engine" || fail "the hook started by name was not given $engine"
 test "$(wc -l <"$probe/posts")" = "$pages" || fail "the hook started again for the same failed run paged again"
