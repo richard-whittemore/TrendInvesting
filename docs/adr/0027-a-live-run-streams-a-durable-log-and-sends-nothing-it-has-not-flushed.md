@@ -387,12 +387,22 @@ owner decided (#365, above); it changes no owner decision. The sentence
   an entry that repeats a key is kept where it is for a person. For an IRA
   resume, any entry not shown to be such a prefix of X refuses too, whatever
   its start, name or type, because a fresh run that followed X may have been
-  set aside. Nothing read there is used as recovery evidence. The way on is
-  a fresh run from a reconciled baseline (ADR 0019) after every entry is
-  moved to an evidence folder outside the state directory; beside an entry
-  that repeats a key, the move-out and the fresh run wait for the owner's
-  decision and the engine stays stopped. Moving an entry does not make X
-  resumable, and the engine cannot see a log moved out (a stated limit). For `-resume`, this note supersedes "it never reads the quarantine
+  set aside. Nothing read there is used as recovery evidence. *(The rest of this note,
+  to "a stated limit", was reworded 2026-12-31, ratified by the supervisor as
+  wording only: no refusal changes.)* Where an entry of X's start continued X or
+  forked from its history, as above, or cannot be shown not to, or, for an
+  IRA, an entry not shown to be such a prefix may be a run that continued or
+  followed X, or a person cannot tell, the way on is a fresh run from a
+  reconciled baseline (ADR 0019) after every entry is moved to an evidence
+  folder outside the state directory: X is never resumed, and moving an entry
+  out does not make X resumable. An IRA entry not shown to be such a prefix
+  has one other way on. It applies only when every entry of X's start has been
+  shown neither to continue X nor to fork from its history, and a person has
+  established, from its records, that no run after X released an order or
+  recorded a decision: move every entry out the same way and resume X. Beside
+  an entry that repeats a key, every move-out, fresh run and resume waits for
+  the owner's decision and the engine stays stopped. The engine cannot see a
+  log moved out (a stated limit). For `-resume`, this note supersedes "it never reads the quarantine
   folder", "never reads their contents" and "IRA starts are unchanged"
   above; IRA fresh starts are still unchanged.
 
