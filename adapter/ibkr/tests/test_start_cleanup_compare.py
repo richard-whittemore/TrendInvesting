@@ -499,18 +499,28 @@ class StartCleanupTests(unittest.TestCase):
     def test_start_cleanup_stops_on_a_pending_identity_it_cannot_judge(self):
         # The start guard refuses this pending input; one written after it is
         # still a cleanup stop with the check-IBKR line (fail closed, AGENTS.md).
-        for case in ("snapshot evidence", "retirement name"):
+        for case in ("snapshot evidence", "retirement name", "no id", "outbox entry"):
             with self.subTest(case=case):
                 entries = self.prepare()
                 snapshot = entries[2]
-                if case == "snapshot evidence":
+                if case in ("snapshot evidence", "outbox entry"):
                     unclear = dict(snapshot, id="plain")
                 else:
                     unclear = dict(snapshot, id=relay.RETIRED_ID + urgent_snapshot.ID_SUFFIX)
                 envelope = self.loop._envelope(unclear, relay.read_engine_log(self.site.engine_log))
-                self.observe(entries, error=relay.OutboxInvalid, reason="cannot be judged",
-                             inject=lambda: self.loop.pending.save(envelope))
-                self.assertIn(relay._shown_id(unclear["id"]), self.message)
+                if case == "no id":
+                    envelope["id"] = ""
+
+                def inject():
+                    if case == "outbox entry":
+                        self.loop.pending.save(dict(self.loop._envelope(OTHER, relay.read_engine_log(
+                            self.site.engine_log))))
+                        self.loop.outbox.append(unclear)
+                    else:
+                        self.loop.pending.save(envelope)
+
+                self.observe(entries, error=relay.OutboxInvalid, reason="cannot be judged", inject=inject)
+                self.assertIn("no usable ID" if case == "no id" else relay._shown_id(unclear["id"]), self.message)
                 self.assertIn(guard.CHECK_PENDING, self.message)
                 self.assertEqual(self.reads, [])
 
@@ -542,5 +552,42 @@ class StartCleanupTests(unittest.TestCase):
                             return strike(box, ids)
                 self.observe(entries, error=relay.OutboxInvalid, reason="", fault=fault)
                 last = "adapter stopped: OutboxInvalid: {}".format(self.message).splitlines()[-1]
+                self.assertIn(guard.CHECK_PENDING + " before anything restarts.", last[:guard.PAGE_REASON], last)
+                self.assertIn(guard.STOP, last)
+
+    def test_start_cleanup_refuses_a_pending_envelope_that_differs_from_its_commit(self):
+        # The engine compares every field of its canonical identity but the
+        # sequence (cmd/engine/decider.go sameInput), so cleanup strikes
+        # nothing for a pending input it would refuse to replay.
+        for field in ("recorded_at", "source", "payload_hash", "correlation_id"):
+            with self.subTest(field=field):
+                entries = self.prepare()
+                pending = entries.pop(0)
+                self.commit(entries)
+                envelope = self.waiting(pending, committed=True)
+                changed = dict(envelope, **{field: "2027-01-14T22:09:09Z" if field == "recorded_at" else "other"})
+                self.loop.pending.save(changed)
+                self.observe(entries, error=relay.OutboxInvalid, reason="differs from the engine log")
+                self.verified()
+                self.assertIn(guard.CHECK_PENDING, self.message)
+
+    def test_cleanup_log_refusal_keeps_the_check_ibkr_line(self):
+        def malformed():
+            with self.path.open("ab") as f:
+                f.write(b"{broken\n")
+
+        def edit():
+            data = self.path.read_bytes()
+            self.path.write_bytes(data.replace(b'"id":"margin"', b'"id":"hidden"', 1))
+
+        for case, inject, reason in (("corrupt", malformed, "not JSON"),
+                                     ("chain", edit, "breaks its record hash chain")):
+            with self.subTest(case=case):
+                entries = self.prepare()
+                self.commit(entries)
+                self.waiting(dict(OTHER, id="waiting:" + "y" * 200))
+                self.observe(entries, error=relay.ResolveRefused, reason=reason, inject=inject)
+                self.verified()
+                last = "adapter stopped: ResolveRefused: {}".format(self.message).splitlines()[-1]
                 self.assertIn(guard.CHECK_PENDING + " before anything restarts.", last[:guard.PAGE_REASON], last)
                 self.assertIn(guard.STOP, last)

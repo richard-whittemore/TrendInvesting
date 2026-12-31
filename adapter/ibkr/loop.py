@@ -462,6 +462,14 @@ def _matches_commit(kind, version, payload, committed):
     return _same_json([committed.event_type, committed.schema_version, committed.payload], [kind, version, payload])
 
 
+def _same_but_sequence(waiting, envelope):
+    """Whether the pending envelope equals the committed one on every field but the sequence, which the engine may move."""
+    if not isinstance(envelope, dict):
+        return False
+    return _same_json({k: v for k, v in waiting.items() if k != "sequence"},
+                      {k: v for k, v in envelope.items() if k != "sequence"})
+
+
 def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
     if not _matches_commit(entry["event_type"], entry["schema_version"], entry["payload"], committed):
@@ -1681,13 +1689,17 @@ class AdapterLoop:
         if streamed:
             raise self._cleanup_stop("the outbox margin reading {} carries a stream envelope, a shape the adapter "
                                      "never saves, kept unsent".format(_shown_id(streamed[0])))
-        snapshots = self.urgent.queued_ids(e for e, _ in saved)
+        try:
+            snapshots = self.urgent.queued_ids(e for e, _ in saved)
+        except OutboxInvalid as err:
+            raise self._cleanup_stop(str(err)) from None
         ids = set(readings + snapshots)
         if not ids and not at_start:
             return
         waiting = self.pending.load()
         if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
-            raise OutboxInvalid("the pending input has no usable ID, so no reading or extra full snapshot is struck")
+            raise self._cleanup_stop("the pending input cannot be judged: it has no usable ID, so no reading or "
+                                     "extra full snapshot is struck")
         pending_id = waiting["id"] if waiting else None
         try:
             check_pending = at_start and waiting is not None and (
@@ -1708,9 +1720,20 @@ class AdapterLoop:
         candidates = {e["id"]: text for e, text in saved if e["id"] in ids}
 
         matched = set()
-        for committed in read_engine_log(self._engine_log_path, verify_chain=True).inputs:
+        try:
+            committed_inputs = read_engine_log(self._engine_log_path, verify_chain=True).inputs
+        except ResolveRefused as err:
+            # Kept a ResolveRefused, with the cleanup stop's last line so the
+            # page keeps the check-IBKR warning (docs/manual/ibkr-adapter.md, "Never late").
+            raise ResolveRefused("{}\n{}".format(err, self._cleanup_line())) from None
+        for committed in committed_inputs:
             if check_pending and committed.id == pending_id:
-                if not _matches_commit(waiting["type"], waiting.get("schema_version"), waiting["payload"], committed):
+                # The engine replays only an input equal to its commit on
+                # every canonical envelope field but the sequence
+                # (cmd/engine/decider.go sameInput), so any other difference
+                # stops cleanup before anything is struck.
+                if not _matches_commit(waiting["type"], waiting.get("schema_version"), waiting["payload"],
+                                       committed) or not _same_but_sequence(waiting, committed.envelope):
                     raise self._cleanup_stop("the pending input {} differs from the engine log".format(
                         _shown_id(pending_id)))
             if committed.id in candidates:
@@ -1771,9 +1794,12 @@ class AdapterLoop:
         cannot push the warning off it, as for the running guard's stop
         (docs/manual/ibkr-adapter.md, "The margin ratio").
         """
+        return OutboxInvalid("{}\n{}".format(reason, self._cleanup_line()))
+
+    def _cleanup_line(self):
+        """The cleanup stop's last line: a fixed summary, the check-IBKR line when a pending file is there, the do-not-edit list."""
         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-        return OutboxInvalid("{}\nOutbox cleanup stopped: {}{}".format(
-            reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+        return "Outbox cleanup stopped: {}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery))
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""

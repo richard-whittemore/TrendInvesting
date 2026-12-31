@@ -537,7 +537,8 @@ def _same_committed_log(path, log, found):
         sequence = envelope["sequence"]
         last = max(last, sequence)
         committed = relay.CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
-                                         sequence, envelope["payload"], *relay._mark(path, group))
+                                         sequence, envelope["payload"], *relay._mark(path, group),
+                                         envelope=envelope)
         if relay._canonical(saved) != relay._canonical(committed):
             return False
         for _, kind, decision in group:

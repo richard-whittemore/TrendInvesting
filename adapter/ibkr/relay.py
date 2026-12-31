@@ -421,8 +421,9 @@ SettledOrders = namedtuple("SettledOrders", ("ended", "fills"))
 # the log marks it, else None. damaged records conflicting marks or a
 # processing failure on an order report or clearance. An invalid mark
 # stops the read itself (docs/manual/restart.md).
+# envelope is the input's whole envelope as the log holds it.
 CommittedInput = namedtuple("CommittedInput", ("id", "event_type", "schema_version", "sequence", "payload", "refused",
-                                               "damaged"), defaults=(None, None))
+                                               "damaged", "envelope"), defaults=(None, None, None))
 # One committed risk.order.released decision: the sequence of the input whose
 # group released it, and its payload as the engine wrote it.
 ReleasedOutput = namedtuple("ReleasedOutput", ("sequence", "payload"))
@@ -4170,7 +4171,8 @@ def read_engine_log(path, verify_chain=False):
     for group in groups:
         envelope = group[0][2]
         inputs.append(CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
-                                     envelope["sequence"], envelope["payload"], *_mark(path, group)))
+                                     envelope["sequence"], envelope["payload"], *_mark(path, group),
+                                     envelope=envelope))
         released.extend(ReleasedOutput(envelope["sequence"], decision["payload"]) for _, kind, decision in group
                         if kind == LOG_DECISION and decision["type"] == RELEASED)
     last = max((i.sequence for i in inputs), default=0)
