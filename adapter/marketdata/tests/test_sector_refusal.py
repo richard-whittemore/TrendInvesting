@@ -366,6 +366,26 @@ class DownloadRefusalTest(unittest.TestCase):
                 self.assertIn("stop every data timer", err)
                 self.assertEqual(set(job.data.iterdir()), before)
 
+    def test_a_fault_building_the_refusal_evidence_still_stops_the_firing(self):
+        # A refused vocabulary is never a source down, even when its evidence cannot be built: earlier
+        # labels must not publish the firing (ADR 0026 point 8).
+        for error in (MemoryError("evidence"), KeyError("evidence")):
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, renamed_iwv)
+                before = set(job.data.iterdir())
+                with mock.patch.object(sectors._Unmapped, "evidence", side_effect=error), \
+                        mock.patch.object(tidata.encode, "write_stream") as publish, \
+                        mock.patch.object(tidata, "_write_manifest") as manifest:
+                    status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertIn("ti-data refused: Refused:", err)
+                self.assertIn("refusal not recorded", err)
+                self.assertIn("stop every data timer", err)
+                publish.assert_not_called()
+                manifest.assert_not_called()
+                self.assertFalse(job.stream_dir().exists())
+                self.assertEqual(set(job.data.iterdir()), before)
+
     def test_a_failure_that_is_not_a_vocabulary_refusal_records_no_refusal(self):
         def corrupt(url):
             raise record.Corrupt("fetch failed")

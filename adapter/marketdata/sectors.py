@@ -303,12 +303,13 @@ def _download_vocabulary(kind, rows, day, text, url, done):
 def _record_refusal(directory, failure, now):
     """Keep the first refusal for the session. Even a lost link race must stop this firing
     (ADR 0018 and ADR 0026, note of 2026-12-31)."""
-    evidence = failure.evidence()
     try:
         # Never install evidence the reader would reject, such as a completion time before the close
-        # after the clock stepped back (ADR 0026, note of 2026-12-31).
+        # after the clock stepped back (ADR 0026, note of 2026-12-31). Any fault building or checking it
+        # is still the same refusal, never a source down (ADR 0026 point 8).
+        evidence = failure.evidence()
         _check_refusal("the new refusal", dt.date.fromisoformat(failure.day), evidence)
-    except (TypeError, ValueError, Backdated, nyse_calendar.OutOfRange) as e:
+    except Exception as e:
         raise VocabularyRefusal("{}: {}; refusal not recorded: {}".format(failure, failure.reason, e)) from None
     try:
         path = record.write(directory, evidence)
