@@ -48,9 +48,13 @@ func (s laterStart) start(t *testing.T, resume []byte) *laterRun {
 		// The engine decides from its configuration's time, so a quiet dry
 		// close needs a configuration recorded after it; a resume reads that
 		// time back from the recovered configuration.
-		at := refusalAt.Add(time.Hour)
+		fresh := refusalAt.Add(time.Hour)
+		at := fresh
 		if resume != nil {
 			at = recovered.Entries[0].Envelope.EventTime
+			if !at.Equal(fresh) {
+				t.Fatalf("recovered configuration at %v, fresh start at %v", at, fresh)
+			}
 		}
 		config.EventTime, config.RecordedAt = at, at
 		var err error
