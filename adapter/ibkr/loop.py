@@ -206,7 +206,7 @@ from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
                           check_while_running)
-from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, urgent_input
+from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind, urgent_input
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
                    OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
@@ -904,6 +904,11 @@ class AdapterLoop:
             # awaiting a reply is asked for again (_settle_waiting below), so
             # that answer counts toward it (delivery.Deliverer.resume).
             self.delivery.resume()
+        # Before the report journal can release a held report: its outbox
+        # write rewrites every queued entry from what was read, which can
+        # round a difference away before cleanup compares the original texts
+        # (ADR 0019; docs/manual/ibkr-adapter.md, "Never late").
+        self._drop_unsent(at_start=True)
         # The earlier runs' reports too: IBKR replays the day's executions
         # and the session's orders after a fresh run starts, and a report an
         # earlier run's engine recorded is never recorded again.
@@ -923,7 +928,6 @@ class AdapterLoop:
         self.conn.subscribe(self._cross_check_gateway_clock)
         self.conn.subscribe(self.tracker.on_event)
         self.conn.subscribe(self._count_execution)
-        self._drop_unsent(at_start=True)
         self.conn.connect_with_backoff()
         self.reconcile()
         # A link that went during that reconcile is made again and
@@ -1709,26 +1713,38 @@ class AdapterLoop:
         try:
             self.outbox.strike_all(list(candidates))
         except OSError as err:
-            raise self._cleanup_stop("outbox cleanup failed: {}".format(err)) from err
+            # A failure after the file is replaced leaves the strike made, and
+            # no later turn sees the entries to warn of them, so the stop names
+            # each (docs/manual/ibkr-adapter.md, "The extra full snapshot for an urgent sale").
+            shown = {i: "margin reading " + _shown_id(i) for i in readings}
+            shown.update((i, shown_kind(i)) for i in snapshots)
+            said = [", ".join(shown[i] for i in candidates if (i in matched) is done) or "none" for done in (True, False)]
+            raise self._cleanup_stop("outbox cleanup failed: {}; it may have dropped those committed: {}; "
+                                     "unsent: {}".format(err, *said)) from err
         self.margin.dropped([i for i in readings if i in ids], matched)
         self.urgent.dropped([i for i in snapshots if i in ids], matched)
 
     def _check_cleanup_copy(self, waiting, saved):
         """Check the pending envelope and any queued copy before replay can settle it by ID.
 
-        The ordinary pending read can round a difference away. Check both
-        original texts even when the log has no commit (ADR 0019,
-        docs/manual/ibkr-adapter.md, "Never late").
+        The ordinary pending read can round a difference away and keeps the
+        last of a field stated twice. Check both original texts even when the
+        log has no commit (ADR 0019, docs/manual/ibkr-adapter.md, "Never late").
         """
         ident = waiting["id"]
         try:
             with open(self.pending.path, encoding="utf-8") as f:
-                envelope = engine_log.exact_loads(f.read())
+                text = f.read()
+            json.loads(text, object_pairs_hook=_stated_once)
+            envelope = engine_log.exact_loads(text)
             if not _same_json(envelope, waiting):
                 raise self._cleanup_stop("the pending input changed during cleanup")
             for entry, text in saved:
                 if entry["id"] == ident and not self._is_settled_copy(engine_log.exact_loads(text), waiting):
                     raise self._cleanup_stop("the outbox copy differs from the pending input " + _shown_id(ident))
+        except _StatedTwice as err:
+            raise self._cleanup_stop("the pending input {} states the field {} twice".format(
+                _shown_id(ident), err.name)) from None
         except (engine_log.Inexact, json.JSONDecodeError, UnicodeDecodeError, OSError):
             raise self._cleanup_stop("cannot verify the pending input " + _shown_id(ident)) from None
 

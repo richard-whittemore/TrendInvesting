@@ -1,9 +1,11 @@
 """Startup cleanup before broker connection (docs/manual/ibkr-adapter.md, "Never late")."""
 import copy
+import json
 import logging
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 tests_dir = Path(__file__).resolve().parent
@@ -58,7 +60,7 @@ class StartCleanupTests(unittest.TestCase):
         return guard.evidence(self.loop), self.path.read_bytes() if self.path.exists() else None
 
     def observe(self, entries, *, error=None, reason="", early=False, inject=None, fault=None, running=False):
-        """Observe cleanup after journal seeding and before broker connect.
+        """Observe cleanup after resume, before the report journal and broker connect.
 
         Resume and reply settlement can strike separately (docs/manual/redelivery.md).
         """
@@ -69,7 +71,7 @@ class StartCleanupTests(unittest.TestCase):
         received = list(self.engine.received)
         self.baseline = None
         self.reads, self.strikes, self.fired = [], [], []
-        tracker, connect = loop.OrderTracker, loop.Connection.connect_with_backoff
+        clean, connect = adapter._drop_unsent, loop.Connection.connect_with_backoff
         settle, strike = adapter._settle_waiting, relay.Outbox.strike_all
         phase = "resume"
 
@@ -81,7 +83,8 @@ class StartCleanupTests(unittest.TestCase):
             self.baseline = self.evidence()
             if not inject and not self.moved:
                 self.assertEqual(self.baseline, before)
-            return tracker(*args, **kwargs)
+            clean(*args, **kwargs)
+            phase = "journal"
 
         def at_connect(conn):
             nonlocal phase
@@ -107,9 +110,8 @@ class StartCleanupTests(unittest.TestCase):
 
         if running:
             phase, self.baseline = "cleanup", before
-        with mock.patch.object(loop, "OrderTracker", at_cleanup), \
-                mock.patch.object(loop.Connection, "connect_with_backoff", autospec=True, side_effect=at_connect) as broker, \
-                mock.patch.object(adapter, "_drop_unsent", wraps=adapter._drop_unsent) as cleanup, \
+        with mock.patch.object(loop.Connection, "connect_with_backoff", autospec=True, side_effect=at_connect) as broker, \
+                mock.patch.object(adapter, "_drop_unsent", side_effect=at_cleanup) as cleanup, \
                 mock.patch.object(adapter, "_settle_waiting", side_effect=at_replay) as replay, \
                 mock.patch.object(loop, "read_engine_log", side_effect=read), \
                 mock.patch.object(relay.Outbox, "strike_all", autospec=True, side_effect=remove), \
@@ -384,3 +386,91 @@ class StartCleanupTests(unittest.TestCase):
                     self.assertEqual(self.reads, [])
                     self.assertEqual(guard.CHECK_PENDING in self.message, case == "pending")
                     self.assertIn(guard.STOP, self.message)
+
+    def test_start_cleanup_refuses_a_pending_field_stated_twice(self):
+        for index, field in ((0, "excess_liquidity"), (1, "total_cash"), (2, "excess_liquidity")):
+            with self.subTest(index=index, field=field):
+                entries = self.prepare()
+                pending = entries[index]
+                self.commit([e for e in entries if e is not pending])
+                self.waiting(pending, committed=True)
+                path = Path(self.loop.pending.path)
+                key = json.dumps(field).encode() + b":"
+                original = path.read_bytes()
+                self.assertGreaterEqual(original.count(key), 1)
+                path.write_bytes(original.replace(key, key + b"10," + key, 1))
+                self.assertEqual(self.loop.pending.load()["payload"][field], pending["payload"][field],
+                                 "the ordinary read keeps the last")
+                self.observe(entries, error=relay.OutboxInvalid, reason="pending input")
+                self.assertIn("twice", self.message)
+                self.assertIn(guard.CHECK_PENDING, self.message)
+
+    def test_start_cleanup_runs_before_a_held_report_rewrites_the_outbox(self):
+        entries = self.prepare()
+        entries[1]["payload"]["total_cash"] = 0.005
+        self.commit(entries)
+        self.loop.outbox.extend(entries)
+        box = Path(self.loop.outbox.path)
+        original = box.read_bytes()
+        self.assertEqual(original.count(b"0.005"), 1)
+        inexact = original.replace(b"0.005", b"0.0049999999999999999999")
+        box.write_bytes(inexact)
+        journal, released = loop.OrderReportJournal, []
+
+        def releasing(account, client, sink, *args, **kwargs):
+            # A held report released during the journal's start goes to the
+            # outbox, whose write rewrites every queued entry (reports.py).
+            released.append(True)
+            sink(SimpleNamespace(event_type=loop.LIFECYCLE_TYPE, schema_version=1,
+                                 payload={"occurred_at": guard.AT}))
+            return journal(account, client, sink, *args, **kwargs)
+
+        sent = list(self.engine.received)
+        with mock.patch.object(loop, "OrderReportJournal", side_effect=releasing), \
+                mock.patch.object(loop.Connection, "connect_with_backoff", autospec=True,
+                                  side_effect=AssertionError("connected")) as broker, \
+                self.assertRaisesRegex(relay.OutboxInvalid, CONFLICT):
+            self.loop.start()
+        broker.assert_not_called()
+        self.assertEqual(released, [])
+        self.assertEqual(box.read_bytes(), inexact)
+        self.assertEqual(self.engine.received, sent)
+
+    def test_start_cleanup_failure_after_replace_names_what_it_struck(self):
+        for committed in (1, 0, 3):
+            with self.subTest(committed=committed):
+                self.struck_after_replace(committed)
+
+    def struck_after_replace(self, committed):
+        entries = self.prepare()
+        self.commit(entries[:committed])
+        self.loop.outbox.extend(entries + [OTHER])
+        strike, calls = relay.Outbox.strike_all, []
+
+        def failing(box, ids):
+            real = relay.os.fsync
+
+            def fsync(fd):
+                calls.append(fd)
+                if len(calls) == 2:
+                    raise OSError("synthetic directory fsync failure")
+                return real(fd)
+
+            with mock.patch.object(relay.os, "fsync", side_effect=fsync):
+                return strike(box, ids)
+
+        with mock.patch.object(relay.Outbox, "strike_all", autospec=True, side_effect=failing), \
+                mock.patch.object(loop.Connection, "connect_with_backoff", autospec=True,
+                                  side_effect=AssertionError("connected")) as broker, \
+                self.assertRaisesRegex(relay.OutboxInvalid, "outbox cleanup failed") as stopped:
+            self.loop.start()
+        broker.assert_not_called()
+        self.assertEqual(len(calls), 2, "the second fsync is the folder's, after the replace")
+        self.assertEqual(self.loop.outbox.load(), [OTHER])
+        message = str(stopped.exception)
+        reading, reconciliation, snapshot = (relay._shown_id(e["id"]) for e in entries)
+        shown = ["margin reading " + reading, "reconciliation " + reconciliation, "snapshot " + snapshot]
+        self.assertIn("synthetic directory fsync failure", message)
+        self.assertIn("committed: {}; unsent: {}:".format(", ".join(shown[:committed]) or "none",
+                                                          ", ".join(shown[committed:]) or "none"), message)
+        self.assertIn(guard.STOP, message)

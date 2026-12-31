@@ -21,6 +21,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 import connection
+import loop as loop_module
 import outbox_guard
 import test_delivery
 import test_loop as loop_fixtures
@@ -1038,6 +1039,27 @@ class UrgentInputTests(unittest.TestCase):
             with mock.patch.object(adapter.urgent, "_look") as looked:
                 adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
             looked.assert_called_once_with()
+
+    def test_dropped_names_each_kind_of_a_production_length_pair(self):
+        snap = loop_module._new_id(BROKER_SNAPSHOT_TYPE) + urgent_snapshot.ID_SUFFIX
+        recon = snap + ":" + RECONCILIATION_TYPE
+        self.assertEqual(urgent_snapshot._shown(snap), urgent_snapshot._shown(recon), "the cut hides the suffix")
+        for committed in ((), (recon, snap)):
+            with self.subTest(committed=committed), self.assertLogs("ibkr", "INFO") as said:
+                urgent_snapshot.UrgentSnapshots.dropped([recon, snap], committed)
+                message = said.records[0].getMessage()
+                self.assertIn("reconciliation " + urgent_snapshot._shown(recon), message)
+                self.assertIn("snapshot " + urgent_snapshot._shown(snap), message)
+                self.assertTrue(urgent_snapshot._shown(snap).endswith("\u2026"), "still cut")
+
+    def test_shown_kind_labels_each_input(self):
+        snap = "x" + urgent_snapshot.ID_SUFFIX
+        for ident, shown in ((snap, "snapshot " + urgent_snapshot._shown(snap)),
+                             (snap + ":" + RECONCILIATION_TYPE,
+                              "reconciliation " + urgent_snapshot._shown(snap + ":" + RECONCILIATION_TYPE)),
+                             ("", "reconciliation no usable ID"), (None, "reconciliation no usable ID")):
+            with self.subTest(ident=ident):
+                self.assertEqual(urgent_snapshot.shown_kind(ident), shown)
 
     def test_drop_unsent_strikes_only_the_exact_pair_and_refuses_the_ambiguous(self):
         pair, retirement = urgent_pair(), queued_retirement(urgent_pair()[1]["id"])

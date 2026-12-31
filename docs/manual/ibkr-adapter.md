@@ -1179,7 +1179,8 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 - **Never late.** A reading that could not go to the engine at once is
   dropped at the adapter's next turn or start. An input awaiting a reply
   stays for [replay](redelivery.md#what-it-does). At startup, before
-  connecting to IBKR, and at the top of each turn, the adapter checks all
+  any held order report is released and before connecting to IBKR, and
+  at the top of each turn, the adapter checks all
   other queued margin readings and extra full snapshot inputs before
   dropping any. It first checks their IDs and any pending ID for characters
   the engine would replace.
@@ -1190,10 +1191,16 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   At startup it also checks a pending reading or extra snapshot input
   against every commit under its ID, even if its outbox copy has already
   gone. Any remaining copy must match the pending input, including its
-  event time. An unsafe ID, disagreement, unreadable log or broken record
-  hash chain stops cleanup with nothing dropped. Otherwise one outbox
-  write removes all the other readings and extra snapshot inputs, both
-  exact repeats and entries with no commit.
+  event time, and the pending input must state each field once. An unsafe
+  ID, disagreement, unreadable log or broken record hash chain stops
+  cleanup with nothing dropped. Otherwise one outbox write removes all the
+  other readings and extra snapshot inputs, both exact repeats and entries
+  with no commit. One limit remains while the adapter runs: an order
+  report added to the outbox between turns rewrites every queued entry
+  from what was read, which can round a value, so the next turn's cleanup
+  cannot see a difference lost that way. Keeping each queued entry's text
+  through such a write is planned separately. At startup the check runs
+  before any such write.
 - **Never one that would waste the automatic sale.** None goes before the
   run's first full snapshot, nor while the latest one could not read the
   positions, the open orders or the net liquidation, nor while it is still
@@ -1348,7 +1355,9 @@ At startup and on later turns, `dropped copies already committed` lists
 the inputs the engine already recorded. If it committed the snapshot, it may already have released
 the sale. If it committed only the reconciliation, the snapshot can still
 appear in a separate `dropped unsent` warning. If neither input was committed,
-the warning names both the reconciliation and the snapshot.
+the warning names both. Each line names every input after its kind,
+`reconciliation` or `snapshot`, since a long ID is cut before the part
+that tells them apart.
 
 This adapter is on the server since 2026-12-16, but the extra snapshot is not
 taken there until an engine on rules 1.40.0 or later is installed. Until
@@ -1632,8 +1641,8 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | "input ... is in .run-ended: replay stopped." | The pending input awaits the current run's reply, but a settlement names its ID as the settled input or a listed outbox entry. No supported restart produces this conflict. A hand edit or a file copied back can cause it. The adapter stops before replaying that input. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR's open orders, executions and order history first.** The input may already have released orders. Leave the adapter stopped, edit none of the files and give the message to the developer. Do not run `resolve --run-ended`. It refuses an input of the current run. |
 | "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The adapter cannot safely compare the pending ID with the settled input and outbox IDs. The [replay check](redelivery.md#what-can-go-wrong-and-what-the-program-does-then) leaves the input pending and sends or removes nothing. If a settlement ID stops replay, earlier startup cleanup may already have changed the outbox. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR's open orders, executions and order history first.** Leave the adapter stopped, edit none of the files and give the message to the developer. |
 | "an outbox ID or the pending input ID is not valid UTF-8 text, kept unsent" | At startup or on a later turn, the engine would read a cleanup ID or the pending ID differently. Cleanup stops before reading the log or removing any entries. | If an input was pending, check IBKR's open orders, executions and order history first. Leave the adapter stopped, keep the files unchanged and give the developer the message. |
-| "the outbox copy differs from the pending input", "the pending input ... differs from the engine log", "the pending input changed during cleanup" or "cannot verify the pending input" | The saved copies disagree or cannot be verified at startup. Cleanup removes nothing and replay has not begun. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped. Give the developer the message and leave all files intact. |
-| "outbox cleanup failed" | The adapter could not complete the single outbox write. A failure before replacement leaves the old file intact. A failure afterwards can leave the entire removal in place. | Leave the adapter stopped. If an input was pending, check IBKR first. Keep the outbox and any temporary file and give the developer the error. |
+| "the outbox copy differs from the pending input", "the pending input ... differs from the engine log", "the pending input changed during cleanup", "the pending input ... states the field ... twice" or "cannot verify the pending input" | The saved copies disagree or cannot be verified at startup. Cleanup removes nothing and replay has not begun. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped. Give the developer the message and leave all files intact. |
+| "outbox cleanup failed" | The adapter could not complete the single outbox write. A failure before replacement leaves the old file intact. A failure afterwards can leave the entire removal in place, so the message lists every entry it may have dropped, by kind, as committed or unsent. While the alarm is urgent, an unsent snapshot there means the sale is still waiting. | Leave the adapter stopped. If an input was pending, check IBKR first. Keep the outbox and any temporary file and give the developer the error. |
 | "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent" | The engine would read the next outbox ID or an input or outbox ID in `.run-ended` differently. Even with no input pending, the adapter stops before it sends or removes the chosen entry. Earlier work in the same drain still stands. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the message says a pending input was waiting, **check IBKR's open orders, executions and order history first.** Leave the adapter stopped, edit none of the files it names and give the message to the developer. |
 | "awaits its reply from an earlier engine run" | The adapter stopped while it waited for the engine's answer to an input, and the engine now running is a fresh run, not that run resumed | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Resume the crashed run, or cancel at IBKR what the message names and any order the earlier run sent that is still open, confirm each cancelled, then with the adapter stopped settle with `resolve --run-ended ... --journal ENGINE_LOG --reason "..."` ([paper trading](paper-trading.md), "What can go wrong") |
 | "carries other content than the input the engine committed", or "has no ... that can be read" naming a report | An input or report in the adapter's files is not as the adapter records it; it is neither sent nor dropped | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Never edit the files; investigate against IBKR before starting again |

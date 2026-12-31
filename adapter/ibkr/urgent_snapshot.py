@@ -206,6 +206,16 @@ def _shown(ident):
     return _shown_name(ident) if _is_text(ident) else "no usable ID"
 
 
+def shown_kind(ident):
+    """An extra snapshot input's ID as shown (_shown), after its kind: "snapshot" or "reconciliation".
+
+    A production ID is cut before the suffix that tells the two apart, and
+    only the snapshot can release the sale (ADR 0019, amended 2026-12-15).
+    """
+    kind = "snapshot" if _is_text(ident) and ident.endswith(ID_SUFFIX) else "reconciliation"
+    return "{} {}".format(kind, _shown(ident))
+
+
 def _is_sale(payload, trigger, found):
     """Whether a decision is on the urgent alarm's sale: fired by it, or the one withheld under another trigger."""
     return trigger == TRIGGER or found is not None and payload["client_order_id"] == found.sale
@@ -267,11 +277,8 @@ class UrgentSnapshots:
 
     @staticmethod
     def dropped(ids, committed=()):
-        # A long ID can lose its distinguishing suffix when shown. Only the
-        # snapshot can release the sale (ADR 0019, amended 2026-12-15).
-        repeats = ["{} {}".format("snapshot" if i.endswith(ID_SUFFIX) else "reconciliation", _shown(i))
-                   for i in ids if i in committed]
-        unsent = [_shown(i) for i in ids if i not in committed]
+        repeats = [shown_kind(i) for i in ids if i in committed]
+        unsent = [shown_kind(i) for i in ids if i not in committed]
         if repeats:
             log.info("ibkr extra full snapshot dropped copies already committed: %s", ", ".join(repeats))
         if unsent:

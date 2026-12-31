@@ -407,9 +407,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   At startup and on each turn, before dropping any queued margin reading
   or urgent snapshot input, the adapter checks all of them against every
   input committed under their IDs in this run's log. It checks the IDs
-  and any pending ID for lone surrogates. At startup it also checks a
-  pending reading or urgent input against its queued copy and the log.
-  A disagreement (including one hidden by rounding), an unsafe ID, an
+  and any pending ID for lone surrogates. At startup, before any held
+  order report is released, it also checks a pending reading or urgent
+  input against its queued copy and the log. A disagreement (including
+  one hidden by rounding or a field stated twice), an unsafe ID, an
   unreadable log or a broken record hash chain stops cleanup with nothing
   dropped. Otherwise one write removes the committed copies and unsent
   entries together. The pending ID stays for replay.
