@@ -1013,7 +1013,8 @@ def _digest_of(envelopes):
     return digest.hexdigest()
 
 
-def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manifest=None, without_universe=()):
+def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manifest=None, without_universe=(),
+                     check_listing=None):
     """Refuses unless each of ``files`` ([(first session, last session, path)]) re-encodes alone, byte for
     byte, from the recordings under the current identity, with the holdings its own bars name and the
     manifest's missing universes, or the stream's own omissions during recovery
@@ -1025,7 +1026,8 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
             envelopes = encode.iter_encode(data, first, last, identity, required=list(cfg.required),
                                            optional=_named_in(path, cfg.required), base=base, first_sequence=1,
                                            engine=MOMENTUM, ranker=ranker, retracted_through=last,
-                                           without_universe=without.get(os.path.basename(path), without_universe))
+                                           without_universe=without.get(os.path.basename(path), without_universe),
+                                           check_listing=check_listing)
             again = _digest_of(envelopes)
         except fx.NoRecording as e:
             # Absent ECB recordings do not by themselves establish a run written before the conversion: the
@@ -1149,30 +1151,45 @@ def _sector_refusal(session, reason):
 
 
 def _sector_dates(data, first, last):
-    """Check both sources, including lone files and the first session's full look-back,
-    before counting any label (manual, Market data, "A job for the IRAs")."""
+    """Return the verified dates and a check of the encoder's listing over the same look-back,
+    including lone files (manual, Market data, "A job for the IRAs")."""
     out = {"sectors-iwv": set(), "sectors-nasdaq": set()}
+    verified = {}
     try:
         names = os.listdir(data)   # glob would silently drop a listing error
     except OSError as e:
         raise Refused("cannot list sector recordings in {} ({}); this stops the job for a person: {}".format(
             data, e, _owner_stop("keep the recordings as they are"))) from None
-    for name in sorted(names):
-        kind, _, suffix = name.partition("_")
-        if kind not in out or not suffix.endswith(".json"):
-            continue
-        try:
-            day = sectors.recording_day(name, kind)
-        except sectors.RefusedRecording as e:
-            raise Refused("{}; this stops the job for a person: {}".format(
-                e, _owner_stop("keep the recordings as they are"))) from None
-        if first - LABEL_AGE <= day <= last:
+
+    def files(names):
+        for name in sorted(names):
+            kind, _, suffix = name.partition("_")
+            if kind not in out or not suffix.endswith(".json"):
+                continue
             try:
-                sectors.verify_recording(os.path.join(data, name), kind)
+                day = sectors.recording_day(name, kind)
             except sectors.RefusedRecording as e:
-                raise _sector_refusal(day, e) from None
-            out[kind].add(day)
-    return out
+                raise Refused("{}; this stops the job for a person: {}".format(
+                    e, _owner_stop("keep the recordings as they are"))) from None
+            if first - LABEL_AGE <= day <= last:
+                yield name, kind, day
+
+    for name, kind, day in files(names):
+        try:
+            verified[name] = sectors.verify_recording(os.path.join(data, name), kind)
+        except sectors.RefusedRecording as e:
+            raise _sector_refusal(day, e) from None
+        out[kind].add(day)
+
+    def check_listing(listing):
+        observed = {name: listing[name] for name, _, _ in files(listing)}
+        for name in sorted(verified.keys() | observed.keys()):
+            if verified.get(name) != observed.get(name):
+                raise Refused("the encoder's sector listing disagrees with the verified recordings for {}; "
+                              "this stops the job for a person: {}".format(
+                                  name, _owner_stop("keep the recordings as they are")))
+
+    return out, check_listing
 
 
 def _record_sectors(data, session, sectors_get, now, settle, warn):
@@ -1582,10 +1599,10 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                 path, _last_session_of(path)))
         # Check the unlisted span even after a later session settles. Replay alone skips the sector files
         # of sessions published without a universe (ADR 0027 preserves those omissions).
-        _sector_dates(data, first, last)
+        _, check_listing = _sector_dates(data, first, last)
         without = [dt.date.fromisoformat(d) for d in _stream_without_universe(path)]
         _verify_momentum([(first, last, path)], data, cfg, base, identity, engine_log, ranker,
-                         without_universe=without)
+                         without_universe=without, check_listing=check_listing)
         _refuse_as_adapter(path, path, identity, spans, rebuild)
         manifest["files"].append(_manifest_entry(path, first, last, without))
         if not rebuild:
@@ -1741,7 +1758,7 @@ def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
 
 
 def _without_universe(data, span, labels):
-    """An omission is permanent (ADR 0027). Never instruct the encoder to omit a labelled session."""
+    """Propose omissions only for unlabelled sessions. Published omissions are permanent (ADR 0027)."""
     without = []
     for day in span:
         if _has_bars(data, day, ("universe",)):
@@ -1884,7 +1901,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         for day in span:
             if not _has_bars(data, day):
                 history.backfill(client, data, day, 1, now=now, settle=settle)
-        labels = _sector_dates(data, first, session)
+        labels, check_sectors = _sector_dates(data, first, session)
         for day in span:
             if not _has_bars(data, day, ("universe",)) and _labelled(day, labels):
                 _record_universe(client, data, day, now, settle, warn)
@@ -1913,13 +1930,25 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     # After the actions are recorded, so one published late against a file
     # already delivered, or one another job recorded, stops the job here.
     actions = _reencode_changed(manifest, spans, data, cfg, base, identity, engine_log, ranker, reencode_all)
+
+    def check_listing(listing):
+        # Only replay forces published omissions (ADR 0027). A new stream must see the same gaps itself.
+        check_sectors(listing)
+        omitted = set(without)
+        for day in span:
+            name = "universe_{}.json".format(day)
+            if (name not in listing) != (day in omitted):
+                raise Refused("the encoder's listing disagrees with the proposed without_universe for {}; "
+                              "this stops the job for a person: {}".format(
+                                  name, _owner_stop("keep the recordings as they are")))
+
     excluded, skipped = {}, []
     # Under the retractions of sessions up to its last only, as every later check encodes it (the rule above).
     try:
         envelopes = encode.iter_encode(data, first, session, identity, required=list(cfg.required),
                                        optional=[t for t in log.holdings if t not in cfg.required], base=base,
                                        first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
-                                       retracted_through=session, without_universe=without, skipped=skipped)
+                                       retracted_through=session, skipped=skipped, check_listing=check_listing)
     except OSError as e:
         raise Refused("cannot read recordings for the stream ({}); this stops the job for a person: {}".format(
             e, _owner_stop("keep the recordings as they are"))) from None
@@ -1933,8 +1962,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
 
     def check(file):
-        # The adapter takes any file of that name it finds. Check the actual omissions before the link too:
-        # the encoder takes its own listing after the manifest's omissions were determined (ADR 0027).
+        # The adapter takes any file of that name it finds. Check the actual omissions before the link too
+        # (ADR 0027).
         _refuse_as_adapter(file, path, identity, spans)
         if _stream_without_universe(file) != [d.isoformat() for d in without]:
             raise Refused("{}: without_universe does not match the temporary stream; this stops the job for "

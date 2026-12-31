@@ -326,7 +326,7 @@ class RecordTest(unittest.TestCase):
                     mock.patch.object(record, "stream_checked", wraps=record.stream_checked) as stream:
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
             self.assertNotIn(mock.call(screener_path), read.call_args_list)
-            stream.assert_called_once_with(screener_path, mock.ANY, key="rows")
+            stream.assert_called_once_with(screener_path, mock.ANY, key="rows", file=mock.ANY)
             self.assertEqual(stream.call_args.args[1]["source"], sectors.NASDAQ_SOURCE)
 
     def test_a_corrupt_recording_found_on_a_rerun_is_refused_with_nothing_fetched_or_written(self):

@@ -66,6 +66,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   adjustment flag and each bar's New York date at fetch and replay.
   Before publishing a [Momentum stream](docs/manual/market-data.md#a-job-for-the-iras),
   the job checks sector recordings across the full seven-day look-back.
+  It refuses a new stream if the encoder sees different sector files or
+  a different set of sessions without a universe.
   It applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
