@@ -575,11 +575,18 @@ type issueCloses struct {
 	keys []string
 }
 
+// heldCloseChannel names the record, in seen, that the GitHub delivery of
+// an alert is an ended incident's, kept only for its close. It is no
+// delivery: it lives exactly as long as that GitHub delivery, set by forget
+// and dropped with the delivery by close (alerts-and-dashboard.md, "How an
+// issue closes").
+const heldCloseChannel = "held-close"
+
 // forget cancels receipts and forgets phone deliveries and the observed
 // clock now so a recurrence pages afresh. The GitHub delivery is kept until
 // a firing with a GitHub channel closes its issue, even while that channel
-// is set aside or left out; a recurrence before then fails on GitHub
-// (skipHeldClose).
+// is set aside or left out, and is marked held for that close; a recurrence
+// before then fails on GitHub (skipHeldClose).
 func (c *issueCloses) forget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
 	paging, trackers := splitTrackers(senders)
 	failed, err := resolveAll(paging, key, seen, at)
@@ -594,6 +601,9 @@ func (c *issueCloses) forget(key string, senders []sender, setAside []channelFau
 		}
 	}
 	forgetAlert(key, keep, seen, sent, repeats)
+	if seen[channelKey(issuesChannel, key)] {
+		seen[channelKey(heldCloseChannel, key)] = true
+	}
 	return err
 }
 
@@ -602,14 +612,14 @@ func (c *issueCloses) forget(key string, senders []sender, setAside []channelFau
 const heldCloseFailure = "fired again while the close of its earlier GitHub issue is held until a firing's state is saved"
 
 // heldClose reports whether the GitHub delivery of key is an earlier
-// incident's, kept by forget only for its close: forget drops the observed
-// clock, and an alert's own GitHub delivery is recorded no earlier than its
-// observed clock. The summary notice records no delivery time, so its
-// observed clock is set only while no close is held (saySummaryRoute).
-func heldClose(key string, seen map[string]bool, sent map[string]time.Time) bool {
-	k := channelKey(issuesChannel, key)
-	observed := sent[channelKey("observed", key)]
-	return seen[k] && (observed.IsZero() || !sent[k].IsZero() && sent[k].Before(observed))
+// incident's, kept by forget only for its close: the delivery is on record
+// and forget marked it held (heldCloseChannel). No clock is consulted, so a
+// clock step or a missing delivery time cannot move a delivery in or out of
+// the hold, and a state saved before the mark existed holds nothing, as no
+// earlier build held a close (alerts-and-dashboard.md, "How an issue
+// closes"; ADR 0019, "Alerting").
+func heldClose(key string, seen map[string]bool) bool {
+	return seen[channelKey(issuesChannel, key)] && seen[channelKey(heldCloseChannel, key)]
 }
 
 // skipHeldClose is senders without the GitHub channel, and that channel's
@@ -645,6 +655,7 @@ func (c *issueCloses) close(senders []sender, seen map[string]bool, sent map[str
 			delete(seen, k)
 			delete(sent, k)
 			delete(repeats, k)
+			delete(seen, channelKey(heldCloseChannel, key))
 		}
 	}
 	return failures
@@ -812,7 +823,7 @@ func closeForgotten(senders []sender, prefixes, exact []string, line func(string
 		}
 		for _, key := range slices.Sorted(maps.Keys(due)) {
 			drop := func() {
-				for _, k := range []string{channelKey(s.name(), key), channelKey(s.name(), resolvedKey(key)), closeTriesKey(key)} {
+				for _, k := range []string{channelKey(s.name(), key), channelKey(s.name(), resolvedKey(key)), channelKey(heldCloseChannel, key), closeTriesKey(key)} {
 					delete(seen, k)
 					delete(sent, k)
 					delete(repeats, k)

@@ -1024,22 +1024,19 @@ func saySummaryRoute(senders []sender, setAside []channelFault, closes *issueClo
 			"Set one up: docs/manual/server.md, \"Your own ntfy server\"; until then read the summary on the dashboard. This is said once.",
 	}
 	// A GitHub delivery held only for its close told no one of this notice.
-	held := heldClose(a.Key, seen, sent)
+	held := heldClose(a.Key, seen)
 	told := maps.Clone(seen)
+	delete(told, channelKey(heldCloseChannel, a.Key))
 	if held {
 		delete(told, channelKey(issuesChannel, a.Key))
 	}
-	echoed := slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return echo })
+	channels, heldErr := skipHeldClose(senders, a.Key, held)
+	// The echo shows an alert only beside a channel that reaches someone.
+	echo := func(s sender) bool { _, ok := s.(echoOnly); return ok }
+	echoed := slices.ContainsFunc(channels, echo) && slices.ContainsFunc(channels, func(s sender) bool { return !echo(s) })
 	if !echoed && !deliveredAnywhere(told, a.Key) {
 		_, _ = fmt.Fprintln(out, "reporter: "+a.Body)
 	}
-	// Observed when first sent while no close is held, as the Flex alerts
-	// are, so a GitHub delivery kept only for its close is told from this
-	// notice's own (heldClose).
-	if observed := channelKey("observed", a.Key); !held && sent[observed].IsZero() {
-		sent[observed] = at
-	}
-	channels, heldErr := skipHeldClose(senders, a.Key, held)
 	// No paging policy: this is a routine notice said once, not an incident
 	// with an escalation clock (alerts-and-dashboard.md, "The delivery rules").
 	return errors.Join(deliver(channels, a, seen, sent, repeats, at, every, record, nil), heldErr)

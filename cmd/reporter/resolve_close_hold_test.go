@@ -455,6 +455,22 @@ func TestASummaryNoticeRecurrenceWhileItsCloseIsHeldIsEchoed(t *testing.T) {
 	}
 }
 
+// With the stdout echo and GitHub the only channels, the recurrence while
+// its GitHub close is held still reaches the unit's output: no channel is
+// left for the echo to follow (saySummaryRoute).
+func TestASummaryNoticeRecurrenceWhileItsCloseIsHeldIsShownWithTheEchoAlone(t *testing.T) {
+	b, _, recur := heldCloseBench(t, "notice")
+	recur()
+	b.channels("stdout," + issuesChannel)
+	out, err := b.fireErr(t, 2)
+	if err == nil || !strings.Contains(err.Error(), heldCloseFailure) {
+		t.Fatalf("recurrence error = %v, want the held close named", err)
+	}
+	if strings.Count(out, "the daily summary is not sent") != 1 {
+		t.Fatalf("notice not shown once: %q", out)
+	}
+}
+
 // A recurrence while GitHub is left out keeps the held close, so the first
 // firing with GitHub back after the alert ends again closes the old issue
 // (alerts-and-dashboard.md, "How an issue closes").
@@ -560,4 +576,93 @@ func TestAPendingForgottenCloseWaitsWhileTheAccountSavesFail(t *testing.T) {
 	}
 	b.fire(t, 3, false)
 	b.want(t, "retry", unreadableNotice, false)
+}
+
+// editState rewrites the bench's account state through change, as a clock
+// step or an earlier reporter build would have left it.
+func (b *resolveBench) editState(t *testing.T, change func(seen map[string]bool, sent map[string]time.Time)) {
+	t.Helper()
+	seen, sent, repeats, baselines, err := loadState(b.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change(seen, sent)
+	if err := saveState(b.state, seen, sent, repeats, baselines); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fireErr is firing n's error, which the caller checks.
+func (b *resolveBench) fireErr(t *testing.T, n int) (string, error) {
+	t.Helper()
+	at := nyAt(2026, 10, 23, 10, n*5)
+	var out bytes.Buffer
+	err := run(b.args, env(b.settings), func() time.Time { return at }, &out, &http.Client{Transport: pageSpy{inner: b, spy: b.spy}})
+	return out.String(), err
+}
+
+// A clock step back moves the GitHub delivery time back but leaves the
+// observed clock ahead of it; the open incident's own GitHub delivery is
+// still its delivery, not a held close (alerts-and-dashboard.md, "How an
+// issue closes"; docs/manual/server.md, "After a clock step").
+func TestAClockStepBackLeavesTheIncidentsOwnGitHubDeliveryUnheld(t *testing.T) {
+	b := newResolveBench(t, "ntfy,pushover")
+	b.startReader(t)
+	b.fire(t, 0, false)
+	b.want(t, "first incident", readingTitle, true)
+	key := report.FlexReadingMissingKey("boost")
+	b.editState(t, func(_ map[string]bool, sent map[string]time.Time) {
+		sent[channelKey("observed", key)] = sent[channelKey(issuesChannel, key)].Add(time.Hour)
+	})
+	if out, err := b.fireErr(t, 1); err != nil {
+		t.Fatalf("firing after the step: error = %v, want none; log %q", err, out)
+	}
+	b.want(t, "after the step", readingTitle, true)
+}
+
+// A held close is held whatever its saved delivery time: equal to the
+// recurrence's observed clock, or not saved at all (alerts-and-dashboard.md, "How an
+// issue closes").
+func TestAHeldCloseIsHeldWhateverItsDeliveryTime(t *testing.T) {
+	key := benchAlertKey("reading")
+	recurAt := nyAt(2026, 10, 23, 10, 10)
+	for name, change := range map[string]func(sent map[string]time.Time){
+		"same time": func(sent map[string]time.Time) { sent[channelKey(issuesChannel, key)] = recurAt },
+		"no time":   func(sent map[string]time.Time) { delete(sent, channelKey(issuesChannel, key)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, title, recur := heldCloseBench(t, "reading")
+			recur()
+			b.fire(t, 2, true)
+			b.editState(t, func(_ map[string]bool, sent map[string]time.Time) { change(sent) })
+			out, err := b.fireErr(t, 3)
+			if err == nil || !strings.Contains(err.Error(), heldCloseFailure) {
+				t.Fatalf("recurrence error = %v, want the held close named; log %q", err, out)
+			}
+			b.want(t, "recurrence", title, false)
+			if !keeps(t, b.state, key) {
+				t.Fatal("the held close's GitHub record was dropped")
+			}
+		})
+	}
+}
+
+// A summary notice already open when an earlier reporter build saved the
+// state, with no observed clock and no held close, is delivered: no GitHub
+// failure and no second issue (alerts-and-dashboard.md, "How an issue
+// closes").
+func TestASummaryNoticeOpenFromAnEarlierBuildIsNotHeld(t *testing.T) {
+	b := noticeBench(t)
+	delete(b.settings, "TI_NTFY_SERVER")
+	b.editState(t, func(_ map[string]bool, sent map[string]time.Time) {
+		for k := range sent {
+			if strings.HasPrefix(k, channelKey("observed", summaryNoChannelPrefix)) {
+				delete(sent, k)
+			}
+		}
+	})
+	if out, err := b.fireErr(t, 1); err != nil {
+		t.Fatalf("firing after the upgrade: error = %v, want none; log %q", err, out)
+	}
+	b.want(t, "after the upgrade", noticeTitle, true)
 }

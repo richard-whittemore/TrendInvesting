@@ -52,7 +52,7 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		if a.Severity == report.Routine {
 			channels = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == "pushover" })
 		}
-		channels, held := skipHeldClose(channels, a.Key, heldClose(a.Key, seen, sent))
+		channels, held := skipHeldClose(channels, a.Key, heldClose(a.Key, seen))
 		if held != nil {
 			failures = append(failures, held)
 		}
@@ -74,14 +74,15 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 	prefix := string(report.KindFlexExpiry) + ":" + instance + ":"
 	// keys holds every recorded alert, active only those still open. A
 	// resolution forgets every record but a pending close, a page's
-	// receipt and its cancellation (issueCloses.forget). Those prove no
-	// open alert, so they never restore a stage or a page.
+	// receipt and its cancellation, and the mark that the close is held
+	// (issueCloses.forget). Those prove no open alert, so they never
+	// restore a stage or a page.
 	keys, active := map[string]bool{}, map[string]bool{}
 	collect := func(k string) {
 		channel, key, _ := strings.Cut(k, "|")
 		if strings.HasPrefix(key, prefix) {
 			keys[key] = true
-			if !canResolve(channel) && !strings.HasPrefix(channel, "receipt:") && !strings.HasPrefix(channel, "cancel:") {
+			if !canResolve(channel) && channel != heldCloseChannel && !strings.HasPrefix(channel, "receipt:") && !strings.HasPrefix(channel, "cancel:") {
 				active[key] = true
 			}
 		}

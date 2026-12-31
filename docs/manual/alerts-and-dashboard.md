@@ -2078,8 +2078,11 @@ The reason for closing an issue depends on the alert.
   delivery failure, `github-issues: <alert key> fired again while the
   close of its earlier GitHub issue is held until a firing's state is
   saved; this incident is not on GitHub until that close is saved`, and
-  the summary notice is also shown in the unit's output. The kept delivery
-  is left as it is, also while GitHub is left out or set aside, so once
+  the summary notice is also shown in the unit's output. The reporter
+  marks the kept delivery as held in its state file when the alert ends,
+  so a clock step never changes which delivery is held, and a delivery
+  saved by a reporter version without the mark is the open incident's
+  own, not a held one. The kept delivery is left as it is, also while GitHub is left out or set aside, so once
   the alert ends again a firing that reaches GitHub closes the old issue
   as above; the incident after that opens its own issue. Read the phone
   alert and the journal for the incident meanwhile;
