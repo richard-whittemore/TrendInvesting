@@ -105,23 +105,44 @@ const (
 	FlexCostRestatedNote = "restated: was "
 )
 
-// FlexCostID splits a costs ledger record's ID into the cost's own ID
-// (FlexLedgerIDPrefix and IBKR's transaction ID) and its restatement's
-// number, 0 for the cost's first record. ok is false when id is no such ID:
-// no prefix, or a restatement not numbered from 1.
+// FlexCostID recovers the base ID and revision without a payload (ADR 0019).
+// Only the last delimiter after the ledger prefix can start a correction:
+// the transaction itself may start with "restated:" or end in ":restated".
 func FlexCostID(id string) (base string, restatement int, ok bool) {
-	if !strings.HasPrefix(id, FlexLedgerIDPrefix) || len(id) == len(FlexLedgerIDPrefix) {
+	tx, ok := strings.CutPrefix(id, FlexLedgerIDPrefix)
+	if !ok {
 		return "", 0, false
 	}
-	i := strings.Index(id, FlexCostRestated)
-	if i < 0 {
-		return id, 0, true
+	if i := strings.LastIndex(tx, FlexCostRestated); i >= 0 {
+		tx = tx[:i]
 	}
-	n, err := strconv.Atoi(id[i+len(FlexCostRestated):])
-	if err != nil || n < 1 || strconv.Itoa(n) != id[i+len(FlexCostRestated):] {
+	n, ok := flexRecordRevision(id, tx)
+	if !ok {
 		return "", 0, false
 	}
-	return id[:i], n, true
+	return FlexLedgerIDPrefix + tx, n, true
+}
+
+// flexRecordRevision binds id to the full transaction before reading its
+// suffix (ADR 0019, "signed Flex dividend postings"). Only an original has
+// revision zero. A correction carries a positive integer without padding.
+func flexRecordRevision(id, transactionID string) (int, bool) {
+	suffix, ok := strings.CutPrefix(id, FlexLedgerIDPrefix+transactionID)
+	if !ok || transactionID == "" || strings.Contains(transactionID, FlexCostRestated) {
+		return 0, false
+	}
+	if suffix == "" {
+		return 0, true
+	}
+	digits, ok := strings.CutPrefix(suffix, FlexCostRestated)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 1 || strconv.Itoa(n) != digits {
+		return 0, false
+	}
+	return n, true
 }
 
 // ValidateRecord checks the cost as the costs ledger record id holds it:
@@ -129,8 +150,8 @@ func FlexCostID(id string) (base string, restatement int, ok bool) {
 // and the payload is valid at CostSchemaVersion, except that a restatement
 // may state an amount of 0, a reversal of the earlier amount.
 func (p CostPayload) ValidateRecord(id string) error {
-	base, restatement, ok := FlexCostID(id)
-	if !ok || base != FlexLedgerIDPrefix+p.TransactionID {
+	restatement, ok := flexRecordRevision(id, p.TransactionID)
+	if !ok {
 		return fmt.Errorf("invalid cost payload: record ID %q is not %s and transaction ID %q, or a restatement of it", id, FlexLedgerIDPrefix, p.TransactionID)
 	}
 	checked := p

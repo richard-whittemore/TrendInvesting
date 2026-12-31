@@ -35,8 +35,8 @@ func TestExactJSONDecimalBoundsItsToken(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := exactJSONDecimal(tc.raw, tc.value); got != tc.want {
-				t.Errorf("exactJSONDecimal(%q, %v) = %v, want %v", tc.raw, tc.value, got, tc.want)
+			if err := checkJSONDecimal(tc.raw, tc.value); (err == nil) != tc.want {
+				t.Errorf("checkJSONDecimal(%q, %v) = %v, want accepted=%v", tc.raw, tc.value, err, tc.want)
 			}
 		})
 	}
@@ -50,7 +50,7 @@ func TestExactJSONDecimalBoundsItsExponent(t *testing.T) {
 		raw := []byte(token)
 		var accepted bool
 		allocs := testing.AllocsPerRun(5, func() {
-			accepted = exactJSONDecimal(raw, 0)
+			accepted = checkJSONDecimal(raw, 0) == nil
 		})
 		if accepted || allocs != 0 {
 			t.Errorf("%s: accepted=%t, allocations=%g, want refusal without allocation", token, accepted, allocs)

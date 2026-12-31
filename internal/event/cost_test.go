@@ -53,3 +53,35 @@ func TestCostValidation(t *testing.T) {
 		t.Error("a version this build does not know validated")
 	}
 }
+
+func TestFlexCostIDPreservesTransactionBoundaries(t *testing.T) {
+	for _, tx := range []string{"restated:7", "T:restated"} {
+		base := "ibkr-flex:" + tx
+		for n, suffix := range []string{"", ":restated:1"} {
+			id := base + suffix
+			got, revision, ok := event.FlexCostID(id)
+			if !ok || got != base || revision != n {
+				t.Errorf("FlexCostID(%q) = %q, %d, %t", id, got, revision, ok)
+			}
+		}
+		raw := strings.ReplaceAll(costLine+"\n"+restatedLine("1", "0")+"\n", "C1", tx)
+		records, err := event.DecodeFlexCosts([]byte(raw))
+		if err != nil || len(records) != 2 || records[0].Restatement != 0 || records[1].Restatement != 1 {
+			t.Errorf("%s: got %+v, %v", tx, records, err)
+		}
+	}
+	for _, id := range []string{
+		"C1", "ibkr-flex:", "ibkr-flex::restated:1",
+		"ibkr-flex:C1:restated:1:restated:2", "ibkr-flex:C1:restated:restated:restated:1",
+		"ibkr-flex:C1:restated:01", "ibkr-flex:C1:restated:-1",
+	} {
+		if _, _, ok := event.FlexCostID(id); ok {
+			t.Errorf("accepted invalid cost ID %s", id)
+		}
+	}
+	p := validCost()
+	p.TransactionID = "C1:restated:1"
+	if p.ValidateRecord("ibkr-flex:C1:restated:1:restated:2") == nil {
+		t.Error("accepted a transaction containing the reserved delimiter")
+	}
+}

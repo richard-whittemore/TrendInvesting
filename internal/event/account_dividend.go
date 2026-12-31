@@ -13,7 +13,8 @@ import (
 // amended 2026-12-31). The backtest uses market.corporate-action (ADR 0024).
 const DividendEventType = "account.dividend"
 
-// DividendSchemaVersion is the first version of DividendPayload.
+// DividendSchemaVersion is the first version of DividendPayload (ADR 0019,
+// "signed Flex dividend postings").
 const DividendSchemaVersion uint32 = 1
 
 // DividendPayload preserves the broker's symbol and signed amount for one
@@ -34,7 +35,8 @@ func (p DividendPayload) ValidateSchema(version uint32) error {
 	return p.validate(version, false)
 }
 
-// Validate checks a first posting at DividendSchemaVersion.
+// Validate checks a first posting at DividendSchemaVersion, including the
+// nonzero amount required by ADR 0019, "signed Flex dividend postings".
 func (p DividendPayload) Validate() error { return p.ValidateSchema(DividendSchemaVersion) }
 
 func (p DividendPayload) validate(version uint32, restated bool) error {
@@ -51,9 +53,11 @@ func (p DividendPayload) validate(version uint32, restated bool) error {
 		return errors.New("dividend currency must be three capital letters")
 	case p.AsOf.IsZero() || !writableTime(p.AsOf):
 		return errors.New("dividend as_of must be a nonzero RFC 3339 time")
-	case p.TransactionID == "" || strings.TrimFunc(p.TransactionID, flexStrips) != p.TransactionID || strings.Contains(p.TransactionID, FlexCostRestated):
-		return errors.New("dividend transaction_id is empty, padded or contains the restatement suffix")
-	case !restated && p.Amount == 0:
+	}
+	if err := validateDividendTransactionID(p.TransactionID); err != nil {
+		return err
+	}
+	if !restated && p.Amount == 0 {
 		return errors.New("a first dividend amount must be non-zero")
 	}
 	return nil
@@ -67,11 +71,11 @@ func (p DividendPayload) ValidateRecord(id string) error {
 }
 
 func (p DividendPayload) record(id string, version uint32) (int, error) {
-	base, n, ok := FlexCostID(id)
+	n, ok := flexRecordRevision(id, p.TransactionID)
 	if err := p.validate(version, n > 0); err != nil {
 		return 0, err
 	}
-	if !ok || base != FlexLedgerIDPrefix+p.TransactionID {
+	if !ok {
 		return 0, fmt.Errorf("dividend record ID %q does not match transaction_id %q", id, p.TransactionID)
 	}
 	return n, nil
@@ -85,14 +89,14 @@ type dividendAmount float64
 
 func (a *dividendAmount) UnmarshalJSON(raw []byte) error {
 	if len(raw) > maxJSONDecimalLength {
-		return fmt.Errorf("dividend amount exceeds %d characters", maxJSONDecimalLength)
+		return fmt.Errorf("dividend amount %w", errDecimalLength)
 	}
 	var amount float64
 	if err := json.Unmarshal(raw, &amount); err != nil {
 		return fmt.Errorf("dividend amount: %w", err)
 	}
-	if !exactJSONDecimal(raw, amount) {
-		return fmt.Errorf("dividend amount %s cannot be represented exactly", raw)
+	if err := checkJSONDecimal(raw, amount); err != nil {
+		return fmt.Errorf("dividend amount %s %w", raw, err)
 	}
 	*a = dividendAmount(amount)
 	return nil

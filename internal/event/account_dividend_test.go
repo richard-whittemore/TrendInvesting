@@ -180,7 +180,7 @@ func TestADividendAmountTokenMustBeRepresentable(t *testing.T) {
 func TestDividendDecodersBoundTheAmount(t *testing.T) {
 	atBound := "1." + strings.Repeat("0", 62)
 	overBound := atBound + "0"
-	const reason = "dividend amount exceeds 64 characters"
+	const reason = "dividend amount exceeds 64 bytes"
 
 	in := dividendEnvelope(strings.Replace(dividendJSON, "123.45", atBound, 1))
 	if p, n, err := event.DecodeDividendInput(in); err != nil || p.Amount != 1 || n != 0 {
@@ -234,6 +234,40 @@ func TestAReaderDividendRecordMapsToAnInputThatDecodesBack(t *testing.T) {
 		got, n, err := event.DecodeDividendInput(in)
 		if err != nil || n != r.Restatement || got.TransactionID != row.TransactionID || got.Posting != row.Posting || got.Symbol != row.Symbol || got.Amount != row.CashAmount || got.Currency != row.Currency || !got.AsOf.Equal(row.EffectiveAt) {
 			t.Errorf("%+v became %+v revision %d: %v", r, got, n, err)
+		}
+	}
+}
+
+func TestDividendInputBindsTheWholeTransactionID(t *testing.T) {
+	for _, tx := range []string{"restated:7", "T:restated"} {
+		in := dividendEnvelope(strings.Replace(dividendJSON, "T-1001", tx, 1))
+		base := "ibkr-flex:" + tx
+		for n, suffix := range []string{"", ":restated:1"} {
+			in.ID = base + suffix
+			p, revision, err := event.DecodeDividendInput(in)
+			if err != nil || p.TransactionID != tx || revision != n {
+				t.Errorf("%s: got transaction %q, revision %d, %v", in.ID, p.TransactionID, revision, err)
+			}
+		}
+		for _, suffix := range []string{"x", ":1", ":restated:", ":restated:0", ":restated:01", ":restated:+1", ":restated:1:restated:2", ":restated:9223372036854775808"} {
+			in.ID = base + suffix
+			refuseDividend(t, in, "record ID")
+		}
+	}
+}
+
+func TestDividendAmountRefusalNamesTheFailedCheck(t *testing.T) {
+	for _, tc := range []struct{ token, reason string }{
+		{"1.0049999999999999", "cannot be represented exactly: it is not its shortest round-trip decimal"},
+		{"1e-400", "cannot be represented exactly: it is not its shortest round-trip decimal"},
+		{"0e-401", "exponent outside [-400, 400]"},
+	} {
+		in := dividendEnvelope(strings.Replace(dividendJSON, "123.45", tc.token, 1))
+		in.ID += ":restated:1"
+		refuseDividend(t, in, tc.reason)
+		records, err := event.DecodeFlexDividends([]byte(dividendLine + "\n" + restatedDividend("1", tc.token) + "\n"))
+		if records != nil || err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: got %d records, %v, want no records and %q", tc.token, len(records), err, tc.reason)
 		}
 	}
 }

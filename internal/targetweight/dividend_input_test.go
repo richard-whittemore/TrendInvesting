@@ -323,7 +323,7 @@ func TestDividendRepeatsAndCorrectionsRemainDormant(t *testing.T) {
 			refuse(e, dormantDividend)
 		}
 		for _, tc := range []struct{ raw, want string }{
-			{"", "states no amount"}, {"null", "states no amount"}, {"1e-400", "exactly"}, {"-1e-400", "exactly"}, {"1e-1000001", "exactly"},
+			{"", "states no amount"}, {"null", "states no amount"}, {"1e-400", "exactly"}, {"-1e-400", "exactly"}, {"1e-1000001", "exponent outside"},
 			{"1e999", "amount"}, {"-1e999", "amount"}, {"1.7976931348623157e+308", "more cents"}, {"-1.7976931348623157e+308", "more cents"},
 		} {
 			field := `"amount":` + tc.raw + ","
