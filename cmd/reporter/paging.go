@@ -174,7 +174,7 @@ func (p *pagingPolicy) route(senders []sender, a report.Alert, sent map[string]t
 func (p *pagingPolicy) routeAndCancel(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, now time.Time, every time.Duration) ([]sender, report.Alert, time.Duration, error) {
 	allowed, routed, interval, quiet, err := p.route(senders, a, sent, now, every)
 	if quiet {
-		queueReceiptCancellations(seen, a.Key, "", true)
+		queueReceiptCancellations(seen, a.Key, true)
 	}
 	_, cancelErr := retryReceiptCancellations(senders, a.Key, seen, now, false)
 	err = errors.Join(err, cancelErr)
