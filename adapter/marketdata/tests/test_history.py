@@ -963,6 +963,16 @@ def spool_pages(path, *pages):
     return out
 
 
+def deep_values():
+    # The test runner and the interpreter both affect how many levels fit.
+    value = 1
+    for _ in range(sys.getrecursionlimit()):
+        value = [value]
+    while isinstance(value, list):
+        yield value
+        value = value[0]
+
+
 # Rows with what can change the text between encodings: unicode and escapes,
 # floats, negative zero, a large integer, nesting, booleans and null.
 SPOOL_SPLITS = [[dict(id="S1", ticker="A", execution_date="2026-03-10", split_from=1, split_to=2)],
@@ -1021,6 +1031,27 @@ class SpooledActionsTest(unittest.TestCase):
                 self.assertEqual(os.listdir(d), [])
                 self.assertEqual(len(opened), 2)
                 self.assertTrue(all(f.closed for f in opened))
+
+    def test_a_deep_split_preserves_the_order_of_encoding_and_fetch_failures(self):
+        def fetch(pieces, value):
+            row = dict(SPOOL_SPLITS[0][0], extra=value)
+            client, opener, _ = make_client({"status": "OK", "results": [row]}, 500)
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(record, "_canonical_pieces", pieces):
+                with self.assertRaises((RecursionError, massive.MarketDataError)) as caught:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(os.listdir(d), [])
+                return type(caught.exception), str(caught.exception), len(opener.requests)
+
+        # Find the deepest answer the standard encoder can spool under this test runner.
+        for value in deep_values():
+            expected = fetch(record._CANONICAL.iterencode, value)
+            if expected[0] is massive.MarketDataError:
+                break
+        self.assertEqual(expected, (massive.MarketDataError, "HTTP 500 from dividends", 2))
+        self.assertEqual(fetch(record._canonical_pieces, value), expected)
+        refused = fetch(record._CANONICAL.iterencode, [value])
+        self.assertEqual(refused[0], RecursionError)
+        self.assertEqual(fetch(record._canonical_pieces, [value]), refused)
 
     def test_a_failed_install_closes_its_spools(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1260,6 +1291,20 @@ class SpooledOversizedRowTest(unittest.TestCase):
                 "".join(record._canonical_pieces(row))
             self.assertEqual(str(got.exception), str(want.exception))
 
+    def test_a_deep_row_has_the_standard_encoders_bytes_and_recursion_limit(self):
+        # Compare at the same call depth, independent of the HTTP decoder's own limit.
+        for value in deep_values():
+            row = {"extra": value}
+            try:
+                expected = "".join(record._CANONICAL.iterencode(row)).encode()
+            except RecursionError:
+                continue
+            self.assertEqual("".join(record._canonical_pieces(row)).encode(), expected)
+            with self.assertRaises(RecursionError):
+                "".join(record._canonical_pieces({"extra": [value]}))
+            return
+        self.fail("no encodable nested row")
+
     def spool_and_replay(self, row):
         """Adds ``row`` to a spool and installs it; returns the peaks of each, the refusal asserted."""
         import tracemalloc
@@ -1294,6 +1339,12 @@ class SpooledOversizedRowTest(unittest.TestCase):
                 added, replayed = self.spool_and_replay(row)
                 self.assertLess(added, bound, "add peak {:.1f} MB".format(added / 1e6))
                 self.assertLess(replayed, bound, "replay peak {:.1f} MB".format(replayed / 1e6))
+
+    def test_a_wide_object_is_spooled_without_a_tuple_per_field(self):
+        # Trace the sort and encoding only, after the page has been decoded.
+        row = {"id": "DWIDE", "notes": {str(n): n for n in range(125000)}}
+        added, _ = self.spool_and_replay(row)
+        self.assertLess(added, 4 * record.MAX_VALUE_BYTES, "add peak {:.1f} MB".format(added / 1e6))
 
     def test_a_row_within_the_canonical_limit_but_over_the_written_one_is_not_decoded_whole(self):
         # The file's separator spaces take this row's 810,023 canonical bytes to 1,080,025; decoded

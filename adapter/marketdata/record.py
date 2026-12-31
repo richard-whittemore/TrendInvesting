@@ -249,15 +249,33 @@ class RowSpool:
         return False
 
 
-def _canonical_pieces(o, markers=None):
-    """canonical's text of ``o`` in pieces, as _CANONICAL.iterencode gives
-    it, except that a string, key or value, is escaped CHUNK characters at a
-    time and so never held whole. ASCII escaping is per character, so the
-    pieces join to the same text. Containers, key conversion, sorting and the
-    circular-reference check follow json's pure encoder, so a row it refuses
-    is refused here with the same error at the same point; any other value
-    is left to _CANONICAL.encode, which encodes a number, true, false and
-    null as the pure encoder does and refuses the rest with its error."""
+def _encoder_wraps_values():
+    # Some Python versions delegate even a scalar through a second generator.
+    # Match that one outer frame so the row reaches the same recursion limit.
+    with contextlib.closing(_CANONICAL.iterencode(0)) as chunks:
+        next(chunks)
+        return chunks.gi_yieldfrom is not None
+
+
+_ENCODER_WRAPS_VALUES = _encoder_wraps_values()
+
+
+def _canonical_pieces(o):
+    """Yield text whose ASCII bytes must match canonical(``o``) byte for byte
+    (docs/manual/market-data.md, "Memory the data job needs"). ASCII escaping
+    is per character, so even long keys and values can be escaped CHUNK
+    characters at a time. Sorting retains key references proportional to the
+    field count of each open object. Traversal, key conversion and circular
+    reference checks follow json's pure encoder to preserve refusal order."""
+    pieces = _pieces(o, {})
+    return _wrapped_pieces(pieces) if _ENCODER_WRAPS_VALUES else pieces
+
+
+def _wrapped_pieces(pieces):
+    yield from pieces
+
+
+def _pieces(o, markers):
     if isinstance(o, str):
         if len(o) <= CHUNK:
             yield _ESCAPE(o)
@@ -273,13 +291,13 @@ def _canonical_pieces(o, markers=None):
     if not o:
         yield "[]" if isinstance(o, (list, tuple)) else "{}"
         return
-    markers = {} if markers is None else markers
     if id(o) in markers:
         raise ValueError("Circular reference detected")
     markers[id(o)] = o
     if isinstance(o, dict):
         yield "{"
-        for n, (key, value) in enumerate(sorted(o.items())):
+        for n, key in enumerate(sorted(o)):
+            value = o[key]
             if isinstance(key, str):
                 pass
             elif isinstance(key, (float, int)) or key is None:   # bool is an int
@@ -288,7 +306,7 @@ def _canonical_pieces(o, markers=None):
                 raise TypeError("keys must be str, int, float, bool or None, not {}".format(key.__class__.__name__))
             if n:
                 yield ","
-            yield from _canonical_pieces(key)
+            yield from _pieces(key, markers)
             yield ":"
             yield from _value_pieces(value, markers)
         yield "}"
@@ -307,11 +325,29 @@ def _value_pieces(value, markers):
     scalar given whole, as one piece."""
     if isinstance(value, str) and len(value) <= CHUNK:
         return (_ESCAPE(value),)
+    # Like json's pure encoder, emit literals and integers without another
+    # encoder call at the innermost level of a deeply nested row.
+    if value is None:
+        return ("null",)
+    if value is True:
+        return ("true",)
+    if value is False:
+        return ("false",)
+    if isinstance(value, int):
+        return (int.__repr__(value),)
+    if isinstance(value, float):
+        return (_float_text(value),)
     if not isinstance(value, (str, list, tuple, dict)):
         return (_CANONICAL.encode(value),)
-    return _canonical_pieces(value, markers)
+    return _pieces(value, markers)
 
 
+def _float_text(value):
+    text = float.__repr__(value)
+    return _SPECIAL_FLOATS.get(text, text)
+
+
+_SPECIAL_FLOATS = {"nan": "NaN", "inf": "Infinity", "-inf": "-Infinity"}
 _ESCAPE = json.encoder.encode_basestring_ascii
 
 

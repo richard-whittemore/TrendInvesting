@@ -1033,13 +1033,18 @@ that has lost a row, gained one, had a value changed or ends partway through
 a row is refused as corrupt ("the row spool does not hold the rows added to
 it") and that recording is never installed. The two kinds are installed one
 after the other, splits first, so a refused dividend file leaves the
-window's splits recording installed and unchanged; the next run checks it,
-keeps it and fetches only the kind still missing. A single row larger than
-the 1 MiB value limit (below) is refused exactly as it would be without the
-temporary file, with the same message. It is written to and copied from the
-temporary file a piece at a time, never held whole, even when one string in
-it is that long, and so is a row that only the recording's spaces after
-each comma and colon take over the limit.
+window's splits recording installed and unchanged. A retry for the same
+window verifies and keeps that recording and fetches only the missing
+dividends. A different window can require both requests.
+
+A single row larger than the 1 MiB value limit (below) is refused with the
+same message as without the temporary file. The job writes and copies its
+text a piece at a time, even when one string is that long or only the spaces
+after commas and colons take the recording's row over the limit. To write
+fields in canonical order, the job sorts references to their names. The
+extra memory grows with the number of fields in each object still being
+written. Spooling a synthetic row with 125,000 fields in one nested object
+peaks at about 1.2 MB beyond the decoded page.
 
 **Time spent reading actions.** Each stream encoding makes two passes over
 each action recording, one to find the ids it needs and one to read their
