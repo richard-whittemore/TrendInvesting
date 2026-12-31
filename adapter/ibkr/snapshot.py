@@ -787,8 +787,10 @@ def close_valuation(reading, closes):
     for the close is valued at the close, the price its marks are, never at
     IBKR's own valuation at the read, which moves with after-hours trading.
     A holding with no official close, or a total cash that could not be
-    read, gives no valuation (ValueError). The total must also pass
-    values.is_unset_figure and read back exactly from the snapshot.
+    read, gives no valuation (ValueError), and so does a valuation that
+    values.is_unset_figure refuses, such as one whose whole cents change on
+    the way to the engine, or one the snapshot's float would not state
+    exactly: it would not be the valuation the engine sizes from (ADR 0019).
     """
     if CASH in reading.unread or POSITIONS in reading.unread:
         raise ValueError("the account cannot be valued at the close: its {} could not be read".format(
@@ -819,11 +821,14 @@ def _sendable_valuation(net_liquidation):
     if is_unset_figure(net_liquidation):
         raise ValueError("the account cannot be valued at the close: its valuation {} cannot be sent to the engine "
                          "to the cent".format(net_liquidation))
-    # Flex takes equity before a transfer from the float's shortest decimal.
-    # It must equal cash plus the holdings at their official closes, even
-    # below the cent (ADR 0019, "One price basis per rule").
-    if decimal.Decimal(repr(float(net_liquidation))) != net_liquidation:
-        raise ValueError("the account cannot be valued at the close: its valuation is not exact in the snapshot")
+    # The snapshot states the float's shortest decimal, and readers take that
+    # figure as the valuation: it must equal the exact valuation, even below
+    # the cent (ADR 0019, "Quantities and unexplained cash residuals both
+    # have zero tolerance").
+    written = decimal.Decimal(repr(float(net_liquidation)))
+    if written != net_liquidation:
+        raise ValueError("the account cannot be valued at the close: its valuation {} would be written as {}"
+                         .format(net_liquidation, written))
 
 
 def broker_snapshot_record(reading, market_open, marks=None, close=None, why="", net_liquidation=None,

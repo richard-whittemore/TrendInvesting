@@ -552,7 +552,7 @@ class PostCloseReadingTests(unittest.TestCase):
         # With 147 SPY and $4,700 borrowed, the exact total is
         # 78204.484634335333564. The record would state 78204.48463433533.
         reading = read_account(scripted().conn)
-        with self.assertRaisesRegex(ValueError, "valuation is not exact"):
+        with self.assertRaisesRegex(ValueError, "would be written as 78204.48463433533"):
             close_valuation(reading, {"SPY": Decimal("563.976085947859412")})
 
     def test_close_valuation_with_cent_cash_and_four_place_price_reads_back_exactly(self):
@@ -568,12 +568,22 @@ class PostCloseReadingTests(unittest.TestCase):
     def test_snapshots_refuse_an_inexact_supplied_close_valuation(self):
         reading = read_account(scripted().conn)
         total = Decimal("8530.0000000000001")
-        with self.assertRaisesRegex(ValueError, "valuation is not exact"):
+        with self.assertRaisesRegex(ValueError, "would be written as 8530.0"):
             account_snapshot_record(reading, CLOSE, net_liquidation=total)
-        with self.assertRaisesRegex(ValueError, "valuation is not exact"):
+        with self.assertRaisesRegex(ValueError, "would be written as 8530.0"):
             broker_snapshot_record(reading, market_open=False, close=CLOSE, net_liquidation=total)
 
-    def test_read_time_net_liquidation_keeps_ibkrs_cents_check(self):
+    def test_a_valuation_that_round_trips_but_is_unset_keeps_the_cents_refusal(self):
+        # Both read back exactly as floats, so only values.is_unset_figure refuses them (ADR 0019).
+        reading = read_account(scripted().conn)
+        for total in (Decimal("1.7E308"), Decimal("1E-310")):
+            with self.subTest(total=total):
+                with self.assertRaisesRegex(ValueError, "cannot be sent to the engine to the cent"):
+                    account_snapshot_record(reading, CLOSE, net_liquidation=total)
+                with self.assertRaisesRegex(ValueError, "cannot be sent to the engine to the cent"):
+                    broker_snapshot_record(reading, market_open=False, close=CLOSE, net_liquidation=total)
+
+    def test_read_time_net_liquidation_is_not_held_to_the_close_exactness_check(self):
         h = scripted()
         h.fake.summary = [(a, t, "8530.0000000000001" if t == "NetLiquidation" else v, c)
                           for a, t, v, c in h.fake.summary]
