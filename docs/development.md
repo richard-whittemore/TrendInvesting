@@ -683,11 +683,12 @@ The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). That process also
 links the race and coverage test binary and writes the profile, so its wall
 time is longer than the `cmd/engine` package time Go reports. A selected
-shard always gets `-count=1` unless the caller passes a `-count` (or
-`-test.count`) on the command line, because CI restores Go's build cache,
-test results included, and a cached result would pass the shard and its
-budget without running its tests. A count set only through `GOFLAGS` is
-overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.
+shard's `go test` always starts with `-count=1`, because CI restores Go's
+build cache, test results included, and a cached result would pass the
+shard and its budget without running its tests. It comes before the
+caller's flags, so no caller flag can take it as its value, and a `-count`
+the caller passes on the command line comes later and wins. A count set
+only through `GOFLAGS` is overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.
 With or without `--times`, and with a timing file of `{}`, the same lines
 apply. If a passing shard took more than 12 minutes, the runner prints a
 warning and writes the profile and manifest as usual. If it took more
@@ -886,8 +887,10 @@ package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
 whether that ranking holds under `-race`. The runner never splits a test, so
 one that dominates its shard is split into separate top-level tests. Until
-the next full refresh, the new entries share the old weight less one b
-(a × the old base weight) in proportion to their measured times, and each
+the next full refresh, the new entries share the recorded weight less one b in
+proportion to their measured times (for an ordinary fitted test that is
+a × its old base weight; a separately fitted test such as `TestAmbiguousPayloadInStateLog`
+above uses its recorded weight, not the formula), and each
 adds b, so a test split k ways weighs (k − 1) × b more in total and no
 entry is negative.
 

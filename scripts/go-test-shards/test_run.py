@@ -635,28 +635,19 @@ class MainTest(unittest.TestCase):
         self.assertTrue((self.dir / "engine-2.json").exists())
 
     def test_a_selected_shard_runs_its_tests_even_with_a_cached_result(self):
-        for flags, count in ((FLAGS, ["-count=1"]), ([*FLAGS, "-count=3"], ["-count=3"]),
-                             ([*FLAGS, "-count", "2"], ["-count"]),
-                             ([*FLAGS, "-test.count=4"], ["-test.count=4"]),
-                             ([*FLAGS, "--test.count=5"], ["--test.count=5"])):
-            with self.subTest(flags=flags):
-                self.log.unlink(missing_ok=True)
-                result = self.run_main(select=1, flags=flags)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                shard = [args for args in self.invocations() if "-run" in args]
-                self.assertEqual(len(shard), 1)
-                self.assertEqual([arg for arg in shard[0]
-                                  if arg.lstrip("-").startswith(("count", "test.count"))], count)
-
-    def test_a_flag_value_naming_count_is_no_caller_count(self):
-        for extra in (["-tags", "count"], ["-skip", "test.count"], ["-skip", "-count=2"]):
+        # -count=1 comes first, where no caller flag can take it as a value; a
+        # caller's own count comes later and wins.
+        for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-tags", "count"],
+                      ["-skip", "-count=2"], ["-buildvcs", "-skip", "-count=2"], ["-c", "-count=3"],
+                      ["-args", "-test.skip", "-count=2"]):
             with self.subTest(extra=extra):
                 self.log.unlink(missing_ok=True)
                 result = self.run_main(select=1, flags=[*FLAGS, *extra])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 shard = [args for args in self.invocations() if "-run" in args]
                 self.assertEqual(len(shard), 1)
-                self.assertIn("-count=1", shard[0])
+                self.assertEqual(shard[0][:2], ["test", "-count=1"])
+                self.assertEqual(shard[0][2:2 + len(FLAGS) + len(extra)], [*FLAGS, *extra])
 
     def test_all_leaves_the_count_to_the_caller(self):
         result = self.run_main()

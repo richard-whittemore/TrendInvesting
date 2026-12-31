@@ -541,7 +541,7 @@ func TestStateCrashReplaySelections(t *testing.T) {
 			calls[fn.Name.Name] = []string{}
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
-					if id, ok := call.Fun.(*ast.Ident); ok {
+					if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 						calls[fn.Name.Name] = append(calls[fn.Name.Name], id.Name)
 					}
 				}
@@ -550,7 +550,7 @@ func TestStateCrashReplaySelections(t *testing.T) {
 			for _, stmt := range fn.Body.List {
 				if expr, ok := stmt.(*ast.ExprStmt); ok {
 					if call, ok := expr.X.(*ast.CallExpr); ok {
-						if id, ok := call.Fun.(*ast.Ident); ok {
+						if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 							direct[fn.Name.Name] = append(direct[fn.Name.Name], id.Name)
 						}
 					}
