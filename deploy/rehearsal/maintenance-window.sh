@@ -253,7 +253,7 @@ if not 0 <= time.time() - int(match.group(1)) < 3600:
 # channel as due immediately (cmd/reporter/unitfailed.go).
 times = [state["sent"][channel] for channel in sorted(expected)]
 for stamp in times:
-    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)", stamp):
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)", stamp, re.ASCII):
         sys.exit("invalid channel send time")
     at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     if not 0 <= time.time() - at.timestamp() < 3600:
@@ -445,11 +445,13 @@ second_data_firing() {
     if test -n "$firing"; then
       remaining=$((deadline - SECONDS))
       if (( remaining <= 0 )); then break; fi
-      log=$(timeout "$remaining" journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal within 5 seconds"
+      log=$(timeout --foreground --kill-after=1 "$remaining" journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal within 5 seconds"
       check_data_journal "$log"
       if grep -qxF "$reporter_firing_end" <<<"$log"; then
         if (( SECONDS < deadline )); then ended=yes; fi
         break
+      elif [[ $? != 1 ]]; then
+        fail "cannot scan the second reporter firing's journal for its end line"
       fi
     fi
     if (( SECONDS >= deadline )); then break; fi
@@ -460,8 +462,8 @@ second_data_firing() {
   # The end line comes from its own process, and journald does not order
   # separate streams: sync it and read the firing's journal once more, so the
   # reporter's own lines are stored before their absence is trusted.
-  timeout 10 journalctl --sync || fail "cannot sync the journal after the second reporter firing"
-  log=$(timeout 10 journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+  timeout --foreground --kill-after=1 10 journalctl --sync || fail "cannot sync the journal after the second reporter firing"
+  log=$(timeout --foreground --kill-after=1 10 journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
   check_data_journal "$log"
   grep -qxF "$reporter_firing_end" <<<"$log" || fail "the second reporter firing's journal lost its end line after the sync: $log"
 }
@@ -589,7 +591,7 @@ rehearse_capital_safety_in_window() {
   push0=$(pushover_pages)
   ntfy0=$(ntfy_pages)
   ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
+  systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed"
   ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
   test "$(pushover_pages)" -gt "$push0" || fail "a Halted engine did not page Pushover inside a window"
   test "$(ntfy_pages)" -gt "$ntfy0" || fail "a Halted engine did not page ntfy inside a window"

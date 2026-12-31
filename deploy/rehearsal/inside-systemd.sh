@@ -554,18 +554,18 @@ pass "a second refused start of the already-failed $engine has a new invocation 
 # quietly for the account's first run, which is a success, not a failed unit
 # (docs/manual/server.md, "The reporter before the first run").
 test ! -e /var/lib/trend-investing/engines/boost/run.env || fail "a run.env exists before the reporter's first-run wait is checked"
-systemctl start ti-reporter@boost.service 2>/dev/null || fail "the reporter's firing with no run.env failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
+systemctl start ti-reporter@boost.service 2>/dev/null || fail "the reporter's firing with no run.env failed"
 ! systemctl is-failed --quiet ti-reporter@boost.service || fail "the reporter's unit is failed with no run.env"
 waiting=$(journalctl -u ti-reporter@boost.service --no-pager -o cat)
 grep -q "waiting for the account's first run" <<<"$waiting" || fail "the reporter did not say it is waiting for the first run: $waiting"
 ! grep -q 'missing or empty: start' <<<"$waiting" || fail "the reporter still fails its start step with no run.env: $waiting"
 # The data job is the same: with no run.env its firing waits and succeeds.
-systemctl start ti-data.service 2>/dev/null || fail "the data job's firing with no run.env failed: $(journalctl -u ti-data.service --no-pager -o cat | tail -n 5)"
+systemctl start ti-data.service 2>/dev/null || fail "the data job's firing with no run.env failed"
 ! systemctl is-failed --quiet ti-data.service || fail "the data job's unit is failed with no run.env"
 data_said=$(journalctl -u ti-data.service --no-pager -o cat)
 grep -q "waiting for the account's first run" <<<"$data_said" || fail "the data job did not say it is waiting for the first run: $data_said"
 ! grep -q 'refused\|missing or empty: start' <<<"$data_said" || fail "the data job refused with no run.env: $data_said"
-systemctl start ti-data@trad-ira.service 2>/dev/null || fail "the IRA data job's firing with no run.env failed: $(journalctl -u ti-data@trad-ira.service --no-pager -o cat | tail -n 5)"
+systemctl start ti-data@trad-ira.service 2>/dev/null || fail "the IRA data job's firing with no run.env failed"
 ! systemctl is-failed --quiet ti-data@trad-ira.service || fail "the IRA data job's unit is failed with no run.env"
 data_said=$(journalctl -u ti-data@trad-ira.service --no-pager -o cat)
 grep -q "waiting for the account's first run.*start the trad-ira engine once" <<<"$data_said" || fail "the IRA data job did not say it is waiting for the first run: $data_said"

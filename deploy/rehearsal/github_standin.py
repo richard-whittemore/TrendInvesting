@@ -39,6 +39,13 @@ def _find(number):
     return None
 
 
+def _unique_members(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate issue edit member")
+    return obj
+
+
 def handle(handler, method, body, log):
     """Answer a request under PREFIX; return False for any other path.
 
@@ -80,7 +87,7 @@ def handle(handler, method, body, log):
             # before applying the edit. The stand-in keeps only the state.
             reasons = {"open": ("reopened",), "closed": ("completed", "not_planned")}
             try:
-                change = json.loads(body)
+                change = json.loads(body, object_pairs_hook=_unique_members)
             except ValueError:
                 change = None
             state = change.get("state", issue["state"]) if isinstance(change, dict) else None

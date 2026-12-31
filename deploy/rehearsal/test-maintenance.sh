@@ -65,23 +65,37 @@ if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accept
 printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:20:00Z >/dev/null 2>&1; then fail "held_at accepted another window's end"; fi
 
-# Run only the systemd rehearsal's failure handler. Even if its diagnostic
-# times out, the drill must report its original failure (AGENTS.md rule 5).
+# Even if the diagnostic times out, failed starts must reach the shared
+# handler and report the original failure (AGENTS.md rule 5).
 sed -n '/^fail() {$/,/^}/p' "$here/inside-systemd.sh" >"$work/diagnostic.sh"
 cat >>"$work/diagnostic.sh" <<'STUB'
+systemctl() { return 1; }
+ti-maintenance() { :; }
+pushover_pages() { echo 0; }
+ntfy_pages() { echo 0; }
 journalctl() { echo "unbounded journal"; }
 timeout() {
   [[ $1 = --foreground && $2 = --kill-after=1 && $3 = 10 && $4 = journalctl ]] || exit 2
   echo "diagnostic timed out"
   return 124
 }
-fail "original failure"
 STUB
-rc=0
-bash -eu "$work/diagnostic.sh" >"$work/out" 2>&1 || rc=$?
-expect "diagnostic exit" 1 "$rc"
-grep -qx 'REHEARSAL FAIL: original failure' "$work/out" || fail "lost original failure"
-grep -qx 'diagnostic timed out' "$work/out" || fail "unbounded journal diagnostic"
+check_diagnostic() {
+  local rc=0
+  bash -eu "$work/caller.sh" >"$work/out" 2>&1 || rc=$?
+  expect "$1 diagnostic exit" 1 "$rc"
+  grep -qxF "REHEARSAL FAIL: $1" "$work/out" || fail "lost original failure: $(cat "$work/out")"
+  grep -qx 'diagnostic timed out' "$work/out" || fail "missing bounded diagnostic for $1"
+}
+for job in reporter "data job" "IRA data job"; do
+  cp "$work/diagnostic.sh" "$work/caller.sh"
+  sed -n "/^systemctl start .* || fail \"the $job's firing with no run.env failed/p" "$here/inside-systemd.sh" >>"$work/caller.sh"
+  check_diagnostic "the $job's firing with no run.env failed"
+done
+cp "$work/diagnostic.sh" "$work/caller.sh"
+sed -n '/^rehearse_capital_safety_in_window()/,/^}/p' "$here/maintenance-window.sh" >>"$work/caller.sh"
+echo rehearse_capital_safety_in_window >>"$work/caller.sh"
+check_diagnostic "the reporter's firing inside a window failed"
 
 sed -n '/^check_data_journal()/,/^second_data_firing()/p' "$here/maintenance-window.sh" |
   grep -F 'AGENTS.md rule 5' >/dev/null || fail "journal check lacks its fail-closed source"
@@ -144,16 +158,22 @@ sample_case() (
   # "reread-fails": the read after the sync fails.
   local synced=$reports/journal-synced
   rm -f "$synced"
-  # Every journal command runs under timeout(1); a "stall-" fault is one
-  # that does not return, which timeout(1) reports as status 124.
+  # Check the real budget, then shorten it for the TERM-resistant stand-in.
+  # Only its own process may be stopped (docs/development.md, "Ending processes").
   timeout() {
-    [[ $1 =~ ^[1-9][0-9]*$ && $1 -le 10 ]] || fail "timeout without a bound: $*"
-    shift
-    case $fault in
-      stall-read) if test "$2" = -q && ! test -e "$synced"; then return 124; fi ;;
-      stall-sync) if test "$2" = --sync; then return 124; fi ;;
-      stall-reread) if test "$2" = -q && test -e "$synced"; then return 124; fi ;;
-    esac
+    local stage=read
+    [[ $1 = --foreground && $2 = --kill-after=1 && $4 = journalctl ]] || fail "unsafe journal timeout: $*"
+    if test "$5" = --sync; then stage=sync; elif test -e "$synced"; then stage=reread; fi
+    if test "$stage" = read; then
+      [[ $3 =~ ^[1-5]$ ]] || fail "invalid polling budget: $*"
+    else
+      test "$3" = 10 || fail "invalid $stage budget: $*"
+    fi
+    if test "$fault" = "stall-$stage"; then
+      command timeout "$1" "$2" 1 bash -c 'trap "" TERM; echo ready; exec sleep 6' >"$reports/stalled"
+      return
+    fi
+    shift 3
     "$@"
   }
   # Called through the timeout stand-in above.
@@ -193,8 +213,11 @@ sample_case() (
     if [[ $fault = scanner && $* = *"resolve-only unit"* ]]; then return 2; fi
     command awk "$@"
   }
-  # The read returned its end line, but the deadline passed during the scan.
+  # Only the first end-line scan errors. A late scan finds the line after the deadline.
+  local scans=0
   grep() {
+    scans=$((scans + 1))
+    if test "$fault" = end-scan && test "$scans" = 1; then return 2; fi
     if test "$fault" = late-end; then SECONDS=$((SECONDS + 6)); fi
     command grep "$@"
   }
@@ -203,8 +226,17 @@ sample_case() (
 sample_case ok || fail "refused a fresh failed sample"
 sample_case late || fail "refused a firing whose end line reached the journal late"
 sample_case id-late || fail "refused a firing whose invocation was recorded late"
-for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails id-bad emptied soft-then-gone soft-before-end scanner late-end stall-read stall-sync stall-reread; do
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails id-bad emptied soft-then-gone soft-before-end scanner end-scan late-end; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
+done
+for stage in read sync reread; do
+  : >"$reports/stalled"
+  began=$(date +%s)
+  rc=0
+  sample_case "stall-$stage" 2>/dev/null || rc=$?
+  expect "journal $stage stall" ready "$(cat "$reports/stalled")"
+  expect "journal $stage failure" 1 "$rc"
+  test "$(($(date +%s) - began))" -le 4 || fail "stalled journal $stage outlasted timeout"
 done
 
 if sample_case overrun 2>/dev/null; then fail "accepted a late journal"; fi
@@ -249,10 +281,10 @@ incident_delivery() {
   echo 'POST /gh/repos/owner/repo/issues' >>"$probe/posts.github"
   # pageRun stamps all three channels, and remindRun uses those stamps
   # (cmd/reporter/unitfailed.go). Keep all four keys even if sent is lost.
-  python3 -I - "$reports/unit-failures.json" "$probe/posts.pages" "$1" "$expected_key" <<'PY'
+  python3 -I - "$reports/unit-failures.json" "$probe/posts.pages" "$1" "$expected_key" "${2:-operational}" <<'PY'
 from datetime import datetime, timezone
 import hashlib, json, sys, time
-record, pages, unit, key = sys.argv[1:]
+record, pages, unit, key, kind = sys.argv[1:]
 title = f"host: {unit} failed"
 body = f"The unit {unit} is failed now."
 marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
@@ -264,7 +296,7 @@ with open(pages, "w") as log:
     ]:
         print(json.dumps(row), file=log)
 channels = [name + "|" + key for name in ("ntfy", "pushover", "github-issues")]
-receipt = f"receipt:pushover:-:{int(time.time())}:operational|{key}"
+receipt = f"receipt:pushover:-:{int(time.time())}:{kind}|{key}"
 with open(record, "w") as out:
     json.dump({"keys": channels + [receipt], "sent": dict.fromkeys(channels, datetime.now(timezone.utc).isoformat())}, out)
 PY
@@ -371,10 +403,10 @@ expiry_case slow || fail "refused a slow data job start and hook inside the expi
 for fault in missing paged early removed trailing touched hung timed-out discarded patch label resolved; do
   if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
 done
-# The engine drill's second firing after the window must leave the delivery
-# record as the release firing wrote it.
+# The next firing must preserve delivery at the hook or on release
+# (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
 engine_case() (
-  local fault=$1 firings=0 record=$reports/unit-failures.json
+  local fault=$1 kind=$2 firings=0 record=$reports/unit-failures.json
   local engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
   fail() { echo "FAIL: $*" >&2; exit 1; }
   note() { :; }
@@ -387,27 +419,30 @@ engine_case() (
   runuser() { :; }
   ny_clock() { echo 2026-10-31T08:00:00-04:00; }
   fail_engine() { :; }
-  wait_hook() { :; }
+  wait_hook() { if test "$kind" = capital-safety; then incident_delivery "$engine" "$kind"; fi; }
   run_of() { echo 0123456789abcdef0123456789abcdef; }
-  engine_class() { echo operational; }
-  # Held until the release firing, the second start, has run.
-  held_at() { if test "$firings" -lt 2; then echo "2026-10-28T15:06:4${firings}Z"; fi; }
+  engine_class() { echo "$kind"; }
+  held_at() {
+    if test "$kind" = operational && test "$firings" -lt 2; then echo "2026-10-28T15:06:4${firings}Z"; fi
+  }
   systemctl() {
     test "$*" = "start ti-reporter@boost.service" || fail "unexpected systemctl $*"
     firings=$((firings + 1))
-    case $firings in
-      2) incident_delivery "$engine" ;;
-      3) incident_firing ;;
+    case "$kind:$firings" in
+      operational:2) incident_delivery "$engine" ;;
+      operational:3|capital-safety:1) incident_firing ;;
     esac
   }
   check_window_pages() { :; }
   rm -f "$record"
   rehearse_engine_window || exit 1
-  test "$firings" = 3
+  if test "$kind" = capital-safety; then test "$firings" = 1; else test "$firings" = 3; fi
 )
-engine_case ok || fail "refused an engine failure held and released once"
-for fault in discarded patch label resolved lost-times changed-time bad-time; do
-  if engine_case "$fault" 2>/dev/null; then fail "accepted invalid second engine firing: $fault"; fi
+for kind in operational capital-safety; do
+  engine_case ok "$kind" || fail "refused a valid $kind engine delivery"
+  for fault in discarded patch label resolved lost-times changed-time bad-time; do
+    if engine_case "$fault" "$kind" 2>/dev/null; then fail "accepted invalid $kind engine recheck: $fault"; fi
+  done
 done
 
 rm -f "$TI_MAINTENANCE_FILE"

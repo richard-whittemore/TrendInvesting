@@ -156,10 +156,11 @@ right >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
+    "${valid/$sent_at/${sent_at%Z}.000000７８９Z}" \
     "${valid/keys/other}" "${valid/receipt:/cancel:receipt:}" "${valid/:-:/::}" "${valid/:-:/:bad!:}" \
     "${valid/:$stamp:/:bad:}" "${valid/:$stamp:/:9223372036854775808:}" "${valid/:$stamp:/:$((stamp * 1000)):}" "${valid/:$stamp:/:1600000000:}" \
     "${valid/operational/capital-safety}" "$valid trailing" \
-    "{\"keys\":[$channels,\"$receipt-other\"]}" "{\"keys\":[$channels],\"other\":\"$receipt\"}" \
+    "{\"keys\":[$channels,\"$receipt-other\"],\"sent\":{$sent}}" "{\"keys\":[$channels],\"other\":\"$receipt\",\"sent\":{$sent}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,$held_entry}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{$sent}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"repeats\":{\"held:old|$key\":1}}"; do
@@ -275,24 +276,32 @@ mkdir "$probe/bin"
 cat >"$probe/bin/systemctl" <<'STUB'
 #!/bin/bash
 # Keep the stand-in in one process (docs/development.md, "Ending processes").
-if test "$stub_state" = stall; then
+case "$*" in
+  "show -p ActiveState --value test.service") answer=$stub_state ;;
+  "show -p Result --value test.service") answer=$stub_result ;;
+  *) exit 1 ;;
+esac
+if test "$answer" = stall; then
   trap '' TERM
   exec sleep 20
 fi
-case "$*" in
-  "show -p ActiveState --value test.service") echo "$stub_state" ;;
-  "show -p Result --value test.service") echo "$stub_result" ;;
-  *) exit 1 ;;
-esac
+echo "$answer"
 STUB
 chmod +x "$probe/bin/systemctl"
 PATH=$probe/bin:$PATH
 export stub_state=inactive stub_result=success
 if ! (wait_hook 1 test.service); then wrong "refused a successful hook"; fi
 if (stub_state=failed wait_hook 1 test.service) >/dev/null; then wrong "accepted a failed hook"; fi
-start=$(date +%s)
-if (stub_state=stall wait_hook 1 test.service) >/dev/null; then wrong "accepted a stalled systemctl query"; fi
-test "$(($(date +%s) - start))" -le 17 || wrong "a stalled systemctl query outlasted the 15-second deadline"
+for query in state result; do
+  stub_state=inactive stub_result=success
+  if test "$query" = state; then stub_state=stall; else stub_result=stall; fi
+  start=$(date +%s)
+  rc=0
+  said=$(wait_hook 1 test.service) || rc=$?
+  expect "$query stall exit" 1 "$rc"
+  expect "$query stall" "REHEARSAL FAIL: cannot query test.service $query within the 15 seconds" "$said"
+  test "$(($(date +%s) - start))" -le 17 || wrong "a stalled $query query outlasted the 15-second deadline"
+done
 stub_result=exit-code
 if (wait_hook 1 test.service) >/dev/null; then wrong "ignored a failed hook result"; fi
 
