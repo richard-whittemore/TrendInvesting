@@ -855,16 +855,11 @@ A refused amount stays refused: each reading that holds the row sets the
 costs (or dividends) aside again, and the reason names IBKR's figure and, for a
 restatement, the recorded line ("recorded: ..."). The same happens to a line
 recorded before this rule was built from a figure that did not fit (it was
-written rounded, so IBKR's figure now reads as a restatement). There is no way
-back by command or by period:
-
-- **A new row refused.** Its costs (or dividends) are never recorded past it.
-  Once its day leaves the statement's window the period cannot move on and the
-  reader stops as a coverage gap; a custom period reaching back to that day holds
-  the same row and is refused again.
-- **A restatement refused.** Once its day leaves the window the reader reads
-  normally again, and the figure already recorded keeps counting: IBKR's
-  restatement is never recorded.
+written rounded, so IBKR's figure now reads as a restatement). While a row is
+refused, the reading records no new cost (or dividend) of that statement at all.
+No command clears a refused row, and what follows once its day leaves the
+statement's window is not yet decided: until it is, treat any such refusal as
+needing the developer.
 
 None is expected, since IBKR states these amounts to a few places. If you see
 one, don't edit the ledger (recorded evidence is never rewritten): report it as
