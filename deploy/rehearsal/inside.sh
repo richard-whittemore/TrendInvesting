@@ -1001,7 +1001,7 @@ cmp -s /root/deploy/etc/adapters/roth-ira.json.example /etc/trend-investing/adap
 cmp -s /root/deploy/etc/adapters/trad-ira.json.example /etc/trend-investing/adapters/trad-ira.json || fail "the IRA adapter's configuration not created from its example"
 # The Traditional IRA's Flex reader fires 15 minutes after Boost's (lessons L3).
 test "$(grep -c '^OnCalendar=Mon\.\.Fri 0[567]:45 America/New_York$' /etc/systemd/system/ti-flex@trad-ira.timer.d/stagger.conf)" = 3 || fail "the IRA Flex reader's staggered times are not installed"
-pass "adapter state directories and configurations in place (Boost's and the Traditional IRA's), sending off, and the IRA Flex reader's staggered times installed"
+pass "adapter state directories and configurations in place for Boost, the Traditional IRA and the Roth IRA, sending off, and the Traditional IRA Flex reader's staggered times installed"
 # ti-release, run against a local fake release (file://) on the programs
 # installed above, with a stand-in systemctl (no systemd runs here) and no gh.
 # Without gh it refuses, installing nothing; with --unverified (this container
