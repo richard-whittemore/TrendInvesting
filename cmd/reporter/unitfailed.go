@@ -469,16 +469,6 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 
 const unnamedRunLayout = unnamedRun + "-20060102T150405.000000000Z"
 
-// namedUnitRun accepts only systemd IDs and the exact timestamped names
-// produced by failedInvocation (alerts-and-dashboard.md, "Maintenance windows").
-func namedUnitRun(run string) bool {
-	if invocationShape.MatchString(run) {
-		return true
-	}
-	stamp, err := time.Parse(unnamedRunLayout, run)
-	return err == nil && !stamp.IsZero() && stamp.Format(unnamedRunLayout) == run
-}
-
 // failedRun pages run, a failed run of unit, unless it belongs to a failure
 // episode already paged. An episode begins with a page and lasts until the
 // unit is seen well (a reporter firing that samples it not failed, or, for the
@@ -1449,6 +1439,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				// near while waiting (alerts-and-dashboard.md, "Paging invariant").
 				routed := policy.classified(decided)
 				run := sample.invocation
+				pageAt := at
 				if handledRun(u, unit, run) {
 					if !slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return !echo }) {
 						continue
@@ -1464,14 +1455,20 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					}
 					// The record supplies the run, so the stale sample's time
 					// says nothing about it. failedRun saves the observation.
+					// Route no earlier than that observation, which a hook's
+					// hold during the lock wait can make later than the step's
+					// start (alerts-and-dashboard.md, "Paging invariant").
 					run, pageSampledAt = released, time.Time{}
+					if observed := u.sent[channelKey("observed", report.UnitFailedKey(unit, run))]; observed.After(pageAt) {
+						pageAt = observed
+					}
 				} else if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
 					// An unhandled sample pages through its own episode. Drop
 					// the holds without marking any run handled
 					// (alerts-and-dashboard.md, "Maintenance windows").
 					changed = true
 				}
-				fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
+				fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, pageAt, pageSampledAt, every, routed))
 				continue
 			}
 			// Only a sample newer than a held failure says anything about it.
@@ -1576,26 +1573,40 @@ func staleSampleRun(u *unitState, unit string, at time.Time) (string, error) {
 	if len(holds) == 0 {
 		// Retry the observed opener even after another run joins it.
 		// Passing the opener to failedRun leaves the later run intact
-		// (ADR 0019, "Alerting": failed deliveries are retried).
+		// (ADR 0019, "Alerting": failed deliveries are retried). An
+		// episode that is over only awaits a channel's close. A synthetic
+		// name's time is vouched for by nothing, so it is refused.
+		var open []string
 		for run := range records {
-			if episodeOver(u, unit, run) {
-				continue
+			if !episodeOver(u, unit, run) {
+				open = append(open, run)
 			}
-			key := report.UnitFailedKey(unit, run)
-			if len(records) != 1 || !namedUnitRun(run) || handledRun(u, unit, run) || u.sent[channelKey("observed", key)].IsZero() {
-				return "", refused
-			}
-			return run, nil
 		}
-		return "", nil
+		if len(open) == 0 {
+			return "", nil
+		}
+		run := open[0]
+		key := report.UnitFailedKey(unit, run)
+		if len(open) != 1 || !invocationShape.MatchString(run) || handledRun(u, unit, run) || u.sent[channelKey("observed", key)].IsZero() {
+			return "", refused
+		}
+		return run, nil
 	}
 	if len(holds) != 1 || len(records) != 0 {
 		return "", refused
 	}
 	h := holds[0]
 	run := strings.TrimPrefix(h.alertKey, prefix)
-	if h.at.IsZero() || h.until.IsZero() || !h.at.Before(h.until) || !namedUnitRun(run) {
+	if h.at.IsZero() || h.until.IsZero() || !h.at.Before(h.until) || !invocationShape.MatchString(run) {
 		return "", refused
+	}
+	// A later-run entry without its episode is damage: refuse rather
+	// than let a fresh episode adopt it (alerts-and-dashboard.md,
+	// "Maintenance windows").
+	for key := range u.sent {
+		if rest, ok := strings.CutPrefix(key, "run:"); ok && strings.Contains(rest, channelKey("", prefix)) {
+			return "", refused
+		}
 	}
 	// Parsing alone accepts invalid zone offsets. Require the exact UTC
 	// key written by holdAlert (alerts-and-dashboard.md, "Maintenance windows").

@@ -2136,6 +2136,10 @@ func TestAStaleHandledSampleRefusesAnAmbiguousRelease(t *testing.T) {
 		{"open episode", secondRun, func(u *unitState) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, other))] = heldAt
 		}},
+		{"orphan later run", secondRun, func(u *unitState) {
+			u.sent[failedRunKey("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", key)] = heldAt
+		}},
+		{"timestamped run", heldAt.UTC().Format(unnamedRunLayout), nil},
 		{"recovery pending", secondRun, func(u *unitState) {
 			old := report.UnitFailedKey(unit, firstRun)
 			u.sent[channelKey("observed", old)] = heldAt.Add(-time.Hour)
@@ -2291,6 +2295,10 @@ func TestStaleSampleRefusesUnsafeOpenEpisodes(t *testing.T) {
 			u.seen[channelKey("ntfy", key)] = true
 		}},
 		{"handled opener", func(u *unitState) { markHandled(u, unit, at, secondRun) }},
+		{"timestamped opener", func(u *unitState) {
+			delete(u.sent, channelKey("observed", key))
+			u.sent[channelKey("observed", report.UnitFailedKey(unit, at.UTC().Format(unnamedRunLayout)))] = at
+		}},
 		{"invalid opener", func(u *unitState) {
 			delete(u.sent, channelKey("observed", key))
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, "garbage"))] = at
@@ -2346,7 +2354,10 @@ func TestStaleSampleKeepsReheldRunAcrossReceiptExpiry(t *testing.T) {
 	}
 }
 
-func TestStaleSampleReleasesTimestampedHookRun(t *testing.T) {
+// A synthetic name carries a time that no hold can vouch for, so a
+// stale sample refuses it and pages every channel unrecorded
+// (alerts-and-dashboard.md, "Maintenance windows").
+func TestStaleSampleRefusesTimestampedHookRun(t *testing.T) {
 	const unit = "ti-gateway.service"
 	at := lockSaturday
 	heldAt := at.Add(-5*time.Minute + 123*time.Nanosecond)
@@ -2354,12 +2365,50 @@ func TestStaleSampleReleasesTimestampedHookRun(t *testing.T) {
 	systemd.invoke("")
 	run := failedInvocation(env(nil), systemd.systemctl(), unit, heldAt)
 	path := staleUnitRecord(t, unit, run, heldAt, nil)
-	for _, channel := range []string{"ntfy", "incidents"} {
-		s := &policyRecorder{channel: channel}
-		soft, hard := staleGatewayStep(path, systemd.journalctl(), at, s)
-		if soft != nil || hard != nil || len(s.alerts) != 1 || s.alerts[0].Key != report.UnitFailedKey(unit, run) {
-			t.Fatalf("missing timestamped run: %v %v %v", soft, hard, s.alerts)
-		}
+	before := readRecord(t, path)
+	s := &policyRecorder{channel: "ntfy"}
+	soft, hard := staleGatewayStep(path, systemd.journalctl(), at, s)
+	if soft != nil || hard == nil || len(s.alerts) != 1 || !strings.HasSuffix(s.alerts[0].Body, heldReleaseNote) || !bytes.Equal(before, readRecord(t, path)) {
+		t.Fatalf("want an unrecorded refusal with the hold kept: %v %v %v", soft, hard, s.alerts)
+	}
+}
+
+// An episode over but still awaiting a channel's close is not open, so
+// the single open opener is retried, not refused (alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestStaleSampleRetriesBesideAnOverEpisode(t *testing.T) {
+	const unit = "ti-gateway.service"
+	const over = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	at := lockSaturday
+	key := report.UnitFailedKey(unit, secondRun)
+	path := staleUnitRecord(t, unit, secondRun, at, func(u *unitState) {
+		takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})
+		u.sent[channelKey("observed", key)] = at
+		overKey := report.UnitFailedKey(unit, over)
+		u.sent[channelKey("observed", overKey)] = at.Add(-time.Hour)
+		u.repeats[recoveredKey(overKey)] = 1
+	})
+	s := &policyRecorder{channel: "ntfy"}
+	soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, s)
+	if soft != nil || hard != nil || len(s.alerts) != 1 || s.alerts[0].Key != key {
+		t.Fatalf("want the open opener retried: %v %v %v", soft, hard, s.alerts)
+	}
+}
+
+// A hook that held the run after a scheduled interruption ended routes
+// the release at that hold, not at the step's earlier start
+// (alerts-and-dashboard.md, "Paging invariant").
+func TestStaleReleaseRoutesAtTheHoldNotTheStepStart(t *testing.T) {
+	const unit = "ti-gateway.service"
+	start := time.Date(2026, 10, 31, 19, 59, 0, 0, newYork)
+	heldAt := start.Add(2 * time.Minute)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, nil)
+	phone := &policyRecorder{channel: "pushover"}
+	samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}}
+	soft, hard := unitStep(path, []string{unit}, nil, samples, start.Add(-time.Minute), newStandInSystemd(t).journalctl(), nil, []sender{phone}, nil,
+		start, nil, false, time.Hour, nil, nil, nil, &pagingPolicy{after: 0, schedule: scheduledWindow(t)})
+	if soft != nil || hard != nil || len(phone.alerts) != 1 || phone.alerts[0].Key != report.UnitFailedKey(unit, secondRun) {
+		t.Fatalf("want Pushover to page the released run: %v %v %v", soft, hard, phone.alerts)
 	}
 }
 

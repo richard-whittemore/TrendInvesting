@@ -1199,7 +1199,9 @@ before the hold can page again.
 
 With a delivery channel available, a safe release replaces the hold
 with an observation of the held run in the first save, before delivery.
-It uses the later of the unit check's start and the hold time. The held
+It uses the later of the unit check's start and the hold time, and the
+page is routed at that same time, so an interruption that ended before
+the hold cannot keep the page off Pushover. The held
 run opens the episode and the reporter tries its page on every eligible
 channel in that firing. A later healthy check resolves it.
 
@@ -1214,12 +1216,16 @@ A save error fails either firing.
 If a release or retry is unsafe, the check keeps **all** the unit's holds
 and pages the sampled unit **unrecorded on every channel**, including
 Pushover at any hour. This happens for multiple holds (even for one run),
-a hold alongside an episode or recovery marker, possible eviction as
-above, or a hold at or after the run's recorded recovery. A hold needs
-a nonzero time before a valid window end and either a systemd invocation
-ID or the hook's timestamped name. A bare `unnamed` fails that check.
+a hold alongside an episode, recovery marker or a later-run entry with
+no episode, possible eviction as above, or a hold at or after the run's
+recorded recovery. A hold needs a nonzero time before a valid window end
+and a systemd invocation ID. A bare `unnamed` or the hook's timestamped
+name for a run systemd did not name fails that check, since nothing in
+the record vouches for its time.
 With no holds, the same refusal applies if an open episode lacks a single
-clearly identified, observed opener to retry.
+clearly identified, observed opener to retry, again by systemd invocation
+ID. An episode that is over and only waits for a channel's close does not
+count as open.
 
 Each such firing pages once per unit, even if listed twice. The page uses
 the sampled run for its journal line and a fresh incident key so an old

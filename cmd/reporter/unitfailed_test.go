@@ -2288,3 +2288,25 @@ func TestAStaleHandledDataJobSamplePagesItsNewerHeldRun(t *testing.T) {
 		})
 	}
 }
+
+// A resolve-only release routed by the paging policy saves before it
+// sends. When that first save fails the page still goes, saying the
+// state was not saved, and the firing fails (ADR 0019, "Alerting").
+func TestAStaleHandledDataJobReleaseSaysAFailedPreSendSave(t *testing.T) {
+	at := tuesday(17, 15)
+	path := staleUnitRecord(t, dataJob, secondRun, at.Add(-5*time.Minute), nil)
+	systemd := newStandInSystemd(t)
+	fault := errors.New("unit record flush failed")
+	flushes := failingFlushes{dir: filepath.Dir(path), files: true, only: 1}
+	flushes.install(t, fault)
+	rec := &policyRecorder{channel: "ntfy"}
+	now := currentIs(unitSample{state: "failed", failed: true, invocation: firstRun})
+	samples := map[string]unitSample{dataJob: {failed: true, invocation: firstRun}}
+	_, hard := unitStep(path, nil, []string{dataJob}, samples, time.Time{}, systemd.journalctl(), nil, []sender{rec}, nil, at, nil, sessionNear(at), time.Hour, nil, now, nil, &pagingPolicy{session: true})
+	if !errors.Is(hard, fault) || flushes.writes == 0 {
+		t.Fatalf("hard %v after %d writes, want the pre-send save fault", hard, flushes.writes)
+	}
+	if len(rec.alerts) != 1 || rec.alerts[0].Key != report.UnitFailedKey(dataJob, secondRun) || !strings.HasPrefix(rec.alerts[0].Title, report.StateNotSavedTitle) {
+		t.Fatalf("want the released run paged saying the state was not saved: %v", rec.alerts)
+	}
+}
