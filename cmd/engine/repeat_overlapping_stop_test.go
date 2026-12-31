@@ -99,15 +99,19 @@ func overlapRepeat(t *testing.T, operatorFirst, abandoned bool) {
 	first := stopDuringRepeat(t, guard, run)
 	disk.release <- len(tail)
 	if !abandoned {
-		// Pinned as found: with a stop already armed, committedLocked
-		// returns the apply error directly, without the recordingFailed
-		// wrapper or the confirmed operator sequence. The overlapping-stop
-		// case table (Path 8) states the recording-failure reply here; this
-		// pin records today's reply, not that one. The run fails closed
-		// either way: it is stopped and every later decision is refused.
+		// Only the earlier operator commit can confirm a sequence in
+		// the recording-failure reply (ADR 0027 §§4–5, docs/manual/engine.md).
 		durability := &journal.DurabilityError{Input: in.ID, Err: &journal.LogFailedError{Err: fmt.Errorf("write: %w", disk.fault)}}
-		message := fmt.Sprintf("apply event %s at sequence %d: %v\n%s", in.ID, recorded.Sequence, durability, a.reason())
-		shutdownFrame(t, reader, transport.CodeDeciderFailed, message, in.ID)
+		message := "engine: recording failed, so the run stops; recover the log to see where it ends: " + durability.Error() + "; " + a.reason()
+		refusal := &transport.ProtocolError{Code: transport.CodeDeciderFailed, Message: message, CausationID: in.ID}
+		if operatorFirst {
+			refusal.Sequence = in.Sequence
+		}
+		line, err := reader.ReadBytes('\n')
+		startCheck(t, err)
+		if want := append(startJSON(t, transport.Response{Error: refusal}), '\n'); !bytes.Equal(line, want) {
+			t.Fatalf("got %s, want %s", line, want)
+		}
 	}
 	guard.close()
 

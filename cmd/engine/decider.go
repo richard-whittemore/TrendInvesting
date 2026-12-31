@@ -241,10 +241,16 @@ func (g *wireGuard) committedLocked(ctx context.Context, engine *replay.Engine, 
 	before, _ := engine.Next()
 	at, err := g.applyLocked(ctx, engine, recorder, input, inbox)
 	if cause := g.failure(); cause != nil {
-		// Delivery can fail, or the wire can refuse a later frame while
-		// this decision is still running (ADR 0014).
+		// Delivery failures already carry their reply. If the wire refused
+		// a later frame during apply (ADR 0014), report only earlier
+		// confirmed sequences on a recording failure (ADR 0027 §§4–5).
 		if err == nil {
 			err = cause
+		} else if failed := unconfirmed(err); failed != nil && !errors.As(err, new(*recordingFailed)) {
+			err = failed
+			if at != input.Sequence {
+				err = &transport.SequencedError{Sequence: at - 1, Err: err}
+			}
 		}
 		return journal.Committed{}, false, false, err
 	}

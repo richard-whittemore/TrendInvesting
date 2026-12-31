@@ -540,6 +540,12 @@ the key while the bytes state another, so nothing in it is trusted.
   that is not a plain lower-case name reads `a key`), or, for a key outside
   ASCII, `... a key outside ASCII, which encoding/json can match to another
   key, at <path>`. It never shows a value.
+- If a repeated key in another frame triggers a stop while the engine is
+  recording this refusal, that frame remains the first stop cause. If the
+  write or flush then fails, the adapter gets `engine: recording failed`
+  unless the request has already timed out.
+  Any sequence in that reply belongs to the last operator or Flex input
+  confirmed in the same exchange. Recover the log to see where it ends.
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).
