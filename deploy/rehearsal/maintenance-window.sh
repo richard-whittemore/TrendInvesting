@@ -107,6 +107,15 @@ check_retry_evidence() {
     fail "$2: $key was both held and paged before the retry"
 }
 
+# check_reporter_retry_evidence hook_held held: at the reporter stage a page
+# alongside a hold is wrong only when the hook itself held. A hook that paged
+# a near failure just before 16:00 holds nothing, and the reporter then holds
+# the same still-failed run off-session (cmd/reporter/unitfailed.go): each
+# decision is correct for its own reading, so the retry absorbs it.
+check_reporter_retry_evidence() {
+  check_retry_evidence "${1:+$2}" "reporter across a session boundary"
+}
+
 # cmd/reporter/maintenance.go, holdAlert: the value dates the decision.
 # The timestamp in the key is the window's end, a valid instant. With a
 # previous decision, require a later one for this invocation (the reporter
@@ -261,7 +270,7 @@ rehearse_engine_window() {
     test ! -e "$marker" || fail "ti-maintenance end left the marker"
     class=$(engine_class --held "$held" "$clock1" "$clock2") || fail "cannot classify the reporter firing for $key"
     if test "$class" = retry; then
-      check_retry_evidence "$held" "reporter across a session boundary"
+      check_reporter_retry_evidence "$hook_held" "$held"
       continue
     fi
     if test "$class" = capital-safety; then

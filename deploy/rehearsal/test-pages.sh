@@ -119,6 +119,23 @@ for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-i
   if (delivery "$bad") >/dev/null 2>&1; then wrong "accepted invalid delivery $bad"; fi
 done
 
+# A reporter-stage boundary retry: the hook paged a near failure just
+# before 16:00 and held nothing, then the reporter held the same run just
+# after (cmd/reporter/unitfailed.go holds any still-failed run off-session
+# inside a window). One page and a hold is then each decision correct for
+# its own reading; a page alongside a hold the hook itself made is not.
+reset
+printf '' >"$probe/posts.github"
+window_baseline
+post /rehearsal "ti-engine@boost.service failed"
+post /1/messages.json 'priority=2'
+echo "$issues" >>"$probe/posts.github"
+reporter_hold=2026-10-30T20:00:01Z
+(check_reporter_retry_evidence "" "$reporter_hold") >/dev/null || wrong "refused a hook page followed by a reporter hold across 16:00"
+if (check_reporter_retry_evidence 2026-10-30T19:59:59Z "$reporter_hold") >/dev/null; then wrong "accepted a page alongside the hook's own hold"; fi
+post /rehearsal "ti-engine@boost.service failed"
+if (check_reporter_retry_evidence "" "$reporter_hold") >/dev/null; then wrong "accepted two pages on a channel before a reporter-stage retry"; fi
+
 # cmd/reporter/maintenance.go dates a hold by its value. The reporter
 # must have advanced that time for the same failed invocation.
 hook_at=2026-10-30T09:55:00.123456789Z
