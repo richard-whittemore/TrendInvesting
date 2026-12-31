@@ -83,7 +83,9 @@ func (fault repeatFault) snapshot(t *testing.T, c *fsCase, at time.Time) (clean,
 		child := `"x":` + strings.Repeat("[", fault.depth-1) + strings.Repeat("]", fault.depth-1)
 		if fault.deepFirst {
 			raw = "{" + child + "," + raw[1:]
-			cause = clean.Type + " payload cannot be walked for repeated keys, so it is refused whole"
+			if fault.depth > 9997 {
+				cause = clean.Type + " payload cannot be walked for repeated keys, so it is refused whole"
+			}
 		} else {
 			raw = raw[:len(raw)-1] + "," + child + "}"
 		}
@@ -236,12 +238,23 @@ func (f *failedRepeat) checkEvidence(t *testing.T, fault repeatFault, rec *journ
 	}
 }
 
-// A complete input is checked before the reader reaches the mark or
-// commit. A fragment also stops the reader if it already shows the repeat
-// (ADR 0027, "How it is read", docs/runbooks/durable-log.md, "A log that
-// repeats a key").
+// A repeat on the input line stops restart in either order, even after
+// the reader leaves a child at the durable line's depth limit (ADR 0027,
+// "How it is read", docs/runbooks/durable-log.md, "A log that repeats a key").
 func TestRepeatRecordingFailureRestart(t *testing.T) {
-	f := failRepeatRecording(t, repeatFault{depth: 9997})
+	for _, order := range []string{"repeat-first", "deep-first"} {
+		t.Run(order, func(t *testing.T) {
+			f := failRepeatRecording(t, repeatFault{depth: 9997, deepFirst: order == "deep-first"})
+			f.checkRestart(t)
+		})
+	}
+}
+
+// The reader refuses a complete input before reaching the mark or commit.
+// A fragment also stops the reader if it already shows the repeat
+// (ADR 0027, "How it is read").
+func (f failedRepeat) checkRestart(t *testing.T) {
+	t.Helper()
 	d := f.disk
 	lines := bytes.SplitAfter(d.attempted, []byte("\n"))
 	if len(lines) != 4 || len(lines[3]) != 0 {
@@ -249,7 +262,7 @@ func TestRepeatRecordingFailureRestart(t *testing.T) {
 	}
 	input, mark, commit := lines[0], lines[1], lines[2]
 	// Cut each incomplete line inside its final object, before the
-	// closing brace and LF. The intact mark alone establishes no commit.
+	// closing brace and LF.
 	for _, tc := range []struct {
 		name string
 		tail []byte
