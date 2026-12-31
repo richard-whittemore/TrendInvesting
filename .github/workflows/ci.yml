@@ -331,6 +331,8 @@ jobs:
     # make check's deploy tests, the part go-amd64 does not run
     # (docs/development.md, "What CI runs").
     runs-on: ubuntu-24.04
+    # A hung shard fails here, about twice its budget (docs/development.md, "Deploy shards").
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -854,6 +854,9 @@ and gives each shard its own runner. Each shard's time limit is warn 12 /
 fail 14: over 12 minutes the shard's log shows a warning that asks for a
 rebalance or a split of the slow test, and the check stays green; over 14
 minutes it fails the check.
+Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
+25-minute timeout, and a shard over 12 minutes gets a warning annotation on
+the run while the check stays green.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

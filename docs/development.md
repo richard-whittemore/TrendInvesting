@@ -300,7 +300,7 @@ nothing there.
 | `go-amd64-engine-shard` | Five runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
 | `go-amd64-coverage` | Requires `go-amd64` and all five engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
+| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. Each shard has a 25-minute timeout, and the summary warns about a shard over its 12-minute budget ("Deploy shards"). |
 | `go-arm64` | Runs the race-enabled Go tests outside `cmd/engine` with `--select rest`, then `make adapter-test`. |
 | `go-arm64-engine-shard` | Five arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
 | `go-arm64-engine` | Requires all five arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
@@ -435,6 +435,52 @@ not change it. Make's own overrides do, up or down, for that run only:
 `scripts/check-coverage.sh` has no default of its own and refuses a floor that
 is not a plain number. The same test checks this, and that a run below the
 floor fails.
+
+### Deploy shards
+
+`make deploy-test` is split into seven targets, `deploy-test-1` through
+`deploy-test-7`, and each runs in its own `deploy-amd64-shard` job. A release
+section of `deploy/rehearsal/test-release.sh` is the smallest unit a shard can
+take, because each section sets up its own server and runs whole. The split
+is below. Step times are from the `make` step's log of main CI run 52979975170
+(2026-12-31) where it was read, otherwise the job median less about 1.3 minutes
+of setup; the job medians are from the six main runs 52961844652 to
+52986717777 (2026-12-31).
+
+| Target | Runs | Step time | Expected job time |
+|---|---|---|---|
+| `deploy-test-1` | release section `engine` | 14.2 min | about 15.5 min |
+| `deploy-test-2` | release section `maintenance` | 9.0 min | about 10 min |
+| `deploy-test-3` | the other shell tests and Python modules (3.5 min), then release section `verification` | about 6 min | about 7.5 min |
+| `deploy-test-4` | release sections `rollback` and `confirm` (1.6 min) | about 7.5 min | about 8.5 min |
+| `deploy-test-5` | release section `classes` | about 4.5 min | about 6 min |
+| `deploy-test-6` | release section `state` | about 6.5 min | about 8 min |
+| `deploy-test-7` | release section `durability` | 15.7 min | about 17 min |
+
+Before this split, shard 1 also ran the other shell tests and Python modules
+(job median 19.7 min) and shard 2 also ran `confirm` (10.8 min). Shards 1 and 7
+are still over the budget below, because the `engine` and `durability`
+sections are each longer than 12 minutes on their own; bringing them under it
+means splitting each section in two, with every helper, stand-in and file the
+second half uses set up inside that half, and running both halves before the
+change merges.
+
+The budget for one deploy shard's job is 12 minutes of wall time, as the jobs
+API reports it. After all seven shards pass, the `deploy-amd64` summary
+(`scripts/ci-jobs/check_shards.py`) prints a warning annotation for each
+shard over it, `deploy shard N took Xm (budget 12m): rebalance the deploy-test
+targets in the Makefile or split the slow release section`, with the time in
+tenths of a minute rounded up. A shard whose job has no usable start or end
+time gets a warning that its budget was not checked. Neither warning fails
+the check. Each `deploy-amd64-shard` job has `timeout-minutes: 25`, about
+twice the budget, so a hung shard fails in 25 minutes; `make ci-jobs-test`
+fails if that line is missing.
+
+To rebalance, read the `make` step's log of each shard on a recent `main`
+run: each test command is echoed with its timestamp, so the gap to the next
+command is its time. Move whole commands or release sections between the
+targets; `make deploy-shards-check` fails unless each shell test, Python
+module and release section appears exactly once.
 
 ### Retried downloads
 
