@@ -848,7 +848,19 @@ Pushover title of a page or reminder started after a failed save of the record
 in the same firing starts "Reporter state not saved." (with the unit's
 instruction kept). This is decided once, before its first channel, so if a
 save fails while it is going out, the copies its later channels get are not
-marked. The hook and the periodic check each wait at most 10 seconds for the lock of
+marked.
+
+The reporter saves a unit's recovery before closing its incident. If that
+save fails, it leaves the close pending and tries to save the recovery once
+more. The firing still fails without a heartbeat ping, even for a job that
+gets no reminders. Other pages due in that check still go out with the
+warning. Once the recovery is on disk, a distinct failure pages afresh
+even if the reporter could not save the result of closing the old incident.
+It may try that close again. If no write succeeds, the old incident stays
+open and a later failure can still look like part of it. Check the unit
+and the reporter's journal until the reporter can save again.
+
+The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The short wait leaves time
 for delivery within both units' start timeouts. These estimates assume the
 usual case of at most one outstanding Pushover receipt per failure. A
@@ -1164,6 +1176,11 @@ repeat of the same failure does not page it. That firing is at most 5 minutes
 after the window closes. A window that expires because `ti-release` died, or
 because you forgot it, therefore cannot hide a broken install for more than its
 length plus 5 minutes.
+
+If maintenance holds the same run that opened an incident, a healthy
+sample taken after the hold can mark that run handled. A later failure
+recorded at or after the sample keeps the incident open and still gets
+its reminders.
 
 A window's close sends no message of its own. At the first firing after it,
 the reporter marks a recovered failure as handled and writes one

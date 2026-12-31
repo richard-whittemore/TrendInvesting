@@ -649,8 +649,8 @@ var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a
 // for.
 const unnamedRun = "unnamed"
 
-// recoveredKey marks an episode whose unit was seen well while a channel kept
-// its record because the resolve failed there: the episode is over.
+// recoveredKey marks an episode whose unit was seen well. Its channels
+// still need closing, but a new failure already starts a new episode.
 func recoveredKey(key string) string { return channelKey("recovered", key) }
 
 // failedRunKey records run as the latest later failed run of the episode
@@ -1232,7 +1232,7 @@ func splitUnits(list string) []string {
 // clock: current asks systemd for its state under the lock, so no older
 // sample can page or resolve on a newer run's word. A failed run is paged
 // once (failedRun), and not again while it is among the newest resolved runs
-// (the bounded handled record, written in the same save as the removal), and an inactive or active
+// (the bounded handled record, saved with the recovery), and an inactive or active
 // unit under any run resolves its episode (ADR 0019, "Alerting": each
 // incident once). The Gateway port guard, monitored or resolve-only,
 // resolves only when active with SubState=exited (guardLoaded), and a failure
@@ -1439,7 +1439,10 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				if !cutoff.IsZero() && !h.at.Before(cutoff) {
 					continue
 				}
-				handleRuns(u, unit, h.alertKey, strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit)), at)
+				// The hold covers only this run. A later failure of the
+				// same episode may be newer than the sample and still
+				// needs its reminders (ADR 0019, "Alerting").
+				markHandled(u, unit, at, strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit)))
 				changed = true
 			}
 			if window == nil || window().IsZero() {
@@ -1507,24 +1510,26 @@ func handledRun(u *unitState, unit, invocation string) bool {
 	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
-// handleRuns records the failed runs of the episode keyed key (its first run
-// and the latest later one noteLaterRun kept; intermediate runs are not
-// remembered) as resolved, keeping the newest maxHandledRuns of unit, ties
-// in time broken toward the greater invocation ID so eviction is
-// deterministic (ADR 0019, "Alerting": each incident once, within that
-// bound). It only changes u in memory: resolveKey's save then writes the record
-// and the episode's removal together, so no stored state holds one without the
-// other (ADR 0019: delivery state is durable).
+// handleRuns marks the opener and the latest later run handled only
+// when the sample covers the whole episode. resolveKey saves them with
+// the recovery (ADR 0019, "Alerting").
 func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
-	handle := func(invocation string) {
-		if invocation != unnamedRun {
-			u.sent[handledKey(unit, invocation)] = at
-		}
-	}
-	handle(episode)
+	runs := []string{episode}
 	for k := range u.sent {
 		if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
-			handle(strings.TrimSuffix(run, channelKey("", key)))
+			runs = append(runs, strings.TrimSuffix(run, channelKey("", key)))
+		}
+	}
+	markHandled(u, unit, at, runs...)
+}
+
+// markHandled keeps the newest maxHandledRuns of unit, breaking ties
+// toward the greater invocation ID (ADR 0019, "Alerting": each incident
+// once, within that bound). The unnamed placeholder identifies no run.
+func markHandled(u *unitState, unit string, at time.Time, runs ...string) {
+	for _, invocation := range runs {
+		if invocation != unnamedRun {
+			u.sent[handledKey(unit, invocation)] = at
 		}
 	}
 	prefix := channelKey("handled", unit+"/")
@@ -1659,6 +1664,17 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 // only the one marker, set afresh, and the channel's reminder count
 // (reminderCounts), while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
+	// Save the recovery before closing any incident. If the save after
+	// the close fails, the next failure must still page afresh and the
+	// old close can be retried (ADR 0019, "Alerting"). On a failed
+	// first save, leave the close pending and still make the final save:
+	// a transient fault must not lose the recovery or its error.
+	if u.repeats[recoveredKey(key)] == 0 {
+		u.repeats[recoveredKey(key)] = 1
+		if err := u.record(); err != nil {
+			return errors.Join(err, u.record())
+		}
+	}
 	counts := reminderCounts(u, key)
 	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)
 	for k, n := range counts {

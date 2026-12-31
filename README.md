@@ -555,6 +555,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The exception is a failed-unit page the reporter cannot record because it
   cannot lock or read `unit-failures.json`: that page goes to every channel, routed
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
+  The reporter saves a unit's recovery before closing its incident. If that
+  save fails, the check fails and other pages still go out with a warning.
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
   reset wait ends early, the reporter moves the saved end time back to
