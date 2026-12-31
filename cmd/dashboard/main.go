@@ -27,6 +27,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/maintenance"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
@@ -355,14 +356,15 @@ var errAbandoned = errors.New("the engine directory holds only abandoned starts"
 
 // reason says why a journal is not shown, without naming the server's paths.
 // A broken chain of runs never reaches it: the page shows it on the equity
-// card (load).
+// card (load). Only the reader's refusal of a file that does not verify is
+// named so (journalquery.ErrDoesNotVerify), never an error whose text says it.
 func reason(err error) string {
 	switch {
 	case errors.Is(err, errNoRun):
 		return "no run yet: the engine has not started a run"
 	case errors.Is(err, errAbandoned):
 		return "the engine started a run but recorded nothing past its header"
-	case strings.Contains(err.Error(), "does not verify"):
+	case errors.Is(err, journalquery.ErrDoesNotVerify):
 		return "journal does not verify"
 	}
 	return "journal unavailable"
@@ -650,12 +652,15 @@ func newLogCache(readFile func(string) ([]byte, error), open func(string) (io.Re
 }
 
 // cachedLog is what is kept of one log, or the reason it does not recover,
-// as of its size and modification time.
+// as of its size and modification time. refused is why the page refuses an
+// earlier run's log that recovers (logCache.earlier): its first records
+// still find the chain's head, but it is never history.
 type cachedLog struct {
 	size     int64
 	modified time.Time
 	recovery journal.Recovery
 	err      error
+	refused  error
 }
 
 func (c cachedLog) current(info fs.FileInfo) bool {
@@ -694,6 +699,7 @@ func (c *logCache) start(path string) (journal.Recovery, error) {
 	if errors.As(err, &readErr) {
 		return journal.Recovery{}, errUnreadable
 	}
+	err = unverified(err)
 	c.mu.Lock()
 	c.starts[path] = cachedLog{size: info.Size(), modified: info.ModTime(), recovery: recovery, err: err}
 	c.mu.Unlock()
@@ -701,7 +707,11 @@ func (c *logCache) start(path string) (journal.Recovery, error) {
 }
 
 // earlier returns what the chain and the history read of the earlier run's
-// log at path (report.ForHistory). A file that cannot be read is not kept.
+// log at path (report.ForHistory). A file that cannot be read is not kept. A
+// log the page refuses for a reconciliation result recorded as an input
+// (report.RefuseEntryReconciliation, ADR 0019) is kept with that refusal and
+// never given as history, so the chain shows it as a broken link on every
+// read (docs/manual/alerts-and-dashboard.md, "The history across restarts").
 func (c *logCache) earlier(path string) (journal.Recovery, error) {
 	info, err := c.stat(path)
 	if err != nil {
@@ -712,18 +722,36 @@ func (c *logCache) earlier(path string) (journal.Recovery, error) {
 	hit, ok := c.histories[path]
 	c.mu.Unlock()
 	if ok && hit.current(info) {
-		return hit.recovery, hit.err
+		return hit.history()
 	}
 	recovery, err := c.whole(path)
 	if errors.Is(err, errUnreadable) {
 		return journal.Recovery{}, err
 	}
 	kept := cachedLog{size: info.Size(), modified: info.ModTime(), recovery: report.ForHistory(recovery, c.benchmark), err: err}
+	// Damage after the committed groups (an oversized final fragment) comes
+	// back beside them, so their refusal is checked too and wraps first:
+	// the chain gives the evidence-preservation stop, with the damage named
+	// beside it (AGENTS.md rule 6).
+	if refused := report.RefuseEntryReconciliation(recovery.Entries); refused != nil && err != nil {
+		kept.refused = fmt.Errorf("%w; %w", refused, err)
+	} else {
+		kept.refused = refused
+	}
 	c.mu.Lock()
 	c.histories[path] = kept
 	delete(c.starts, path)
 	c.mu.Unlock()
-	return kept.recovery, kept.err
+	return kept.history()
+}
+
+// history is what an earlier run's kept log gives the chain: its refusal
+// when the page refuses it, so the chain shows it as a broken link.
+func (c cachedLog) history() (journal.Recovery, error) {
+	if c.refused != nil {
+		return journal.Recovery{}, c.refused
+	}
+	return c.recovery, c.err
 }
 
 // errUnreadable is a log file that cannot be read; the reason is not shown,
@@ -737,8 +765,33 @@ func (c *logCache) whole(path string) (journal.Recovery, error) {
 	if err != nil {
 		return journal.Recovery{}, errUnreadable
 	}
-	return journal.RecoverLog(bytes.NewReader(raw))
+	recovery, err := journal.RecoverLog(bytes.NewReader(raw))
+	return recovery, unverified(err)
 }
+
+// unverified names err, a refusal of a log the page could read, as a log
+// that does not verify (journalquery.ErrDoesNotVerify), as the reader names
+// damage further into the head log, so damage met while finding the current
+// run is named so too. A read fault is errUnreadable before it gets here, and
+// a log that repeats a key is left as it is: its own refusal, never named
+// damage (docs/runbooks/durable-log.md, "A log that repeats a key").
+func unverified(err error) error {
+	var repeated *journal.RepeatedKeyError
+	if err == nil || errors.As(err, &repeated) {
+		return err
+	}
+	return unverifiedLog{err}
+}
+
+// unverifiedLog is unverified's refusal: it prints and unwraps to the
+// recovery's own error and matches journalquery.ErrDoesNotVerify.
+type unverifiedLog struct{ err error }
+
+func (u unverifiedLog) Error() string { return u.err.Error() }
+
+func (u unverifiedLog) Unwrap() error { return u.err }
+
+func (unverifiedLog) Is(target error) bool { return target == journalquery.ErrDoesNotVerify }
 
 // tiedWhole is whole for a log that ties for the chain's head, kept by its
 // size and modification time. A file that cannot be read is not kept.

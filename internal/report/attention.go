@@ -56,8 +56,16 @@ func OpenInformation(alerts []Alert) string {
 // WhatToDoAbout selects the phone instruction when a title covers several
 // causes (alerts-and-dashboard.md, "Pushover details"). A reconciliation for
 // information skips the recovery runbook. A Flex expiry gives the renewal
-// instruction without copying journal text to the phone.
+// instruction without copying journal text to the phone. A break at an
+// earlier log refused for a reconciliation result recorded as an input,
+// told by its key's historyReconciliationInputMarker, gives only the stop
+// that leaves that log exactly as it is, never the restore advice
+// (AGENTS.md rule 6; alerts-and-dashboard.md, "The history across
+// restarts").
 func WhatToDoAbout(a Alert) string {
+	if a.Kind == KindHistoryUnavailable && strings.HasSuffix(a.Key, historyReconciliationInputMarker) {
+		return historyReconciliationInputDo
+	}
 	if a.Kind == KindReconciliation && a.Attention() == ForInformation {
 		return "Nothing now, if you moved money that day; otherwise check IBKR's activity for the transfer (docs/manual/reconciliation.md, \"A deposit or withdrawal you make\")."
 	}
