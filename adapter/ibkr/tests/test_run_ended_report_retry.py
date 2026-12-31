@@ -6,6 +6,8 @@ after a later one. A retry that would list anything new is refused with
 nothing changed, a stop for a person (docs/manual/redelivery.md, "Who runs
 the commands"). Exercised against synthetic logs and the fake gateway.
 """
+import contextlib
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -95,14 +97,14 @@ class ReportRetryTests(unittest.TestCase):
                 self.resolve(aside=aside)
         self.assertEqual(self.pending.load(), self.waiting)
 
-    def assert_refused_unchanged(self, *, aside=False):
+    def assert_refused_unchanged(self, *, aside=False, cause="this retry would list new entries"):
         """The retry refuses before any write, twice, with every file byte for byte as it was."""
         before = snapshot(self.site.dir.name)
         for _ in range(2):
             with writers_watched() as writes, self.assertRaises(relay.ResolveRefused) as caught:
                 self.resolve(aside=aside)
             for part in ("this command changed nothing", self.ident, "already settled in .run-ended",
-                         "this retry would list new entries", "Leave the adapter stopped"):
+                         cause, "Leave the adapter stopped"):
                 self.assertIn(part, str(caught.exception))
             for write in writes:
                 write.assert_not_called()
@@ -249,6 +251,87 @@ class ReportRetryTests(unittest.TestCase):
                          [(self.waiting, [early]), (self.waiting, [late])])
         self.assertIsNone(self.pending.load())
         self.assertEqual(self.outbox.load(), [])
+
+    def test_a_changed_copy_under_the_settled_inputs_id_is_refused(self):
+        # One ID, one input (ADR 0027, the restart model): a queued entry
+        # under the input's ID that is not the settled report is never struck.
+        def changed_status(entry):
+            entry["payload"]["status"] = "filled"
+
+        def changed_fill(entry):
+            entry["payload"]["quantity"] += 1
+
+        def changed_type(entry):
+            entry["schema_version"] = float(entry["schema_version"])
+
+        for version, change in ((2, changed_status), (2, changed_type), (5, changed_fill), (5, changed_type)):
+            for stop in ("strike_all", "clear"):
+                with self.subTest(version=version, change=change.__name__, stop=stop):
+                    self.left_by_an_earlier_run(version)
+                    self.outbox.append(lifecycle("cancel", "canceled"))
+                    original = self.outbox.load()[0]
+                    self.assertEqual(original["id"], self.ident)
+                    self.interrupt(stop)
+                    copy = dict(original, payload=dict(original["payload"]))
+                    change(copy)
+                    self.outbox._write([e for e in self.outbox.load() if e["id"] != self.ident] + [copy])
+                    self.assert_refused_unchanged(cause="does not match the settled input")
+
+    def test_an_unchanged_copy_under_the_settled_inputs_id_is_still_struck(self):
+        self.left_by_an_earlier_run(5)
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        self.interrupt("strike_all")
+        self.resolve()
+        self.assertIsNone(self.pending.load())
+        self.assertEqual(self.outbox.load(), [])
+
+    def test_a_queued_report_with_an_unreadable_broker_order_id_is_refused(self):
+        # The log search leaves the earlier run's log out and the client order
+        # ID is another; an IBKR order ID that cannot be read may still name a
+        # settled order, so it counts as one (fail closed, AGENTS.md rule 5).
+        for order_id in ("order:11:bad", None, 7, ["order:11:7"], {"order": 7}):
+            with self.subTest(order_id=order_id):
+                self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+                self.outbox.append(lifecycle("cancel", "canceled"))
+                self.interrupt("clear")
+                late = lifecycle("late", "submitted", "tw-paper-9")
+                late["payload"]["order_id"] = order_id
+                self.outbox.append(late)
+                self.assert_refused_unchanged()
+
+    def test_a_settlement_holding_an_unreadable_broker_order_id_refuses_a_retry_with_a_queued_report(self):
+        # The settlement's own cancellation states an IBKR order ID that
+        # cannot be read, so which order it names is unknown: a queued report
+        # on any order may be on that one (fail closed, AGENTS.md rule 5).
+        self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+        cancel = lifecycle("cancel", "canceled")
+        cancel["payload"]["order_id"] = "order:11:8x"
+        self.outbox.append(cancel)
+        self.interrupt("clear")
+        late = lifecycle("late", "submitted", "tw-paper-9")
+        late["payload"]["order_id"] = "order:11:8"
+        self.outbox.append(late)
+        self.assert_refused_unchanged()
+
+    def test_the_command_refusing_an_addition_still_shows_what_the_settlement_set_aside(self):
+        self.left_by_an_earlier_run()
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        self.outbox.append(dict(id="order-retired:tw-bad", event_type=relay.RETIRED_TYPE, schema_version=99,
+                                event_time=test_loop.SESSION_CLOSED, payload={"account_id": ACCOUNT}))
+        self.interrupt("clear", aside=True)
+        [line] = self.pending.run_ended()
+        [text] = line["set_aside"]
+        self.outbox.append(lifecycle("unrelated", "submitted", OTHER))
+        before = snapshot(self.site.dir.name)
+        printed, error = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            self.assertEqual(relay.main(["resolve", "--run-ended", self.site.pending, self.ident, "--journal",
+                                         str(self.fresh.path), "--reason", "fresh run", "--set-aside-malformed"]), 1)
+        self.assertIn("this retry would list new entries", error.getvalue())
+        for part in ("set aside outbox entry order-retired:tw-bad", "by hand", relay.mask_account_numbers(text)):
+            self.assertIn(part, printed.getvalue())
+        self.assertNotIn(ACCOUNT, printed.getvalue(), "printed masked (ADR 0028)")
+        self.assertEqual(snapshot(self.site.dir.name), before)
 
 
 if __name__ == "__main__":

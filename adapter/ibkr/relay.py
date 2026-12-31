@@ -571,7 +571,16 @@ class HandoverRecordInvalid(ValueError):
 
 
 class ResolveRefused(ValueError):
-    """The resolve command refused a decision and changed nothing unless it raised SettledNotCleared."""
+    """The resolve command refused a decision and changed nothing unless it raised SettledNotCleared.
+
+    set_aside holds the entry texts an earlier settlement already set aside,
+    to show the owner even on a refusal (docs/manual/redelivery.md, "Who
+    runs the commands").
+    """
+
+    def __init__(self, message, set_aside=()):
+        super().__init__(message)
+        self.set_aside = list(set_aside)
 
 
 class SettledNotCleared(ResolveRefused):
@@ -582,8 +591,7 @@ class SettledNotCleared(ResolveRefused):
     """
 
     def __init__(self, message, set_aside):
-        super().__init__(message)
-        self.set_aside = set_aside
+        super().__init__(message, set_aside)
 
 
 class EarlierRunInput(Exception):
@@ -3053,29 +3061,60 @@ def _earlier_logs(pending, engine_log_path, waiting):
     return run_logs(engine_log_path, since, settled=pending.settled_orders())[1:]
 
 
+def _broker_order_key(order_id):
+    """The journal's key (reports._order_key) for a report's IBKR order ID, or None if it cannot be read.
+
+    Only text of the form "order:<clientId>:<orderId>" can be read; any
+    other value, of any JSON type, cannot.
+    """
+    if not _is_text(order_id):
+        return None
+    try:
+        return _order_key(order_id)
+    except (TypeError, ValueError):
+        return None
+
+
 def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed, listed):
     """Refuse (ResolveRefused) a retry of a settled report's settlement that would add anything to it.
 
     previous holds the settlement lines already recorded for input_id, a
     lifecycle or fill report. The restart journal seeds each line's input
     before its outbox entries (loop.AdapterLoop._journalled,
-    reports.OrderReportJournal._seed), so a further line would repeat the
-    report after a later status of its order, a terminal one included, and
-    bring back a working status for an ended order. So a retry lists
-    nothing new: an entry behind the input (behind), a set-aside text no
+    reports.OrderReportJournal._seed), so a further line repeats the report
+    after the first line's entries: a repeated lifecycle input can
+    overwrite a later status of its order, a terminal one included, and
+    bring back a working status for an ended order. Not every addition
+    would, but the command conservatively refuses every one for a settled
+    report input: an entry behind the input (behind), a set-aside text no
     line names (unnamed), or a queued report, not yet listed (listed), on
     an order the settlement itself names (its input, its outbox entries or
     its unsent orders, by client order ID or by IBKR order ID, which the
     journal keys an order by) refuses it. That last holds whatever the
     session-bounded log search (run_logs) returns: the settlement's own
     cancellation can end the order and leave its run's log out of the
-    search. A report whose IBKR order ID cannot be read as numbers counts
-    as naming one. No addition is exempt: the refusal is a stop for a
-    person, made before any write, with nothing changed
-    (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
-    AGENTS.md rule 5).
+    search. An IBKR order ID that cannot be read (_broker_order_key), on a
+    queued report or in the settlement, counts as naming one. An entry
+    queued under input_id itself must be the settled input, compared as the
+    loop compares one (loop.AdapterLoop._is_settled_copy; ADR 0027, the
+    restart model), or the retry is refused. No addition is exempt: the
+    refusal is a stop for a person, made before any write, with nothing
+    changed; it carries the set-aside texts the lines already name, for
+    their notices (docs/manual/redelivery.md, "Who runs the commands";
+    fail closed, AGENTS.md rule 5).
     """
-    cids, keys = set(), set()
+    from loop import AdapterLoop  # loop imports relay, so only once both are loaded
+
+    named = [t for line in previous for t in line.get("set_aside", ())]
+    for entry in queued:
+        if entry["id"] == input_id and ("envelope" in entry or not all(
+                AdapterLoop._is_settled_copy(entry, line["input"]) for line in previous)):
+            raise ResolveRefused(
+                "this command changed nothing: input {} is already settled in .run-ended and outbox entry {} under "
+                "its ID does not match the settled input. Leave the adapter stopped and start nothing; keep the "
+                "files as they are, check IBKR's orders and executions and give this message to the "
+                "supervisor".format(_shown_id(input_id), _shown_id(entry["id"])), named)
+    cids, keys, unread = set(), set(), False
     for line in previous:
         cids.update(line["unsent"])
         for record in [line["input"]] + line["outbox"]:
@@ -3084,23 +3123,21 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
                 continue
             if _is_text(payload.get("client_order_id")):
                 cids.add(payload["client_order_id"])
-            try:
-                key = _order_key(payload["order_id"]) if "order_id" in payload else None
-            except ValueError:
-                key = None
-            if key is not None:
-                keys.add(key)
+            if "order_id" in payload:
+                key = _broker_order_key(payload["order_id"])
+                if key is not None:
+                    keys.add(key)
+                elif record.get("type", record.get("event_type")) in (LIFECYCLE_TYPE, FILL_TYPE):
+                    unread = True
 
     def names_a_settled_order(entry):
         payload = entry["payload"]
-        if _is_text(payload.get("client_order_id")) and payload["client_order_id"] in cids:
+        if unread or (_is_text(payload.get("client_order_id")) and payload["client_order_id"] in cids):
             return True
         if "order_id" not in payload:
             return False
-        try:
-            return _order_key(payload["order_id"]) in keys
-        except ValueError:
-            return True
+        key = _broker_order_key(payload["order_id"])
+        return key is None or key in keys
 
     new = [e for e in queued if e["id"] != input_id and e["id"] not in listed
            and e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)
@@ -3111,9 +3148,10 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
             shown.append("{} set-aside text(s)".format(len(unnamed)))
         raise ResolveRefused(
             "this command changed nothing: input {} is already settled in .run-ended and this retry would list new "
-            "entries ({}), which would repeat that report after a later status of its order. Leave the adapter "
-            "stopped and start nothing; keep the files as they are, check IBKR's orders and executions and give "
-            "this message to the supervisor".format(_shown_id(input_id), ", ".join(shown)))
+            "entries ({}); a second line would repeat that report, which can overwrite a later status of its "
+            "order, so every addition is refused. Leave the adapter stopped and start nothing; keep the files as "
+            "they are, check IBKR's orders and executions and give this message to the "
+            "supervisor".format(_shown_id(input_id), ", ".join(shown)), named)
 
 
 def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, set_aside_malformed=False):
@@ -4960,7 +4998,7 @@ def main(argv=None, today=None):
             try:
                 aside = resolve_run_ended(pending, args.client_order_id, args.reason, args.journal, today=today,
                                           set_aside_malformed=args.set_aside_malformed)
-            except SettledNotCleared as err:
+            except ResolveRefused as err:
                 show_set_aside(err.set_aside)
                 raise
             show_set_aside(aside)
