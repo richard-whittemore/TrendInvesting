@@ -752,6 +752,14 @@ class ActionsTest(unittest.TestCase):
                         history.load_actions(d, "dividends", day, day)
                     self.assertIn(destination, str(cm.exception))
 
+    def test_load_actions_refuses_a_row_that_is_not_an_object_as_corrupt(self):
+        for tickers in (None, {"A"}):
+            with self.subTest(tickers=tickers), tempfile.TemporaryDirectory() as d:
+                path = write_window(d, "dividends", "2026-03-01", "2026-03-27", [None])
+                with self.assertRaises(record.Corrupt) as refused:
+                    history.load_actions(d, "dividends", D(2026, 3, 1), D(2026, 3, 27), tickers=tickers)
+                self.assertIn(path, str(refused.exception))
+
     def test_load_actions_refuses_a_misnamed_window_before_reporting_a_row_conflict(self):
         dividend = dict(id="DA", ticker="A", ex_dividend_date="2026-03-12", currency="USD", cash_amount=0.5)
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as elsewhere:

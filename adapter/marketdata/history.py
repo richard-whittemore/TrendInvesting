@@ -216,11 +216,20 @@ def _verify_window(path, kind, first, last):
                                  "for a person".format(path, kind, first, last, field, header.get(field)))
 
 
-def _window_rows(path, kind, header):
-    """Check the window against its file name once the digest has passed.
-    Drain the iterator before reporting row errors so corruption takes
-    precedence (docs/manual/market-data.md, "The daily data job")."""
-    yield from record.iter_rows(path, header)
+def window_rows(path, kind, header):
+    """The rows of the ``kind`` recording at ``path``, filling ``header``; once
+    the digest has passed, refuses (Corrupt, for a person) a recording whose
+    kind or window does not match its file name, or one with a row that is not
+    an object. Callers drain the iterator before reporting row errors so
+    corruption takes precedence (docs/manual/market-data.md, "The daily data job")."""
+    rows = record.iter_rows(path, header)
+    for row in rows:
+        if not isinstance(row, dict):
+            for _ in rows:   # to the end, for the digest's check
+                pass
+            raise record.Corrupt("{}: the {} recording holds a row that is not an object; "
+                                 "this stops the job for a person".format(path, kind))
+        yield row
     if (header.get("kind") != kind or not header.get("from") or not header.get("session")
             or os.path.basename(path) != record.filename(header)):
         raise record.Corrupt("{}: the {} recording's kind or window does not match its file name; "
@@ -265,13 +274,13 @@ def load_actions(directory, kind, first, last, tickers=None, *, members=frozense
     if tickers is not None:
         relevant = set()
         for path in paths:
-            for r in _window_rows(path, kind, {}):
+            for r in window_rows(path, kind, {}):
                 row_id, ticker = r.get("id"), r.get("ticker")
                 if isinstance(ticker, str) and ticker in tickers and isinstance(row_id, str) and row_id.strip():
                     relevant.add(row_id)
     for path in paths:
         rec = {}
-        read = _window_rows(path, kind, rec)
+        read = window_rows(path, kind, rec)
         for r in read:
             row_id, ticker = r.get("id"), r.get("ticker")
             if tickers is not None and isinstance(ticker, str) and ticker.strip() and ticker not in tickers:
