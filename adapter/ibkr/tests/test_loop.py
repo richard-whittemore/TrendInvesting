@@ -5591,6 +5591,8 @@ class LoopTests(unittest.TestCase):
                     settle_ended_run(pending, self.engine_log, "owner", "the run ended")
                 self.assertIn(str(self.engine_lock), str(refused.exception))
                 self.assertIn(diagnostic, str(refused.exception))
+                self.assertIn("nothing is settled", str(refused.exception))
+                self.assertNotIn("the adapter's", str(refused.exception))
                 if isinstance(fail_at, int):
                     self.assertIs(refused.exception.__cause__, io_error)
             else:

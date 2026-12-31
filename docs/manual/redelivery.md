@@ -167,6 +167,11 @@ Re-delivery closes that gap:
   writes. If either check fails, the command creates no settlement and
   withdraws none. Existing `.never-sent` lines stay unchanged. Any that
   apply still count when supplied to `operator approve -never-sent`.
+  A refusal that says the lock "changed, or is not a regular file with
+  one link" means someone moved, linked or replaced the file in the
+  engine's state folder: find out who before anything else. Confirm the
+  engine is stopped, then check IBKR and sell by hand any sale still
+  needed. Don't create a new `engine.lock`.
 
   **Never remove or replace `engine.lock`.** The checks cannot detect a
   replacement made before the command opens the file or after the last

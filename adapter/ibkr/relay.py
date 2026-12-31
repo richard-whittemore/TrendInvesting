@@ -3307,7 +3307,8 @@ def _ended_instance(engine_log_path):
     open or after the last check.
     """
     path = os.path.join(os.path.dirname(engine_log_path), ENGINE_LOCK)
-    irregular = "the engine's instance lock {} is not a regular file".format(path)
+    irregular = ("the engine's instance lock {} is not a regular file: whether the run of {} has ended cannot be "
+                 "proved, so nothing is settled".format(path, engine_log_path))
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -3325,7 +3326,9 @@ def _ended_instance(engine_log_path):
         try:
             opened = os.fstat(fd)
         except OSError as err:
-            raise ResolveRefused("the engine's instance lock {} cannot be inspected ({})".format(path, err)) from err
+            raise ResolveRefused("the engine's instance lock {} cannot be inspected ({}): whether the run of {} has "
+                                 "ended cannot be proved, so nothing is settled".format(
+                                     path, err, engine_log_path)) from err
         if not stat.S_ISREG(opened.st_mode):
             raise ResolveRefused(irregular)
         try:
@@ -3346,12 +3349,22 @@ def _ended_instance(engine_log_path):
 
 
 def _engine_lock_intact(fd, engine_log_path):
-    """Require the shared lock to cover the one file at the engine's lock path (ADR 0019)."""
+    """Require the shared lock to cover the one file at the engine's lock path (ADR 0019).
+
+    A refusal names the engine's state folder, not the adapter's, and says
+    nothing is settled or withdrawn (docs/manual/redelivery.md).
+    """
     path = os.path.join(os.path.dirname(engine_log_path), ENGINE_LOCK)
+    unproved = ("whether the run of {} has ended cannot be proved, so nothing is settled or withdrawn; check the "
+                "engine's state folder {} (docs/manual/redelivery.md)".format(engine_log_path, os.path.dirname(path)))
     try:
         _lock_intact(fd, path)
+    except ResolveRefused as err:
+        raise ResolveRefused("the engine's instance lock {} changed, or is not a regular file with one link: "
+                             "{}".format(path, unproved)) from err
     except OSError as err:
-        raise ResolveRefused("the engine's instance lock {} cannot be inspected ({})".format(path, err)) from err
+        raise ResolveRefused("the engine's instance lock {} cannot be inspected ({}): {}".format(
+            path, err, unproved)) from err
 
 
 def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, ended, by, reason, now):
