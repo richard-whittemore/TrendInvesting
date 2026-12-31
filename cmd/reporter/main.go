@@ -275,8 +275,14 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the paging policy. Otherwise each failed firing could restart its
 	// wait (docs/manual/server.md, "After a clock step"; ADR 0019, "Alerting").
 	var unsavedSends []string
+	// A delivery under a refused count's missing key is not saved: the key
+	// beside the kept count would read it back as valid. So the alert is sent
+	// at every firing until the count is corrected (ADR 0019, "Alerting":
+	// fail closed, a page is never withheld; alerts-and-dashboard.md, "The
+	// delivery rules").
+	keyless := st.keyless()
 	record := func() error {
-		err := saveState(*statePath, seen, sent, keepRefused(repeats, refusedCounts), baselines)
+		err := saveState(*statePath, withoutKeys(seen, keyless), withoutKeys(sent, keyless), keepRefused(repeats, refusedCounts), baselines)
 		if err != nil {
 			setNote(stateNotWritten)
 		} else {
@@ -1604,10 +1610,11 @@ type firingState struct {
 	refused   map[string]int
 }
 
-// errCountWithoutKey is an ordinary channel repeat count in the account's
-// state with no matching delivery key, which would turn a due repeat into a
-// first delivery. It names no key, as errCountOutOfRange does
-// (alerts-and-dashboard.md, "The delivery rules").
+// errCountWithoutKey is an ordinary channel repeat count with no matching
+// delivery key in a delivery state file (the account's state or the shared
+// unit-failure record), which would turn a due repeat into a first delivery.
+// It names no key, as errCountOutOfRange does (alerts-and-dashboard.md, "The
+// delivery rules").
 var errCountWithoutKey = errors.New("repeat count without a matching delivery key")
 
 // countRefusal reports the reasons for refusing counts on channel, or on
@@ -1631,6 +1638,30 @@ func (st firingState) countRefusal(channel string) error {
 		return errCountWithoutKey
 	}
 	return nil
+}
+
+// keyless are the refused counts whose delivery key the file lacked, other
+// than bookkeeping counts (alerts-and-dashboard.md, "The delivery rules").
+func (st firingState) keyless() []string {
+	var out []string
+	for key := range st.refused {
+		if !st.seen[key] && !repeatBookkeeping(key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// withoutKeys is m without keys, cloned only when there is one to drop.
+func withoutKeys[V any](m map[string]V, keys []string) map[string]V {
+	if len(keys) == 0 {
+		return m
+	}
+	out := maps.Clone(m)
+	for _, k := range keys {
+		delete(out, k)
+	}
+	return out
 }
 
 // readState is the state file's bytes, or nil when there is no file.

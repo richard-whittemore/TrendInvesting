@@ -61,6 +61,9 @@ func WhatToDoAbout(a Alert) string {
 	if a.Kind == KindReconciliation && a.Attention() == ForInformation {
 		return "Nothing now, if you moved money that day; otherwise check IBKR's activity for the transfer (docs/manual/reconciliation.md, \"A deposit or withdrawal you make\")."
 	}
+	if a.Kind == KindChannelRefused && strings.Contains(a.Body, recordsNotAtFault) {
+		return recordsRefusedDo
+	}
 	const expired = "error 1012: token expired: generate a new one with that account's paper login"
 	if a.Kind == KindUnitFailed && strings.HasPrefix(a.Key, "unit-failed:ti-flex@") {
 		_, field, _ := strings.Cut(a.Body, unitFailedReasonLabel)

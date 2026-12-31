@@ -1922,9 +1922,20 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 // dashboard, "What can go wrong"). The key is the set-aside alert's.
 func ChannelRecordsRefusedAlert(account, channel string, err error, at time.Time) Alert {
 	a := ChannelRefusedAlert(account, channel, err, at)
-	a.Body = fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels. The secrets are not at fault: keep the state file as it is (do not move or edit it yourself) and see the manual's alerts and dashboard chapter, \"What can go wrong\", for the refused repeat counts, and journalctl -u ti-reporter@<instance>.", channel, err)
+	a.Body = fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels. "+recordsNotAtFault+" (do not move or edit it yourself) and see the manual's alerts and dashboard chapter, \"What can go wrong\", for the refused repeat counts, and journalctl -u ti-reporter@<instance>.", channel, err)
 	return a
 }
+
+// recordsNotAtFault opens what to do about ChannelRecordsRefusedAlert in its
+// body, and WhatToDoAbout finds the alert by it (alerts-and-dashboard.md,
+// "Pushover details").
+const recordsNotAtFault = "The secrets are not at fault: keep the state file as it is"
+
+// recordsRefusedDo is the phone's line for ChannelRecordsRefusedAlert. The
+// phone shows no body, and the key keeps the incident's first cause, so the
+// line names neither the secrets nor a cause (alerts-and-dashboard.md,
+// "Pushover details" and "The delivery rules").
+const recordsRefusedDo = recordsNotAtFault + ", without moving or editing it, and have its refused repeat count corrected; journalctl -u ti-reporter@<instance> gives the cause, which the alert's key may not."
 
 // ChannelRepeatedAlert reports that -channel names a channel again. Only the
 // first entry is used, so nothing about delivery changes; the extra entry is

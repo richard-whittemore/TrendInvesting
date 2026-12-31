@@ -110,3 +110,82 @@ func TestRepeatCountWithKeyLoadsWithoutSendTime(t *testing.T) {
 		t.Errorf("matching delivery: keys %v, counts %v, error %v", seen, counts, err)
 	}
 }
+
+// A phone delivery must not recreate the missing key beside a refused count:
+// the count would then be read back as valid at the next firing. So the
+// delivery is not recorded, the count stays refused and kept, and the alert
+// is sent again at every firing until the count is corrected (ADR 0019,
+// "Alerting": fail closed, a page is never withheld; alerts-and-dashboard.md,
+// "The delivery rules").
+func TestPhoneDeliveryDoesNotReviveARepeatCountWithoutKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "boost.reporter.json")
+	entries := haltedEntries(t)
+	halt := alertKey(t, entries, report.KindHalted)
+	keys := []string{channelKey("ntfy", halt), channelKey("pushover", halt)}
+	writeFileT(t, path, fmt.Sprintf(`{"keys":[],"repeats":{%q:17,%q:17}}`, keys[0], keys[1]))
+	settings := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost,
+		"TI_PUSHOVER_APP_TOKEN": "synthetic", "TI_PUSHOVER_USER_KEY": "synthetic"}
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	args := []string{"-journal", writeRun(t, dir, entries), "-state", path, "-channel", "ntfy,pushover"}
+	for i, at := range []time.Time{t0, t0.Add(time.Minute)} {
+		err := run(args, env(settings), func() time.Time { return at }, io.Discard, client)
+		if !errors.Is(err, errCountWithoutKey) {
+			t.Fatalf("firing %d: want the keyless counts refused, got %v", i+1, err)
+		}
+		st, err := loadFiringState(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range keys {
+			if _, used := st.repeats[key]; used || st.refused[key] != 17 || st.seen[key] {
+				t.Fatalf("firing %d: want %s refused and kept without its key, got %+v", i+1, key, st)
+			}
+		}
+		if got := count(r.to(ntfyHost), "engine halted"); got != i+1 {
+			t.Errorf("firing %d: %d halt pages on ntfy, want one per firing", i+1, got)
+		}
+		if got := count(pushoverMessages(t, r), "engine halted"); got != i+1 {
+			t.Errorf("firing %d: %d halt pages on Pushover, want one per firing", i+1, got)
+		}
+	}
+}
+
+// The phone gets no body, so its instruction for a records set-aside must
+// not send the owner to the secrets, nor rest on the cause in the alert's
+// key, which keeps the incident's first cause: a page for a missing key alone
+// says the same, and the incident is still paged once across both causes
+// (alerts-and-dashboard.md, "Pushover details" and "The delivery rules").
+func TestRecordsSetAsidePhoneCopyNamesNoSecretsFix(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "boost.reporter.json")
+	entries := haltedEntries(t)
+	halt := alertKey(t, entries, report.KindHalted)
+	writeFileT(t, path, fmt.Sprintf(`{"keys":[],"repeats":{%q:17}}`, channelKey(issuesChannel, halt)))
+	settings := issuesEnv("https://github.test")
+	settings["TI_PUSHOVER_APP_TOKEN"], settings["TI_PUSHOVER_USER_KEY"] = "synthetic", "synthetic"
+	r := &relay{sent: map[string][]string{}}
+	client := &http.Client{Transport: r}
+	args := []string{"-journal", writeRun(t, dir, entries), "-state", path, "-channel", "pushover," + issuesChannel}
+	if err := run(args, env(settings), func() time.Time { return t0 }, io.Discard, client); !errors.Is(err, errCountWithoutKey) {
+		t.Fatalf("want the keyless count refused, got %v", err)
+	}
+	var aside []string
+	for _, m := range pushoverMessages(t, r) {
+		if strings.Contains(m, "cannot deliver to "+issuesChannel) {
+			aside = append(aside, m)
+		}
+	}
+	if len(aside) != 1 || strings.Contains(aside[0], "secrets.env") || !strings.Contains(aside[0], "The secrets are not at fault") ||
+		!strings.Contains(aside[0], "journalctl -u ti-reporter@<instance> gives the cause") {
+		t.Fatalf("want one records set-aside page with the records instruction, got %q", aside)
+	}
+	setStateCount(t, path, unclosedKey(halt, 1), -1)
+	if err := run(args, env(settings), func() time.Time { return t0.Add(time.Minute) }, io.Discard, client); !errors.Is(err, errCountOutOfRange) {
+		t.Fatalf("want the out-of-range count refused too, got %v", err)
+	}
+	if got := count(pushoverMessages(t, r), "cannot deliver to "+issuesChannel); got != 1 {
+		t.Errorf("got %d records set-aside pages on Pushover, want one for the continuing incident", got)
+	}
+}
