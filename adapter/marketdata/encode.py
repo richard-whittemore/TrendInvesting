@@ -98,6 +98,7 @@ import array
 import bisect
 import collections
 import datetime as dt
+import fnmatch
 import glob
 import hashlib
 import json
@@ -300,10 +301,14 @@ def list_recordings(directory):
     recording in ``directory``: the listing a multi-pass reader takes once,
     so every pass reads the same files (iter_sessions)."""
     out = {}
-    for pattern in ("grouped_*.json", "universe_*.json", "sectors-*_*.json", fx.KIND + "_*.json"):
-        for path in glob.glob(os.path.join(directory, pattern)):
-            st = os.stat(path)
-            out[os.path.basename(path)] = (st.st_ino, st.st_size, st.st_mtime_ns)
+    patterns = ("grouped_*.json", "universe_*.json", "sectors-*_*.json", fx.KIND + "_*.json")
+    # glob suppresses errors even partway through iteration, which can silently select older sector
+    # labels (manual, Market data, "A job for the IRAs").
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in patterns):
+                st = os.stat(entry.path)
+                out[entry.name] = (st.st_ino, st.st_size, st.st_mtime_ns)
     return out
 
 

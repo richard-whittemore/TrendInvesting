@@ -1,5 +1,6 @@
 """Refusals before a stream is published (manual, Market data, "A session the exchange cancels"
 and "A job for the IRAs"). Synthetic data only, no network."""
+import contextlib
 import datetime as dt
 import errno
 import json
@@ -105,6 +106,23 @@ class StreamAssemblyTest(unittest.TestCase):
         self.assertFalse(job.path(NEXT).exists())
         self.assertEqual((job.data / "sectors-iwv_2026-11-30.json").read_text(), '{"record":')
 
+    def test_corrupt_labels_seven_days_before_the_span_stop_before_universe_creation(self):
+        job = self.job()
+        earlier = FIRST - dt.timedelta(days=7)
+        sectors.record_sectors(str(job.data), earlier, get=sector_pages, now=lambda: after_settle(earlier))
+        bad = job.data / "sectors-iwv_2026-11-16.json"
+        bad.write_text('{"record":')
+        result = job.main(after_settle(LAST), *BACKFILL)
+        self.assert_refused(result, str(bad))
+        self.assertFalse((job.data / "universe_2026-11-23.json").exists())
+        self.assertFalse(job.path(LAST).exists())
+
+    def test_damage_older_than_the_label_window_does_not_block_a_new_span(self):
+        job = self.job()
+        (job.data / "sectors-nasdaq_2026-11-13.json").write_text('{"record":')
+        status, _, err = job.main(after_settle(LAST), *BACKFILL)
+        self.assertEqual(status, 0, err)
+
     def test_latest_labels_are_saved_before_an_earlier_recording_refuses_the_firing(self):
         job = self.job()
         sectors.record_sectors(str(job.data), LAST, get=sector_pages, now=lambda: after_settle(LAST))
@@ -117,6 +135,20 @@ class StreamAssemblyTest(unittest.TestCase):
         for kind in ("sectors-iwv", "sectors-nasdaq"):
             rec = record.read(str(job.data / (kind + "_2026-12-01.json")))
             self.assertEqual(rec["session"], str(NEXT))
+
+    def test_sector_date_aliases_are_refused_before_recording_a_universe(self):
+        for alias in ("20261130", "2026-W49-1", ""):
+            with self.subTest(alias=alias):
+                job = self.job()
+                universe = job.data / "universe_2026-11-30.json"
+                universe.unlink()
+                sectors.record_sectors(str(job.data), LAST, get=sector_pages, now=lambda: after_settle(LAST))
+                name = "sectors-iwv_{}.json".format(alias)
+                (job.data / name).write_bytes((job.data / "sectors-iwv_2026-11-30.json").read_bytes())
+                result = job.main(after_settle(LAST), *BACKFILL)
+                self.assert_refused(result, "invalid sector recording name " + name)
+                self.assertFalse(universe.exists())
+                self.assertFalse(job.path(LAST).exists())
 
     def test_an_unreadable_sector_listing_refuses_instead_of_omitting_the_universe(self):
         job = self.job()
@@ -131,6 +163,77 @@ class StreamAssemblyTest(unittest.TestCase):
         with mock.patch.object(tidata, "_sector_dates", listing):
             result = job.main(tidata.quiet_until(LAST), *BACKFILL)
         self.assert_refused(result, "cannot list sector recordings")
+        self.assertFalse(job.path(LAST).exists())
+
+    def test_lookup_errors_cannot_force_a_month_end_omission_after_the_deadline(self):
+        for step, kind in (("_has_bars", "grouped"), ("_run_momentum", "universe"),
+                           ("_record_universe", "grouped"), ("_without_universe", "universe")):
+            with self.subTest(step=step):
+                job = self.job()
+                universe = job.data / "universe_2026-11-30.json"
+                if step == "_record_universe":
+                    universe.unlink()
+                else:
+                    record.write(str(job.data), {"kind": "grouped", "session": str(LAST), "source": "massive",
+                                                 "fetched_at": stamp(LAST), "adjusted": False,
+                                                 "bars": bars_for(LAST)})
+                path = str(job.data / (kind + "_2026-11-30.json"))
+                original = getattr(tidata, step)
+                failed = False
+
+                def transient(lookup):
+                    def once(p, *args, **kwargs):
+                        nonlocal failed
+                        if not failed and p == path:
+                            failed = True
+                            raise OSError(errno.EIO, "Input/output error", p) from OSError("disk")
+                        return lookup(p, *args, **kwargs)
+                    return once
+
+                def inject(*args, **kwargs):
+                    with mock.patch("os.stat", transient(os.stat)), mock.patch("os.lstat", transient(os.lstat)):
+                        return original(*args, **kwargs)
+
+                with mock.patch.object(tidata, step, inject):
+                    result = job.main(tidata.quiet_until(LAST), *BACKFILL)
+                self.assertTrue(failed)
+                self.assert_refused(result, path + " cannot be looked up")
+                self.assertFalse(job.path(LAST).exists())
+
+    def test_labelled_session_cannot_be_omitted_when_its_universe_vanishes(self):
+        job = self.job()
+        record.write(str(job.data), {"kind": "grouped", "session": str(LAST), "source": "massive",
+                                     "fetched_at": stamp(LAST), "adjusted": False, "bars": bars_for(LAST)})
+        original = tidata._without_universe
+
+        def disappear(*args, **kwargs):
+            (job.data / "universe_2026-11-30.json").unlink()
+            return original(*args, **kwargs)
+
+        with mock.patch.object(tidata, "_without_universe", disappear):
+            result = job.main(tidata.quiet_until(LAST), *BACKFILL)
+        self.assert_refused(result, "universe_2026-11-30.json")
+        self.assertFalse(job.path(LAST).exists())
+
+    def test_partial_encoder_listing_cannot_fall_back_to_friday_labels(self):
+        job = self.job()
+        sectors.record_sectors(str(job.data), DAY, get=sector_pages, now=lambda: after_settle(DAY))
+        listing, scan = encode.list_recordings, os.scandir
+
+        def partial(directory):
+            with scan(directory) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith("sectors-") and entry.name.endswith("_2026-11-30.json")):
+                        yield entry
+            raise OSError(errno.EIO, "interrupted sector scan", directory)
+
+        def interrupted(directory):
+            with mock.patch("os.scandir", lambda d: contextlib.closing(partial(d))):
+                return listing(directory)
+
+        with mock.patch.object(encode, "list_recordings", interrupted):
+            result = job.main(after_settle(LAST), *BACKFILL)
+        self.assert_refused(result, "interrupted sector scan")
         self.assertFalse(job.path(LAST).exists())
 
     def test_disappearing_universe_refuses_before_linking_or_listing_the_stream(self):
@@ -180,3 +283,13 @@ class StreamAssemblyTest(unittest.TestCase):
                 self.assertEqual(job.path(LAST).read_bytes(), stream)
                 self.assertFalse(job.path(NEXT).exists())
                 self.assertEqual(bad.read_text(), '{"record":')
+
+        # Replay omits this session's universe. A valid grouped recording in the lone sector
+        # file must still prevent adoption (manual, Market data, "A job for the IRAs").
+        misfiled = (job.data / "grouped_2026-11-30.json").read_bytes()
+        bad.write_bytes(misfiled)
+        self.assert_refused(job.main(after_settle(NEXT)), str(bad))
+        self.assertEqual(path.read_bytes(), manifest)
+        self.assertEqual(job.path(LAST).read_bytes(), stream)
+        self.assertEqual(bad.read_bytes(), misfiled)
+        self.assertFalse(job.path(NEXT).exists())

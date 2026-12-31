@@ -1,6 +1,7 @@
 """Tests for the sector-label recordings (GICS from iShares IWV, Nasdaq's
 screener as the fallback). Every response is synthetic; no network."""
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -218,6 +219,36 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW), [])
             self.assertEqual(opener.requests, [])
 
+    def test_sector_verification_requires_identity_and_source_layout_even_with_valid_digest(self):
+        iwv, nasdaq = records([("A", "Energy", "Equity")], [("A", "Energy")])
+        for rec in (iwv, nasdaq):
+            wrong = [None, {}, dict(rec, kind="grouped"), dict(rec, source="massive"),
+                     dict(rec, session="2026-03-26"), dict(rec, url=None), dict(rec, fetched_at=""),
+                     dict(rec, fetched_at="2026-03-27T12:00:00Z")]
+            if rec is iwv:
+                wrong.extend([dict(rec, body=None), dict(rec, body=""), dict(rec, body="not a CSV"),
+                              dict(rec, as_of=[])])
+            else:
+                wrong.extend(dict(rec, rows=rows) for rows in (
+                    [], [None], [{"symbol": "A"}], [{"symbol": "", "sector": "Energy"}],
+                    [{"symbol": "A", "sector": 1}]))
+            for bad in wrong:
+                with tempfile.TemporaryDirectory() as d, self.subTest(kind=rec["kind"], bad=bad):
+                    name = record.filename(rec)
+                    path = os.path.join(d, name)
+                    digest = hashlib.sha256(record.canonical(bad).encode()).hexdigest()
+                    with open(path, "w") as f:
+                        f.write(record.canonical({"record": bad, "sha256": digest}))
+                    with self.assertRaisesRegex(sectors.RefusedRecording, name):
+                        sectors.verify_recording(path, rec["kind"])
+
+    def test_replay_refuses_misfiled_sector_headers(self):
+        for rec in records([("A", "Energy", "Equity")], [("A", "Energy")]):
+            name = record.filename(rec)
+            for bad in (None, {}, dict(rec, source="massive"), dict(rec, session="2026-03-26")):
+                with self.subTest(name=name, bad=bad), self.assertRaisesRegex(sectors.RefusedRecording, name):
+                    sectors.latest("", rec["kind"], D(2026, 3, 27), paths=[name], read=lambda _: bad)
+
     def test_a_rerun_checks_the_screener_recording_a_row_at_a_time(self):
         # The screener recording is a list of rows: its rerun check never reads it whole. The iShares recording is
         # one text, which a check must hold whole anyway.
@@ -226,13 +257,12 @@ class RecordTest(unittest.TestCase):
                 record.write(d, rec)
             screener_path = os.path.join(d, "sectors-nasdaq_2026-03-27.json")
             get, _ = getter()
-            real_read, real_verify = record.read, record.verify
-            read, verified = [], []
-            with mock.patch.object(record, "read", lambda p, *a, **k: read.append(p) or real_read(p, *a, **k)), \
-                    mock.patch.object(record, "verify", lambda p, *a, **k: verified.append((p, k)) or real_verify(p, *a, **k)):
+            with mock.patch.object(record, "read", wraps=record.read) as read, \
+                    mock.patch.object(record, "stream_checked", wraps=record.stream_checked) as stream:
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
-            self.assertNotIn(screener_path, read)
-            self.assertEqual(verified, [(screener_path, {"key": "rows"})])
+            self.assertNotIn(mock.call(screener_path), read.call_args_list)
+            stream.assert_called_once_with(screener_path, mock.ANY, key="rows")
+            self.assertEqual(stream.call_args.args[1]["source"], sectors.NASDAQ_SOURCE)
 
     def test_a_corrupt_recording_found_on_a_rerun_is_refused_with_nothing_fetched_or_written(self):
         for kind in ("sectors-iwv", "sectors-nasdaq"):
@@ -349,6 +379,25 @@ class RecordTest(unittest.TestCase):
 
 
 class LatestTest(unittest.TestCase):
+    def test_latest_propagates_a_directory_read_error(self):
+        with mock.patch("os.scandir", side_effect=OSError("sector scan failed")), self.assertRaisesRegex(
+                OSError, "sector scan failed"):
+            sectors.latest("data", "sectors-iwv", D(2026, 3, 27))
+
+    def test_replay_refuses_duplicate_sector_dates_in_either_order(self):
+        iwv, _ = records([("A", "Energy", "Equity")], [])
+        name = record.filename(iwv)
+        alias = "sectors-iwv_20260327.json"
+        for paths in ([name, alias], [alias, name], [name, name]):
+            with self.subTest(paths=paths), self.assertRaises(sectors.RefusedRecording):
+                sectors.latest("", "sectors-iwv", D(2026, 3, 27), paths=paths, read=lambda _: iwv)
+
+    def test_sector_recording_day_requires_the_complete_name(self):
+        for name in (None, "", "sectors-iwv_.json", "sectors-iwv_2026-02-30.json",
+                     "sectors-iwv_2026-03-27.part", "sectors-xxx_2026-03-27.json"):
+            with self.subTest(name=name), self.assertRaisesRegex(sectors.RefusedRecording, "invalid sector recording name"):
+                sectors.recording_day(name, "sectors-iwv")
+
     def test_the_latest_recording_on_or_before_the_session_within_the_age_limit(self):
         with tempfile.TemporaryDirectory() as d:
             for session in ("2026-03-20", "2026-03-25", "2026-03-30"):

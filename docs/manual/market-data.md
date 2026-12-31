@@ -575,10 +575,10 @@ so it asks about every one in its history.
   wrong one to `/var/lib/trend-investing/data/quarantine/` and start the job
   again.
 - Anything else (an error, or an answer that "does not confirm" the day) is
-  no confirmation, and no file is written. A 403 for the latest day waits for
-  the next firing until 08:00, then fails and pages, as for any session. Until
-  a firing confirms the day, that account gets no new file and its engine
-  decides nothing new.
+  no confirmation. The job publishes no new stream. A 403 for the latest day
+  waits for the next firing until 08:00, then fails and pages, as for any
+  session. Until a firing confirms the day, that account gets no new file
+  and its engine decides nothing new.
   Leave the retraction in place if you know the exchange closed, and go by the
   job's message:
   - For "does not confirm that the day had no trading", read the reason
@@ -1512,12 +1512,12 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    list yet (the job stopped between the two writes, or a directory sync
    after its link failed with `NotDurable`) is taken in only if it
    encodes again byte for byte. Before taking it in, the job checks the
-   sector files for the sessions it covers, even those written without a
-   universe. A bad recording keeps the file unlisted and stops the job for
-   a person even after the next session settles. When the checks pass, the
-   job syncs the folders and writes the entry to the manifest before
-   linking any other file, so a
-   second sync failure still leaves only one file unlisted. If the sync of
+   sector files from seven calendar days before its first session through
+   its last, even for sessions written without a universe. A bad recording
+   keeps the file unlisted and stops the job for a person even after the
+   next session settles. When the checks pass, the job syncs the folders
+   and writes the entry to the manifest before linking any other file.
+   A second sync failure still leaves only one file unlisted. If the sync of
    the file's folders fails, the firing stops with `NotDurable`. If the
    manifest write fails, it stops with the operating system's own error
    (not `NotDurable`). Either way nothing more is linked. If the write
@@ -1537,17 +1537,23 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
 5. Records whole-market bars once for each session since the run's last
    file, skipping bars Boost's job already recorded. For a session cancelled
    with `retract`, it asks Massive only to confirm there was no trading.
-   Without confirmation it writes nothing ("A session the exchange cancels",
-   above). If the latest session was cancelled, the job uses the last real
-   close before it and writes that file if needed. The file takes the date
-   of the real close. The next file begins after the cancelled day and
-   carries its retraction (see "Cancelled sessions, one rule" below).
+   Without confirmation it publishes no new stream ("A session the exchange
+   cancels", above). Any sector labels, ECB recordings or manifest entries
+   saved in step 4 stay in place. If the latest session was cancelled, the
+   job uses the last real close before it and writes that file if needed.
+   The file takes the date of the real close. The next file begins after
+   the cancelled day and carries its retraction (see "Cancelled sessions,
+   one rule" below).
 
    Just before building the universes, the job lists the sector files
    so it sees labels that arrived during the ECB request or the bar downloads.
-   It checks each file for the new sessions even if the other source is
-   missing. If it cannot list the files, read a date from a name or verify
-   a recording, it stops for a person and publishes nothing.
+   It checks every sector file from seven calendar days before the first
+   new session through the last, even if the other source is missing.
+   Both the job and the encoder require dates in sector filenames to be
+   exactly `YYYY-MM-DD`. An incomplete directory read, a bad name or a
+   failed recording check stops publication for a person. The same applies
+   if a grouped or universe lookup fails, or if a session with both labels
+   still lacks a universe when the job lists omissions.
    For each session with labels from both sources within the week up to it,
    the job records the common-stock listing dated that session with the
    same bars, so the two recordings agree. If every firing on the first
@@ -1555,8 +1561,8 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    catch-up still writes the month-end universe and histories. A session
    with no labels within a week gets no universe. For the latest session
    the labels can still be fetched until its next close, so before 08:00 on
-   the next trading day (the firings at 06:15 and 07:15) the job writes
-   nothing and the next firing asks again (`the sector labels of ... are not
+   the next trading day (the firings at 06:15 and 07:15) the job holds
+   the stream and the next firing asks again (`the sector labels of ... are not
    recorded yet`). From 08:00 on (the last morning firing at 08:15, or a run
    you start by hand after 08:00) it writes the file without that universe, one warning line names
    every session left without one, a decision on any of them is withheld
@@ -1686,21 +1692,23 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - "the sector recording of ... is refused: ...; this stops the job for a
   person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
   session's recording path cannot be looked up or does not resolve to a
-  regular file, or the job cannot read the file or verify its digest and
-  layout. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
-  at once. This firing publishes nothing. The job keeps checking the recording
-  while its session awaits publication or entry in the manifest. Once the
-  session is listed, a later firing may proceed. Leave the file unchanged
-  and show the owner the file
-  and the reason for refusal. Restore only from a separate, unchanged copy
-  of the recording files with all data timers stopped. Never roll the server
-  back to a snapshot for it.
+  regular file, or the job cannot verify the digest, kind, source, session,
+  fetch window or layout of the holdings text or screener rows.
+  Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`) at once.
+  Listing the session in the manifest does not clear the stop. Each firing
+  for the latest settled session checks its recordings again. Even after
+  the next session settles, a new or unlisted stream whose seven-day
+  look-back includes the damaged recording still stops the job. Replay
+  also stops if it needs that recording. Leave the file unchanged and
+  show the owner the file and the reason for refusal. Restore only from a
+  separate, unchanged copy of the recording files with all data timers
+  stopped. Never roll the server back to a snapshot for it.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows
   only the warning "the sector labels of ... were not recorded", and the
-  universe is written with the last labels of that week.) Before 08:00 nothing
-  is written and the next firing (or `sudo systemctl start ti-data@trad-ira`)
+  universe is written with the last labels of that week.) Before 08:00 the job
+  holds the stream and the next firing (or `sudo systemctl start ti-data@trad-ira`)
   asks the sources again.
 - "no universe is recorded for ... session(s)": the labels were still
   missing at the 08:15 firing (or a start after 08:00), so the file was
@@ -1831,8 +1839,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the closure before that earlier session's file is written does not help
   either, by the same rule.
 - "... is retracted, but Massive has bars for it", or "... does not confirm
-  that the day had no trading": a cancelled day is not confirmed, so no file
-  is written past it. "A session the exchange cancels", above, has the steps.
+  that the day had no trading": a cancelled day is not confirmed, so no new
+  stream is published past it. "A session the exchange cancels", above,
+  has the steps.
 - "... is retracted, but its grouped bars are recorded": a session was
   cancelled after its bars were recorded. Check which is true; a wrong
   retraction is moved to `/var/lib/trend-investing/data/quarantine/` as for

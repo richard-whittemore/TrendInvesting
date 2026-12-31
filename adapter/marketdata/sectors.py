@@ -36,7 +36,6 @@ so a backtest never reads labels taken after the fact.
 """
 import csv
 import datetime as dt
-import glob
 import io
 import json
 import os
@@ -237,6 +236,37 @@ class RefusedRecording(record.Corrupt):
     (docs/manual/market-data.md, "A job for the IRAs")."""
 
 
+def recording_day(name, kind):
+    """Require the writer's exact name so aliases cannot tie on replay (manual, Market data, "Encoding")."""
+    try:
+        day = dt.date.fromisoformat(name[len(kind) + 1:-len(".json")])
+    except (TypeError, ValueError):
+        pass
+    else:
+        if name == record.filename({"kind": kind, "session": day.isoformat()}):
+            return day
+    raise RefusedRecording("invalid sector recording name {}".format(name))
+
+
+def _check_header(path, kind, day, rec):
+    """Bind the checked content to the requested source, session and fetch window (manual, Market data,
+    "Encoding"). The digest alone cannot detect a different recording copied under this name."""
+    source = {"sectors-iwv": IWV_SOURCE, "sectors-nasdaq": NASDAQ_SOURCE}.get(kind)
+    if (source is None or not isinstance(rec, dict) or rec.get("kind") != kind or rec.get("source") != source
+            or rec.get("session") != day.isoformat()):
+        raise RefusedRecording("{} has the wrong recording kind, source or session".format(path))
+    if not isinstance(rec.get("url"), str) or not rec["url"].strip():
+        raise RefusedRecording("{} has no source URL".format(path))
+    try:
+        fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except (TypeError, ValueError):
+        raise Backdated("{} has fetch time {!r}".format(path, rec.get("fetched_at"))) from None
+    start, until = _window(day)
+    if not start <= fetched < until:
+        raise Backdated("{} was fetched at {}, outside {}'s window {} to {}".format(
+            path, rec["fetched_at"], day, start.isoformat(), until.isoformat()))
+
+
 def verify_recording(path, kind):
     """Check an existing sector file without fetching missing sources (manual, Market data, "A job for the IRAs")."""
     try:
@@ -250,10 +280,26 @@ def verify_recording(path, kind):
     # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
     # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
     try:
+        day = recording_day(os.path.basename(path), kind)
         if kind == "sectors-nasdaq":
-            record.verify(path, key="rows")
+            rec = {}
+            has_sector = False
+            for row in record.stream_checked(path, rec, key="rows"):
+                if (not isinstance(row, dict) or not isinstance(row.get("symbol"), str) or not row["symbol"].strip()
+                        or (row.get("sector") is not None and not isinstance(row["sector"], str))):
+                    raise RefusedRecording("{} has an invalid screener row".format(path))
+                has_sector |= "sector" in row
+            if not has_sector:
+                raise RefusedRecording("{} has no screener rows with a sector field".format(path))
         else:
-            record.read(path)
+            rec = record.read(path)
+        _check_header(path, kind, day, rec)
+        if kind == "sectors-iwv":
+            if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
+                raise RefusedRecording("{} has an invalid holdings layout".format(path))
+            parse_iwv(rec["body"])
+    except (Unusable, Backdated, csv.Error, ValueError) as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     except record.Corrupt as e:
         reason = str(e)
         if reason == path:   # the reader names only the file when its digest or layout check fails
@@ -320,8 +366,15 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     of the folder's own listing, and ``read`` reads the one chosen (a listing
     taken once for a whole encode, and its checked read)."""
     best = None
-    for path in glob.glob(os.path.join(directory, kind + "_*.json")) if paths is None else paths:
-        day = dt.date.fromisoformat(os.path.basename(path)[len(kind) + 1:-len(".json")])
+    seen = set()
+    if paths is None:
+        with os.scandir(directory) as entries:
+            paths = [e.path for e in entries if e.name.startswith(kind + "_") and e.name.endswith(".json")]
+    for path in paths:
+        day = recording_day(os.path.basename(path), kind)
+        if day in seen:
+            raise RefusedRecording("duplicate {} recording for {}".format(kind, day))
+        seen.add(day)
         if day <= session and (best is None or day > best[0]):
             best = (day, path)
     if best is None:
@@ -332,12 +385,5 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     if read is None:
         read = read_nasdaq if kind == "sectors-nasdaq" else record.read
     rec = read(best[1])
-    try:
-        fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    except (TypeError, ValueError):
-        raise Backdated("{} has fetch time {!r}".format(best[1], rec.get("fetched_at"))) from None
-    start, until = _window(best[0])
-    if not start <= fetched < until:
-        raise Backdated("{} was fetched at {}, outside {}'s window {} to {}".format(
-            best[1], rec["fetched_at"], best[0], start.isoformat(), until.isoformat()))
+    _check_header(best[1], kind, best[0], rec)
     return rec
