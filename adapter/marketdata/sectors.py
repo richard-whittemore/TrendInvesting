@@ -319,8 +319,11 @@ def _record_refusal(directory, failure, now):
             raise VocabularyRefusal("{}: {}; cannot confirm {}: {}".format(
                 failure, failure.reason, name, e)) from None
         raise RecordedRefusal("{}: {}; refusal {} {}".format(failure, failure.reason, name, detail)) from None
-    except (record.NotDurable, record.NotCleanedUp):
-        raise
+    except (record.NotDurable, record.NotCleanedUp) as e:
+        # Installed, so never reported as not recorded; still a vocabulary refusal, so its page carries the
+        # stop-every-data-timer remedy before the install fault (ADR 0019, Alerting).
+        raise RecordedRefusal("{}: {}; refusal installed, {}: {}".format(
+            failure, failure.reason, type(e).__name__, e)) from e
     except Exception as e:
         raise VocabularyRefusal("{}, and the refusal could not be recorded: {} ({})".format(
             failure, e, failure.reason)) from None

@@ -427,6 +427,9 @@ class DownloadRefusalTest(unittest.TestCase):
                                           else os.remove):
                     status, _, err = fire(job)
                 self.assertEqual(status, 1, err)
+                page = err.splitlines()[-1]
+                self.assertIn("stop every data timer", page[:300])
+                self.assertIn(refusal()["reason"], page[:300])
                 if failure != "surviving name":
                     self.assertIn(failure, err)
                 self.assertIn(REFUSAL, err)

@@ -1822,7 +1822,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   be listed or a refusal or decision cannot be checked, leave all files
   unchanged and show the owner the named path.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
-  is installed. Follow [When a file is installed](#recording). After a
+  is installed. Stop every data timer and keep the message: the page
+  names the refused vocabulary first. Follow
+  [When a file is installed](#recording). After a
   failed directory sync check that the record reads and fix the disk.
   After a cleanup failure remove only the named temporary file once the
   fault is fixed.
