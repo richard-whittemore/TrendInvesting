@@ -206,7 +206,7 @@ from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
                           check_while_running)
-from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind, urgent_input
+from urgent_snapshot import CLAIM_SUFFIX, UrgentIdentityUnclear, UrgentSnapshots, shown_kind, urgent_input
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
                    OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
@@ -1674,6 +1674,13 @@ class AdapterLoop:
         """
         saved = self.outbox.load_texts()
         readings = [e["id"] for e, _ in saved if e["event_type"] == MARGIN_READING_TYPE]
+        # The adapter saves a reading as an ordinary entry only. A stream copy
+        # is sent as its envelope, which no check here compares, so a
+        # disagreeing copy could be struck by ID (fail closed, AGENTS.md).
+        streamed = [e["id"] for e, _ in saved if e["event_type"] == MARGIN_READING_TYPE and "envelope" in e]
+        if streamed:
+            raise self._cleanup_stop("the outbox margin reading {} carries a stream envelope, a shape the adapter "
+                                     "never saves, kept unsent".format(_shown_id(streamed[0])))
         snapshots = self.urgent.queued_ids(e for e, _ in saved)
         ids = set(readings + snapshots)
         if not ids and not at_start:
@@ -1682,8 +1689,14 @@ class AdapterLoop:
         if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
             raise OutboxInvalid("the pending input has no usable ID, so no reading or extra full snapshot is struck")
         pending_id = waiting["id"] if waiting else None
-        check_pending = at_start and waiting is not None and (
-            pending_id in ids or waiting.get("type") == MARGIN_READING_TYPE or urgent_input(waiting, "pending"))
+        try:
+            check_pending = at_start and waiting is not None and (
+                pending_id in ids or waiting.get("type") == MARGIN_READING_TYPE or urgent_input(waiting, "pending"))
+        except UrgentIdentityUnclear as err:
+            # The start guard refuses this first; a pending input written
+            # after it still stops here (docs/manual/ibkr-adapter.md, "The margin ratio").
+            raise self._cleanup_stop("the pending input {} cannot be judged: {}".format(
+                _shown_id(pending_id), err)) from None
         ids.discard(pending_id)
         if not ids and not check_pending:
             return
@@ -1705,8 +1718,10 @@ class AdapterLoop:
                 try:
                     entry = engine_log.exact_loads(candidates[committed.id])
                 except engine_log.Inexact:
-                    raise _content_conflict(committed.id) from None
-                _check_committed_content(entry, committed)
+                    entry = None
+                if entry is None or not _matches_commit(entry["event_type"], entry["schema_version"],
+                                                        entry["payload"], committed):
+                    raise self._cleanup_stop(str(_content_conflict(committed.id)))
                 matched.add(committed.id)
         if not candidates:
             return
@@ -1749,8 +1764,16 @@ class AdapterLoop:
             raise self._cleanup_stop("cannot verify the pending input " + _shown_id(ident)) from None
 
     def _cleanup_stop(self, reason):
+        """The cleanup stop: its reason, then a last line opening with a fixed summary and the check-IBKR line.
+
+        A private failed-unit page keeps at most 300 characters of the last
+        journal line (internal/report.UnitFailedReason), so a long reason
+        cannot push the warning off it, as for the running guard's stop
+        (docs/manual/ibkr-adapter.md, "The margin ratio").
+        """
         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-        return OutboxInvalid("{}: {}{}".format(reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+        return OutboxInvalid("{}\nOutbox cleanup stopped: {}{}".format(
+            reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""

@@ -471,6 +471,76 @@ class StartCleanupTests(unittest.TestCase):
         reading, reconciliation, snapshot = (relay._shown_id(e["id"]) for e in entries)
         shown = ["margin reading " + reading, "reconciliation " + reconciliation, "snapshot " + snapshot]
         self.assertIn("synthetic directory fsync failure", message)
-        self.assertIn("committed: {}; unsent: {}:".format(", ".join(shown[:committed]) or "none",
+        self.assertIn("committed: {}; unsent: {}\n".format(", ".join(shown[:committed]) or "none",
                                                           ", ".join(shown[committed:]) or "none"), message)
         self.assertIn(guard.STOP, message)
+
+    def test_cleanup_refuses_a_margin_reading_with_a_stream_envelope(self):
+        # The adapter saves a margin reading as an ordinary entry only; an
+        # envelope-bearing copy would be sent as its envelope, which nothing
+        # here compares (docs/manual/ibkr-adapter.md, "Never late").
+        for running in (False, True):
+            for case in ("pending other source", "pending same source", "not pending"):
+                with self.subTest(running=running, case=case):
+                    entries = self.prepare()
+                    if running:
+                        self.loop.start()
+                    reading = entries[0]
+                    envelope = self.loop._envelope(reading, relay.read_engine_log(self.site.engine_log))
+                    if case != "not pending" and not running:
+                        envelope = self.waiting(reading, committed=True)
+                    stated = dict(envelope, source="other") if case == "pending other source" else envelope
+                    entries[0] = dict(reading, envelope=stated)
+                    self.observe(entries, error=relay.OutboxInvalid, reason="stream envelope", running=running)
+                    self.assertEqual(self.reads, [])
+                    self.assertIn(guard.STOP, self.message)
+                    self.assertEqual(guard.CHECK_PENDING in self.message, case != "not pending" and not running)
+
+    def test_start_cleanup_stops_on_a_pending_identity_it_cannot_judge(self):
+        # The start guard refuses this pending input; one written after it is
+        # still a cleanup stop with the check-IBKR line (fail closed, AGENTS.md).
+        for case in ("snapshot evidence", "retirement name"):
+            with self.subTest(case=case):
+                entries = self.prepare()
+                snapshot = entries[2]
+                if case == "snapshot evidence":
+                    unclear = dict(snapshot, id="plain")
+                else:
+                    unclear = dict(snapshot, id=relay.RETIRED_ID + urgent_snapshot.ID_SUFFIX)
+                envelope = self.loop._envelope(unclear, relay.read_engine_log(self.site.engine_log))
+                self.observe(entries, error=relay.OutboxInvalid, reason="cannot be judged",
+                             inject=lambda: self.loop.pending.save(envelope))
+                self.assertIn(relay._shown_id(unclear["id"]), self.message)
+                self.assertIn(guard.CHECK_PENDING, self.message)
+                self.assertEqual(self.reads, [])
+
+    def test_cleanup_stop_puts_the_check_ibkr_line_on_the_page(self):
+        # A private failed-unit page keeps PAGE_REASON characters of the last
+        # journal line, here the CLI's own (cli.py; internal/report.UnitFailedReason).
+        long = "alarm:" + "x" * 200
+        for case in ("strike failure", "conflict", "pending mismatch", "unsafe id"):
+            with self.subTest(case=case):
+                entries = self.prepare()
+                entries[1:] = candidates(long)[1:]
+                self.commit(entries)
+                pending = dict(OTHER, id="waiting:" + "y" * 200)
+                if case == "pending mismatch":
+                    pending = entries.pop(0)
+                    other = copy.deepcopy(pending)
+                    change(other)
+                    entries.append(other)
+                self.waiting(pending)
+                if case == "conflict":
+                    change(entries[2])
+                if case == "unsafe id":
+                    entries[0] = dict(entries[0], id="m\ud800")
+                fault = None
+                if case == "strike failure":
+                    def fault(strike, box, ids):
+                        failure = OSError(5, "Input/output error: synthetic fsync failure")
+                        with mock.patch.object(relay.os, "fsync", side_effect=failure):
+                            return strike(box, ids)
+                self.observe(entries, error=relay.OutboxInvalid, reason="", fault=fault)
+                last = "adapter stopped: OutboxInvalid: {}".format(self.message).splitlines()[-1]
+                self.assertIn(guard.CHECK_PENDING + " before anything restarts.", last[:guard.PAGE_REASON], last)
+                self.assertIn(guard.STOP, last)
