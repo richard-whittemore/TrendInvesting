@@ -990,7 +990,11 @@ verifying its digest adds one pass over that recording.
 Writing a recording holds no whole copy of its text either. The job encodes
 the record twice, once for the digest and once for the file. It then scans
 the temporary file and, for the streamed formats, reads it back a row at a
-time before installing it. The write test allows 2 MiB beyond the synthetic
+time before installing it. The writer applies the same 256 MiB whole-file
+limit that verification and restart apply ("When a file is installed",
+above): a recording over it is refused before it gets its final name,
+naming the file and the limit, and its temporary file is removed, so the
+job never installs a recording it would later refuse to read. The write test allows 2 MiB beyond the synthetic
 200,000-bar record itself. Before the installation check was added, writing
 that 22.9 MB synthetic recording took about 4 s and peaked at 0.2 MB beyond
 the record itself. The earlier writer that held three whole copies before
