@@ -39,6 +39,13 @@ def _find(number):
     return None
 
 
+def _unique_members(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate issue edit member")
+    return obj
+
+
 def handle(handler, method, body, log):
     """Answer a request under PREFIX; return False for any other path.
 
@@ -75,25 +82,24 @@ def handle(handler, method, body, log):
         elif issue is not None and sub is None and method == "GET":
             status, out = 200, _issue_json(issue)
         elif issue is not None and sub is None and method == "PATCH":
-            # Only the close the reporter makes (cmd/reporter/issues.go,
-            # CloseIssue) is applied: a JSON object whose state, if given, is
-            # "open" or "closed". state_reason is accepted and not kept (the
-            # stand-in records no reason). A body that is not such an object,
-            # another state or any other field is refused with 422, never
-            # dropped and never left unanswered.
+            # The reporter closes with "completed" (cmd/reporter/issues.go,
+            # CloseIssue). Validate the reason against the resulting state
+            # before applying the edit. The stand-in keeps only the state.
+            reasons = {"open": ("reopened",), "closed": ("completed", "not_planned")}
             try:
-                change = json.loads(body)
+                change = json.loads(body, object_pairs_hook=_unique_members)
             except ValueError:
                 change = None
+            state = change.get("state", issue["state"]) if isinstance(change, dict) else None
             if (
-                isinstance(change, dict)
+                isinstance(state, str) and state in reasons
                 and set(change) <= {"state", "state_reason"}
-                and change.get("state", issue["state"]) in ("open", "closed")
+                and ("state_reason" not in change or change["state_reason"] in reasons[state])
             ):
-                issue["state"] = change.get("state", issue["state"])
+                issue["state"] = state
                 status, out = 200, _issue_json(issue)
             else:
-                status, out = 422, {"message": "Validation Failed: the stand-in applies only a state of open or closed"}
+                status, out = 422, {"message": "Validation Failed: invalid issue state or reason"}
         elif issue is not None and sub == "comments" and method == "GET":
             status, out = 200, [{"body": c, "user": {"id": SELF_ID}} for c in issue["comments"]]
         elif issue is not None and sub == "comments" and method == "POST":
