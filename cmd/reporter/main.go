@@ -1352,8 +1352,10 @@ func repeatBookkeeping(key string) bool {
 // an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
 // the index on error. Every writer includes
 // keys, even when empty. Optional fields may be absent, but a JSON null
-// anywhere would silently decode as a zero value. splitState checks repeat
-// counts and their delivery keys separately so a refusal withholds no page.
+// anywhere would silently decode as a zero value. splitState splits out
+// only out-of-range repeat counts; loadFiringState additionally refuses an
+// account's channel count without its delivery key. Both keep a refused
+// count apart so a refusal withholds no page.
 func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
 		if dec.PeekKind() == jsontext.KindNull {

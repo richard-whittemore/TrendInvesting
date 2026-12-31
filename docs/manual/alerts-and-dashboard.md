@@ -1649,9 +1649,9 @@ deliver to github-issues" sent because its records in the state file are
 refused says "The secrets are not at fault: keep the state file as it is,
 without moving or editing it, and have its refused repeat count corrected;
 journalctl -u ti-reporter@<instance> gives the cause, which the alert's key
-may not." in place of its title's sentence. Its key keeps the incident's
-first cause ("repeat count out of range") even when the count refused now
-is one without its delivery key, so the one incident is paged once.
+may not." in place of its title's sentence. Its key always keeps the
+legacy wording ("repeat count out of range"), whichever cause refused the
+count, so the incident has one identity across both causes and is paged once.
 The test of the manual
 (`internal/manualaudit`) holds every alert's sentence to its row, so editing
 the first sentence of a row's "What you do" cell changes the page with it.

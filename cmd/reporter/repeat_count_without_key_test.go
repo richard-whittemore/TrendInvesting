@@ -163,7 +163,8 @@ func TestPhoneDeliveryUnderAKeylessCountIsRecorded(t *testing.T) {
 
 // The phone gets no body, so its instruction for a records set-aside must
 // not send the owner to the secrets, nor rest on the cause in the alert's
-// key, which keeps the incident's first cause: a page for a missing key alone
+// key, which keeps the legacy out-of-range wording for a stable incident
+// identity across both refusal causes: a page for a missing key alone
 // says the same, and the incident is still paged once across both causes
 // (alerts-and-dashboard.md, "Pushover details" and "The delivery rules").
 func TestRecordsSetAsidePhoneCopyNamesNoSecretsFix(t *testing.T) {

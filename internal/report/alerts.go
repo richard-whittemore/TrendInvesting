@@ -1932,10 +1932,10 @@ func ChannelRecordsRefusedAlert(account, channel string, err error, at time.Time
 const recordsNotAtFault = "The secrets are not at fault: keep the state file as it is"
 
 // recordsRefusedDo is the phone's line for ChannelRecordsRefusedAlert. The
-// phone shows no body, and the key keeps the incident's first cause, so the
-// line rules out a secrets fix and sends the owner to the journal for the
-// current cause (alerts-and-dashboard.md,
-// "Pushover details" and "The delivery rules").
+// phone shows no body, and the key keeps the legacy out-of-range wording for
+// a stable incident identity across both refusal causes, so the line rules
+// out a secrets fix and sends the owner to the journal for the current cause
+// (alerts-and-dashboard.md, "Pushover details" and "The delivery rules").
 const recordsRefusedDo = recordsNotAtFault + ", without moving or editing it, and have its refused repeat count corrected; journalctl -u ti-reporter@<instance> gives the cause, which the alert's key may not."
 
 // ChannelRepeatedAlert reports that -channel names a channel again. Only the
