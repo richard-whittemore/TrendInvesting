@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -192,5 +194,152 @@ func (f startFixture) replayBoostOpening(t *testing.T, armed bool, refusal strin
 			t.Fatal("wrong dry opening")
 		}
 		checkBoostOpeningFacts(t, f, s, nil)
+	}
+}
+
+// An ordinary refusal still needs state. A broker snapshot can even emit
+// a release before construction fails. Neither group earns a reply or a
+// durable record in the opening-only composition (ADR 0030 §§1–3).
+func TestBoostAccountStateBuilderFailureStopsBeforeCommit(t *testing.T) {
+	for _, kind := range []string{"unknown_fill", "calendar", "urgent_release"} {
+		t.Run(kind, func(t *testing.T) {
+			f := firstFixture(t, "boost", "config")
+			f.realBoost = true
+			c := fsOpen(t, f)
+			at := mustAsOf(t, f.opts.asOf)
+			var prefix []string
+			switch kind {
+			case "unknown_fill":
+				c.fill(t, event.OrderReleasedPayload{AccountID: f.cfg.AccountID, ClientOrderID: "tw-unknown",
+					InstrumentID: "SPY", Side: event.OrderSideBuy, LimitPrice: 10}, kind, 1, at)
+				prefix = []string{event.InputRefusedEventType}
+			case "calendar":
+				c.add(t, kind, event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
+					event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly)}})
+			case "urgent_release":
+				c.add(t, kind, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, at, event.BrokerSnapshotPayload{
+					AccountID: f.cfg.AccountID, AsOf: at, MarketOpen: true, NetLiquidation: 10000, ExcessLiquidity: 1000,
+					Positions: []event.BrokerPosition{{InstrumentID: "SPY", Quantity: 120, Mark: 100, MarkSet: true}}, OpenOrders: []event.BrokerOrder{}, Unreadable: []string{}})
+				prefix = []string{event.MarginAlarmEventType, event.OrderPlannedEventType, event.OrderReleasedEventType, event.OrderLifecycleEventType}
+			}
+			p, w := f.instrument(t, c.comp, true, false)
+			var dest memoryLog
+			log, err := journal.CreateLog(&dest, logHeader(c.comp))
+			startCheck(t, err)
+			rec := testRecorder(t, true, w, log)
+			engine, err := replay.New(rec)
+			startCheck(t, err)
+			_, err = engine.Apply(t.Context(), c.comp.configEnvelope)
+			startCheck(t, err)
+			before := bytes.Clone(dest.Bytes())
+			g := &wireGuard{identity: servingIdentity(c.comp)}
+			defer g.close()
+			decide := newDecider(g, engine, rec, c.comp.strategyVersion, c.comp.configurationHash, nil)
+			in := c.last()
+			reply, err := decide(t.Context(), in)
+			requireText(t, err, "build account state", "missing final "+event.AccountStateEventType)
+			if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || !g.isStopped() || !reflect.DeepEqual(reply, event.Envelope{}) ||
+				!bytes.Equal(dest.Bytes(), before) || len(p.builds) != 1 || len(p.prefix) != len(prefix) {
+				t.Fatalf("expected one failed build and no delivery, got %d builds, %d decisions, %v", len(p.builds), len(p.prefix), err)
+			}
+			if (p.cause == nil) != (kind == "urgent_release") || p.cause != nil && !errors.Is(err, p.cause) {
+				t.Fatalf("handler returned %v, decider returned %v", p.cause, err)
+			}
+			held := rec.Entries()
+			if len(held) != 2+len(prefix) {
+				t.Fatal("lost uncommitted evidence")
+			}
+			compareStartEnvelope(t, held[1].Envelope, in)
+			for i, typ := range prefix {
+				d := held[i+2].Envelope
+				if d.Type != typ {
+					t.Fatalf("decision %d: got %s, want %s", i, d.Type, typ)
+				}
+				compareStartEnvelope(t, d, replay.Stamp(in, p.prefix[i], uint64(i+1)))
+				if typ == event.InputRefusedEventType {
+					reason, markErr := event.RefusalMarkReason(in, d)
+					if markErr != nil || d.SchemaVersion != 1 || reason != p.cause.Error() {
+						t.Fatalf("wrong refusal: %q, %v", reason, markErr)
+					}
+				}
+			}
+			c.bar(t)
+			reply, err = decide(t.Context(), c.last())
+			if !errors.Is(err, g.failure()) || !reflect.DeepEqual(reply, event.Envelope{}) || len(p.applied) != 2 ||
+				!reflect.DeepEqual(held, rec.Entries()) || !bytes.Equal(dest.Bytes(), before) {
+				t.Fatal("stopped engine applied or delivered another input")
+			}
+		})
+	}
+}
+
+// Equal state IDs resolve only within their own logs (ADR 0030 §2).
+// Start both streams before either approval, then compare each whole
+// opening with the same inputs applied in isolation.
+func TestBoostStatePerRun(t *testing.T) {
+	for _, tc := range []struct{ name, other string }{
+		{"two_boost", "boost"},
+		{"boost_with_momentum", "momentum"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := firstFixture(t, "boost", "latched")
+			a.realBoost = true
+			a.approval.StartingBook = &event.StartingBook{Currency: "USD", TotalCash: 4000.75,
+				Positions: []event.AccountPosition{{InstrumentID: "SPY", Quantity: 5}}}
+			b := firstFixture(t, tc.other, "empty")
+			b.realBoost = tc.other == "boost"
+			if a.cfg.AccountID == b.cfg.AccountID || event.TargetWeightConfigurationHash(a.cfg) == event.TargetWeightConfigurationHash(b.cfg) {
+				t.Fatal("runs must have distinct accounts and configurations")
+			}
+			runA := beginInterleavedOpening(t, a)
+			wantA := runA()
+			runB := beginInterleavedOpening(t, b)
+			wantB := runB()
+			finishA := beginInterleavedOpening(t, a)
+			finishB := beginInterleavedOpening(t, b)
+			gotA, gotB := finishA(), finishB()
+			if !bytes.Equal(gotA, wantA) {
+				t.Errorf("interleaving changed the opening log for %s", a.cfg.AccountID)
+			}
+			if !bytes.Equal(gotB, wantB) {
+				t.Errorf("interleaving changed the opening log for %s", b.cfg.AccountID)
+			}
+		})
+	}
+}
+
+// Configure a fresh writer and return the step that records its approval
+// (ADR 0030 §§1–2). Momentum uses the synthetic opening facts only.
+func beginInterleavedOpening(t *testing.T, f startFixture) func() []byte {
+	t.Helper()
+	c := fsOpen(t, f)
+	p, w := f.instrument(t, c.comp, true, false)
+	startCheck(t, armApproval(w, &f.approval))
+	var dest memoryLog
+	log, err := journal.CreateLog(&dest, logHeader(c.comp))
+	startCheck(t, err)
+	rec := testRecorder(t, true, w, log)
+	engine, err := replay.New(rec)
+	startCheck(t, err)
+	_, err = engine.Apply(t.Context(), c.comp.configEnvelope)
+	startCheck(t, err)
+	return func() []byte {
+		t.Helper()
+		_, err := engine.Apply(t.Context(), c.last())
+		startCheck(t, err)
+		r := readStart(t, dest.Bytes(), false, false)
+		f.checkStart(t, r, p, true, false)
+		// Decoding into pointers alone cannot distinguish absence from null
+		// (docs/account-state-v1.md, ADR 0030 §2).
+		var wire struct {
+			Strategy map[string]json.RawMessage `json:"strategy"`
+			Previous json.RawMessage            `json:"previous_state_id"`
+		}
+		state := r.Entries[len(r.Entries)-1].Envelope
+		startCheck(t, json.Unmarshal(state.Payload, &wire))
+		if len(wire.Strategy) != 1 || !bytes.HasPrefix(wire.Strategy[f.cfg.StrategyID], []byte("{")) || string(wire.Previous) != "null" {
+			t.Fatalf("wrong strategy keys or predecessor for %s: %s, %s", f.cfg.AccountID, wire.Strategy, wire.Previous)
+		}
+		return bytes.Clone(dest.Bytes())
 	}
 }

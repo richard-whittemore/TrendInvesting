@@ -118,6 +118,7 @@ func TestBoostFirstState(t *testing.T) {
 	t.Run("rejected", testBoostRejected)
 	t.Run("opening_book", testBoostOpeningBook)
 	t.Run("refused", testBoostRefused)
+	t.Run("unsupported", testBoostUnsupported)
 	t.Run("dry/bar", func(t *testing.T) {
 		h, w := boostOpening(t, false)
 		in := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
