@@ -481,23 +481,35 @@ class StartTests(unittest.TestCase):
                         self.refused("daily", "zero")
 
     def test_settlement_never_exempts_an_entry_or_an_interrupted_pending_copy(self):
-        for excess, pending in ((40, False), (50, False), (0, False), (0, True)):
-            with self.subTest(excess=excess, pending=pending):
+        for excess, location in ((40, "outbox"), (50, "outbox"), (0, "outbox"), (0, "pending"), (0, "running")):
+            with self.subTest(excess=excess, location=location):
                 loop = self.fresh()
                 entry = snapshot(excess=excess)
+                pending = location == "pending"
                 envelope = self.waiting(entry) if pending else {"id": "settled"}
                 loop.pending.record_run_ended(dict(input=envelope, outbox=[] if pending else [snapshot()],
                                                    unsent=[], refused=relay.RUN_ENDED, reason="a fresh run",
                                                    run="earlier", at=AT, session_date=AT[:10]))
-                if not pending:
+                if location == "outbox":
                     loop.outbox.append(entry)
-                if excess:
-                    loop.start()
+                if not excess and location != "running":
+                    self.refused("daily", "zero")
+                    continue
+                loop.start()
+                if location == "running":
+                    loop.outbox.append(entry)
+                if excess == 40:
                     loop.step()
                     self.assertEqual(loop.outbox.load(), [])
-                    self.assertEqual(self.engine.received, [])
                 else:
-                    self.refused("daily", "zero")
+                    before = evidence(loop)
+                    with self.assertRaises(relay.OutboxInvalid) as caught:
+                        loop.step()
+                    self.assertIn('outbox "daily" differs from .run-ended (listed), kept unsent', str(caught.exception))
+                    self.assertEqual(evidence(loop), before)
+                    self.assertEqual(loop.outbox.load(), [entry])
+                self.assertEqual(self.engine.received, [])
+                self.assertEqual(self.site.fake.placed, [])
 
     def test_non_finite_tokens_and_huge_integers_on_disk(self):
         for token in ("Infinity", "-Infinity", "NaN", "1e400", "9" * 400):
