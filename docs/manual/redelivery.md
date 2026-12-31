@@ -153,15 +153,26 @@ Re-delivery closes that gap:
   a reason. A damaged line in the decisions file refuses it naming the
   line; do not edit the file.
 
-  That the run has ended is proved by the engine's instance lock,
-  `engine.lock` in the engine's state folder (the folder of its `-log`,
-  `/var/lib/trend-investing/engines/<instance>/` on the server): the
-  engine creates it and holds it locked for as long as it runs, whatever
-  log it writes, so an engine that resumed the run into a newer log still
-  holds it. The command refuses while it is held ("still runs"), and
-  refuses a folder with no `engine.lock` at all, since then no engine of
-  this build wrote it and the run's end cannot be proved. Never delete
-  `engine.lock`.
+  The engine locks `engine.lock` in its state folder (the folder of its
+  `-log`, `/var/lib/trend-investing/engines/<instance>/` on the server)
+  for as long as it runs, even when it resumes into a newer log.
+  `settle-ended-run` refuses while the engine holds the lock ("still runs")
+  or if the file is missing or cannot be inspected or locked. It requires
+  one regular file with exactly one hard link. It refuses a symbolic link,
+  a second hard link, a FIFO (named pipe) or a folder without waiting.
+
+  The command checks that the file it locked is still the one at
+  `engine.lock` twice, immediately after taking the shared lock and again
+  after reading the records and classifying the orders, just before it
+  writes. If either check fails, the command creates no settlement and
+  withdraws none. Existing `.never-sent` lines stay unchanged. Any that
+  apply still count when supplied to `operator approve -never-sent`.
+
+  **Never remove or replace `engine.lock`.** The checks cannot detect a
+  replacement made before the command opens the file or after the last
+  check, even while the command writes. An engine could still hold the
+  old file. Neither approval nor the next engine start proves the file
+  was never replaced.
 
   The command writes the file whole each time (a temporary file renamed
   over it), so a stop never leaves half a line. A file left with a torn
