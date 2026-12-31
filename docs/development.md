@@ -750,24 +750,29 @@ The current file uses relative weights. The local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
 The weights were first scaled from the partition of CI run `52866168997`
-(2026-12-30 UTC). They were rescaled again from the partition of CI run
-`52885817375`, which started on 2026-12-31 UTC with those weights. These
-are the `cmd/engine` package times in seconds from that run, before
-rebalancing.
+(2026-12-30 UTC). They were rescaled from the partitions of two later
+runs, `52885817375` and `52902935117` (both 2026-12-31 UTC), the second
+using the weights the first produced. These are the `cmd/engine`
+package times in seconds from those runs, before rebalancing.
 
-| Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
-|---|---:|---:|---:|---:|
-| amd64 | 380.124 | 941.482 | 806.240 | 296.223 |
-| arm64 | 437.258 | 805.134 | 571.337 | 365.001 |
+| Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
+|---|---|---:|---:|---:|---:|
+| `52885817375` | amd64 | 380.124 | 941.482 | 806.240 | 296.223 |
+| `52885817375` | arm64 | 437.258 | 805.134 | 571.337 | 365.001 |
+| `52902935117` | amd64 | 794.711 | 663.080 | 557.293 | 468.298 |
+| `52902935117` | arm64 | 708.357 | 588.433 | 653.478 | 536.707 |
 
-Each shard's tests had 342.05 seconds of weight in that run. Shard 3
-kept the reference scale of 342.05 weight seconds per 806.240 CI
-seconds, so its weights did not change. Following the steps below, the
-other groups' weights were multiplied by 0.5423 (shard 1), 1.1677
-(shard 2) and 0.4527 (shard 4). Three tests missing from the file had
-the default weight of 4.84 and received their group's factor. The new
-partition predicts about 637 CI seconds (10.6 minutes) for each shard,
-a quarter of the larger per-shard times summed.
+Each run gives every test an implied CI time: its weight times its
+shard's larger CI time, divided by that shard's total weight. For a
+test that shared a shard in both runs, the two estimates differed by up
+to 25%, so each test now carries the larger of its two estimates. That
+time is divided by the reference scale, shard 3 of the second run (653.478
+CI seconds for 270.47 weight seconds), and rounded to two decimal places.
+In effect the second run's groups were multiplied by 1.2161 (shard 1),
+1.0147 to 1.3250 (shard 2), 1.0000 to 1.1392 (shard 3) and 0.8213 to
+1.3250 (shard 4). The new partition predicts about 687 CI seconds
+(11.5 minutes) for each shard, a quarter of the summed estimates.
+One test, `TestStateCrashReplay`, accounts for about 514 of them.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
