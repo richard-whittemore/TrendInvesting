@@ -1,0 +1,1 @@
+{"id":"ibkr-flex:C1","type":"account.cost","schema_version":1,"event_time":"2027-01-14T05:00:00Z","source":"ibkr-flex","payload":{"kind":"interest-received","amount":0.10000000000000001,"currency":"USD","as_of":"2027-01-14T05:00:00Z","transaction_id":"C1"}}

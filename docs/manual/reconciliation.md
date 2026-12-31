@@ -788,12 +788,20 @@ and costs ledgers, a time in any form but the reader's own
 three capital letters; and, in the cash ledger, a note or an equity before
 basis stated with no value.
 
-**Numbers already in the cash ledger.** The Flex reader checks each
-amount and equity before the transfer, including whole numbers. Each must
-equal the shortest decimal the engine reads back. For example, `1.0050`
-equals `1.005`, but the reader refuses a line stating `1.0049999999999999`.
-It also checks that equity stays finite and above zero. A refusal names
-the line and the transfer ID when it can be read.
+**Numbers already in the Flex files.** The adapter and the engine's file
+decoders apply the same check to each transfer's `amount` and `equity_before`,
+each cost's `amount` and each dividend's `cash_amount`, including restatements.
+A number must fit in 64 characters, read as a finite float and equal that
+float's shortest decimal in value (ADR 0019). For example, `100` and `1e2`
+both pass, as does `1.0050`. Both readers refuse `1.0049999999999999` and
+`12345678901234567890` because reading them loses digits. They also refuse
+`1e-400`, which would turn a restatement into a reversal to zero.
+
+The Flex reader adds nothing to the affected file. A refused cash or costs
+ledger fails the adapter's cash check after the close. On a fresh run the
+reading is unverified, even if rounding a posting would explain the entire
+difference. For transfers the reader also checks that equity stays finite
+and above zero. A refusal names the line and, when readable, the transfer ID.
 
 **A ledger that is not UTF-8 text (built 2026-12-16).** The Flex reader
 refuses a cash ledger, a costs ledger or a dividends file holding a byte that
