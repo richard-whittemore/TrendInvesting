@@ -13,14 +13,18 @@ SHADOW_REFERENCES = {
     b"docs/manual/engine.md", b"docs/manual/momentum.md", b"docs/manual/shadow-replay.md",
     b"docs/runbooks/durable-log.md", b"docs/runbooks/first-dry-run-day.md", b"docs/runbooks/first-paper-order.md",
 }
+# Engine tests read every matching template, and adapter tests run commands from
+# the manual chapter (docs/development.md, "What CI runs").
+TEMPLATE_TREE = b"deploy/etc/engines/"
+EXECUTED_CHAPTER = b"docs/manual/ibkr-adapter.md"
 
 
 def documentation(path):
     """Count only known prose and images after excluding program and test inputs (docs/development.md, "What CI runs")."""
     parts = path.split(b"/")
     root, name = parts[0], parts[-1]
-    if (path.startswith(PROGRAM_TREES) or path.startswith(b".github/workflows/")
-            or b"testdata" in parts or path in SHADOW_REFERENCES):
+    if (path.startswith(PROGRAM_TREES + (TEMPLATE_TREE, b".github/workflows/"))
+            or b"testdata" in parts or path in SHADOW_REFERENCES or path == EXECUTED_CHAPTER):
         return False
     # A tracked directory can block a skipped job's output (docs/development.md, "What CI runs").
     if (root in (b"arm64-manifests", b"coverage.out", b"coverage.txt")

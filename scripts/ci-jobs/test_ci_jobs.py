@@ -573,6 +573,16 @@ exit "$STATUS"
             with self.subTest(path=path):
                 self.check_output("false", raw_change(path))
 
+    def test_engine_templates_and_executed_manual_commands_require_the_full_set(self):
+        # Engine tests read every matching template, and adapter tests run the
+        # manual's commands (docs/development.md, "What CI runs").
+        for path in (b"deploy/etc/engines/boost.config.md", b"deploy/etc/engines/example.config/README",
+                     b"deploy/etc/engines/notes.md", b"docs/manual/ibkr-adapter.md"):
+            with self.subTest(path=path):
+                self.check_output("false", raw_change(path))
+        reader = (ROOT / "adapter/ibkr/tests/test_order_id_mark.py").read_text(encoding="utf-8")
+        self.assertIn("ibkr-adapter.md", reader)
+
     def test_embed_directives_stay_in_trees_excluded_from_documentation(self):
         # Go embed patterns can select any descendant of their package directory
         # (docs/development.md, "What CI runs"). Check all build tags and test files.

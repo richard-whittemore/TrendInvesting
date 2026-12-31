@@ -37,6 +37,10 @@ and any `testdata/` directory. It reserves the top-level names
 [engine](engine.md), [Momentum](momentum.md) and [shadow replay](shadow-replay.md)
 chapters that engine tests read, plus three runbooks whose paths the tests
 quote (`durable-log.md`, `first-dry-run-day.md` and `first-paper-order.md`).
+It excludes everything under `deploy/etc/engines/`, because an engine test
+reads the configuration templates it finds there. It excludes the
+[IBKR adapter](ibkr-adapter.md) chapter, because adapter tests run shell
+commands printed in it.
 Both names of a moved file count. If any path falls outside these rules
 or the list is empty or uncertain, a ready pull request runs the full
 suite. Every push to `main` runs the full suite.

@@ -305,6 +305,10 @@ regular and non-executable (mode `100644`) on each side where it exists.
   and any `testdata/` component. A test checks that every `go:embed`
   directive stays in an excluded program tree, covering
   new files matched by existing directory and wildcard patterns.
+- It excludes everything under `deploy/etc/engines/`, because an engine test
+  reads every file that matches `*.config*` there as a configuration template.
+  It excludes `docs/manual/ibkr-adapter.md`, because adapter tests run shell
+  commands printed in that chapter.
 - The first path component cannot be `arm64-manifests`, `engine-*.json`,
   `engine-*.out`, `coverage.out` or `coverage.txt`. The skipped jobs need
   those names for their outputs at the root of the checkout.
