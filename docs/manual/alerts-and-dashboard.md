@@ -1182,7 +1182,8 @@ length plus 5 minutes.
 If maintenance holds a failed run, a healthy sample taken after the hold
 marks that run handled only when the run was recorded before the sample.
 A run recorded at or after the sample, even one held with an earlier time,
-is not marked: it keeps the incident open and still gets its reminders.
+is not marked: it keeps the incident open and still gets its reminders,
+and the reporter never writes the "recovered" line below for it.
 
 A window's close sends no message of its own. At the first firing after it,
 the reporter marks a recovered failure as handled and writes one

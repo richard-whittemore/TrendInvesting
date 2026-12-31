@@ -20,10 +20,12 @@ func TestHoldingTheOpenerAgainDoesNotHandleANewerFailure(t *testing.T) {
 	b := newUnsavedBench(t, false)
 	journal := newStandInSystemd(t).journalctl()
 	start := tuesday(20, 0)
+	var notes []string
+	note := func(line string) { notes = append(notes, line) }
 	step := func(sample unitSample, sampled, at time.Time, window func() time.Time) {
 		t.Helper()
 		soft, hard := unitStep(b.u.path, []string{unsavedUnit}, nil, map[string]unitSample{unsavedUnit: sample},
-			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil)
+			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, note, nil)
 		if err := errors.Join(soft, hard); err != nil {
 			t.Fatal(err)
 		}
@@ -155,17 +157,19 @@ func TestAnUnsavedRecoveryDoesNotCloseOrWithholdAnotherPage(t *testing.T) {
 
 // A later failure joined to the episode can be held by a delayed firing whose
 // hold is stamped before the healthy sample. Its run record is newer than
-// that sample, so the sample says nothing about it: it is not handled and is
-// still reminded (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019,
-// "Alerting").
+// that sample, so the sample says nothing about it: it is not handled, the
+// reporter's output does not call it recovered, and it is still reminded
+// (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019, "Alerting").
 func TestAnOldHoldOfANewerFailureDoesNotHandleIt(t *testing.T) {
 	b := newUnsavedBench(t, false)
 	journal := newStandInSystemd(t).journalctl()
 	start := tuesday(20, 0)
+	var notes []string
+	note := func(line string) { notes = append(notes, line) }
 	step := func(sample unitSample, sampled, at time.Time, window func() time.Time) {
 		t.Helper()
 		soft, hard := unitStep(b.u.path, []string{unsavedUnit}, nil, map[string]unitSample{unsavedUnit: sample},
-			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil)
+			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, note, nil)
 		if err := errors.Join(soft, hard); err != nil {
 			t.Fatal(err)
 		}
@@ -182,6 +186,11 @@ func TestAnOldHoldOfANewerFailureDoesNotHandleIt(t *testing.T) {
 	}
 	if !sent[handledKey(unsavedUnit, secondRun)].IsZero() {
 		t.Error("an old hold marked a failure newer than the healthy sample handled")
+	}
+	for _, line := range notes {
+		if strings.Contains(line, "held during maintenance and recovered") {
+			t.Errorf("a still-failing run was reported recovered: %q", line)
+		}
 	}
 	due := start.Add(unitReminderInterval)
 	step(later, due, due, nil)

@@ -1441,6 +1441,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			if resolves {
 				cutoff = time.Time{}
 			}
+			stillFailing := map[string]bool{}
 			for _, h := range heldOf(u.sent, report.UnitFailedKeyPrefix(unit)) {
 				if !cutoff.IsZero() && !h.at.Before(cutoff) {
 					continue
@@ -1453,6 +1454,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				// "Maintenance windows").
 				run := strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit))
 				if !cutoff.IsZero() && !runRecordedAt(u, unit, run).Before(cutoff) {
+					stillFailing[h.alertKey] = true
 					continue
 				}
 				markHandled(u, unit, at, run)
@@ -1460,7 +1462,12 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			}
 			if window == nil || window().IsZero() {
 				for _, h := range takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), cutoff) {
-					if note != nil {
+					// Only a run marked handled above recovered: the hold of
+					// a run the sample says nothing about is dropped without
+					// the recovered line, and the run's open episode keeps
+					// reminding (alerts-and-dashboard.md, "Maintenance
+					// windows").
+					if note != nil && !stillFailing[h.alertKey] {
 						note(recoveredLine(unit, h.until))
 					}
 					changed = true
