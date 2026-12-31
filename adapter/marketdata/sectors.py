@@ -237,6 +237,34 @@ class RefusedRecording(record.Corrupt):
     (docs/manual/market-data.md, "A job for the IRAs")."""
 
 
+def verify_recording(path, kind):
+    """Check an existing sector file without fetching missing sources (manual, Market data, "A job for the IRAs")."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError as e:
+        raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+    if not stat.S_ISREG(mode):
+        raise RefusedRecording("{} is not a regular file".format(path))
+    # Raises RefusedRecording rather than trusting a damaged file, or one that cannot be read, so the data
+    # job tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
+    # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
+    # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
+    try:
+        if kind == "sectors-nasdaq":
+            record.verify(path, key="rows")
+        else:
+            record.read(path)
+    except record.Corrupt as e:
+        reason = str(e)
+        if reason == path:   # the reader names only the file when its digest or layout check fails
+            reason = "{} fails its digest or layout check".format(path)
+        raise RefusedRecording(reason) from None
+    except RecursionError as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
+    except OSError as e:
+        raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+
+
 def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     """Records each source not yet recorded for ``session``, fetching only
     those; returns the paths written. Only a fetch requires ``session`` to be
@@ -262,30 +290,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             continue
         except OSError as e:
             raise RefusedRecording("{} cannot be looked up: {}".format(path, e.strerror or e)) from None
-        try:
-            mode = os.stat(path).st_mode
-        except OSError as e:
-            raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
-        if not stat.S_ISREG(mode):
-            raise RefusedRecording("{} is not a regular file".format(path))
-        # Raises RefusedRecording rather than trusting a damaged file, or one that cannot be read, so the data
-        # job tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
-        # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
-        # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
-        try:
-            if kind == "sectors-nasdaq":
-                record.verify(path, key="rows")
-            else:
-                record.read(path)
-        except record.Corrupt as e:
-            reason = str(e)
-            if reason == path:   # the reader names only the file when its digest or layout check fails
-                reason = "{} fails its digest or layout check".format(path)
-            raise RefusedRecording(reason) from None
-        except RecursionError as e:
-            raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
-        except OSError as e:
-            raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+        verify_recording(path, kind)
     # Until the next session settles, the job still checks this session's recordings even after its
     # download window closes (docs/manual/market-data.md, "A job for the IRAs").
     if not missing:

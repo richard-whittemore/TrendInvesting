@@ -551,6 +551,12 @@ day itself returns the last real session's file unchanged, and the next
 session's file follows on from that one. A split or dividend dated on the
 cancelled day counts from the next session.
 
+Before stepping back from a cancelled session, both jobs check for its
+`grouped_` and `universe_` files. If either file exists or the job cannot
+tell whether it exists, the firing stops for a person. It publishes nothing,
+even if Massive would report no trading. Stop every data timer and keep the
+recordings unchanged for the owner.
+
 **Both jobs check the day with Massive.** Neither engine could notice a
 retraction of a day that really traded, and the IRA's file is never rewritten.
 So each firing that steps over a cancelled day, Boost's or the Traditional
@@ -1485,7 +1491,17 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    the memory it needs is its longest line (a day's universe snapshot, under
    1 MB) and a few hundred bytes an input, not the log: a test reads a year of
    daily snapshots inside the 64 MiB budget.
-4. Checks the run's folder against its **manifest**, `manifest.json`
+4. For the latest settled session, the job first records its sector labels.
+   The sources serve only that session's files. This keeps the labels even
+   if an earlier recording stops the job or Massive fails. A source that is
+   down gives a warning. A recording already on disk that fails its checks
+   stops the job. Between the next close and settlement, two verified
+   recordings let the job continue without a fetch or a missing-label
+   warning. The job then asks the ECB for exchange rates for dividends paid
+   in another currency ("Dividend currencies", below). A failed download
+   gives a warning, but a revised or broken rate history stops the job.
+
+   The job checks the run's folder against its **manifest**, `manifest.json`
    beside the files, which the job writes whole each time it publishes one:
    each file's name, first and last session, length and SHA-256, the
    sessions in it written without a universe, and the split and dividend
@@ -1495,8 +1511,12 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    unbroken chain from the warm-up. A newest file that the manifest does not
    list yet (the job stopped between the two writes, or a directory sync
    after its link failed with `NotDurable`) is taken in only if it
-   encodes again byte for byte. Its folders are then synced and its entry
-   written to the manifest before the firing links any other file, so a
+   encodes again byte for byte. Before taking it in, the job checks the
+   sector files for the sessions it covers, even those written without a
+   universe. A bad recording keeps the file unlisted and stops the job for
+   a person even after the next session settles. When the checks pass, the
+   job syncs the folders and writes the entry to the manifest before
+   linking any other file, so a
    second sync failure still leaves only one file unlisted. If the sync of
    the file's folders fails, the firing stops with `NotDurable`. If the
    manifest write fails, it stops with the operating system's own error
@@ -1514,29 +1534,24 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    The manifest is written before the run's first file too, so a stop between the two is
    taken in the same way. The requested file of a firing
    that finds its session already written is always encoded again.
-5. Records first, before asking Massive anything, the latest session's
-   sector labels (the sources serve only that session's files, so a morning
-   when Massive fails still keeps them; a source that is down is named in a
-   warning line, but a sector recording already on disk that cannot be read
-   or fails its checks stops the job, below). Between the next close and
-   settlement, two verified recordings let the job continue without a fetch
-   or a missing-label warning. Then the ECB's exchange rates for dividends paid in
-   another currency ("Dividend currencies", below): a failed download is a
-   warning line and the job goes on, but a revised or broken rate history
-   stops it. Then each session since the run's last file: the
-   whole-market bars once (skipped if Boost's job already recorded them; a
-   cancelled session recorded with `retract` is asked for only to confirm it
-   had no trading, and nothing is written unless it is confirmed: "A session
-   the exchange cancels", above; a file
-   is never named after one: when the latest session is cancelled, the
-   firing's session is the last real close before it (its file, if not yet
-   written, is written now and named after that close), and the next file
-   begins after the cancelled day and carries its retraction; see
-   "Cancelled sessions, one rule" below), and the
-   universe (the common-stock listing dated that session, written with the
-   very bars just recorded, so the two recordings agree) of every such
-   session that has labels from both sources within the week up to it. So
-   when every firing of a month's first morning failed, the next morning's
+5. Records whole-market bars once for each session since the run's last
+   file, skipping bars Boost's job already recorded. For a session cancelled
+   with `retract`, it asks Massive only to confirm there was no trading.
+   Without confirmation it writes nothing ("A session the exchange cancels",
+   above). If the latest session was cancelled, the job uses the last real
+   close before it and writes that file if needed. The file takes the date
+   of the real close. The next file begins after the cancelled day and
+   carries its retraction (see "Cancelled sessions, one rule" below).
+
+   Just before building the universes, the job lists the sector files
+   so it sees labels that arrived during the ECB request or the bar downloads.
+   It checks each file for the new sessions even if the other source is
+   missing. If it cannot list the files, read a date from a name or verify
+   a recording, it stops for a person and publishes nothing.
+   For each session with labels from both sources within the week up to it,
+   the job records the common-stock listing dated that session with the
+   same bars, so the two recordings agree. If every firing on the first
+   morning of a month failed, the next morning's
    catch-up still writes the month-end universe and histories. A session
    with no labels within a week gets no universe. For the latest session
    the labels can still be fetched until its next close, so before 08:00 on
@@ -1569,6 +1584,11 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    and on a month's last session the 500 ranked stocks' histories, to
    `/var/lib/trend-investing/data/streams/trad-ira/<TI_RUN>/trad-ira-<YYYY-MM-DD>.jsonl`.
    Here `<TI_RUN>` stays the first run's name after a crash resume.
+   Before the adapter can see the file, the job compares the sessions
+   missing a universe in the temporary stream with the list it will put in
+   the manifest. If they differ, for example because a universe file
+   disappeared, the job stops for a person without publishing or listing
+   the new stream.
    The ranker is `/opt/trend-investing/bin/universe-rank`, run on a
    private copy of the configuration checked against the engine's log, so
    a file edited while the job runs cannot change the ranking. The stocks
@@ -1668,9 +1688,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   session's recording path cannot be looked up or does not resolve to a
   regular file, or the job cannot read the file or verify its digest and
   layout. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
-  at once. This firing publishes nothing. The job still checks the recording
-  after the next session closes, but a later firing can proceed once that
-  session settles. Leave the file unchanged and show the owner the file
+  at once. This firing publishes nothing. The job keeps checking the recording
+  while its session awaits publication or entry in the manifest. Once the
+  session is listed, a later firing may proceed. Leave the file unchanged
+  and show the owner the file
   and the reason for refusal. Restore only from a separate, unchanged copy
   of the recording files with all data timers stopped. Never roll the server
   back to a snapshot for it.
