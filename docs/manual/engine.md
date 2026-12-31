@@ -1192,13 +1192,16 @@ checks that the mark comes from `target-weight` and matches the input's
 event time, recording time, configuration hash and full strategy version.
 A mismatch stops the recorder before commit.
 
-The builder still stops before commit for an order status outside paper
-mode (dry-run or live), a fill, a clearance, a session that emits a target,
-an engaged switch, a snapshot, a margin reading or any order history. It also refuses later inputs with
-the wrong configuration hash or full strategy version, and unmarked
-inputs with repeated or non-ASCII keys at any depth. Only the previously
-committed groups replay. A stopping refusal or a processing failure
-bypasses the builder and follows the separate rules below.
+The Boost builder still stops before commit for an order status outside
+paper mode (dry-run or live), a fill, a clearance or any order history.
+Other examples include a session that emits a target, a recovered
+decision, a session calendar, a cost, a Flex status update and a corporate
+action. An engaged switch, a snapshot, a margin reading or an incident
+still in force also stops the builder. It refuses later inputs with the
+wrong configuration hash or full strategy version, and unmarked inputs
+with repeated or non-ASCII keys at any depth. Only the previously committed
+groups replay. A stopping refusal or a processing failure bypasses the
+builder and follows the separate rules below.
 
 The Momentum opening builder reads the handler and gate after input 2.
 A dry run can start with a session calendar. The state names the configured
@@ -1219,10 +1222,15 @@ rebuilds the record from the recorded input (ADR 0030 §§1–2, 4). With the
 plain recorder, tests interleave two Momentum runs and match each log to
 its separate run, and to its resumed log, byte for byte.
 
-The test-only opening builder does not yet use that identity to verify the
-starting book. On acceptance the account-state recorder still stops before
-committing the approval or its acceptance. Only the configuration remains.
-Tests replay dry calendars byte for byte.
+The test-only Momentum opening builder does not yet use that identity to
+verify the starting book. On acceptance the recorder keeps the approval
+and acceptance in the live journal but stops before committing either.
+Only the configuration remains in the log. Resuming it with the approval
+file arms the handler again and stops at the same check. If a synthetic
+writer already committed an accepted opening with a stated book, replay
+with the Momentum builder stops at input 2 because it cannot reproduce
+`account-state:2`. Only the configuration reaches the new log. Tests with
+the Momentum builder replay dry calendar openings byte for byte.
 
 The builder still checks an accepted approval in full first, so each of
 these stops gives its own reason. As for Boost, the dry calendar or
@@ -1255,24 +1263,25 @@ Only the configuration remains. Other inputs that reach this builder
 also stop before commit. For example, after a successful opening, a failed
 build at input 3 leaves the log unchanged through `account-state:2`.
 
-Other tests still use synthetic account facts to check how the writer
-records inherited sales, carried rebalances and later inputs.
+The startup tests below use a synthetic writer for inherited sales,
+carried rebalances and accepted Momentum openings. The clean stop after
+an accepted Momentum approval also uses that writer.
 
 - **Configuration alone** is still a start cut short. The log contains
   no account state or clean stop marker. A requested stop also writes
   a journal with just the configuration.
 - **Accepted approval** at input 2 gives the first state the approval
-  input's ID in both `start` and `standing`. Momentum also keeps its
-  separate acceptance decision before the state. For a carried rebalance,
+  input's ID in both `start` and `standing`. In the Momentum tests,
+  the acceptance decision precedes the state. For a carried rebalance,
   the tests check both the previous log's final hash and the commit that
   contains the rebalance decision. Later inputs can make them different.
 - **Clean stop after approval** leaves the journal in place before the
   engine reports the run. Only after the report finishes does the engine
   write and flush the stop marker. It names the log's last commit, the
-  account state at record 3 for Boost or record 4 for Momentum. It adds
-  no record to the log or journal. The tests check when the journal
-  becomes visible and verify its contents. They cannot show what
-  survives a power loss.
+  account state at record 3 for Boost or record 4 for the synthetic
+  Momentum opening. It adds no record to the log or journal. The tests
+  check when the journal becomes visible and verify its contents. They
+  cannot show what survives a power loss.
 - **Refused approval** has two possible outcomes. An invalid approval
   file stops startup before the engine creates a log. If the file passes
   those checks but the strategy refuses the input, the test engine flushes

@@ -44,13 +44,14 @@ func (s laterStart) start(t *testing.T, resume []byte) *laterRun {
 			t.Fatalf("recover: %v, torn %v", err, recovered.Torn)
 		}
 	}
-	if !approved && !s.deciding {
-		// The engine decides from its configuration's time, so a quiet dry
-		// close needs a configuration recorded after it; a resume reads that
-		// time back from the recovered configuration.
+	if !approved {
+		// A fresh dry run defaults to a quiet close. On resume only the
+		// recorded configuration sets the decision boundary (ADR 0027 §6).
 		at := refusalAt.Add(time.Hour)
 		if resume != nil {
 			at = recovered.Entries[0].Envelope.EventTime
+		} else if s.deciding {
+			at = refusalAt
 		}
 		config.EventTime, config.RecordedAt = at, at
 		var err error
@@ -302,6 +303,33 @@ func TestBoostFailedSessionStopsBeforeCommit(t *testing.T) {
 	if _, ok := resumed.rec.Committed(in.ID); ok || !resumed.lastPeriod.Equal(at) || resumed.bar == nil ||
 		!resumed.bar.PeriodEnd.Equal(r.decideFrom) || !reflect.DeepEqual(resumed.gap, []string{at.Format(time.DateOnly)}) {
 		t.Fatal("resume must end with the gap and unconsumed SPY bar")
+	}
+}
+
+// The recorded close is the first decision session, while the fresh dry-run
+// default would treat it as warm-up (docs/manual/boost.md, "Before the first
+// decision: the warm-up", ADR 0027 §6).
+func TestBoostResumeRecordedDecisionTime(t *testing.T) {
+	live := laterStart{mode: event.TradingModeDryRun, deciding: true}.start(t, nil)
+	resumed := laterStart{mode: event.TradingModeDryRun}.start(t, live.log.Bytes())
+	if !resumed.decideFrom.Equal(refusalAt) {
+		t.Fatalf("resumed decision boundary = %v, want %v", resumed.decideFrom, refusalAt)
+	}
+	for _, r := range []*laterRun{live, resumed} {
+		in := laterInput(t, r.Handler, "deciding_session")
+		in.Sequence = 3
+		before := bytes.Clone(r.log.Bytes())
+		out, err := r.rec.Apply(t.Context(), in)
+		checkLaterEffect(t, r.boostOpeningProbe, in, "deciding_session")
+		if err == nil || !strings.Contains(err.Error(), "cannot state Boost decisions") || len(out) != 0 || !r.rec.Failed() {
+			t.Fatalf("deciding close: %d delivered decisions, %v", len(out), err)
+		}
+		if _, ok := r.rec.Committed(in.ID); ok || !bytes.Equal(before, r.log.Bytes()) {
+			t.Fatal("failed deciding close reached the durable log")
+		}
+	}
+	if !reflect.DeepEqual(live.prefix, resumed.prefix) {
+		t.Fatal("restart changed the session decisions")
 	}
 }
 
