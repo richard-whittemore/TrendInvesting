@@ -151,8 +151,8 @@ func (e *inspectedRefusal) Unwrap() error { return e.cause }
 // diagnostics from the untrusted Apply error. The diagnostic origins are
 // used only to count reports for this input (ADR 0027 §6, ADR 0030 §3).
 type resumeReport struct {
-	// A match stays provisional until the outer handler passes inspection.
-	// Nothing here advances either journal or the reply index (ADR 0019).
+	// The input claims the step before reduction. Its group stays provisional
+	// until comparison and outer inspection both pass (ADR 0019, ADR 0027 §6).
 	group       []Entry
 	refusal     string
 	texts       map[error]string
@@ -181,7 +181,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 			return r.failed
 		}
 		if report.recording != nil {
-			r.failed = report.recording
+			r.failed = errors.Join(report.recording, applyErr)
 			return r.failed
 		}
 		if report.group != nil {
@@ -198,7 +198,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 				return r.failed
 			}
 		}
-		return nil
+		return r.failed
 	}
 	var missing error
 	if r.expected != nil {
@@ -235,7 +235,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		r.failed = errors.Join(report.divergence, missing, report.recording, report.diagnostics.include(&walk))
 		return r.failed
 	}
-	recorder := errorWalk{target: report.divergence, allowance: resumeWrapperAllowance}
+	recorder := errorWalk{target: report.divergence, allowance: resumeWrapperAllowance, priorText: report.texts}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
 		if recorder.met || recorder.exhausted && len(report.diagnostics) != 0 {

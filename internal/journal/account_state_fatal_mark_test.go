@@ -543,6 +543,18 @@ func TestStateRecordingFirstSharedFailureReason(t *testing.T) {
 					(len(out) == 1) != matchesFirst {
 					t.Fatalf("calls=%d committed=%t failed=%t decisions=%d", cause.calls, committed, r.Failed(), len(out))
 				}
+				if matchesFirst {
+					cause.calls = 0
+					dest := newStateRun(t, steps, true, intact)
+					through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+						_, _ = dest.Apply(ctx, in)
+						return nil, nil
+					})
+					err := journal.Resume(t.Context(), through, dest.Recorder, recoverLog(t, r.disk.durable))
+					if err == nil || !dest.Failed() || !strings.Contains(err.Error(), cause.first) || strings.Contains(err.Error(), cause.later) {
+						t.Fatalf("want the validated reason after suppression, got %v", err)
+					}
+				}
 			})
 		}
 	}

@@ -381,13 +381,28 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// to a copy of exactly those bytes, so neither a handler changing its
 	// argument nor a caller reusing its buffer alters what is recorded.
 	input = cloneEnvelope(input)
+	group := []Entry{{Kind: KindInput, Envelope: input}}
+	if r.expected != nil {
+		// Claim this step before the reducer or its error methods can
+		// call Apply again (ADR 0027 §6).
+		r.report.group = group
+	}
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
+	if r.failed != nil {
+		return nil, r.failed
+	}
 	var walk errorWalk
 	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
+	if r.failed != nil {
+		return nil, r.failed
+	}
 	// Live and replay wrappers format the same guarded text and can
 	// still classify the original refusal with errors.Is/As (ADR 0027 §6).
-	if r.durable && applyErr != nil && invalid == nil {
+	if r.durable && applyErr != nil {
 		applyErr = &inspectedRefusal{cause: applyErr, text: walk.text}
+	}
+	if r.expected != nil {
+		r.report.texts = walk.captured
 	}
 	if r.expected != nil && invalid != nil {
 		r.report.panicked = walk.met
@@ -408,7 +423,6 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		return nil, r.failed
 	}
 
-	group := []Entry{{Kind: KindInput, Envelope: input}}
 	var stampErr error
 	for i, decision := range decisions {
 		stamped := replay.Stamp(input, decision, r.outputSequence+uint64(i)+1)
@@ -483,7 +497,6 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		r.expected = nil
 		r.report.group, r.report.refusal = group, walk.text
-		r.report.texts = walk.captured
 		if walk.stop != nil {
 			// The outer handler can suppress the stop or fail inspection.
 			// Keep its diagnostic without retaining an unsafe tree (ADR 0027 §6).

@@ -579,17 +579,34 @@ func TestRecorderUsesInspectedText(t *testing.T) {
 // Release a blocked second call so a regression cannot hang the suite
 // (docs/manual/engine.md, "Apply error inspection").
 func TestRecorderNeverBlocksReformattingRefusal(t *testing.T) {
-	for _, mode := range []string{"live", "live engine", "live stamp", "resume", "engine"} {
+	for _, mode := range []string{"live", "live engine", "live stamp", "live invalid", "live invalid stamp", "resume", "engine",
+		"mismatch", "stamp", "ceiling", "mismatch suppressed", "stamp suppressed", "ceiling suppressed"} {
 		t.Run(mode, func(t *testing.T) {
 			once := &onceText{text: "ordinary refusal", block: make(chan struct{})}
+			d := &disk{}
 			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
-				if mode == "live stamp" {
+				switch strings.TrimSuffix(mode, " suppressed") {
+				case "live invalid":
+					return nil, errors.Join(once, (*event.ProcessingFailedError)(nil))
+				case "live invalid stamp":
+					return invalidGroup(1), errors.Join(once, (*event.ProcessingFailedError)(nil))
+				case "mismatch":
+					return []event.Envelope{decisionFor(1, 0)}, once
+				case "ceiling":
+					return make([]event.Envelope, journal.MaxEmissionsPerInput+1), once
+				case "live stamp", "stamp":
 					return invalidGroup(1), once
 				}
 				return nil, once
-			}), &disk{})
+			}), d)
+			before := len(d.calls)
 			var through replay.Handler = r
-			if mode != "live" && mode != "resume" {
+			if strings.HasSuffix(mode, " suppressed") {
+				through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					_, _ = r.Apply(ctx, in)
+					return nil, nil
+				})
+			} else if mode != "live" && mode != "resume" {
 				engine, err := replay.New(r)
 				if err != nil {
 					t.Fatal(err)
@@ -619,9 +636,27 @@ func TestRecorderNeverBlocksReformattingRefusal(t *testing.T) {
 						t.Fatalf("lost refusal cause in %T", err)
 					}
 				}
-				if mode == "live stamp" {
+				if strings.HasPrefix(mode, "live invalid") {
+					if !r.Failed() || once.calls != 1 || !strings.Contains(err.Error(), "nil processing failure") || !strings.Contains(err.Error(), once.text) {
+						t.Fatalf("lost inspection diagnostic or safe cause: calls=%d err=%v", once.calls, err)
+					}
+					if mode == "live invalid" {
+						if ok || len(d.calls) != before {
+							t.Fatal("invalid error reached the log")
+						}
+						return
+					}
+				}
+				if mode == "live stamp" || mode == "live invalid stamp" {
 					if !ok || !r.Failed() || once.calls != 1 || !strings.Contains(c.Refusal, "cannot be journalled") || !errors.Is(err, want) {
 						t.Fatalf("stamp evidence: committed=%t calls=%d refusal=%q err=%T", ok, once.calls, c.Refusal, err)
+					}
+					return
+				}
+				if !strings.HasPrefix(mode, "live") && mode != "resume" && mode != "engine" {
+					var divergence *journal.ResumeDivergenceError
+					if ok || !r.Failed() || len(d.calls) != before || once.calls != 1 || !errors.Is(err, once) || !errors.As(err, &divergence) {
+						t.Fatalf("want divergence without append: committed=%t calls=%d err=%T", ok, once.calls, err)
 					}
 					return
 				}
@@ -655,11 +690,12 @@ func TestResumeKeepsInnerStop(t *testing.T) {
 		&journal.DurabilityError{Input: in.ID, Err: errSync},
 		&journal.ResumeDivergenceError{Input: in.ID, Reason: "inner mismatch"},
 	} {
-		for _, path := range []string{"suppressed", "alternating", "unsafe outer"} {
+		for _, path := range []string{"suppressed", "alternating", "unsafe outer", "independent"} {
 			t.Run(fmt.Sprintf("%T/%s", failure, path), func(t *testing.T) {
 				d := &disk{}
 				calls := 0
 				changing := &hidingWrap{child: failure}
+				other := errors.New("handler context")
 				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 					calls++
 					if path == "alternating" {
@@ -675,6 +711,8 @@ func TestResumeKeepsInnerStop(t *testing.T) {
 						return nil, fmt.Errorf("outer: %w", err)
 					case "unsafe outer":
 						return nil, panicIs{errors.New("unsafe")}
+					case "independent":
+						return nil, other
 					default:
 						return nil, nil
 					}
@@ -683,16 +721,19 @@ func TestResumeKeepsInnerStop(t *testing.T) {
 				if _, ok := r.Committed(in.ID); ok || !r.Failed() || calls != 1 || len(d.calls) != before || r.Len() != 0 {
 					t.Fatalf("failed=%t committed=%t calls=%d log=%v", r.Failed(), ok, calls, d.calls)
 				}
+				// Count only replay's inspections. The caller's Is and As below
+				// also unwrap the retained outer error (ADR 0027 §6).
+				if path == "alternating" && changing.calls != 2 {
+					t.Fatalf("unwrap calls=%d, want two guarded inspections", changing.calls)
+				}
 				_, again := r.Apply(t.Context(), testEnvelope(2))
 				for _, got := range []error{err, again} {
 					inspectSafely(t, got)
 					if got == nil || strings.Count(got.Error(), failure.Error()) != 1 ||
+						path == "independent" && !errors.Is(got, other) ||
 						path == "unsafe outer" && !strings.Contains(got.Error(), "cannot be inspected") {
 						t.Fatalf("lost stopping diagnostic: %v", got)
 					}
-				}
-				if path == "alternating" && changing.calls != 2 {
-					t.Fatalf("unwrap calls=%d, want two guarded inspections", changing.calls)
 				}
 			})
 		}
@@ -801,4 +842,127 @@ func TestResumeStopsOnPlainObservationRefusal(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The recovered input belongs to its first Apply even while the reducer
+// or its error methods are running (ADR 0027 §6).
+func TestResumeRefusesReentrantApply(t *testing.T) {
+	for _, path := range []string{"reducer", "inspection"} {
+		t.Run(path, func(t *testing.T) {
+			d := &disk{}
+			calls := 0
+			var r *journal.Recorder
+			var second error
+			r = durableRecorder(t, replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				calls++
+				if calls != 1 {
+					return nil, nil
+				}
+				reapply := func() {
+					_, second = r.Apply(ctx, in)
+				}
+				if path == "inspection" {
+					return nil, &onInspect{call: reapply}
+				}
+				reapply()
+				return nil, nil
+			}), d)
+			before := len(d.calls)
+			var first error
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, first = r.Apply(ctx, in)
+				return nil, nil
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: joined(group(1), group(2))})
+			_, again := r.Apply(t.Context(), testEnvelope(2))
+			for _, got := range []error{second, first, err, again} {
+				var divergence *journal.ResumeDivergenceError
+				if !errors.As(got, &divergence) || divergence.Input != "evt-1" {
+					t.Errorf("want divergence for the first input, got %v", got)
+				}
+			}
+			if _, ok := r.Committed("evt-1"); ok || !r.Failed() || calls != 1 || len(d.calls) != before || r.Len() != 0 {
+				t.Fatalf("committed=%t failed=%t calls=%d log=%v held=%d", ok, r.Failed(), calls, d.calls, r.Len())
+			}
+		})
+	}
+}
+
+type nilStopMatch struct{ cause error }
+
+func (nilStopMatch) Error() string        { return "refusal" }
+func (e nilStopMatch) As(target any) bool { return errors.As(e.cause, target) }
+
+// A nil stopping error is invalid whether it comes from As or appears
+// directly in the tree (docs/manual/engine.md, "Apply error inspection").
+func TestResumeRejectsNilStopMatch(t *testing.T) {
+	for _, cause := range []error{(*journal.DurabilityError)(nil), (*journal.ResumeDivergenceError)(nil)} {
+		for _, path := range []string{"inner", "outer"} {
+			t.Run(fmt.Sprintf("%T/%s", cause, path), func(t *testing.T) {
+				d := &disk{}
+				calls := 0
+				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					calls++
+					if path == "inner" {
+						return nil, nilStopMatch{cause}
+					}
+					return nil, nil
+				}), d)
+				before := len(d.calls)
+				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					_, err := r.Apply(ctx, in)
+					if path == "outer" {
+						return nil, nilStopMatch{cause}
+					}
+					return nil, err
+				})
+				err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: joined(group(1), group(2))})
+				_, again := r.Apply(t.Context(), testEnvelope(2))
+				want := fmt.Sprintf("nil %T in Apply error", cause)
+				for _, got := range []error{err, again} {
+					if got == nil || !strings.Contains(got.Error(), want) || errors.Is(got, nilStopMatch{cause}) {
+						t.Errorf("want %q without the matcher, got %v", want, got)
+					}
+				}
+				if _, ok := r.Committed("evt-1"); ok || !r.Failed() || calls != 1 || len(d.calls) != before || r.Len() != 0 {
+					t.Fatalf("committed=%t failed=%t calls=%d log=%v held=%d", ok, r.Failed(), calls, d.calls, r.Len())
+				}
+			})
+		}
+	}
+}
+
+type reentrantSync struct {
+	disk
+	call func()
+}
+
+func (d *reentrantSync) Sync() error {
+	if d.call != nil {
+		d.call()
+	}
+	return d.disk.Sync()
+}
+
+// A second Apply during the flush must stop Resume even when the
+// original write succeeds (ADR 0027 §6).
+func TestResumeRefusesSecondApplyDuringFlush(t *testing.T) {
+	d := &reentrantSync{}
+	log, err := journal.CreateLog(d, testLogHeader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		calls++
+		return nil, nil
+	}), log, journal.DefaultMaxRecords)
+	var second error
+	d.call = func() { _, second = r.Apply(t.Context(), testEnvelope(2)) }
+	err = journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var divergence *journal.ResumeDivergenceError
+	if !errors.As(err, &divergence) || !errors.Is(err, second) || !r.Failed() || calls != 1 {
+		t.Fatalf("calls=%d failed=%t err=%v second=%v", calls, r.Failed(), err, second)
+	}
+	assertEntries(t, recoverLog(t, d.durable).Entries, group(1))
 }

@@ -541,7 +541,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		}
 		before := walk.occurrences
 		cause, matches, issue := inspectBranch(child, path, walk, visit)
-		if joined || walk.target != nil {
+		if cause != nil || walk.target != nil {
 			texts = append(texts, walk.text)
 		}
 		failures = append(failures, matches...)
@@ -557,6 +557,8 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		}
 	}
 	if problem != nil {
+		// Only the surviving causes reach the engine (ADR 0027 §6).
+		walk.text = strings.Join(texts, "\n")
 		return errors.Join(causes...), nil, problem
 	}
 	// Probe the methods used for classification and refusal text only
@@ -575,10 +577,18 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if hasAs {
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
-		if as.As(&divergence) && divergence != nil {
+		if as.As(&divergence) {
+			if divergence == nil {
+				walk.text = strings.Join(texts, "\n")
+				return errors.Join(next...), nil, visit(divergence)
+			}
 			walk.stop = node
 		}
-		if as.As(&durability) && durability != nil {
+		if as.As(&durability) {
+			if durability == nil {
+				walk.text = strings.Join(texts, "\n")
+				return errors.Join(next...), nil, visit(durability)
+			}
 			walk.stop = node
 		}
 		var failed *event.ProcessingFailedError
@@ -596,6 +606,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 				_, matches, issue := inspectBranch(failed, path, walk, visit)
 				walk.target = target
 				if issue != nil {
+					walk.text = strings.Join(texts, "\n")
 					return errors.Join(next...), nil, issue
 				}
 				failures = append(matches, failures...)
@@ -605,7 +616,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	childText := walk.text
 	walk.text = walk.inspectText(node, childText, texts)
 	if walk.captured != nil {
-		walk.captured[node] = walk.text
+		if _, seen := walk.captured[node]; !seen {
+			walk.captured[node] = walk.text
+		}
 	}
 	// Inspect every occurrence, but keep only the first recorder failure
 	// and rebuild wrappers that also carried another copy (ADR 0027 §6).

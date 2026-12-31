@@ -1671,15 +1671,20 @@ the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
 must agree on whether the engine refused or counted the input. When a
 mark is required, the first processing failure supplies its reason.
-If the same failure appears twice, the first reading of its reason
-still governs the mark.
-The recorder keeps the original error and all its causes when it can
-inspect them safely. It copies the refusal text and mark reason during
-that inspection. Checking the mark and indexing the committed reply use
-those copies. On both live recording and replay, the durable recorder
-also returns the copied text for the engine to format. Callers can use
-`errors.Is` and `errors.As` to identify the original cause through the
-wrapper.
+If the same failure appears twice, the first reading supplies both
+the mark reason and the recorder's explanation if the outer handler
+hides the stop. Replay also keeps an independent outer error that
+passes inspection.
+
+The recorder copies the refusal text and mark reason during inspection.
+It uses those copies to check the mark and index the committed reply.
+The durable recorder gives the engine the inspected text, including
+the text of causes retained after a different branch failed inspection.
+Callers can use `errors.Is` and `errors.As` to identify retained causes.
+On resume, later inspections reuse captured text even if the group
+differs, a stamp fails or the handler exceeds the emission limit.
+This does not guarantee a single call to `Error`. The same cause can
+appear several times, and a custom wrapper can format its own causes.
 
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
@@ -1687,9 +1692,12 @@ input's mark never counts for this input, even when both inputs are
 retirements. Every recorder checks processing failures supplied by a
 custom `As` method as well as those in the error tree, even without
 account-state checks. A nil `*ProcessingFailedError`, a nil journal error
-wrapper or a `LogReadError` with no cause stops recording. The recorder
-also stops if a branch contains a cycle, exceeds 64 errors along one
-path, or panics during unwrapping, formatting or matching. The recorder
+wrapper or a `LogReadError` with no cause stops recording. A custom
+`As` that reports a match for a processing failure, durability failure
+or resume divergence but supplies a nil pointer also stops recording.
+This check applies to both the inner and outer errors on resume.
+The recorder also stops if a branch contains a cycle, exceeds 64 errors
+along one path, or panics during unwrapping, formatting or matching. It
 allows up to 1024 errors in the whole tree. Each occurrence counts,
 including every slot in a list of causes, even an empty slot. The
 recorder inspects a repeated error each time until one of its methods
@@ -1711,10 +1719,11 @@ flush message and drops the unsafe cause. If reinspection
 runs out of room for the original diagnostics, replay keeps the
 recorder's complete report in place of the partial error tree.
 
-Replay reports a recorder failure once even if the outer handler
-wraps it several times. It preserves the wrapper's own explanation
-and any independent causes alongside the repeated failure.
-It reports each depth limit once. Reaching the limit on one path
+When the outer error contains the same recorder failure several times,
+replay keeps the first occurrence and tries to preserve each wrapper's
+explanation and independent causes. A wrapper that prints one cause
+several times can still repeat its text.
+Replay reports each depth limit once. Reaching the limit on one path
 does not hide a problem found on a shorter path. For
 example, a nil processing failure still appears alongside a matcher
 that panicked. To recognize shared errors, replay uses Go equality
@@ -1726,9 +1735,11 @@ the group commits. During live recording, an error can pass inspection
 even if Go cannot compare it. If the handler returns such an error
 again on restart, replay stops for a person. Keep the source log intact.
 
-None of these failures releases decisions. The group stays out of the
-durable log unless a decision also fails to stamp and the recorder runs
-without account-state checks. In that case the plain durable recorder
+None of these inspection failures releases decisions. On resume a
+failed inspection of either handler's error stops the group before
+append. During live recording the group stays out
+of the durable log unless a decision also fails to stamp and the recorder
+runs without account-state checks. In that case the plain durable recorder
 commits the input and the valid decisions before the bad stamp as
 evidence only (ADR 0027). That commit does not permit a resume.
 
@@ -1845,11 +1856,16 @@ survived the check. The new log and journal keep only the preceding
 groups. The failing input causes no write or flush, and the source
 stays unchanged.
 
+The first `Apply` claims the recovered input before calling the reducer.
+A second `Apply` during that step stops replay with a divergence. The
+second call never runs the reducer or writes a group, and the recorder
+refuses later inputs. If the second call comes from the writer itself,
+the write already underway can finish.
+
 Even when a group matches, replay waits for the outer handler's result
-before writing or flushing the group or indexing its reply. A second
-`Apply` while that group is pending stops replay before the reducer
-runs again. Both inspections must pass. A processing failure, a
-durability failure, a divergence or a refused broker snapshot or
+before writing or flushing the group or indexing its reply. Both
+inspections must pass. A processing failure, a durability failure,
+a divergence or a refused broker snapshot or
 reconciliation stops replay even if only one inspection sees it.
 This includes a plain error on either observation. In these cases
 the new log and journal keep only the preceding groups. An ordinary
