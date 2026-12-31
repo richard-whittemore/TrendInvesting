@@ -6113,17 +6113,19 @@ class LoopTests(unittest.TestCase):
         envelope.update(stated)
         return envelope
 
-    def settle_as_resolve_does(self, settled_input, listed=()):
+    def settle_as_resolve_does(self, settled_input, listed=(), run="run-0"):
         """One .run-ended line in the shape resolve --run-ended writes, settling settled_input with listed behind it."""
         PendingInput(self.pending).record_run_ended({
-            "input": settled_input, "refused": RUN_ENDED, "reason": "a fresh run", "run": "run-0",
+            "input": settled_input, "refused": RUN_ENDED, "reason": "a fresh run", "run": run,
             "unsent": [], "outbox": list(listed), "at": "2026-10-17T13:30:00+00:00", "session_date": "2026-10-17"})
 
     def started_behind(self, loop, settled_inputs, queued, ahead=(), listed=()):
-        """Fixture B: a line per settled input (and, with listed, one more listing those copies behind an input of
-        another ID), ahead then queued in the outbox; then loop is started, which no start rule refuses."""
-        for settled in settled_inputs:
-            self.settle_as_resolve_does(settled)
+        """Fixture B: a line per settled input, each under its own run (and, with listed, one more listing those
+        copies behind an input of another ID), ahead then queued in the outbox; then loop is started."""
+        # Its own run each: a same-run repeat adding nothing is refused when
+        # read (docs/manual/redelivery.md, "Who runs the commands").
+        for i, settled in enumerate(settled_inputs):
+            self.settle_as_resolve_does(settled, run="run-{}".format(i))
         if listed:
             self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy("cost:ahead")), listed)
         for entry in (*ahead, queued):
@@ -6303,21 +6305,23 @@ class LoopTests(unittest.TestCase):
             self.assert_kept_unsent(loop, base["id"], watched=[record.path])
             self.assertEqual(loop.delivery._tracking, tracking)
 
-        # Every line settling the ID as its input must match, in any order.
-        for differing in ("first", "last"):
-            with self.subTest(differing=differing):
+        # Lines that settle the ID as different inputs, or list it behind
+        # another input as well, stop the start before any drain: the reader
+        # refuses the file (docs/manual/redelivery.md, "Who runs the commands").
+        for name, lines, listed in (("differing first", [base, changed], ()), ("differing last", [changed, base], ()),
+                                    ("also listed, the listed copy the same", [base], [changed]),
+                                    ("also listed, the input line the same", [changed], [base])):
+            with self.subTest(refused_when_read=name):
                 self.setUp()
                 loop = self.loop()
-                # base's line differs from the queued copy; changed's matches it.
-                lines = [self.envelope_of(loop, base), self.envelope_of(loop, changed)]
-                self.started_behind(loop, lines if differing == "first" else lines[::-1], changed)
-                self.assert_kept_unsent(loop, base["id"])
-
-        with self.subTest("also listed: the input line differs, the listed copy is the same"):
-            self.setUp()
-            loop = self.loop()
-            self.started_behind(loop, [self.envelope_of(loop, base)], changed, listed=[changed])
-            self.assert_kept_unsent(loop, base["id"])
+                with self.removals_watched() as spies, self.assertRaises(HandoverRecordInvalid) as caught:
+                    self.started_behind(loop, [self.envelope_of(loop, e) for e in lines], changed, listed=listed)
+                self.assertIn(".run-ended line", str(caught.exception))
+                self.assertIn(relay_module._shown_id(base["id"]), str(caught.exception))
+                self.assertEqual([s for s in spies.values() if s.call_args_list], [])
+                self.assertEqual(loop.outbox.load(), [changed])
+                self.assertEqual(self.engine.received, [])
+                self.assertEqual(self.fake.placed, [])
 
         # A restart keeps it: the next selection of the unchanged copy is
         # refused again, nothing struck between.
@@ -6377,19 +6381,17 @@ class LoopTests(unittest.TestCase):
                 self.assertEqual([e["type"] for e in second.received], ["operator.run.approved"])
                 self.assertEqual(self.fake.placed, [])
         base = self.unjudged_copy()
-        changed = dict(base, payload={"amount": 2, "waived": False, "note": None})
-        for name, listed in (("two matching input lines", None), ("a matching input, a differing listed copy",
-                                                                  [changed])):
-            with self.subTest(fixture="B", case=name):
-                self.setUp()
-                loop = self.loop()
-                inputs = [self.envelope_of(loop, base)] * (1 if listed else 2)
-                self.started_behind(loop, inputs, base, listed=listed or ())
-                with self.removals_watched() as spies:
-                    loop.step()
-                self.assertEqual([c.args[1:] for c in spies["strike"].call_args_list], [(base["id"],)])
-                self.assertEqual(loop.outbox.load(), [])
-                self.assertEqual(spies["exchange"].call_args_list, [])
+        # A matching input with a differing listed copy is refused when read,
+        # as the changed-copy test's refused_when_read cases show.
+        with self.subTest(fixture="B", case="two matching input lines"):
+            self.setUp()
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)] * 2, base)
+            with self.removals_watched() as spies:
+                loop.step()
+            self.assertEqual([c.args[1:] for c in spies["strike"].call_args_list], [(base["id"],)])
+            self.assertEqual(loop.outbox.load(), [])
+            self.assertEqual(spies["exchange"].call_args_list, [])
 
     def test_a_zero_margin_reading_under_a_settled_input_id_is_refused_at_start_before_any_drain(self):
         # The start's margin rules come first (docs/manual/ibkr-adapter.md,

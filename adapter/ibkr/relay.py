@@ -991,6 +991,51 @@ class InputChanged(Exception):
     """A retry under the ID of the input awaiting its reply carried other content; the saved original was kept."""
 
 
+def _check_settlement_ownership(path, numbered):
+    """Check the IDs and retry evidence of all validated settlement lines (docs/manual/redelivery.md, "Who runs the commands").
+
+    An input can recur unchanged. An outbox ID occurs once in the whole
+    file and never as an input. A retry under the same run must add an
+    entry or name a set-aside text new to that input across all runs.
+    """
+    inputs = {}
+    outbox_lines = {}
+    run_lines = {}
+    named = {}
+    for n, entry in numbered:
+        settled = entry["input"]
+        ident = settled["id"]
+        if ident in outbox_lines:
+            raise HandoverRecordInvalid(
+                f"{path} line {n} settles input {_shown_id(ident)} listed in the outbox on line {outbox_lines[ident]}")
+        first, original = inputs.setdefault(ident, (n, settled))
+        if first != n and not _same_json(original, settled):
+            raise HandoverRecordInvalid(
+                f"{path} line {first} and line {n} settle different inputs under ID {_shown_id(ident)}")
+
+        for struck in entry["outbox"]:
+            key = struck["id"]
+            if key in inputs:
+                where = "its own input" if key == ident else f"the input on line {inputs[key][0]}"
+                raise HandoverRecordInvalid(
+                    f"{path} line {n} lists {_shown_id(key)} in its outbox, but it is {where}")
+            if key in outbox_lines:
+                prior = outbox_lines[key]
+                where = "twice" if prior == n else f"again after line {prior}"
+                raise HandoverRecordInvalid(f"{path} line {n} lists {_shown_id(key)} in its outbox {where}")
+            outbox_lines[key] = n
+
+        run = entry["run"]
+        prior = run_lines.setdefault((ident, run), n)
+        texts = named.setdefault(ident, set())
+        aside = entry.get("set_aside", ())
+        if prior != n and not entry["outbox"] and texts.issuperset(aside):
+            raise HandoverRecordInvalid(
+                f"{path} line {n} repeats the settlement on line {prior} of input {_shown_id(ident)} "
+                f"under run {_shown_id(run)} but adds no outbox entry and no newly named set-aside text")
+        texts.update(aside)
+
+
 class PendingInput:
     """The one input awaiting its reply, kept in a file that survives the adapter's restart."""
 
@@ -1313,8 +1358,9 @@ class PendingInput:
                     "{} line {} settles input {} with no recorded run: resolve --run-ended writes the run the "
                     "input was sent to, so the line is not one the adapter wrote; check it before starting "
                     "(docs/manual/redelivery.md)".format(self.run_ended_path, n, entry["input"]["id"]))
-            entries.append(entry)
-        return entries
+            entries.append((n, entry))
+        _check_settlement_ownership(self.run_ended_path, entries)
+        return [entry for _, entry in entries]
 
     def record_run_ended(self, entry):
         """Append one settled input durably; never removed, so it is never sent or journalled again."""
