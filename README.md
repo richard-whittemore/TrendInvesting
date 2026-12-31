@@ -428,8 +428,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   snapshot's net liquidation, settled cash or total cash included), a
   reading it cannot judge, or an input whose ID ends as the extra full
   snapshot's do but which is not one of its two inputs as the adapter writes
-  them (nor a retirement as the adapter queues one) stops the adapter with
-  the files intact. Each turn checks the saved pending input and outbox
+  them (nor a retirement as the adapter queues one), or a margin reading
+  in a stream batch, stops the adapter with the files intact. Each turn checks the saved pending input and outbox
   the same way before cleanup or sending, except that a zero is allowed.
   The next turn checks what this turn records. If this check fails with
   an input pending, the stop says to check IBKR for orders that input may

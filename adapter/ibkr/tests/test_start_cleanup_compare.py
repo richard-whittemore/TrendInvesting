@@ -361,16 +361,20 @@ class StartCleanupTests(unittest.TestCase):
                     self.assertIn(guard.STOP, self.message)
                     self.assertEqual(self.reads, [])
 
-    def test_start_cleanup_refuses_run_tagged_margin_in_resumed_batch(self):
-        adapter = guard.StartTests.fresh(self, streams=True)
-        self.path, self.moved = self.engine.path, []
-        entries = candidates()
-        entries[0]["run"] = RUN
-        guard.stage(adapter, entries[:1], queued=1)
-        self.observe(entries, error=relay.OutboxInvalid, reason="run tag")
-        self.assertEqual(adapter.delivery._tracking["ids"], {"margin"})
-        self.assertIn(guard.STOP, self.message)
-        self.assertEqual(self.reads, [])
+    def test_cleanup_refuses_a_run_tagged_margin_reading_queued_after_the_guard(self):
+        # The guard refuses a batched margin reading saved before it runs
+        # (test_outbox_text_preserved); one another writer queues after it
+        # is refused by cleanup's own check (docs/manual/ibkr-adapter.md, "Never late").
+        for running in (False, True):
+            with self.subTest(running=running):
+                entries = self.prepare()
+                if running:
+                    self.loop.start()
+                tagged = dict(entries[0], run=RUN)
+                self.observe(entries[1:], error=relay.OutboxInvalid, reason="run tag", running=running,
+                             inject=lambda: self.loop.outbox.append(tagged))
+                self.assertIn(guard.STOP, self.message)
+                self.assertEqual(self.reads, [])
 
     def test_start_cleanup_outbox_failures_strike_nothing(self):
         def fail(*args):
@@ -508,7 +512,8 @@ class StartCleanupTests(unittest.TestCase):
     def test_cleanup_refuses_a_margin_reading_with_a_stream_envelope(self):
         # The adapter saves a margin reading as an ordinary entry only; an
         # envelope-bearing copy would be sent as its envelope, which nothing
-        # here compares (docs/manual/ibkr-adapter.md, "Never late").
+        # here compares (docs/manual/ibkr-adapter.md, "Never late"). The
+        # guard refuses one saved before it runs, so this one is queued after.
         for running in (False, True):
             for case in ("pending other source", "pending same source", "not pending"):
                 with self.subTest(running=running, case=case):
@@ -520,8 +525,9 @@ class StartCleanupTests(unittest.TestCase):
                     if case != "not pending" and not running:
                         envelope = self.waiting(reading, committed=True)
                     stated = dict(envelope, source="other") if case == "pending other source" else envelope
-                    entries[0] = dict(reading, envelope=stated)
-                    self.observe(entries, error=relay.OutboxInvalid, reason="stream envelope", running=running)
+                    batched = dict(reading, envelope=stated)
+                    self.observe(entries[1:], error=relay.OutboxInvalid, reason="stream envelope", running=running,
+                                 inject=lambda: self.loop.outbox.append(batched))
                     self.assertEqual(self.reads, [])
                     self.assertIn(guard.STOP, self.message)
                     self.assertEqual(guard.CHECK_PENDING in self.message, case != "not pending" and not running)

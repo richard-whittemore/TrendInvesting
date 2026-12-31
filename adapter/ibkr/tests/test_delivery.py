@@ -1893,15 +1893,15 @@ class DeliveryTests(unittest.TestCase):
 
         class Stop(Exception):
             pass
-        real = Outbox._write
+        real = Outbox._with_added
         writes = []
 
-        def stop_on_the_second(outbox, entries):
+        def stop_on_the_second(outbox, texts, entries):
             writes.append(entries)
             if len(writes) == 2:
                 raise Stop("the power went")
-            real(outbox, entries)
-        with mock.patch.object(Outbox, "_write", stop_on_the_second):
+            real(outbox, texts, entries)
+        with mock.patch.object(Outbox, "_with_added", stop_on_the_second):
             try:
                 fresh.step()
             except Stop:

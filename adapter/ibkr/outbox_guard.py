@@ -249,6 +249,13 @@ def _problem(item, where, zero_rule=True):
             return f"zero rule: {', '.join(zeros)} (excess_liquidity={excess}, {net_field}={nl})"
         if problems:
             return f"ratio rule: {', '.join(problems.values())} (excess_liquidity={excess}, {net_field}={nl})"
+    # The adapter queues a margin reading only as an ordinary outbox entry,
+    # so a staged copy, a run tag or an envelope is refused here, before
+    # resume can finish a move and strike it or cleanup can drop it unjudged
+    # (fail closed, AGENTS.md; docs/manual/ibkr-adapter.md, "Never late").
+    if where != "pending" and kinds.MARGIN_READING[0] in (_content(item, where)[0], item.get("event_type")) and (
+            where == "staged" or tuple(sorted(item)) != relay.OUTBOX_FIELDS):
+        return "cannot be judged: a margin reading is never part of a stream batch"
     # After the margin checks, so a more specific refusal is kept: an extra
     # snapshot's input is known by its type, ID and recorded identity
     # together, by the one rule its clean-up strikes by (urgent_input), and
