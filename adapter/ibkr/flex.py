@@ -69,8 +69,10 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    trading-side cash waits on it. A cost IBKR restates is recorded again as
    its restatement (RESTATED), never changed, written with the reading's other
    costs and said once; the latest value counts. A restatement to nothing is a
-   reversal, written as a restatement of amount 0 (only a restatement may be 0); one to a value that is not a
-   finite number sets the costs aside, nothing written. The costs keep their own status file
+   reversal, written as a restatement of amount 0 (only a restatement may be 0). A new or restated cost whose
+   amount its JSON number cannot hold exactly (not finite, underflowing to 0, or more places than a float
+   carries; _exactly_written) sets the costs aside, nothing written, and a restatement is found by comparing
+   amounts exactly, never as floats. The costs keep their own status file
    ("running" when their step starts, as the cash status) and their own
    period (COVERAGE_SUFFIX beside the costs ledger), checked as the cash
    ledger's is, so a first costs reading reaches back to the first run's
@@ -82,8 +84,9 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    one record per IBKR row, each with its symbol, the amount as IBKR states
    it, and which row it is (posting), so a dividend and its withholding
    together are the net cash they moved. Restatements are numbered as costs'
-   are. Its own step, after the costs and before the cash status, with its
-   own status file and its own period (COVERAGE_SUFFIX beside it), checked
+   are, and an amount is held and compared exactly as costs' are. Its own
+   step, after the costs and before the cash status, with its own status
+   file and its own period (COVERAGE_SUFFIX beside it), checked
    as the costs ledger's is: a refusal sets aside the dividends alone. A new
    dividend row with no symbol is refused (the dividends are set aside); a
    new withholding row with no symbol is not written and is named in the
@@ -1007,6 +1010,23 @@ def _number(value):
         return False
 
 
+def _exactly_written(amount):
+    """Whether amount, a Decimal as IBKR states it, is exactly the JSON number its record writes, float(amount),
+    which the engine reads as that float's shortest round-trip decimal (internal/event DecimalRat). An amount that
+    is not finite, that underflows (1e-400 written 0.0), or that has more places than a float carries
+    (1.0049999999999999 written 1.005, the same number as 1.005) is not: written, the engine could not tell it
+    from another figure, so it must be refused, never rounded (ADR 0019, "Quantities and unexplained cash
+    residuals both have zero tolerance")."""
+    return amount.is_finite() and _stated(float(amount)) == amount
+
+
+def _stated(number):
+    """The decimal a ledger's JSON number states: the shortest round-trip decimal of the float it reads as
+    (internal/event DecimalRat), so a record written as 1.005 compares equal to IBKR's 1.0050 and never to its
+    1.0049999999999999."""
+    return Decimal(repr(float(number)))
+
+
 def _is_close_stamp(moment):
     """Whether moment is its New York session's official close (4 p.m., 1 p.m. on an early close), the as-of a close
     snapshot is stamped with (snapshot.py; ADR 0019, amended 2026-10-18), by the adapter's NYSE calendar."""
@@ -1393,30 +1413,39 @@ def new_costs(statement, costs, approved_at):
         recorded = costs.get(ID_PREFIX + posting.transaction_id)
         if recorded is not None:
             stated = recorded["payload"]
-            # The writer stores float(amount), so the two are compared as it formats them (repr of the float), never as
-            # floats and never as the statement's own digits, which the ledger cannot hold past a float.
-            if (repr(float(stated["amount"])) != repr(float(posting.amount)) or stated["currency"] != posting.currency
+            # Compared exactly, the decimal the record states against IBKR's own digits (_stated), so an amount the
+            # ledger could not hold is a restatement, which _checked_cost then refuses, never read as unchanged.
+            if (_stated(stated["amount"]) != posting.amount or stated["currency"] != posting.currency
                     or stated["as_of"] != _stamp(posting.as_of) or stated["kind"] != posting.kind):
-                restatements.append(_checked_cost(_cost_record(posting, restates=recorded), restatement=True))
+                restatements.append(_checked_cost(_cost_record(posting, restates=recorded), posting.amount,
+                                                  restatement=True))
             continue
         if posting.as_of.astimezone(NEW_YORK).date() < first_day:
             before.append(posting.transaction_id)
         elif posting.amount != 0:
-            written.append(_checked_cost(_cost_record(posting)))
+            written.append(_checked_cost(_cost_record(posting), posting.amount))
     return written, before, restatements
 
 
-def _checked_cost(record, restatement=False):
-    """record, once it passes the test read_costs applies to every line (_cost_as_written); StatementRefused naming
-    the transaction otherwise, so a cost restated past a float (or a new cost of nothing) is set aside with its reason and
-    never appended as a line both readers then refuse."""
-    if not _cost_as_written(record["payload"], restatement):
+def _checked_cost(record, amount, restatement=False):
+    """record, once its JSON number is exactly amount, the cost as IBKR states it (_exactly_written), and it passes
+    the test read_costs applies to every line (_cost_as_written); StatementRefused naming the transaction
+    otherwise, so a cost the ledger cannot hold exactly (or a new cost of nothing) is set aside with its reason and
+    never appended as a line both readers then refuse, or as a figure other than IBKR's."""
+    if not _exactly_written(amount) or not _cost_as_written(record["payload"], restatement):
         raise StatementRefused("cost {} is stated as {} {}, which is not a cost this reader can write (a finite "
-                               "amount, non-zero unless a restatement, and a transaction ID not holding {!r}); "
-                               "nothing is written for it".format(
-                                   record["payload"]["transaction_id"], record["payload"]["amount"],
-                                   record["payload"]["currency"], RESTATED))
+                               "amount its JSON number holds exactly, non-zero unless a restatement, and a "
+                               "transaction ID not holding {!r}); nothing is written for it{}".format(
+                                   record["payload"]["transaction_id"], amount, record["payload"]["currency"],
+                                   RESTATED, _recorded_said(record)))
     return record
+
+
+def _recorded_said(record):
+    """For a restatement record, the line already recorded (its note's "was" part, up to ", now "), so a refusal
+    names it beside IBKR's own figure; never the note's "now" part, which is the figure as written, rounded for
+    exactly the amounts refused; "" for a new record."""
+    return " (recorded: {})".format(record["note"][len(RESTATED_NOTE):].split(", now ")[0]) if "note" in record else ""
 
 
 def _write_whole(path, text, *, opener=None):
@@ -1993,7 +2022,8 @@ def read_dividends(path):
 
 def _dividend_record(posting, restates=None):
     """The dividends-file record of posting, a dividend or its withholding tax, the amount as IBKR states it; with
-    restates, the latest record of the same row, posting's restatement of it (RESTATED), as costs' are."""
+    restates, the latest record of the same row, posting's restatement of it (RESTATED), as costs' are.
+    StatementRefused when the record is not one this reader can write, its amount among them (_exactly_written)."""
     payload = {"kind": DIVIDEND, "posting": posting.kind, "symbol": posting.symbol,
                "effective_at": _stamp(posting.as_of), "cash_amount": float(posting.amount),
                "currency": posting.currency, "transaction_id": posting.transaction_id}
@@ -2007,12 +2037,12 @@ def _dividend_record(posting, restates=None):
             RESTATED_NOTE, was["posting"], was["symbol"], was["cash_amount"], was["currency"],
             was["effective_at"], payload["posting"], payload["symbol"], payload["cash_amount"],
             payload["currency"], payload["effective_at"])
-    if not _dividend_as_written(payload, restates is not None):
+    if not _exactly_written(posting.amount) or not _dividend_as_written(payload, restates is not None):
         raise StatementRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
-                               "write (a symbol, a finite amount, non-zero unless a restatement, and a transaction "
-                               "ID not holding {!r}); nothing is written".format(
+                               "write (a symbol, a finite amount its JSON number holds exactly, non-zero unless a "
+                               "restatement, and a transaction ID not holding {!r}); nothing is written{}".format(
                                    posting.kind, posting.transaction_id, posting.amount, posting.currency,
-                                   posting.symbol, RESTATED))
+                                   posting.symbol, RESTATED, _recorded_said(record)))
     return record
 
 
@@ -2034,8 +2064,8 @@ def new_dividends(statement, dividends, approved_at):
         recorded = dividends.get(ID_PREFIX + posting.transaction_id)
         if recorded is not None:
             stated = recorded["payload"]
-            # Compared as the writer formats them (repr of the float), as costs are (new_costs).
-            if (repr(float(stated["cash_amount"])) != repr(float(posting.amount))
+            # Compared exactly, as costs are (new_costs).
+            if (_stated(stated["cash_amount"]) != posting.amount
                     or stated["currency"] != posting.currency or stated["effective_at"] != _stamp(posting.as_of)
                     or stated["posting"] != posting.kind or stated["symbol"] != posting.symbol):
                 restatements.append(_dividend_record(posting, restates=recorded))
