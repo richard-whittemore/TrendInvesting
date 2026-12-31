@@ -39,7 +39,7 @@ class UnusableVocabularyTest(unittest.TestCase):
     def test_a_download_of_an_unusable_vocabulary_is_refused_and_nothing_is_written(self):
         get = advancing([NOW()], dt.timedelta(0), iwv_csv(("A", "Energy", "Equity")), screener(("A", "Tech")))
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaises(sectors.Unusable):
+            with self.assertRaisesRegex(sectors.RefusedRecording, "screener source's sectors map onto"):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
             self.assertEqual(os.listdir(d), [])
 
@@ -47,9 +47,31 @@ class UnusableVocabularyTest(unittest.TestCase):
         # The screener answers usably, so only the iShares download's own check can refuse this.
         get = advancing([NOW()], dt.timedelta(0), iwv_csv(("A", "Info Tech", "Equity")), screener(("A", "Energy")))
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaisesRegex(sectors.Unusable, "iShares source's sectors map onto"):
+            with self.assertRaisesRegex(sectors.RefusedRecording, "iShares source's sectors map onto"):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
             self.assertEqual(os.listdir(d), [])
+
+
+class PunctuationOnlySymbolTest(unittest.TestCase):
+    """A screener symbol with no letter or digit normalises to no ticker, so its sector could satisfy the
+    vocabulary check while labelling no stock (docs/manual/market-data.md, "Sector labels")."""
+    ROWS = [("---", "Energy"), ("B", "Miscellaneous")]
+
+    def test_a_download_is_refused_and_nothing_is_written(self):
+        get = advancing([NOW()], dt.timedelta(0), iwv_csv(("A", "Energy", "Equity")), screener(*self.ROWS))
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(sectors.Unusable, "invalid screener row"):
+                sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_recording_on_disk_is_refused_on_verification_and_replay(self):
+        iwv, nasdaq = records([("A", "Energy", "Equity")], self.ROWS)
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, nasdaq)
+            with self.assertRaisesRegex(sectors.RefusedRecording, "invalid screener row"):
+                sectors.verify_recording(path, "sectors-nasdaq")
+            with self.assertRaisesRegex(sectors.Unusable, "invalid screener row"):
+                sectors.labels(iwv, nasdaq)
 
 
 class FetchWindowTest(unittest.TestCase):
@@ -77,6 +99,29 @@ class FetchWindowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(sectors.Backdated):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=lambda: clock[0])
+
+    def test_a_download_that_fails_once_the_window_has_closed_is_backdated(self):
+        # A body that cannot be decoded, or a redirect followed at the deadline that then fails, raises
+        # inside the getter after the next session's close: still Backdated, never a source down.
+        clock = [dt.datetime(2026, 3, 30, 19, 59, 30, tzinfo=dt.timezone.utc)]
+        requests = []
+
+        def get(url):
+            requests.append(url)
+            clock[0] += dt.timedelta(minutes=1)
+            raise sectors.MarketDataError("request to www.ishares.com failed: UnicodeDecodeError")
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(sectors.Backdated, "at or after the next session's close"):
+                sectors.record_sectors(d, D(2026, 3, 27), get=get, now=lambda: clock[0])
+            self.assertEqual((requests, os.listdir(d)), ([sectors.IWV_URL], []))
+
+    def test_a_download_that_fails_inside_the_window_is_still_a_source_down(self):
+        def get(url):
+            raise sectors.MarketDataError("HTTP 503 from www.ishares.com")
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(sectors.MarketDataError, "HTTP 503") as caught:
+                sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+            self.assertNotIsInstance(caught.exception, sectors.Backdated)
 
 
 if __name__ == "__main__":

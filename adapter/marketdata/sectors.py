@@ -29,8 +29,8 @@ written unless every one fetched answered usably.
 Both sources serve only today's file, so a session's labels are fetched
 while that session is the latest one: after its close plus the settle delay
 (steps.SETTLE) and before the next session's close. A fetch for a past
-session is refused (Backdated) before each request and as soon as a
-download completes after the window, and ``latest`` refuses a recording
+session is refused (Backdated) before each source is asked and as soon as
+a download completes, or fails, after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
 """
@@ -150,7 +150,9 @@ def _nasdaq_rows(rows):
     Exhaust the rows to check that the source still supplies a sector field."""
     has_sector = False
     for row in rows:
-        if (not isinstance(row, dict) or not massive._text(row.get("symbol"))
+        # A symbol with no letter or digit normalises to no ticker: its sector would label no stock yet could
+        # satisfy the vocabulary check (docs/manual/market-data.md, "Sector labels").
+        if (not isinstance(row, dict) or not massive._text(row.get("symbol")) or not norm(row["symbol"])
                 or (row.get("sector") is not None and not isinstance(row["sector"], str))):
             raise Unusable("invalid screener row")
         has_sector |= "sector" in row
@@ -238,7 +240,16 @@ def _downloaded(get, url, now, session, until):
     describe a later session (docs/manual/market-data.md, "Sector labels")."""
     if now() >= until:
         raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
-    text, read_from = get(url)
+    try:
+        text, read_from = get(url)
+    except MarketDataError:
+        # A download that fails once the window has closed (a body that cannot be decoded, a redirect followed
+        # at the deadline) is late first and a failed source second.
+        done = now()
+        if done >= until:
+            raise Backdated("{} is no longer the latest session; a source's download ended at {}, at or after "
+                            "the next session's close".format(session, utc_stamp(done))) from None
+        raise
     done = now()
     if done >= until:
         raise Backdated("{} is no longer the latest session; a source's file finished downloading at {}, "
@@ -246,11 +257,22 @@ def _downloaded(get, url, now, session, until):
     return text, read_from, done
 
 
+def _download_vocabulary(kind, rows, day):
+    """A download whose own sectors all fail to map refuses the session as a recording on disk would, not as a
+    source that is down, so an earlier session's labels are not used in its place (ADR 0026 point 8,
+    amendment of 2026-10-18). Nothing is written."""
+    try:
+        return _vocabulary(kind, rows)
+    except Unusable as e:
+        raise RefusedRecording("the {} download of {} is refused and nothing was written: {}".format(
+            kind, day, e)) from None
+
+
 def _fetch_iwv(get, day, now, until):
     """(recording, moment its download completed)."""
     text, url, done = _downloaded(get, IWV_URL, now, day, until)
     as_of, rows = parse_iwv(text)
-    _vocabulary("sectors-iwv", rows)
+    _download_vocabulary("sectors-iwv", rows, day)
     return {"kind": "sectors-iwv", "source": IWV_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "as_of": as_of, "body": text}, done
 
@@ -265,7 +287,7 @@ def _fetch_nasdaq(get, day, now, until):
         body = json.loads(text, object_pairs_hook=massive._unique_fields)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
-    _vocabulary("sectors-nasdaq", parse_nasdaq(body))
+    _download_vocabulary("sectors-nasdaq", parse_nasdaq(body), day)
     return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "rows": body["data"]["rows"]}, done
 
@@ -277,8 +299,9 @@ def _window(session):
 
 
 class RefusedRecording(record.Corrupt):
-    """A sector recording already on disk that cannot be looked up, read or checked. Unlike a source that is
-    down, or a Corrupt raised while fetching, waiting cannot clear it, so the data job stops for a person
+    """A sector recording already on disk that cannot be looked up, read or checked, or a download whose own
+    sectors all fail to map (ADR 0026 point 8, amendment of 2026-10-18). Unlike a source that is down, or a
+    Corrupt raised while fetching, waiting cannot clear it, so the data job stops for a person
     (docs/manual/market-data.md, "A job for the IRAs")."""
 
 
@@ -368,7 +391,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     the latest settled NYSE session (see above). Each recording's fetch time is
     the moment its download completed, not when it was asked for: a download
     that finishes at or after the next session's close may hold a later
-    session's file, so the window is checked before every request and right
+    session's file, so the window is checked before each source is asked and right
     after each download, and Backdated is raised with nothing written. Writes nothing unless
     every source fetched answered usably, within the window."""
     if not nyse_calendar.is_trading_day(session):

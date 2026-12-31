@@ -668,10 +668,15 @@ cap, as the backtest did ([momentum-universe](momentum-universe.md)).
 `encode` refuses a session whose iShares file has no `Sector` column, whose
 screener response has no `sector` field, or in which either
 source's stocks map to no Morningstar sector at all: a renamed column or vocabulary is an
-outage to fix, not a month of unlabelled stocks.
+outage to fix, not a month of unlabelled stocks. A download whose own
+sectors all fail to map is not written and stops the data job for a person,
+as such a recording found on disk does, rather than being reported as a
+source that is down: the session is refused, not encoded with an earlier
+session's labels.
 
 At download, verification and replay, every Nasdaq row must have a
-nonblank text `symbol`. At least one row must have a `sector` field.
+nonblank text `symbol` with at least one letter or digit (a symbol of
+punctuation only would label no stock). At least one row must have a `sector` field.
 An individual row can omit it or supply `null` or empty text for no label.
 Any other value must be text. A bad row stops the download before either
 new file is installed. So does a screener download that repeats a JSON
@@ -697,7 +702,8 @@ saved under an earlier date would let a backtest use labels it could not
 have had. Each recording's fetch time is the moment its download finished;
 if any download finishes at or after the next session's close, `sectors`
 records nothing and refuses the session the same way ("... is no longer the
-latest session"). A rerun checks existing recordings and fetches only missing
+latest session"), also when that download fails at or after the next close
+(a body that cannot be decoded, or a redirect followed at the deadline). A rerun checks existing recordings and fetches only missing
 sources. If both recordings pass, the check succeeds even after the window closes.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
@@ -3214,9 +3220,9 @@ including a file whose directory sync failed after the hard link.
   every hop, not only the first; each recording names the URL its body was
   actually read from.
 - **Sector labels for a past session**: `sectors` refuses a fetch for a session
-  that is no longer the latest one, before every request and as soon as a
-  download finishes late (so a late first file is never reported as a source
-  that is down), and the encoder refuses a sector recording
+  that is no longer the latest one, before each source is asked and as soon as a
+  download finishes or fails late (so a late first file is never reported as a
+  source that is down), and the encoder refuses a sector recording
   fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit

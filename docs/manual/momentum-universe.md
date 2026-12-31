@@ -163,8 +163,9 @@ step already refuses a session whose sector file has no sector column, or in
 which either source's sectors map to no Morningstar sector at all
 ([market data](market-data.md)), so a whole-source outage stops there; this
 check catches a partial one. The same per-source check runs on each download
-and on each sector recording already on disk, so a recording whose sectors
-all fail to map is never written, and one found on disk stops the data job.
+and on each sector recording already on disk: a download whose sectors all
+fail to map is never written, and it, like such a recording found on disk,
+stops the data job rather than letting an earlier session's labels stand in.
 
 Tests: `TestSelectBookPicksNamesWithNoSectorAsTheBacktestDoes`
 (`internal/targetweight/momentum/book_test.go`),
