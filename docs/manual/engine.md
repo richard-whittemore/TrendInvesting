@@ -1155,7 +1155,7 @@ On conflicting content in a running account,
 After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
-[The operator resume test](../../cmd/engine/operator_test.go)
+Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
 (`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) sends a
 request at 4 that the engine records at 5. Before the next restart,
 the test checks that 4 and 5 work and that 2, 3 and 6 are refused.
@@ -1171,7 +1171,7 @@ reproduces the original adapter reply byte for byte. The durable log
 keeps its full decision numbering, including account states. After replay,
 only the next new observation reaches the handler and adds a group to the log.
 
-Also with the writer enabled, [the dry Boost restart test](../../cmd/engine/state_redelivery_test.go)
+Also with the writer enabled, [`TestStateRedeliveryAfterResume`](../../cmd/engine/state_redelivery_test.go)
 resumes two logs through `resumeRun`. In the first, the close was sent
 and recorded at 6. Asking again at 6 returns the original reply byte
 for byte. In the second, an operator clearance and a Flex transfer
