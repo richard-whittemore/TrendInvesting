@@ -1412,8 +1412,9 @@ class ReadOnceTests(ReadOnceHarness):
         self.assert_cash_refused(statement, "equity before transfer 900000258", "23069.479999999998", "exactly")
 
     def test_an_integer_snapshot_must_fit_before_any_transfer_adjustment(self):
-        # Subtracting one from the first value would conceal the inexact basis (ADR 0019).
-        for value in (9007199254740993, 10 ** 23, 10 ** 400):
+        # Subtracting one from the first value would conceal the inexact basis (ADR 0019). The last equals
+        # its float, but the float's shortest decimal, as the engine reads it, is 1000000000000000100.
+        for value in (9007199254740993, 10 ** 23, 10 ** 400, 1000000000000000128):
             with self.subTest(value=value):
                 self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-14T21:00:00Z", value),))
                 _, snapshots = flex.read_chain(str(self.log))

@@ -1108,7 +1108,8 @@ def _equity_before(snapshots, transfers, posting):
                                "snapshot writes it".format(posting.transaction_id, _stamp(posting.as_of)))
     as_of, value, currency = snapshot
     if isinstance(value, int):
-        if not _number(value) or float(value) != value:
+        # Equal to its float is not enough: the engine reads the float's shortest decimal (_exactly_written).
+        if not _number(value) or float(value) != value or not _exactly_written(Decimal(value)):
             raise StatementRefused("transfer {} cannot use the snapshot's net liquidation of {} {} exactly".format(
                 posting.transaction_id, value, currency))
         value = Decimal(value)
