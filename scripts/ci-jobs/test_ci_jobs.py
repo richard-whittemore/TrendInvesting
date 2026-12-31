@@ -188,7 +188,7 @@ def artifact_step(step, action, inputs, condition=None):
 
 
 def engine_coverage(found):
-    """Count the split tests only with four runners and the current attempt's gate and floor."""
+    """Count the split tests only with five runners and the current attempt's gate and floor."""
     shard = found["go-amd64-engine-shard"]
     gate = found["go-amd64-coverage"]
     if (list(shard) != SHARD_JOB_KEYS or shard["name"] != "go-amd64-engine-shard (${{ matrix.shard }})"
