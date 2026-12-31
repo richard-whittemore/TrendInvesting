@@ -3109,8 +3109,9 @@ if ! flush "$releases/$prev"; then
   # owner (restored_kept), and removing it by hand would pass over that stop,
   # so everything stays in place; a checksum left alone can still be checked
   # against the installed program, so its removal stays above (fail closed,
-  # docs/manual/server.md, "After an install or rollback that died").
-  for p in $programs; do
+  # docs/manual/server.md, "After an install or rollback that died"). Only a
+  # program the rollback moved is checked there, so only its copy counts here.
+  for p in $moving; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$prev/$(kept_name "$p")
     if test -f "$k" && test ! -e "$k.sha256" && test ! -L "$k.sha256"; then

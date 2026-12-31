@@ -6079,6 +6079,25 @@ expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
 expect "$what: current after it" v1.1.0 "$(state current)"
 expect "$what: previous after it" v1.3.0 "$(state previous)"
 expect "$what: the mark after it" unmarked "$(marked)"
+# A copy left without its checksum for a program the rollback did not move is
+# passed over by the finishing run (restored_kept checks only the moved
+# programs), so it does not stop for the owner: the message says to remove it
+# first (docs/manual/server.md, "After an install or rollback that died").
+what="a rollback whose untouched program's copy is left without its checksum and whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+k=$TI_PREFIX/releases/v1.0.0/.starter-installed
+cp "$TI_PREFIX/bin/ti-gateway-start" "$k"
+sha "$k" >"$k.sha256"
+expect "$what" 1 "$(FAKE_RM_FAIL=$k FAKE_SYNC_PREVIOUS=v1.1.0 FAKE_SYNC_FAIL="releases/v1.0.0 v1.0.0 marked v1.1.0" synced --rollback)"
+test -e "$k" && test ! -e "$k.sha256" || fail "$what: the case did not leave the copy without its checksum"
+if grep -qF "stop and ask the owner" "$work/out"; then fail "$what stops for the owner over a program it did not move: $(cat "$work/out")"; fi
+says "$what" "remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release --auto-only v1.0.0"
+rm -f "$k"
+expect "$what: the finishing command after the removal" 0 "$(run --auto-only v1.0.0)"
+expect "$what: current after it" v1.0.0 "$(state current)"
+expect "$what: the mark after it" unmarked "$(marked)"
 # A copy removed whose checksum is left is named as left too, and the
 # finishing command stops on that checksum until it is gone.
 what="a rollback whose kept checksum is left and whose folder cannot be flushed"
