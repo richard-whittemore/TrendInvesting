@@ -125,7 +125,9 @@ delivery() {
   printf '%s\n' "$1" >"$record"
   check_window_delivery ti-data.service "$key" operational
 }
-valid="{\"keys\":[$channels,\"$receipt\"]}"
+sent_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+sent="\"ntfy|$key\":\"$sent_at\",\"pushover|$key\":\"$sent_at\",\"github-issues|$key\":\"$sent_at\""
+valid="{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent}}"
 held_entry="\"held:2026-10-30T10:00:00Z|$key\":\"2026-10-30T09:55:00Z\""
 for target in ntfy pushover-title pushover github-title github; do
   right >"$probe/posts.pages"
@@ -154,13 +156,14 @@ right >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
+    "${valid/$sent_at/${sent_at%Z}.000000７８９Z}" \
     "${valid/keys/other}" "${valid/receipt:/cancel:receipt:}" "${valid/:-:/::}" "${valid/:-:/:bad!:}" \
     "${valid/:$stamp:/:bad:}" "${valid/:$stamp:/:9223372036854775808:}" "${valid/:$stamp:/:$((stamp * 1000)):}" "${valid/:$stamp:/:1600000000:}" \
     "${valid/operational/capital-safety}" "$valid trailing" \
-    "{\"keys\":[$channels,\"$receipt-other\"]}" "{\"keys\":[$channels],\"other\":\"$receipt\"}" \
-    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry}}" \
-    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{}}" \
-    "{\"keys\":[$channels,\"$receipt\"],\"repeats\":{\"held:old|$key\":1}}"; do
+    "{\"keys\":[$channels,\"$receipt-other\"],\"sent\":{$sent}}" "{\"keys\":[$channels],\"other\":\"$receipt\",\"sent\":{$sent}}" \
+    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,$held_entry}}" \
+    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{$sent}}" \
+    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"repeats\":{\"held:old|$key\":1}}"; do
   if (delivery "$bad") >/dev/null 2>&1; then wrong "accepted invalid delivery $bad"; fi
 done
 
@@ -211,7 +214,19 @@ restart_case() (
   # After the refused retry the hook is sampled over a settle period; a
   # "late-" fault shows a second hook only at the third sample.
   late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
-  sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the settle period is not bounded"; }
+  sleep() {
+    naps=$((naps + 1))
+    test "$naps" -le 10 || fail "the settle period is not bounded"
+    if test "$fault" = overrun; then SECONDS=$((SECONDS + 6)); fi
+    if test "$fault" = budget && test "$naps" = 1; then SECONDS=$((SECONDS + 2)); fi
+  }
+  timeout() {
+    [[ $1 = --foreground && $2 = --kill-after=1 && $3 =~ ^[1-5]$ ]] || exit 2
+    if [[ $fault = budget && $naps -gt 0 && $3 -gt 3 ]]; then exit 2; fi
+    shift 3
+    if [[ $fault = stall-jobs && $2 = list-jobs || $fault = stall-state && $2 = show ]]; then return 124; fi
+    "$@"
+  }
   instances() { awk "END {print NR}" "$reports/hook-instances"; }
   run_of() {
     if test "$fault" = stale; then printf '%032d\n' 1; else printf '%032d\n' "$starts"; fi
@@ -249,7 +264,8 @@ restart_case() (
   test "$fault" != ok || test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 6 || fail "the hook was not sampled over the settle period"
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
-for fault in inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
+restart_case budget || wrong "settle queries did not share the remaining budget"
+for fault in overrun stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
   if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
 done
 
@@ -259,21 +275,33 @@ instances() { echo 1; }
 mkdir "$probe/bin"
 cat >"$probe/bin/systemctl" <<'STUB'
 #!/bin/bash
-if test "$stub_state" = stall; then sleep 30; fi
+# Keep the stand-in in one process (docs/development.md, "Ending processes").
 case "$*" in
-  "show -p ActiveState --value test.service") echo "$stub_state" ;;
-  "show -p Result --value test.service") echo "$stub_result" ;;
+  "show -p ActiveState --value test.service") answer=$stub_state ;;
+  "show -p Result --value test.service") answer=$stub_result ;;
   *) exit 1 ;;
 esac
+if test "$answer" = stall; then
+  trap '' TERM
+  exec sleep 20
+fi
+echo "$answer"
 STUB
 chmod +x "$probe/bin/systemctl"
 PATH=$probe/bin:$PATH
 export stub_state=inactive stub_result=success
 if ! (wait_hook 1 test.service); then wrong "refused a successful hook"; fi
 if (stub_state=failed wait_hook 1 test.service) >/dev/null; then wrong "accepted a failed hook"; fi
-start=$SECONDS
-if (stub_state=stall wait_hook 1 test.service) >/dev/null; then wrong "accepted a stalled systemctl query"; fi
-test "$((SECONDS - start))" -le 17 || wrong "a stalled systemctl query outlasted the 15-second deadline"
+for query in state result; do
+  stub_state=inactive stub_result=success
+  if test "$query" = state; then stub_state=stall; else stub_result=stall; fi
+  start=$(date +%s)
+  rc=0
+  said=$(wait_hook 1 test.service) || rc=$?
+  expect "$query stall exit" 1 "$rc"
+  expect "$query stall" "REHEARSAL FAIL: cannot query test.service $query within the 15 seconds" "$said"
+  test "$(($(date +%s) - start))" -le 17 || wrong "a stalled $query query outlasted the 15-second deadline"
+done
 stub_result=exit-code
 if (wait_hook 1 test.service) >/dev/null; then wrong "ignored a failed hook result"; fi
 
