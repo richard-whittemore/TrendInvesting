@@ -699,11 +699,13 @@ money or settings:
 
 1. The settlement names a report's order by its client order ID alone,
    never by IBKR's order number, which fills do not carry. A report with a
-   missing or malformed client order ID, or a status report with an order
-   number outside 1 to 2147483647 (the IDs the adapter sends), is refused.
+   missing or malformed client order ID, or a status report whose
+   `order_id` is malformed or whose order number is outside 1 to 2147483647
+   (the IDs the adapter sends), is refused.
 2. Each queued copy under the waiting input's ID, a settled input's ID or
-   a listed entry's ID is compared with that copy, as the drain compares
-   it, before any write; a difference refuses with nothing changed.
+   a listed entry's ID is compared with the input or listed entry it is a
+   copy of, as the drain compares it, before any write; a difference refuses
+   with nothing changed.
 3. A retry for a report writes no new line; one that would list a new
    entry or set-aside text refuses with nothing changed.
 4. A report's input ID is the input of one `.run-ended` line at most. The
@@ -713,5 +715,8 @@ money or settings:
 
 Deploy order: before the build with rule 4 is installed, the server's
 `.run-ended` files are read, read-only, for a repeat and for any report
-rule 1 refuses; if any holds either, the install waits for the owner. A retry refused under rule 3 has no recorded
+rule 1 refuses; if any holds either, the install waits for the owner.
+Until then no start or command reports such a repeat already in a file, and
+each start replays it. Whether the files should also be read before then is
+an open point, not decided. A retry refused under rule 3 has no recorded
 way forward; that is the owner's to decide.

@@ -432,15 +432,16 @@ an order as the adapter records it: a status report
    journal keeps each order's latest status by that number, so its form is
    checked too. A report is refused if its client order ID is missing, not
    text, empty, has a space at either end or is not of that form, or, for a
-   status report, if its `order_id` is not of that form or its number is
-   outside 1 to 2147483647, the order IDs the adapter sends (0 included).
-   `resolve --run-ended` refuses such a report
+   status report, if its `order_id` is not of that form or its number is 0
+   or less, or above 2147483647 (the adapter sends order IDs 1 to
+   2147483647). `resolve --run-ended` refuses such a report
    wherever it finds one (the pending file, the outbox or `.run-ended`),
    and a start stops on one in `.run-ended`.
 2. **Every queued copy must match what it is a copy of.** Before writing
    anything, the first settlement and every retry compare each outbox entry
    under the ID of the waiting input, of an input in `.run-ended`, or of an
-   entry a settlement lists, with that copy. Under an input's ID the
+   entry a settlement lists, with the input or listed entry it is a copy of.
+   Under an input's ID the
    comparison is the drain's (above): the source, ID, type, schema version,
    event time and payload equal as JSON, each value's type included, and a
    market-data copy by the warm-up rule. Under a listed ID it is the whole
@@ -467,11 +468,19 @@ an order as the adapter records it: a status report
    earlier build may have, and an earlier build also accepts a line rule 1
    refuses. So before that build is installed, the server's `.run-ended`
    files are read, read-only, for a repeat and for any report rule 1
-   refuses; if one holds either, the install waits for the owner.
+   refuses; if one holds either, the install waits for the owner. Until
+   then no start or command reports such a repeat already in a file, and
+   each start replays it. Whether the files should also be read before
+   then is an open point, not decided.
 
 **Until these are built**, rerun `resolve --run-ended` for a report input
 only straight after its stop, with no start of the adapter and no `retire`
-in between. If either happened, follow the steps below instead.
+in between. If either happened and the input still waits, do not run the
+command again and do not start the adapter; if it is running, stop it.
+Keep the files as step 2 below says. Read the client order ID
+(`client_order_id` in the payload) in a copy of the pending file, check
+IBKR for it as step 4 below says, and give the developer what IBKR shows
+and when the command first stopped.
 
 **What to do when it refuses** (rules 1 to 4, or a start that stops on them):
 
@@ -488,11 +497,13 @@ in between. If either happened, follow the steps below instead.
    in the adapter's systemd journal (`journalctl -u` the adapter's unit).
    It names the file, the input or entry ID and the field or line at fault.
 4. Find the order: read the client order ID (`client_order_id` in the
-   payload) in a copy of the entry the message names. Check IBKR for it:
-   open orders, today's executions and order history, by that ID (the
-   order's `orderRef`); if the entry has none, check every open order and
-   today's executions for the account. Write down what IBKR shows. Place nothing and cancel
-   nothing by hand to make the files agree.
+   payload) in a copy of the entry the message names; for a rule 4 refusal,
+   that is the input on the lines at fault. Check IBKR for it: open orders,
+   today's executions and order history, by that ID (the order's
+   `orderRef`); if the entry has none, or the one it has is not of the form
+   rule 1 gives, check every open order and today's executions for the
+   account. Write down what IBKR shows. Place nothing and cancel nothing by
+   hand to make the files agree.
 5. Give the developer the message, what IBKR shows and when the stop came.
    No command gets past these refusals: the developer compares the copies
    with the engine's logs and IBKR, and the owner decides the way forward.
