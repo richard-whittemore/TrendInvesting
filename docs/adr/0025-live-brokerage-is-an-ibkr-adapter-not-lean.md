@@ -684,3 +684,33 @@ there or the reading owed lacks positions or cash for the third time there.
 A reading owed that is cut off inside that window is not counted and leaves
 the count as it was, as does a link that only drops and comes back there.
 A reading left without positions or cash counts with those cut off.
+
+## Note (2026-12-31): a settlement retry adds nothing for a report (design, not built)
+
+No decision changes. Point 5 makes IBKR's reports the record of what
+happened, and the adapter seeds each order's latest status from them in the
+order they were recorded. `resolve --run-ended` can today write a report's
+input on a second `.run-ended` line, and the reader accepts it, so a later
+start replays the report's older status after a later one. Three code fixes
+each left a gap, so the settlement is designed first, in
+`docs/manual/redelivery.md`, "A retry for a report". Its four rules only
+add refusals; none allows what is refused today or changes trading, sizing,
+money or settings:
+
+1. A report's order is named by its client order ID alone, never by IBKR's
+   order number, which fills do not carry. A report with a missing or
+   malformed client order ID, or a status report with an order number
+   outside the range the adapter sends, is refused.
+2. Each queued copy under the waiting input's ID, a settled input's ID or
+   a listed entry's ID is compared with that copy, as the drain compares
+   it, before any write; a difference refuses with nothing changed.
+3. A retry for a report writes no new line; one that would list a new
+   entry or set-aside text refuses with nothing changed.
+4. A report's input ID is the input of one `.run-ended` line at most. The
+   check is in the file's reader, which every start and every relay command
+   runs, so a start stops even with no command run.
+
+Deploy order: before the build with rule 4 is installed, the server's
+`.run-ended` files are read, read-only, for a repeat; if any holds one, the
+install waits for the owner. A retry refused under rule 3 has no recorded
+way forward; that is the owner's to decide.
