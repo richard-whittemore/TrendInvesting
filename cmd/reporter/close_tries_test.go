@@ -3,6 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,6 +25,80 @@ import (
 // account takes (report: engineStateKey, the state, reason and scope, then
 // the event time and the account).
 const haltedEngineStateKey = "engine-state:Halted:risk-limit-breached:||:2024-01-02T21:00:00Z@joint"
+
+// A fault that clears and returns while an unrelated count sets GitHub
+// aside needs a fresh issue after repair (ADR 0019, "Alerting";
+// alerts-and-dashboard.md, "How an issue closes").
+func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		count int
+		want  error
+	}{
+		{closedCursorKey("old"), -1, errCountOutOfRange},
+		{channelKey(issuesChannel, "old"), 1, errCountWithoutKey},
+	} {
+		t.Run(tc.want.Error(), func(t *testing.T) {
+			b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
+			b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				b.gh.handler(w, httptest.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), req.Body))
+				return w.Result(), nil
+			})
+			dir := t.TempDir()
+			path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+			args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+			fire := func(n int) error {
+				at := t0.Add(time.Duration(n) * time.Minute)
+				return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+			}
+			const notice = "cannot read the adapter's incomplete-read record"
+			writeFileT(t, path, "[]")
+			ranAs(t, false, fire(0))
+			b.want(t, "first incident", notice, true)
+
+			setStateCount(t, state, tc.key, tc.count)
+			aside := func(n int) {
+				t.Helper()
+				if err := fire(n); !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "the "+issuesChannel+" channel is set aside") {
+					t.Fatalf("firing %d: want GitHub set aside for %v, got %v", n, tc.want, err)
+				}
+			}
+			aside(1)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			aside(2)
+			writeFileT(t, path, "[]")
+			aside(3)
+			b.want(t, "recurrence while set aside", notice, true)
+			if n := count(b.relay.to(ntfyHost), notice); n != 2 {
+				t.Errorf("ntfy delivered %d notices, want one per incident", n)
+			}
+
+			st, err := loadFiringState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(st.refused) != 1 || st.refused[tc.key] != tc.count {
+				t.Fatalf("want only the original refused count, got %v", st.refused)
+			}
+			if tries, ok := st.repeats[closeTriesKey(report.IncompleteReadUnreadableKeyPrefix("boost"))]; !ok || tries != 0 {
+				t.Errorf("want the first close pending with zero attempts, got %v", st.repeats)
+			}
+			// Remove only the damaged cursor or the count for a nonexistent issue.
+			if err := saveState(state, st.seen, st.sent, st.repeats, st.baselines); err != nil {
+				t.Fatal(err)
+			}
+			ranAs(t, false, fire(4))
+			b.want(t, "repair", notice, false)
+			ranAs(t, false, fire(5))
+			b.want(t, "next firing", notice, false, true)
+			ranAs(t, false, fire(6))
+			b.want(t, "continuing incident", notice, false, true)
+		})
+	}
+}
 
 // A damaged state whose close-retry record names an active Halted incident
 // does not close that incident's issue, and the refusal is reported.

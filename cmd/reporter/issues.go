@@ -603,6 +603,19 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 	return errors.Join(failures...)
 }
 
+// forgottenIssues finds the GitHub deliveries this firing must close, even
+// when a refused count has set the tracker aside (ADR 0019, "Alerting").
+func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]bool {
+	due := map[string]bool{}
+	for k := range seen {
+		ch, key, _ := strings.Cut(k, "|")
+		if ch == issuesChannel && (slices.Contains(exact, key) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) })) {
+			due[key] = true
+		}
+	}
+	return due
+}
+
 // closeForgotten closes, on every issue tracker, the issue of each alert
 // whose key begins with one of prefixes or is one of exact, the alerts the
 // run has forgotten (forget, forgetAlert), and of each whose close failed at an earlier firing, whether or
@@ -630,13 +643,7 @@ func closeForgotten(senders []sender, prefixes, exact []string, line func(string
 		if !ok {
 			continue
 		}
-		due, refused := map[string]bool{}, map[string]bool{}
-		for k := range seen {
-			ch, key, _ := strings.Cut(k, "|")
-			if ch == s.name() && (slices.Contains(exact, key) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) })) {
-				due[key] = true
-			}
-		}
+		due, refused := forgottenIssues(prefixes, exact, seen), map[string]bool{}
 		for _, k := range slices.Sorted(maps.Keys(repeats)) {
 			key, ok := strings.CutPrefix(k, closeTriesKey(""))
 			if !ok {

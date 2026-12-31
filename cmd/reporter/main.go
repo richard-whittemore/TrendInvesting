@@ -249,7 +249,8 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// Keep the original incident key across both causes until every refused
 	// tracker count is corrected (alerts-and-dashboard.md, "The delivery rules").
 	recordsErr := fmt.Errorf(recordsMessage, errCountOutOfRange)
-	if trackerErr != nil && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+	trackerSetAside := trackerErr != nil && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
+	if trackerSetAside {
 		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
 		fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf(recordsMessage, trackerErr)}
 		faults = append(faults, fault)
@@ -543,6 +544,17 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			forget(prefix, seen, sent, repeats)
 		}
 		forgotten = append(forgotten, ended...)
+	}
+	// A fault can return before the count is repaired. Keep the old issue's
+	// close pending without spending a try, so the recurrence gets its own
+	// issue (ADR 0019, "Alerting"; alerts-and-dashboard.md, "How an issue closes").
+	if trackerSetAside {
+		for key := range forgottenIssues(forgotten, superseded, seen) {
+			k := closeTriesKey(key)
+			if _, pending := repeats[k]; !pending {
+				repeats[k] = 0
+			}
+		}
 	}
 	// Each delivery is saved as soon as a channel takes it, so a run stopped
 	// before it ends (systemd stops one at its TimeoutStartSec) makes the

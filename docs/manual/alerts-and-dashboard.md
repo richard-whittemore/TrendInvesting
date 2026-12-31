@@ -1993,7 +1993,12 @@ the alert resolves:
   is gone (the read completed), and an unreadable-record notice whose record
   can be read again close their issues at the end of the firing that finds
   them so, so the same fault arising again opens a new issue that notifies
-  you. If GitHub refuses that close, it is tried again at the end of each of
+  you. If a refused repeat count has set GitHub aside, the reporter saves
+  the close as pending without spending a try. Even if the fault returns
+  before the count is corrected, the reporter closes the old issue at the
+  end of the first firing after correction. If the fault is still present
+  at the next firing, it opens a fresh issue then.
+  If GitHub refuses a close, it is tried again at the end of each of
   the next firings, whether or not the fault is back; after 3 firings it is
   given up, and the fault's next incident opens a new issue that begins by
   naming the earlier one, left open, for you to close by hand. Only a close
