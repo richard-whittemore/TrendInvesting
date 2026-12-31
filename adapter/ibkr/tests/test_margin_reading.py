@@ -587,9 +587,21 @@ class ReadingTests(unittest.TestCase):
         again.step()
         self.assertEqual(len(self.sent()), 1)
 
-    def test_a_committed_reading_with_an_input_pending_is_already_in_the_log(self):
-        """The reading is committed and releases an order whose settlement IBKR's link cuts off (a recoverable hold,
-        loop._hold): the reading stays awaiting its reply through a restart and the next tick's margin step."""
+    def refused_restart(self, loop):
+        before = [Path(path).read_bytes() for path in (loop.pending.path, loop.outbox.path)]
+        received = list(self.engine.received)
+        reads = len(self.fake.called("req_positions"))
+        loop.close()
+        again = self.loop()
+        with self.assertRaisesRegex(relay.OutboxInvalid, "pending input file") as stop:
+            again.start()
+        self.assertIn("check IBKR", str(stop.exception))
+        self.assertEqual([Path(path).read_bytes() for path in (again.pending.path, again.outbox.path)], before)
+        self.assertEqual(self.engine.received, received)
+        self.assertEqual(len(self.fake.called("req_positions")), reads)
+        return again
+
+    def test_a_committed_reading_with_a_release_still_pending_stops_restart(self):
         decide = self.engine.decide
 
         def releasing(envelope):
@@ -604,15 +616,7 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(len(self.sent()), 1, "committed")
             self.assertTrue(read.called, "its released order's settlement was cut off")
             self.assertEqual(loop.pending.load()["type"], MARGIN_READING_TYPE, "settlement held, the input awaits")
-            loop.close()
-            again, asked = self.restarted(ny(WEDNESDAY, 9, 35, 20))
-            self.assertEqual(again.pending.load()["type"], MARGIN_READING_TYPE, "replayed at the start, still held")
-            with self.assertLogs("ibkr", "INFO") as said:
-                again.step()
-        self.assertEqual(again.pending.load()["type"], MARGIN_READING_TYPE, "still awaiting its reply")
-        self.assertEqual((len(self.sent()), self.asked()), (1, asked))
-        self.assertEqual([o for o in said.output if "missed" in o], [])
-        self.assertIn("is already in the engine's log; not read again", "\n".join(said.output))
+            self.refused_restart(loop)
 
     def test_a_committed_reading_later_than_the_tick_reads_nothing_and_warns(self):
         loop = self.started()
@@ -778,9 +782,10 @@ class ReadingTests(unittest.TestCase):
         self.at(again, 9, 37)
         self.assertEqual((self.sent(), again.outbox.load()), ([], []))
 
-    def test_a_reading_awaiting_its_reply_is_asked_for_again_as_it_was(self):
+    def test_a_queued_reading_awaiting_its_reply_stops_restart(self):
         for commits, minute in ((True, 35), (False, 40)):
             with self.subTest(commits=commits):
+                self.setUp()
                 loop = self.started()
                 before = len(self.sent())
                 loop.close()
@@ -788,16 +793,8 @@ class ReadingTests(unittest.TestCase):
                 cut.start()
                 with self.assertRaises(EngineUnavailable):
                     self.at(cut, 9, minute)
-                cut.close()
-                again = self.loop()
-                again.start()
-                self.assertEqual(len(self.sent()), before + 1)
-                self.assertEqual(again.outbox.load(), [])
-                asked = self.asked()
-                self.move(ny(WEDNESDAY, 9, minute, 30))  # past the start's quiet period, inside the grace minute
-                again.step()
-                self.assertEqual((len(self.sent()), self.asked()), (before + 1, asked), "the tick is in the log")
-                again.close()
+                self.refused_restart(cut)
+                self.assertEqual(len(self.sent()), before + int(commits))
 
     def test_a_reading_left_queued_is_dropped_before_the_link_is_back(self):
         """Left in the outbox it would be paged as a delivery waiting behind an incomplete read (ADR 0025, 2026-12-14)."""

@@ -416,12 +416,17 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   already have released. At startup an unreadable delivery record can stop
   the adapter before that warning. Check IBKR for any orders a pending
   input may have released even then.
-  Before dropping any queued margin reading or urgent snapshot input
-  during a run, the adapter checks them all against every input committed
-  under their IDs in this run's log. A disagreement (even one hidden by
-  rounding), an unreadable log or a broken record hash chain stops the
-  adapter with nothing dropped.
-  Exact repeats are dropped together. The pending ID stays for replay.
+  **Startup stops for a person if any pending input file is present
+  alongside a queued margin reading or urgent snapshot input.** Even
+  a matching copy stops cleanup before replay or release of held reports.
+  On later turns the pending ID stays for replay. At startup and on
+  each turn, cleanup refuses margin readings with a retirement ID, run
+  tag or stream envelope. Before dropping anything it checks the remaining
+  candidates against every commit under their IDs in this run's log.
+  A disagreement (even one hidden by rounding), a lone surrogate in a
+  checked ID, an unreadable log or a broken record hash chain stops
+  cleanup with nothing dropped. Otherwise one write removes committed
+  copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
   Before replay, it checks the pending ID and every input and outbox ID

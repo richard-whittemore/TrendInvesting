@@ -66,8 +66,7 @@ def _shown_value(value):
 def _classified(item, where):
     """Require a text type and an object payload of every saved input, unrelated ones included.
 
-    Fail closed (AGENTS.md): cleanup keeps only the saved copy that matches
-    the pending input, and the engine reads an envelope's type field
+    Fail closed (AGENTS.md): the engine reads an envelope's type field
     case-insensitively, so an input or entry that states no kind under its
     exact field name cannot be passed as unrelated
     (docs/manual/ibkr-adapter.md, "The margin ratio"). The type checked is
@@ -260,8 +259,8 @@ def _problem(item, where, zero_rule=True):
             urgent_snapshot.urgent_input(item, where)
         except urgent_snapshot.UrgentIdentityUnclear as err:
             return f"cannot be judged: {err}"
-    # Checked last, so a more specific refusal above is kept: cleanup matches
-    # the pending input to its saved copies by ID, so every exit needs one
+    # Checked last, so a more specific refusal above is kept. During a
+    # turn cleanup reserves the pending ID for replay
     # (docs/manual/ibkr-adapter.md, "The margin ratio").
     if where == "pending" and not relay._is_text(item.get("id")):
         return "cannot be judged: the pending input has no usable ID"

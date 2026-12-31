@@ -18,7 +18,6 @@ import test_urgent_snapshot as test_urgent
 import test_loop as loop_fixtures
 import test_margin_reading as margin_fixtures
 import delivery
-import margin_reading
 import outbox_guard
 import relay
 import urgent_snapshot
@@ -119,7 +118,7 @@ def no_effects(loop):
     """A refused start or turn stops before any cleanup, resume or retry (docs/manual/ibkr-adapter.md, "The margin ratio")."""
     effects = turn_effects() + [
         (relay.Outbox, "extend"), (relay.Outbox, "append_once"), (delivery.Deliverer, "resume"),
-        (margin_reading.MarginReadings, "drop_unsent"), (urgent_snapshot.UrgentSnapshots, "drop_unsent"),
+        (type(loop), "_drop_unsent"),
         (type(loop), "_settle_waiting"),
     ]
     with contextlib.ExitStack() as patches:
@@ -2240,7 +2239,7 @@ class RawNumberGuardTests(unittest.TestCase):
                     self.refused_at_start_and_running("pending", entry, token)
 
     def test_underflowing_placeholder_in_outbox_refused_before_urgent_strike(self):
-        # An urgent snapshot is struck by its cleanup (urgent_snapshot.UrgentSnapshots.drop_unsent),
+        # An urgent snapshot is struck by its cleanup (AdapterLoop._drop_unsent),
         # which no_effects spies on, as it does every strike.
         for token in ("1e-400", "-1e-400"):
             for urgent in (True, False):

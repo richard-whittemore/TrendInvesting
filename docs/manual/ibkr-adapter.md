@@ -401,8 +401,7 @@ summary is no longer used.
   engine's numbers cannot hold exactly. A record written by an older
   adapter could hold one. A pending input of any kind, one unrelated to
   margin included, cannot be judged unless it has a non-empty text ID, a
-  non-empty text event type and an object payload, since cleanup keeps
-  only the saved copies whose ID matches it. For one with no usable ID,
+  non-empty text event type and an object payload. For one with no usable ID,
   the start's line about its released orders says to check IBKR for any
   order it released. An outbox or staged entry of any kind cannot be
   judged either unless the type it is sent with (its envelope's `type`,
@@ -1133,8 +1132,8 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   engine's log, not its memory. If the log already holds a reading for this
   5-minute mark, nothing is read, even after a restart a few seconds later.
   A restart within the minute may retry a failed read or an unsent reading
-  if the engine's log has no record of it. During a run, the adapter logs
-  those unsent readings as `dropped unsent`. A separate line,
+  if the engine's log has no record of it. At startup and on each turn,
+  the adapter logs those unsent readings as `dropped unsent`. A separate line,
   `margin reading dropped copies already committed`, means the engine
   recorded the reading and the adapter removed only the outbox copy.
 - **Per engine run.** The check covers one engine log. A fresh engine run
@@ -1176,18 +1175,35 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   York time). Nothing pages you for it today: check that the adapter server's
   clock is synchronised, and compare it with the time IBKR reports. The
   Gateway's own clock is not what is compared here.
-- **Never late.** A reading that could not go to the engine at once is
-  dropped at the adapter's next turn or start. An input awaiting a reply
-  stays for replay. During a run, the adapter checks all other queued
-  margin readings and extra full snapshot inputs before dropping any.
-  It compares each with every input committed under its ID in this run's
-  log. The event type, schema version and payload must agree, including
+- **Never late.** The adapter checks queued margin readings and extra
+  full snapshot inputs together at startup and at the top of each turn.
+  At startup, before releasing any held order report or connecting to
+  IBKR, **any pending input file alongside even one such entry stops
+  cleanup for a person**. This includes an exact copy, an unrelated input,
+  an empty file and JSON `null`. A file the adapter cannot read or whose
+  absence it cannot confirm also counts. Cleanup leaves the outbox
+  untouched and stops before [replay](redelivery.md#what-it-does). With
+  no such entries, the usual replay checks apply. On later turns, cleanup
+  leaves the pending ID for replay.
+
+  At startup and on later turns, a margin reading must be an ordinary
+  outbox entry. A run tag, a stream envelope or an ID beginning with
+  `order-retired:` stops cleanup before it removes anything. The adapter
+  checks the IDs it would drop and, during a run, the pending ID for
+  characters the engine would replace. It compares each entry it would
+  drop with every input committed under its ID in this run's log.
+  The event type, schema version and payload must agree, including
   the JSON number types (`1` and `1.0` differ). The event time can differ.
   The adapter refuses a match if rounding could hide a difference in value.
-  A disagreement, an unreadable log or a broken record hash chain stops
-  the adapter with nothing dropped. Otherwise it drops these entries
-  together, including exact repeats and entries with no committed input
-  under their ID.
+  An unsafe ID, disagreement, unreadable log or broken record hash chain stops
+  cleanup with nothing dropped. Otherwise one outbox write removes all the
+  other readings and extra snapshot inputs, both exact repeats and entries
+  with no commit. One limit remains while the adapter runs: an order
+  report added to the outbox between turns rewrites every queued entry
+  from what was read, which can round a value, so the next turn's cleanup
+  cannot see a difference lost that way. Keeping each queued entry's text
+  through such a write is planned separately. At startup the check runs
+  before any such write.
 - **Never one that would waste the automatic sale.** None goes before the
   run's first full snapshot, nor while the latest one could not read the
   positions, the open orders or the net liquidation, nor while it is still
@@ -1203,16 +1219,16 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 order.** An older engine refuses the record, and a refusal stops the adapter,
 so the adapter checks the version and sends an older engine none: the alarm
 then works as before, from full snapshots only. If an engine ever does refuse
-a reading, the adapter stops and the reading stays in the pending file, where
-every start asks for it again and stops again, until a person has settled it:
-follow the rows "the engine refused the input" and, once the engine is a fresh
-run, "awaits its reply from an earlier engine run" in
-[Every stop](#every-stop-and-the-command-that-settles-it) below.
+a reading, the adapter stops and the reading stays in the pending file.
+While the reading remains queued, startup stops before retrying it. Follow
+the rows "the engine refused the input" and "a pending input file may be
+present" in [Every stop](#every-stop-and-the-command-that-settles-it) below.
 
 **Upgrading from an adapter without the log check.** Two cases can still
 give one mark two readings, once, at the upgrade. First, a reading the old
-adapter left awaiting the engine's reply is asked for again, as any input
-is. If the old adapter had already sent that mark a reading before a restart
+adapter left awaiting the engine's reply can be replayed if no margin
+reading or extra full snapshot input remains queued. If the old adapter
+had already sent that mark a reading before a restart
 within the minute, the engine commits both. Second, an old reading stamped
 just before its mark (IBKR's clock lagging) does not count as that mark's,
 so a restart within the minute may read the mark again. A second figure can
@@ -1229,7 +1245,8 @@ clock went back or the log is out of order: check the server's clock. When
 deciding whether to take a fresh reading, an unreadable log or changed
 records give `missed: the engine's log could not be judged`. If the adapter
 cannot verify the log before dropping an unsent reading or extra snapshot
-input during a run, it stops and keeps all of them. Once per start it says
+input at startup or on a later turn, it stops and keeps all of them.
+Once per start it says
 `ibkr margin readings are not sent in this run` when the engine reads none.
 Missed readings alone do not page you. A full day adds about 67 KB to the
 engine's log (78 readings of about 860 bytes).
@@ -1289,17 +1306,17 @@ decide the sale during the session. The engine still makes the decision.
   for a complete IBKR reading" page. If IBKR never finished its positions or
   open orders, the link is made again and matched, as after any such read.
 - **If the engine refuses it**, either the reconciliation or the snapshot, the
-  adapter stops, and you are paged. That input stays in the pending file, and
-  every start asks for it again and stops again until a person has settled it:
-  follow the row "the engine refused the input" in
-  [Every stop](#every-stop-and-the-command-that-settles-it) below. A refusal
-  or processing-failure mark on either input stops for a person, with no
+  adapter stops, and you are paged. That input stays in the pending file.
+  While either input remains queued, startup stops before replay. Follow
+  the rows "the engine refused the input" and "a pending input file may be
+  present" in [Every stop](#every-stop-and-the-command-that-settles-it)
+  below. A refusal or processing-failure mark on either input stops for a person, with no
   fresh run from that log yet; the row "awaits its reply from an earlier
   engine run" applies only to a fresh run started from a log with no such mark.
-- **Never late.** One that could not go to the engine at once is dropped at the
-  adapter's next turn or start. During a run, the adapter checks the queued
-  reconciliation and snapshot together with any queued margin readings
-  [as described above](#the-margin-reading-during-the-day). A disagreement
+- **Never late.** Before dropping unsent inputs on the next turn or start,
+  the adapter checks the queued reconciliation and snapshot together with
+  any queued margin readings [as described above](#the-margin-reading-during-the-day).
+  At startup, any pending input file stops this cleanup. A disagreement
   with even one committed input under the same ID, an unreadable log or a
   broken record hash chain stops the adapter with all those entries intact.
   Only the extra snapshot's own two inputs qualify. The check of saved
@@ -1308,9 +1325,9 @@ decide the sale during the session. The engine still makes the decision.
   check at IBKR as any other retirement ("A queued retirement is checked at
   IBKR before it is sent", below). Only an input already handed to the engine
   and still awaiting a reply is asked for again, byte for byte (ADR 0027,
-  section 4). If the adapter stops after sending the reconciliation but
-  before the snapshot, the engine keeps the reconciliation alone (as after
-  a reconnect), and the sale waits for the next scheduled snapshot.
+  section 4). If the adapter stops after settling the reconciliation but
+  before sending the snapshot, the engine keeps the reconciliation alone
+  (as after a reconnect), and the sale waits for the next scheduled snapshot.
 - **What waits meanwhile.** The waits between tries add up to at most 50
   seconds, and each try's own reads are on top, as for the reading after the
   close. IBKR's messages are still taken in, overdue commissions and the clock
@@ -1328,7 +1345,7 @@ decide the sale during the session. The engine still makes the decision.
   snapshot is due (for example, a record in a version this adapter does not
   know), no extra snapshot is taken. The journal says once what was wrong,
   and the adapter looks again when the log has a new record. If the log
-  cannot be verified before dropping unsent inputs during a run, the adapter
+  cannot be verified before cleanup at startup or on a later turn, the adapter
   stops with those inputs still in the outbox.
 
 What the journal says (`journalctl -u ti-adapter-boost`): `ibkr extra full
@@ -1337,10 +1354,16 @@ snapshot begun`, then `recorded for the engine`; or `waits: <why>`, `not taken:
 again for this alarm`. While the alarm is urgent, a `dropped unsent` or
 `not sent` warning for the snapshot means the sale is still waiting. Follow
 the [margin warning runbook](../runbooks/margin-warning.md), "An urgent alarm".
-During a run, `dropped copies already committed` lists the inputs the engine
-already recorded. If it committed the snapshot, it may already have released
+At startup and on later turns, `dropped copies already committed` lists
+the inputs the engine already recorded. If it committed the snapshot, it may already have released
 the sale. If it committed only the reconciliation, the snapshot can still
-appear in a separate `dropped unsent` warning.
+appear in a separate `dropped unsent` warning. If both inputs are still
+queued, neither awaits the engine's reply and neither was committed, the
+warning names both. During a run, a reconciliation still awaiting its
+reply is kept for [replay](redelivery.md#what-it-does) and left out of the
+warning, which then names only the snapshot. Each line names every input after its kind,
+`reconciliation` or `snapshot`, since a long ID is cut before the part
+that tells them apart.
 
 This adapter is on the server since 2026-12-16, but the extra snapshot is not
 taken there until an engine on rules 1.40.0 or later is installed. Until
@@ -1622,7 +1645,12 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | "outbox ... differs from .run-ended, kept unsent" | The next ordinary or batch outbox entry the adapter would send has the ID of an input already settled in `.run-ended` but other content; that entry is neither struck, recorded nor sent (what the same drain completed before it, a pending input asked for again, earlier entries and any broker action they caused, stays in effect), and the same stop returns each time that entry is next chosen ([re-delivery](redelivery.md), "What can go wrong") | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Leave the adapter stopped and the files the message names as they are, do not run `resolve --run-ended` again, and tell the developer |
 | "outbox ... differs from .run-ended (listed), kept unsent" | The chosen entry differs from the copy listed under its ID in a settlement's outbox. The adapter keeps it queued and stops before recording or sending it. Earlier work in the same drain stands ([re-delivery](redelivery.md#what-can-go-wrong-and-what-the-program-does-then)). | If the message says a pending input was waiting, **check IBKR's open orders, executions and order history first.** Leave the adapter stopped. Do not edit the files it names or run `resolve --run-ended` again. Give the message to the developer. |
 | "input ... is in .run-ended: replay stopped." | The pending input awaits the current run's reply, but a settlement names its ID as the settled input or a listed outbox entry. No supported restart produces this conflict. A hand edit or a file copied back can cause it. The adapter stops before replaying that input. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR's open orders, executions and order history first.** The input may already have released orders. Leave the adapter stopped, edit none of the files and give the message to the developer. Do not run `resolve --run-ended`. It refuses an input of the current run. |
-| "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The adapter cannot safely compare the pending ID with the settled input and outbox IDs. The [replay check](redelivery.md#what-can-go-wrong-and-what-the-program-does-then) leaves the input pending and sends or removes nothing. Earlier startup cleanup may already have changed the outbox. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR's open orders, executions and order history first.** Leave the adapter stopped, edit none of the files and give the message to the developer. |
+| "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The adapter cannot safely compare the pending ID with the settled input and outbox IDs. The [replay check](redelivery.md#what-can-go-wrong-and-what-the-program-does-then) leaves the input pending and sends or removes nothing. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** **Check IBKR's open orders, executions and order history first.** Leave the adapter stopped, edit none of the files and give the message to the developer. |
+| "Outbox cleanup stopped" | The last line of every startup or per-turn cleanup stop, the line a failed-unit page shows. It opens with the check-IBKR warning when a pending input is there, so a long reason cannot push the warning off the page. The line before it in the journal gives the reason, one of the rows below or "carries other content than the input the engine committed". When cleanup's verified read of the engine log fails (the log cannot be read, or its record hash chain breaks), the stop keeps the log reader's `ResolveRefused` message and adds this same last line. A pending input with no usable ID, and an outbox entry whose extra-full-snapshot identity cannot be judged, also stop with it. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the line says a pending input was waiting, check IBKR's open orders, executions and order history first. Read the line before it in `journalctl -u ti-adapter-boost` (an IRA's: `journalctl -u ti-adapter@trad-ira`) and follow that row. Leave the adapter stopped and keep the files unchanged. |
+| "an outbox ID or the pending input ID is not valid UTF-8 text, kept unsent" | The engine would read a queued ID differently. On a later turn this check also covers the pending ID. Cleanup stops before reading the log or removing any entries. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If an input was pending, check IBKR's open orders, executions and order history first. Leave the adapter stopped, keep the files unchanged and give the developer the message. |
+| "a pending input file may be present" | Startup found a queued margin reading, urgent reconciliation or urgent snapshot and could not confirm that the pending file was absent. Even a matching pending input stops cleanup. The outbox stays intact and replay has not begun. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Check IBKR's open orders, executions and order history first. Leave the adapter stopped. Give the developer the message and leave all files intact. |
+| "outbox margin reading ... uses a reserved retirement ID", "carries a run tag" or "carries a stream envelope" | At startup or on a later turn, a margin reading has an ID reserved for order retirement or carries batch or stream fields. The adapter only writes ordinary margin readings. Cleanup stops before reading the log or removing any entries. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If an input was pending, check IBKR's open orders, executions and order history first. Leave the adapter stopped, keep the files unchanged and give the developer the message. |
+| "outbox cleanup failed" | The adapter could not complete the single outbox write. A failure before replacement leaves the old file intact. A failure afterwards can leave the entire removal in place, so the message lists every entry it may have dropped, by kind, as committed or unsent. While the alarm is urgent, an unsent snapshot there means the sale is still waiting. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Leave the adapter stopped. If an input was pending, check IBKR first. Keep the outbox and any temporary file and give the developer the error. |
 | "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent" | The engine would read the next outbox ID or an input or outbox ID in `.run-ended` differently. Even with no input pending, the adapter stops before it sends or removes the chosen entry. Earlier work in the same drain still stands. | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** If the message says a pending input was waiting, **check IBKR's open orders, executions and order history first.** Leave the adapter stopped, edit none of the files it names and give the message to the developer. |
 | "awaits its reply from an earlier engine run" | The adapter stopped while it waited for the engine's answer to an input, and the engine now running is a fresh run, not that run resumed | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Resume the crashed run, or cancel at IBKR what the message names and any order the earlier run sent that is still open, confirm each cancelled, then with the adapter stopped settle with `resolve --run-ended ... --journal ENGINE_LOG --reason "..."` ([paper trading](paper-trading.md), "What can go wrong") |
 | "carries other content than the input the engine committed", or "has no ... that can be read" naming a report | An input or report in the adapter's files is not as the adapter records it; it is neither sent nor dropped | **While this account's Gateway has an open IBKR-unreachable notice, start or restart nothing by hand and tell the developer; stopping a program, cancelling an order and other containment still apply.** Never edit the files; investigate against IBKR before starting again |
