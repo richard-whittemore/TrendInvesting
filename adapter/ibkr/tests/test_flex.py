@@ -1312,6 +1312,32 @@ class ReadOnceTests(ReadOnceHarness):
     def test_a_withdrawal_to_zero_sets_the_reader_aside(self):
         self.assert_set_aside(self.statement(("900000210", "20270115;101500", "-11030")), "900000210", "zero")
 
+    def test_a_deposit_that_would_be_written_as_zero_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000240", "20270114", "1e-400")),
+                              "900000240", "1E-400", "exactly")
+
+    def test_a_deposit_that_would_be_rounded_to_1_005_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000241", "20270114", "1.0049999999999999")),
+                              "900000241", "1.0049999999999999", "exactly")
+
+    def test_a_withdrawal_the_ledger_cannot_hold_exactly_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000242", "20270114", "-1.0049999999999999")),
+                              "900000242", "-1.0049999999999999", "exactly")
+
+    def test_a_deposit_past_float_range_sets_the_reader_aside(self):
+        self.assert_set_aside(self.statement(("900000243", "20270114", "1e400")),
+                              "900000243", "1E+400", "exactly")
+
+    def test_equity_before_a_transfer_the_ledger_cannot_hold_exactly_sets_the_reader_aside(self):
+        statement = self.statement(("900000244", "20270114;100000", "0.0000000000001"),
+                                   ("900000245", "20270114;110000", "-100"))
+        self.assert_set_aside(statement, "900000245", "8530.0000000000001", "exactly")
+
+    def test_an_exact_deposit_is_written(self):
+        statement = self.statement(("900000246", "20270114", "1000.25"))
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))))
+        self.assertEqual(self.payloads()["900000246"]["amount"], 1000.25)
+
     def test_a_type_the_reader_does_not_know_is_counted_and_said(self):
         self.assertTrue(self.read(FakeFlex(statements=(self.statement(
             ("900000211", "20270115;101500", "5", "USD", "Bond Interest Received"),

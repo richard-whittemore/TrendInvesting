@@ -19,6 +19,8 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    CashMovementTransferVersion; ADR 0007, ADR 0015), per deposit or
    withdrawal not yet in the instance's ledger, with the equity before it
    (equity_before), found back through the chain of runs (relay.run_chain).
+   The amount and the computed equity must both fit the ledger exactly
+   (_exactly_written, ADR 0019), or the cash reading is set aside.
    The first book is the starting book the owner states at the first run's
    approval (ADR 0027, starting-book amendment), so the approval's
    approved_at is the cutoff: a transfer dated before it is in that book and
@@ -1309,6 +1311,12 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
         if not equity > 0 or not equity + posting.amount > 0:
             raise StatementRefused("transfer {} of {} would take the equity before it, {}, to zero or below".format(
                 posting.transaction_id, posting.amount, equity))
+        if not _exactly_written(posting.amount):
+            raise StatementRefused("the cash ledger cannot record the amount of transfer {} ({} {}) exactly".format(
+                posting.transaction_id, posting.amount, currency))
+        if not _exactly_written(equity):
+            raise StatementRefused("the cash ledger cannot record the equity before transfer {} ({} {}) exactly".format(
+                posting.transaction_id, equity, currency))
         if posting.as_of < approved_at and not by_owner:
             date_only.append(posting.transaction_id)
         written.append(_record(posting, equity, currency, basis, _written_first(snapshots, already, posting)))
