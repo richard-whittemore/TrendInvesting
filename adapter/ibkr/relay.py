@@ -591,8 +591,14 @@ def _report_retry_message(settlement, pending_path, input_id, engine_log_path=No
     number, aside = settlement
     # A lifecycle ID from loop._new_id fits in 64 characters only without
     # the quotes. Keep the full ID beside the line number on the page.
-    generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
+    generated = _is_text(input_id) and re.fullmatch(
+        r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
     shown = input_id if generated else _shown_id(input_id)
+    # Any other saved ID could split the page, hide the advice or carry an
+    # account number (ADR 0028), so the command names it by placeholder.
+    argument = shlex.quote(input_id) if generated else "INPUT_ID"
+    where = "" if generated else ("INPUT_ID is the saved input's ID, not shown here: copy it from the pending "
+                                  "file and check it against the evidence. ")
     if engine_log_path is None:
         action = "Nothing was retired. Use the running engine's -log file for ENGINE_LOG."
         journal = "ENGINE_LOG"
@@ -601,9 +607,9 @@ def _report_retry_message(settlement, pending_path, input_id, engine_log_path=No
         journal = shlex.quote(str(engine_log_path))
     return (f"line {number} of .run-ended already settles input {shown}. "
             f"The settlement stopped part way. With the adapter stopped, rerun the same resolve --run-ended "
-            f"before another start or retire. {action} "
+            f"before another start or retire. {action} {where}"
             f"sudo -u ti-trader python3 adapter/ibkr/relay.py resolve --run-ended {shlex.quote(str(pending_path))} "
-            f'{shlex.quote(input_id)} --journal {journal} --reason "..."'
+            f'{argument} --journal {journal} --reason "..."'
             + (" --set-aside-malformed" if aside else ""))
 
 
@@ -1495,14 +1501,16 @@ class PendingInput:
         _check_settlement_ownership(self.run_ended_path, entries)
         return entries if numbered else [entry for _, entry in entries]
 
-    def report_settlement(self, waiting):
+    def report_settlement(self, waiting, *, usable_only=True):
         """The line settling the waiting report and whether its retry needs --set-aside-malformed.
 
         Check under the adapter's lock. Either copy can identify a report,
         but only an input ID counts, never a listed outbox ID. Leave all
         comparisons to resolve_run_ended (ADR 0025, docs/manual/redelivery.md).
+        A start leaves an ID with a lone surrogate to its replay refusal;
+        retire, which has none, passes usable_only=False to refuse it here.
         """
-        if not isinstance(waiting, dict) or not _engine_safe_id(waiting.get("id")):
+        if not isinstance(waiting, dict) or (usable_only and not _engine_safe_id(waiting.get("id"))):
             return None
         reports = (LIFECYCLE_TYPE, FILL_TYPE)
         first = None
@@ -2970,7 +2978,7 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
         if waiting is None:
             raise ResolveRefused("no input awaits its reply in {}, so no order is stopped; check the pending "
                                  "file".format(pending.path))
-        settlement = pending.report_settlement(waiting)
+        settlement = pending.report_settlement(waiting, usable_only=False)
         if settlement is not None:
             raise ResolveRefused(_report_retry_message(settlement, pending.path, waiting["id"]))
         marks = pending.handovers()
@@ -3328,6 +3336,20 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                         "outbox entry {} does not match the settlement record in {}; check the adapter's "
                         "folder before starting".format(_shown_id(ident), pending.run_ended_path))
                 unstruck.append(ident)
+        # The queued copy of the input is struck unseen by the fresh run, so
+        # it must be the input awaiting its reply, field for field as
+        # _envelope copies it; a changed copy is evidence for a person (fail
+        # closed, AGENTS.md rule 5; docs/manual/redelivery.md).
+        for entry in queued:
+            if entry["id"] != input_id or "envelope" in entry:
+                continue
+            for field, value in (("type", entry["event_type"]), ("schema_version", entry["schema_version"]),
+                                 ("event_time", entry["event_time"]), ("payload", entry["payload"])):
+                if field not in waiting or not _same_json(waiting[field], value):
+                    raise ResolveRefused(
+                        "the outbox copy of input {} does not match the input awaiting its reply in {}; this "
+                        "command changed nothing: check the adapter's folder and the engine's logs before "
+                        "starting".format(_shown_id(input_id), pending.path))
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]

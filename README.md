@@ -416,8 +416,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   If a line already settles an earlier run's pending status report or
   fill as its input, startup stops before refreshing the book basis,
   cleaning up the outbox or contacting IBKR. The owner command `retire`
-  also refuses while that report waits. With the adapter stopped, finish
-  the interrupted `resolve --run-ended` using the running engine's log.
+  also refuses while that report waits, even under an unusable ID. With
+  the adapter stopped, finish the interrupted `resolve --run-ended` using
+  the running engine's log; the message names an ID the adapter did not
+  generate as `INPUT_ID`. The retry refuses, changing nothing, a queued
+  copy of the input that differs from the pending one.
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
   why the same checks can also stop `resolve --run-ended`. That command
   also refuses, changing nothing, a pending file that is there but holds

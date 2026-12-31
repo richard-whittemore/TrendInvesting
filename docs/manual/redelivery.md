@@ -441,12 +441,28 @@ It has connected to the engine but has recorded, struck and sent nothing
 and has not contacted IBKR. It can create the lock file and end an open
 incomplete-read episode. The next start still checks the book and any
 pending fill. The owner command `retire` has no engine log to check which
-run is running, so it refuses for either run and changes nothing.
+run is running, so it refuses for either run and changes nothing. It
+also refuses when the pending ID is not usable, which startup leaves to
+its later replay refusal. A saved ID the adapter did not generate is
+shown masked, and the command names it as `INPUT_ID`: copy it from the
+pending file and check it against the evidence.
+
+The retry also refuses, changing nothing, when the outbox's queued copy
+of the input differs from the input awaiting its reply, for example a
+fill for another account. That copy would otherwise be struck before
+any start's book check reads it.
 
 After the retry, the next start handles new reports just as it would
 after an uninterrupted settlement. If IBKR then supplies a new fill on
-an earlier run's order, the adapter sends it to the fresh run. That run
-refuses the fill because it never released the order. A readable report
+an earlier run's order that has no recorded end, the adapter sends it to
+the fresh run. That run refuses the fill because it never released the
+order. A new fill on an order already recorded as cancelled or refused,
+for example by a status report the settlement struck, never reaches the
+fresh run: the adapter stops with "after the order was recorded as". If
+that cancellation is held only in `.run-ended`, `acknowledge-late-fill`
+refuses too, since it reads only the engine's log and the pending input.
+Keep the adapter stopped and reconcile the account by hand
+(`docs/runbooks/reconciliation.md`). A readable report
 on such an order raises no “not read” alert. Check the execution against
 the logs and reconcile the account ([order lifecycle](order-lifecycle.md),
 [paper trading](paper-trading.md)).

@@ -161,7 +161,8 @@ class SettledReportStartTests(unittest.TestCase):
         command = message[message.index("sudo -u ti-trader"):]
         self.assertEqual(shlex.split(command),
                          ["sudo", "-u", "ti-trader", "python3", "adapter/ibkr/relay.py", "resolve", "--run-ended",
-                          self.pending, self.ident, "--journal", str(self.current.path), "--reason", "..."]
+                          self.pending, self.ident if self.ident == WAITING else "INPUT_ID", "--journal",
+                          str(self.current.path), "--reason", "..."]
                          + (["--set-aside-malformed"] if aside else []))
         return message
 
@@ -403,3 +404,46 @@ class SettledReportStartTests(unittest.TestCase):
         self.assertNotIn("set_aside", first)
         self.assertTrue(later["set_aside"])
         self.assert_stopped(number=2, aside=True)
+
+    def test_retire_refuses_a_settled_report_whose_pending_id_holds_a_lone_surrogate(self):
+        self.prepare()
+        self.interrupt()
+        ident = "invalid-\ud800"
+        changed = dict(self.waiting, id=ident)
+        self.files.save(changed)
+        path = Path(self.files.run_ended_path)
+        path.write_text(json.dumps(dict(self.files.run_ended()[0], input=changed)) + "\n", encoding="utf-8")
+        release = released_order()
+        release["payload"].update(client_order_id="tw-unsent", plan_id="order-planned:tw-unsent")
+        self.files.record_refusal(ident, "tw-unsent", "no contract", order=release["payload"])
+        before = self.evidence()
+        with self.assertRaisesRegex(relay.ResolveRefused, "already settles input") as stop:
+            relay.retire(self.files, "tw-unsent", "owner", "missing contract", today=SESSION)
+        self.assertEqual(self.evidence(), before)
+        self.assertNotIn(ident, str(stop.exception))
+
+    def test_the_retry_refuses_a_queued_copy_of_the_input_that_differs_from_the_settled_one(self):
+        self.prepare(fill_entry())
+        self.interrupt()
+        other = dict(self.entry, payload=dict(self.entry["payload"], account="DU7654321"))
+        self.queue.strike_all([self.ident, CANCEL])
+        self.queue.extend([other, self.cancel])
+        before = self.evidence()
+        with self.assertRaisesRegex(relay.ResolveRefused, "does not match the input awaiting its reply"):
+            self.resolve()
+        self.assertEqual(self.evidence(), before)
+
+    def test_the_retry_command_never_prints_a_saved_id_it_did_not_generate(self):
+        for ident in ("bad\nline", "x" * 200, "acctDU1234567x"):
+            with self.subTest(ident=ident):
+                for log in (None, "/srv/engine.log"):
+                    message = relay._report_retry_message((1, False), "/srv/pending.json", ident, log)
+                    self.assertNotIn(ident, message)
+                    self.assertNotIn("\n", message)
+                    command = shlex.split(message[message.index("sudo -u ti-trader"):])
+                    self.assertEqual(command[7:9], ["/srv/pending.json", "INPUT_ID"])
+                    self.assertIn("INPUT_ID", message[:message.index("sudo -u ti-trader")])
+        generated = WAITING
+        message = relay._report_retry_message((1, False), "/srv/pending.json", generated, "/srv/engine.log")
+        self.assertEqual(shlex.split(message[message.index("sudo -u ti-trader"):])[8], generated)
+
