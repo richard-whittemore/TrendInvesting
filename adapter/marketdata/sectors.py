@@ -303,8 +303,15 @@ def _download_vocabulary(kind, rows, day, text, url, done):
 def _record_refusal(directory, failure, now):
     """Keep the first refusal for the session. Even a lost link race must stop this firing
     (ADR 0018 and ADR 0026, note of 2026-12-31)."""
+    evidence = failure.evidence()
     try:
-        path = record.write(directory, failure.evidence())
+        # Never install evidence the reader would reject, such as a completion time before the close
+        # after the clock stepped back (ADR 0026, note of 2026-12-31).
+        _check_refusal("the new refusal", dt.date.fromisoformat(failure.day), evidence)
+    except (TypeError, ValueError, Backdated, nyse_calendar.OutOfRange) as e:
+        raise VocabularyRefusal("{}: {}; refusal not recorded: {}".format(failure, failure.reason, e)) from None
+    try:
+        path = record.write(directory, evidence)
     except record.AlreadyRecorded:
         name = "sector-refusal_{}.json".format(failure.day)
         decision = "sector-decision_{}.json".format(failure.day)
@@ -481,6 +488,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     require_settled(session, now, settle)
     day = session.isoformat()
     missing = []
+    labelled = False
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
         # Only an absent directory entry is missing. A dangling link is an unreadable recording, and a
@@ -492,7 +500,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             continue
         except OSError as e:
             raise RefusedRecording("{} cannot be looked up: {}".format(path, e.strerror or e)) from None
-        verify_recording(path, kind)
+        labelled |= _verify_recording(path, kind)[1]
     # Until the next session settles, the job still checks this session's recordings even after its
     # download window closes (docs/manual/market-data.md, "A job for the IRAs").
     if not missing:
@@ -502,6 +510,15 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
         fetched = [fetch(get, day, now, until)[0] for fetch in missing]
     except _Unmapped as failure:
         _record_refusal(directory, failure, now)
+    # Write-once recordings that label nothing could never clear a refusal or be replaced. Install none
+    # (ADR 0026 point 5 and note of 2026-12-31).
+    for rec in fetched:
+        if rec["kind"] == "sectors-iwv":
+            labelled |= bool(parse_iwv(rec["body"])[1])
+        else:
+            labelled |= bool(parse_nasdaq({"data": {"rows": rec["rows"]}}))
+    if not labelled:
+        raise RefusedRecording("{}: neither source labels any stock unambiguously; nothing installed".format(day))
     return [record.write(directory, rec) for rec in fetched]
 
 
@@ -509,7 +526,17 @@ def read_iwv(path, f=None):
     """Reject repeated fields before checking the IWV digest (docs/manual/market-data.md, "Encoding").
     Use the encoder's open file when it has checked the listing."""
     with (open(path, "rb") if f is None else contextlib.nullcontext(f)) as source:
-        return _decode_document(path, source.read())["record"]
+        # Bounded by the limit every recording passed when written, read from the checked descriptor
+        # (manual, Market data, "Memory the data job needs").
+        before = os.fstat(source.fileno())
+        limit = massive.MAX_PAGED_BYTES
+        if before.st_size > limit:
+            raise RefusedRecording("{} exceeds the verification limit of {} bytes".format(path, limit))
+        data = source.read(before.st_size + 1)
+        after = os.fstat(source.fileno())
+        if len(data) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise RefusedRecording("{} changed during verification".format(path))
+        return _decode_document(path, data)["record"]
 
 
 def _decode_document(path, data):

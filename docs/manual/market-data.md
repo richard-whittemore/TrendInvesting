@@ -1782,17 +1782,23 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   recorded” means a verified pair or an owner decision already cleared the
   first refusal. The new failed download still stops this firing. A failed
   `ti-data@` service run pages through the data-job failure alert once per
-  episode. Further failures count toward hourly reminders until the reporter
-  sees the unit well. A command run by hand has no such alert.
+  failure episode. Further failed runs in the same episode send no hourly
+  reminder; a later successful run ends the episode. A command run by hand
+  has no such alert.
 
   **What to do now.** Under ADR 0026, while any refusal stands, every IRA
   firing is blocked, including a hand-run `--session` older than D. The
   09:00 cutoff does not lift the block. This version records and reads
   refusals. The automatic hold and the owner command are still pending.
   Keep the timers stopped and do not run either IRA job by hand. A later
-  firing that encounters an outage can still use earlier labels. Before
+  firing that encounters an outage can still use earlier labels. First
+  check both IRA run folders, including streams not yet listed, for a run
+  of D or later published with earlier labels. If one exists, keep the
+  timers stopped and do not retry: new labels for D can change what replay
+  of that run gives, so the owner must judge it first. Otherwise, before
   the next session closes, retry just the sources as the job's user,
-  replacing `YYYY-MM-DD` with D.
+  replacing `YYYY-MM-DD` with D. A retry whose two sources label no stock
+  unambiguously installs nothing and stops again.
 
   ```
   sudo -u ti-trader env PYTHONPATH=/opt/trend-investing/bin/ti-data \

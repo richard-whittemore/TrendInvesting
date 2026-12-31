@@ -71,7 +71,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   If a downloaded sector source maps none of its unambiguous labels, the
   firing stops and saves the first refusal in `sector-refusal_<session>.json`.
   Stop every data timer and show the owner the error, even if the refusal
-  could not be saved. Later firings do not yet enforce that record before
+  could not be saved. A download pair that labels no stock is never installed.
+  Later firings do not yet enforce that record before
   publication. See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras).
   The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside

@@ -742,5 +742,55 @@ class StandingRefusalTest(unittest.TestCase):
                 self.assertFalse(job.stream_dir().exists())
 
 
+class FailClosedRecoveryTest(unittest.TestCase):
+    """The writer refuses evidence or pairs its own readers would reject (ADR 0026, note of 2026-12-31)."""
+
+    def test_a_refusal_completed_before_the_close_after_a_clock_rollback_is_never_installed(self):
+        state = {"called": False}
+
+        def get(url):
+            state["called"] = True
+            return renamed_iwv(url)
+
+        def now():
+            # Before the 2026-11-27 early close at 18:00 UTC once the download has run.
+            return dt.datetime(2026, 11, 27, 17, 59, 58, tzinfo=dt.timezone.utc) if state["called"] else FIRING
+
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(sectors.VocabularyRefusal) as caught:
+                sectors.record_sectors(d, DAY, get=get, now=now)
+            self.assertNotIsInstance(caught.exception, sectors.RecordedRefusal)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_pair_of_only_ambiguous_sources_is_never_installed(self):
+        conflict = [("A.A", "Energy"), ("AA", "Industrials")]
+
+        def get(url):
+            if url == sectors.IWV_URL:
+                return iwv_csv(*[(t, s, "Equity") for t, s in conflict]), url
+            return screener(*conflict), url
+
+        for case in ("both missing", "one installed"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                if case == "one installed":
+                    record.write(d, records([], conflict, DAY.isoformat(), "2026-11-30T11:00:00Z")[1])
+                before = set(os.listdir(d))
+                with self.assertRaisesRegex(sectors.RefusedRecording, "neither source labels"):
+                    sectors.record_sectors(d, DAY, get=get, now=lambda: FIRING)
+                self.assertEqual(set(os.listdir(d)), before)
+
+    def test_an_oversized_iwv_recording_is_refused_before_it_is_read_whole(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, records([("AAA", "Energy", "Equity")], [], DAY.isoformat(),
+                                           "2026-11-30T11:00:00Z")[0])
+            size = os.path.getsize(path)
+            with mock.patch.object(massive, "MAX_PAGED_BYTES", size - 1):
+                with self.assertRaisesRegex(sectors.RefusedRecording, "limit"):
+                    sectors.read_iwv(path)
+                with self.assertRaises(sectors.RefusedRecording):
+                    sectors.verify_recording(path, "sectors-iwv")
+            self.assertEqual(sectors.read_iwv(path)["kind"], "sectors-iwv")
+
+
 if __name__ == "__main__":
     unittest.main()
