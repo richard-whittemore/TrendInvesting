@@ -741,7 +741,10 @@ It counts top-level pass, fail and skip events. Subtest time is already
 included in the parent's elapsed time. It refuses a log of more than one
 package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
-whether that ranking holds under `-race`.
+whether that ranking holds under `-race`. The runner never splits a test, so
+one that dominates its shard is split into separate top-level tests. Until
+the next full refresh, the new entries share the old weight in proportion
+to their measured times.
 
 Each shard runs in its own `go test -run '^(...)$'` process. Local runs
 start one `go test` of every other package alongside the shards.
