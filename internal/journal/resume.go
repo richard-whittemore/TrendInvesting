@@ -181,7 +181,8 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	if r.divergence != nil {
 		divergence = r.divergence
 	}
-	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance}
+	// Errors that panicked in the walk above stay unsafe here (ADR 0027 §6).
+	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance, unsafe: walk.unsafe, keepNone: walk.keepNone}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
 		if recorder.found && safe != nil {

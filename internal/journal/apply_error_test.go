@@ -572,3 +572,65 @@ func TestApplyErrorDropsEveryOccurrenceOfAnUnsafeError(t *testing.T) {
 		t.Fatalf("want the safe causes kept and the wrapper dropped, got %v", err)
 	}
 }
+
+// A wrapper can unwrap to a panicking child once and to nothing after.
+// The first walk's failure stands: the second walk cannot clear it, so
+// the group is neither committed nor released, on Apply or on Resume
+// (ADR 0027 §6).
+func TestApplyErrorKeepsFirstWalkFailureWhenUnsafeChildDisappears(t *testing.T) {
+	step := stateStep{in: testEnvelope(1), prefix: []event.Envelope{decisionFor(1, 0)}}
+	for _, mode := range []string{"apply", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			wrapper := &cyclicCause{next: panicIs{errors.New("child")}}
+			handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return step.prefix, wrapper
+			})
+			d := &disk{}
+			r := recorderForMode(t, handler, d, false)
+			before := len(d.calls)
+			var out []event.Envelope
+			var err error
+			if mode == "resume" {
+				err = journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: expectedGroup(step, nil, step.prefix)})
+			} else {
+				out, err = r.Apply(t.Context(), step.in)
+			}
+			_, committed := r.Committed(step.in.ID)
+			if out != nil || !r.Failed() || committed || len(d.calls) != before || err == nil || !strings.Contains(err.Error(), "cannot be inspected") {
+				t.Fatalf("released=%d failed=%t committed=%t log calls=%d err=%v", len(out), r.Failed(), committed, len(d.calls)-before, err)
+			}
+		})
+	}
+}
+
+// panicOnCall panics on exactly one Is call and passes on the others.
+type panicOnCall struct {
+	error
+	at, calls int
+}
+
+func (e *panicOnCall) Is(error) bool {
+	e.calls++
+	if e.calls == e.at {
+		panic("Is")
+	}
+	return false
+}
+
+// Resume reinspects the recorder's failure after classifying the handler
+// error. An error that panicked in the first walk is not kept by the
+// second, even if it passes there (ADR 0027 §6).
+func TestResumeDropsErrorThatPanickedInAnEarlierWalk(t *testing.T) {
+	for at := 1; at <= 8; at++ {
+		t.Run(fmt.Sprint(at), func(t *testing.T) {
+			handlerErr := &panicOnCall{error: errors.New("handler"), at: at}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return invalidGroup(1), handlerErr
+			}), &disk{})
+			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if handlerErr.calls >= at && errors.Is(err, handlerErr) {
+				t.Fatalf("calls=%d kept an error that panicked: %v", handlerErr.calls, err)
+			}
+		})
+	}
+}

@@ -361,9 +361,13 @@ type errorWalk struct {
 	// only by the second walk (ADR 0027 §6).
 	unsafe   []error
 	keepNone bool
+	// reached holds the unsafe errors the current walk met, so a second
+	// walk that misses one leaves no error kept (ADR 0027 §6).
+	reached []error
 }
 
 func (walk *errorWalk) markUnsafe(node error) {
+	walk.reach(node)
 	switch {
 	case !sameError(node, node):
 		walk.keepNone = true
@@ -376,6 +380,12 @@ func (walk *errorWalk) isUnsafe(node error) bool {
 	return slices.ContainsFunc(walk.unsafe, func(bad error) bool { return sameError(bad, node) })
 }
 
+func (walk *errorWalk) reach(node error) {
+	if sameError(node, node) && !slices.ContainsFunc(walk.reached, func(seen error) bool { return sameError(seen, node) }) {
+		walk.reached = append(walk.reached, node)
+	}
+}
+
 // inspectApplyError checks every recorder's failure chain before exemptions
 // (ADR 0030 §3). Even after a violation, inspect every branch so a later
 // panic cannot reach callers through a retained wrapper.
@@ -386,14 +396,25 @@ func inspectApplyError(in event.Envelope, err error) (safe error, failures []*ev
 
 // An error can pass at one occurrence and panic at the next, leaving the
 // first kept. After a panic, walk once more dropping every occurrence of
-// each unsafe error; if that walk finds another, or one cannot be
-// identified, keep no error at all (ADR 0027 §6, ADR 0030 §3).
+// each unsafe error. That walk only sanitises the retained causes: the
+// first walk's failure always stands. If the second walk finds another
+// unsafe error, misses one the first found, or one cannot be identified,
+// keep no error at all (ADR 0027 §6, ADR 0030 §3).
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+	walk.reached = nil
 	safe, failures, invalid = walk.inspectOnce(in, err)
-	if known := len(walk.unsafe); known > 0 {
-		safe, failures, invalid = walk.inspectOnce(in, err)
-		if len(walk.unsafe) > known {
+	if met := walk.reached; len(met) > 0 {
+		first, known := invalid, len(walk.unsafe)
+		walk.reached = nil
+		var again error
+		safe, failures, again = walk.inspectOnce(in, err)
+		invalid = first
+		missed := slices.ContainsFunc(met, func(bad error) bool {
+			return !slices.ContainsFunc(walk.reached, func(seen error) bool { return sameError(seen, bad) })
+		})
+		if first == nil || again == nil || len(walk.unsafe) > known || missed {
 			walk.keepNone = true
+			invalid = errors.Join(first, again)
 		}
 	}
 	if walk.keepNone {
@@ -525,6 +546,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		return errors.Join(next...), nil, fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 	}
 	if walk.isUnsafe(node) {
+		walk.reach(node)
 		return unsafe()
 	}
 	defer func() {
