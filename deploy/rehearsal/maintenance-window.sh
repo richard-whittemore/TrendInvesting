@@ -131,7 +131,8 @@ import re
 import sys
 
 def instant(value, field="hold time"):
-    pattern = (r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?"
+    # Go refuses hour 24, which Python 3.15 rolls over to the next midnight.
+    pattern = (r"(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d)(?:\.(\d+))?"
                r"(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")
     match = isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII)
     if not match:

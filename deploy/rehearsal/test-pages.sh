@@ -180,6 +180,15 @@ for at in 0000-01-01T00:00:00Z 0000-02-29T00:00:00Z 2026-10-30T09:55:00.12345678
   if ! (delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,\"observed|$key\":\"$at\"}}"); then wrong "refused bookkeeping time $at"; fi
 done
 if (with_member '"baselines":{"ntfy":"0000-02-30T00:00:00Z"}') >/dev/null 2>&1; then wrong "accepted an invalid year-zero date"; fi
+# Go refuses hour 24; Python 3.15 would roll it over to the next midnight.
+for at in 2026-10-30T24:00:00Z 2026-10-30T24:00:00.000000999Z; do
+  if (with_member "\"baselines\":{\"ntfy\":\"$at\"}") >/dev/null 2>&1; then wrong "accepted baseline $at"; fi
+  if (delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,\"observed|$key\":\"$at\"}}") >/dev/null 2>&1; then wrong "accepted bookkeeping time $at"; fi
+done
+# refusedCount accepts zero and math.MaxInt-1.
+for count in 0 9223372036854775806; do
+  if ! (with_member "\"repeats\":{\"ntfy|old\":$count}"); then wrong "refused repeat count $count"; fi
+done
 for member in '"foo":1' '"baselines":null' '"baselines":[]' '"baselines":{"ntfy":null}' '"baselines":{"ntfy":"invalid"}' \
     '"repeats":null' '"repeats":[]' '"repeats":{"receipt:pushover:fixture:1|old":1}' \
     '"repeats":{"cancel:receipt:pushover:fixture:1|old":1}' '"repeats":{"ntfy-old":1}' \
