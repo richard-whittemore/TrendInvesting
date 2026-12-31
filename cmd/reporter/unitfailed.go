@@ -137,7 +137,8 @@ func (u *unitState) record() error {
 // that the page's own delivery (a journal read and a send to each channel, one
 // after another) fits the hook's and the firing's start timeouts. A holder
 // that is healthy but slow (its sends and journal reads run under the lock)
-// can outlast it; the waiting party then sends an unrecorded duplicate page
+// can outlast it (the wait for a run's late journal lines, settleOwnLines, runs
+// before the lock, not under it); the waiting party then sends an unrecorded duplicate page
 // (pageUnrecorded). That is accepted: a repeated page is acceptable, a missed
 // one isn't. Tests shorten it.
 var unitLockWait = gatewayBookkeepingWait
@@ -381,6 +382,10 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	withRedaction(senders, secrets)
 	at := now()
 	run := failedInvocation(getenv, *systemctl, unit, at)
+	// The run's late own lines are waited for here, before the record's lock,
+	// so a hook holding the lock never makes the next one wait out
+	// unitLockWait for it (docs/manual/server.md, "A failed unit").
+	settleOwnLines(*journalctl, unit, run)
 	heldOnly := false
 	err := withUnitStateWait(*statePath, at, unitLockWait, func(u *unitState) error {
 		// A run the reporter already saw well (a held failure that recovered, or
@@ -787,8 +792,8 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil, policy.nearAt(at), nil), u.record())
 }
 
-// unitReasonWait and unitReasonPause bound how long the hook waits for a run's
-// own lines that the journal has not taken in yet, and unitReasonNow and
+// unitReasonWait and unitReasonPause bound how long the hook waits, before the
+// record's lock, for a run's own lines that the journal has not taken in yet, and unitReasonNow and
 // unitReasonSleep are its clock and pause; tests replace them.
 const (
 	unitReasonWait  = 3 * time.Second
@@ -805,36 +810,25 @@ var (
 // start systemd refused, such as a missing EnvironmentFile) is explained by
 // systemd's own first "Failed" line about that run (UNIT= and INVOCATION_ID=
 // from PID 1), as is a run that executed but whose own line the journal had
-// not taken in within unitReasonWait. It is never a line from an earlier run, nor journalctl's own
-// notice that it found nothing ("-- No entries --"): it is run with -q, and a
-// line it prints beginning "-- " is not the run's.
+// not taken in by then. It is never a line from an earlier run, nor
+// journalctl's own notice that it found nothing ("-- No entries --"): it is
+// run with -q, and a line it prints beginning "-- " is not the run's. It does
+// not wait: the hook waits for late lines first (settleOwnLines), outside the
+// record's lock.
 func unitReason(journalctl, unit, invocation string, secrets []string) string {
 	if !invocationShape.MatchString(invocation) {
 		return "(systemd named no invocation for the failed run, so its journal lines were not read)"
 	}
-	own, err := unitCommand(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+invocation, "-n", "1", "-o", "cat", "--no-pager")
+	line, err := ownLastLine(journalctl, unit, invocation)
 	if err != nil {
 		return "(the unit's journal could not be read)"
 	}
-	if lines := journalLines(own); len(lines) > 0 {
-		return report.UnitFailedReason(lines[0], secrets)
+	if line != "" {
+		return report.UnitFailedReason(line, secrets)
 	}
-	systemd, err := unitCommand(journalctl, "-q", "_PID=1", "UNIT="+unit, "INVOCATION_ID="+invocation, "-n", "50", "-o", "cat", "--no-pager")
+	pid1, err := pid1Lines(journalctl, unit, invocation)
 	if err != nil {
 		return "(the unit's journal could not be read)"
-	}
-	pid1 := journalLines(systemd)
-	// A run that executed may have written its reason through its output
-	// stream, which journald can take in after PID 1's own result line and
-	// after this hook's first read: the hook cannot force the journal to
-	// catch up (journalctl --sync needs root). So for a run that executed,
-	// the run's own lines are read again for a few seconds before systemd's
-	// line is used; a start systemd refused wrote nothing to wait for, and
-	// the page is sent either way (docs/manual/server.md, "A failed unit").
-	if runExecuted(pid1) {
-		if line, ok := lateOwnLine(journalctl, unit, invocation); ok {
-			return report.UnitFailedReason(line, secrets)
-		}
 	}
 	for _, line := range pid1 {
 		if strings.Contains(line, "Failed") {
@@ -842,6 +836,64 @@ func unitReason(journalctl, unit, invocation string, secrets []string) string {
 		}
 	}
 	return report.UnitFailedReason("", secrets)
+}
+
+// settleOwnLines waits, for at most about unitReasonWait plus one more read,
+// until the journal has taken in a failed run's own last line. A run that
+// executed may have written its reason through its output stream, which
+// journald can take in after PID 1's own result line and after the hook's
+// first read: the hook cannot force the journal to catch up (journalctl
+// --sync needs root). So for a run that executed, its own last line is read
+// again, unitReasonPause apart, until a read finds a line and the next read
+// finds the same one (a run that had logged earlier lines may still have its
+// final line to come), or the time is up. A start systemd refused wrote
+// nothing to wait for and is not waited on. A read that fails ends the wait.
+// The hook runs it before it takes the record's lock, so the lock covers only
+// the record and the sends; the page is sent either way
+// (docs/manual/server.md, "A failed unit").
+func settleOwnLines(journalctl, unit, invocation string) {
+	if !invocationShape.MatchString(invocation) {
+		return
+	}
+	last, err := ownLastLine(journalctl, unit, invocation)
+	if err != nil {
+		return
+	}
+	pid1, err := pid1Lines(journalctl, unit, invocation)
+	if err != nil || !runExecuted(pid1) {
+		return
+	}
+	start := unitReasonNow()
+	for unitReasonNow().Sub(start)+unitReasonPause <= unitReasonWait {
+		unitReasonSleep(unitReasonPause)
+		line, err := ownLastLine(journalctl, unit, invocation)
+		if err != nil || (line != "" && line == last) {
+			return
+		}
+		last = line
+	}
+}
+
+// ownLastLine is the run's own last journal line, or "" when the journal has
+// none of its lines.
+func ownLastLine(journalctl, unit, invocation string) (string, error) {
+	own, err := unitCommand(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+invocation, "-n", "1", "-o", "cat", "--no-pager")
+	if err != nil {
+		return "", err
+	}
+	if lines := journalLines(own); len(lines) > 0 {
+		return lines[0], nil
+	}
+	return "", nil
+}
+
+// pid1Lines are systemd's own lines about the run.
+func pid1Lines(journalctl, unit, invocation string) ([]string, error) {
+	systemd, err := unitCommand(journalctl, "-q", "_PID=1", "UNIT="+unit, "INVOCATION_ID="+invocation, "-n", "50", "-o", "cat", "--no-pager")
+	if err != nil {
+		return nil, err
+	}
+	return journalLines(systemd), nil
 }
 
 // runExecuted reports whether PID 1's lines about a run show that its main
@@ -854,24 +906,6 @@ func runExecuted(pid1 []string) bool {
 		}
 	}
 	return false
-}
-
-// lateOwnLine re-reads the run's own last line, pausing unitReasonPause
-// between reads, until one is found or unitReasonWait has passed. A read that
-// fails ends the wait, so the page falls back to systemd's line.
-func lateOwnLine(journalctl, unit, invocation string) (string, bool) {
-	start := unitReasonNow()
-	for unitReasonNow().Sub(start)+unitReasonPause <= unitReasonWait {
-		unitReasonSleep(unitReasonPause)
-		own, err := unitCommand(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+invocation, "-n", "1", "-o", "cat", "--no-pager")
-		if err != nil {
-			return "", false
-		}
-		if lines := journalLines(own); len(lines) > 0 {
-			return lines[0], true
-		}
-	}
-	return "", false
 }
 
 // journalLines are the non-blank lines journalctl printed, without its own

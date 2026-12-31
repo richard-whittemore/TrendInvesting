@@ -3117,14 +3117,15 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 2.5 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
+usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 3.25 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
 
 The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
-minutes). Its worst case, counted from its own bounds, is about 2.5 minutes:
-up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
-record's lock, two journal reads of up to 15 seconds each for the reason (and,
-for a run whose own line is late, about 3 seconds more of re-reads, plus at
-most one more slow read), then
+minutes). Its worst case, counted from its own bounds, is about 3.25 minutes:
+up to 15 seconds for `systemctl` to name the failed run; before the record's
+lock, two journal reads of up to 15 seconds each to see whether the run's own
+line is late, then about 3 seconds of re-reads plus one more read of up to 15
+seconds; 10 seconds for the record's lock; under it, two journal reads of up
+to 15 seconds each for the reason; then
 up to 30 seconds on each of the three channels in turn. The longer timeout
 means a slow journal or a held lock never costs a channel its attempt. It is a
 change to the unit file, so it reaches the server when the release is
@@ -3207,9 +3208,12 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   by systemd's own line about that run, such as "Failed to load environment
   files: No such file or directory"; it is never a line from an earlier run.
   A run that did execute can have its own line reach the journal a moment
-  after systemd's "Failed with result" line, so when the run's own line is
-  missing at first the hook reads it again for up to 3 seconds before it
-  uses systemd's line; the page is sent either way.
+  after systemd's "Failed with result" line, so for a run that executed the
+  hook reads its own last line again, before it takes the record's lock,
+  until two reads in a row find the same line (a run that logged earlier
+  lines may still have its final one to come), for about 3 seconds, plus one
+  more read; then it uses the run's latest line, or systemd's line if the run
+  has none. A read that fails ends the wait. The page is sent either way.
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
   whole answer as unreadable if any nonblank line lacks `=`, has an empty
