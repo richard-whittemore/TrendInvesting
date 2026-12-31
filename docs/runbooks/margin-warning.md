@@ -133,7 +133,10 @@ If a page says approval from this history is blocked, the steps below are not fo
    may already have released the sale. **Do not repeat the sale.** Check
    [IBKR's open orders and executions](#before-you-intervene) by order reference.
    If the line names only the reconciliation, look for a separate warning
-   for the snapshot.
+   for the snapshot. If none follows, the snapshot may be the pending
+   input waiting to be replayed: the cleanup leaves the pending input
+   alone and logs no line for it, so it was not dropped, and only the
+   replay settles it. [Check IBKR first](#before-you-intervene) before you act.
    `not sent` or `dropped unsent` for the snapshot means it failed and is
    not tried again for this alarm. (The adapter's part is on the server
    since 2026-12-16. Until an engine on rules 1.40.0 or later is installed
