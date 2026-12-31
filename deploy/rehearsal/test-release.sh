@@ -3866,7 +3866,6 @@ expect "rollback after refusing the repair" 1 "$(run --rollback)"
 says "rollback after refusing the repair" "cannot tell what to put back"
 on "unknown move history" v1.1.0 v1.0.0
 printf 'v1.0.0 v1.1.0 1\nti-engine\n' >"$TI_PREFIX/releases/moved"
-expect "repair with an engine-only list" 1 "$(run --auto-only v1.1.0)"
 expect "rollback still refuses an engine-only list" 1 "$(run --rollback)"
 says "engine-only list after a refused repair" "names no auto or weekend program"
 
@@ -3933,6 +3932,99 @@ for snapshot in present absent; do
   says "bad engine mode with saved engine $snapshot" "ti-engine does not match the build just installed"
   test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "bad engine mode cleared pending with saved engine $snapshot"
 done
+rm -f "$work/fault/mv"
+
+# Re-cut refusals (docs/manual/server.md, "Installing by class"): each stops
+# for a person with nothing changed rather than guessing.
+# A move list that names part of a class cannot be one an install wrote.
+fresh_server
+expect "before a partial move list" 0 "$(run v1.0.0)"
+expect "weekday install before a partial move list" 0 "$(run --auto-only v1.1.0)"
+printf 'v1.0.0 v1.1.0 1\nti-reporter\n' >"$TI_PREFIX/releases/moved"
+chmod 0644 "$TI_PREFIX/bin/ti-reporter"
+before_partial=$(ls -lR "$TI_PREFIX/releases" "$TI_PREFIX/bin")
+expect "repair with a partial move list" 1 "$(run --auto-only v1.1.0)"
+says "repair with a partial move list" "does not name every auto program"
+expect "repair with a partial move list changes nothing" "$before_partial" "$(ls -lR "$TI_PREFIX/releases" "$TI_PREFIX/bin")"
+expect "rollback with a partial move list" 1 "$(run --rollback)"
+says "rollback with a partial move list" "does not name every auto program"
+
+# The engine-only list refusal names its reason and changes nothing.
+printf 'v1.0.0 v1.1.0 1\nti-engine\n' >"$TI_PREFIX/releases/moved"
+before_engine_only=$(ls -lR "$TI_PREFIX/releases" "$TI_PREFIX/bin")
+expect "repair with an engine-only list" 1 "$(run --auto-only v1.1.0)"
+says "repair with an engine-only list" "names no auto or weekend program"
+expect "repair with an engine-only list changes nothing" "$before_engine_only" "$(ls -lR "$TI_PREFIX/releases" "$TI_PREFIX/bin")"
+
+# A repair without --engine never replaces a kept shadow-replay result,
+# even when both downloads succeed.
+fresh_server
+expect "install with a PASS before a repair" 0 "$(run --engine v1.0.0)"
+chmod 0644 "$TI_PREFIX/bin/ti-reporter"
+cp "$work/rel/v1.0.0/shadow-replay.txt" "$work/replay-kept"
+printf 'other run\nPASS\n' >"$work/rel/v1.0.0/shadow-replay.txt"
+reseal v1.0.0
+expect "repair over a kept replay result" 1 "$(run --auto-only v1.0.0)"
+says "repair over a kept replay result" "sudo ti-release --engine v1.0.0"
+expect "repair over a kept replay result leaves the reporter" 644 "$(stat -c %a "$TI_PREFIX/bin/ti-reporter" 2>/dev/null || stat -f %Lp "$TI_PREFIX/bin/ti-reporter")"
+cmp -s "$TI_PREFIX/releases/v1.0.0/shadow-replay.txt" "$work/replay-kept" || fail "repair replaced the kept replay result"
+cp "$work/replay-kept" "$work/rel/v1.0.0/shadow-replay.txt"
+reseal v1.0.0
+expect "the same-result repair over a kept replay result" 0 "$(run --auto-only v1.0.0)"
+
+# An operator inventory read error refuses the shortcut.
+fresh_server
+expect "install before an operator read error" 0 "$(run --engine v1.0.0)"
+chmod 0644 "$TI_PREFIX/bin/operator"
+cat >"$work/fault/awk" <<STUB
+#!/bin/bash
+if test "\${1:-}" = '\$2 == "operator" { print \$1 }' && test "\${*: -1}" = "$TI_PREFIX/releases/v1.0.0/checksums.txt"; then exit 2; fi
+exec "$(command -v awk)" "\$@"
+STUB
+chmod +x "$work/fault/awk"
+expect "shortcut with an operator read error" 1 "$(PATH=$work/fault:$PATH run v1.0.0)"
+says "shortcut with an operator read error" "cannot inspect"
+expect "operator read error leaves the operator" 644 "$(stat -c %a "$TI_PREFIX/bin/operator" 2>/dev/null || stat -f %Lp "$TI_PREFIX/bin/operator")"
+rm "$work/fault/awk"
+
+# An --engine rollback whose saved engine vanishes after its preflight fails.
+fresh_server
+expect "before a vanishing engine" 0 "$(run --engine v1.0.0)"
+expect "newer engine before a vanishing engine" 0 "$(run --engine v1.1.0)"
+cat >"$work/fault/awk" <<STUB
+#!/bin/bash
+if test -e "$TI_PREFIX/releases/installing"; then rm -f "$TI_PREFIX/releases/v1.0.0/ti-engine"; fi
+exec "$(command -v awk)" "\$@"
+STUB
+chmod +x "$work/fault/awk"
+expect "engine rollback with a vanished engine" 1 "$(PATH=$work/fault:$PATH run --engine --rollback)"
+says "engine rollback with a vanished engine" "lacks ti-engine"
+expect "engine rollback with a vanished engine keeps current" v1.1.0 "$(state current)"
+rm "$work/fault/awk"
+
+# A program restored from a kept copy is verified after its rename.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+expect "upgrade before a damaged restore" 0 "$(run --engine v1.1.0)"
+cat >"$work/fault/mv" <<STUB
+#!/bin/bash
+"$(command -v mv)" "\$@" || exit 1
+if test "\${*: -1}" = "$TI_PREFIX/bin/ti-gateway-heal" && test "\${*: -2:1}" != "$TI_PREFIX/bin/.ti-gateway-heal.new.put"; then chmod 0644 "$TI_PREFIX/bin/ti-gateway-heal"; fi
+STUB
+chmod +x "$work/fault/mv"
+expect "rollback with a damaged restore" nonzero "$(nonzero "$(PATH=$work/fault:$PATH run --rollback)")"
+says "rollback with a damaged restore" "ti-gateway-heal does not match the copy kept with v1.0.0"
+expect "rollback with a damaged restore keeps current" v1.1.0 "$(state current)"
+rm "$work/fault/mv"
+
+# tag_of agrees with the shortcut: a program in the wrong mode is unknown.
+fresh_server
+expect "before a wrong-mode status" 0 "$(run v1.0.0)"
+chmod 0644 "$TI_PREFIX/bin/ti-reporter"
+run --installed >/dev/null || true
+says "installed with a wrong-mode reporter" "ti-reporter unknown"
 
 # A held-back program cannot claim the incoming tag with its older digest
 # (server.md, Installing by class).

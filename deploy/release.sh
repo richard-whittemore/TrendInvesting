@@ -700,18 +700,29 @@ same_engine() {
 # current or the previous build. The hand-installed build (initial) is a copy
 # of whatever was in bin, so its operator counts only when its build stamp is
 # the engine's. Fails when none does.
+# Status 2 is an inventory read error, never an absent operator
+# (docs/manual/server.md, "Installing by class").
 operator_source() {
-  local d name
-  if test "$#" -eq 2 && same_engine "$1" "$2" && operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
+  local d name rc
+  if test "$#" -eq 2 && same_engine "$1" "$2"; then
+    if operator_intact "$1"; then printf '%s\n' "$1"; return 0; else rc=$?; test "$rc" -lt 2 || return 2; fi
+  fi
   for name in current previous; do
     d=$(build_named "$name") && test -n "$d" || continue
     d=$releases/$d
     if test "${d##*/}" = initial && ! same_stamp "$d/operator"; then continue; fi
-    if same_engine "$d" && operator_intact "$d"; then printf '%s\n' "$d"; return 0; fi
+    same_engine "$d" || continue
+    if operator_intact "$d"; then printf '%s\n' "$d"; return 0; else rc=$?; test "$rc" -lt 2 || return 2; fi
   done
   return 1
 }
-operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
+operator_intact() {
+  local want got
+  test -f "$1/operator" || return 1
+  want=$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt") || return 2
+  got=$(sha "$1/operator") || return 2
+  test -n "$want" && test "$got" = "$want"
+}
 
 # build_stamp FILE prints the one distinct linker identity and returns 0.
 # On failure it returns 1 and prints the reason (none, malformed, or more
@@ -975,7 +986,7 @@ recorded() {
 held_back() {
   local had
   test -e "$1/.tags" && test "$(class_of "$2")" != engine || return 1
-  had=$(recorded "$1" "$2") || die "cannot inspect the saved inventory for $2 in $1"
+  had=$(recorded "$1" "$2") || return 2
   test "${had%% *}" != "${1##*/}"
 }
 
@@ -1007,7 +1018,10 @@ engine_class_matches() {
   if test "$engine" = 1; then
     installed_mode ti-engine && same_engine "$1" && operator_matches "$1"
   else
-    ! src=$(operator_source) || operator_matches "$src"
+    local rc=0
+    src=$(operator_source) || rc=$?
+    test "$rc" -lt 2 || die "cannot inspect the kept operator of the installed engine; nothing installed. Check the saved builds, then run ti-release again"
+    test "$rc" = 1 || operator_matches "$src"
   fi
 }
 
@@ -1017,7 +1031,7 @@ engine_class_matches() {
 # a hand copy or a lost record gives unknown, never a wrong tag.
 tag_of() {
   local now d had
-  if test -f "$bin/$1" && now=$(sha "$bin/$1" 2>/dev/null) && test -n "$now"; then
+  if installed_mode "$1" && now=$(sha "$bin/$1" 2>/dev/null) && test -n "$now"; then
     for d in "$state_current" "$state_previous"; do
       test -n "$d" || continue
       had=$(recorded "$releases/$d" "$1") || had=''
@@ -1667,17 +1681,28 @@ moved_between() {
 # supply missing history (docs/manual/server.md, "Installing by class"
 # and "Release state").
 rollback_moves() {
-  local moves p
+  local moves p auto=0 auto_all=0 weekend=0 weekend_all=0 listed
   moves=$(moved_between "$releases/moved" "$1" "$2") ||
     die "$releases/moved does not say what the install between $1 and $2 replaced, so a rollback cannot tell what to put back; nothing changed. Roll forward instead: sudo ti-release with a newer tag"
-  for p in $moves; do
+  # Every install moves all auto programs and both weekend programs or
+  # neither, so a list naming part of a class is damaged.
+  for p in $programs; do
+    listed=0
+    if printf '%s\n' "$moves" | awk -v f="$p" '$1 == f { found = 1 } END { exit !found }'; then listed=1; fi
     case $(class_of "$p") in
-      auto | weekend) printf '%s\n' "$moves"; return 0 ;;
+      auto) auto_all=$((auto_all + 1)); auto=$((auto + listed)) ;;
+      weekend) weekend_all=$((weekend_all + 1)); weekend=$((weekend + listed)) ;;
       engine) ;;
       *) die "cannot determine the install class of $p; nothing changed" ;;
     esac
   done
-  die "$releases/moved names no auto or weekend program, so a rollback would swap the records and leave the application programs behind; nothing changed. Roll forward instead: sudo ti-release with a newer tag"
+  if test "$auto" = 0 && test "$weekend" = 0; then
+    die "$releases/moved names no auto or weekend program, so a rollback would swap the records and leave the application programs behind; nothing changed. Roll forward instead: sudo ti-release with a newer tag"
+  fi
+  if test "$auto" != "$auto_all" || { test "$weekend" != 0 && test "$weekend" != "$weekend_all"; }; then
+    die "$releases/moved does not name every auto program, or names one weekend program without the other, so no install wrote it; nothing changed. Stop and ask the owner; roll forward with sudo ti-release and a newer tag"
+  fi
+  printf '%s\n' "$moves"
 }
 
 # moved_toward FILE FROM TO: moved_list, when FILE is for the move from FROM to
@@ -1757,7 +1782,20 @@ write_tags() {
 
 # lists DIR PROGRAM: DIR carries PROGRAM: holds says so, and the install of
 # DIR did not leave PROGRAM on another build (held_back).
-lists() { holds "$1" "$2" && ! held_back "$1" "$2"; }
+# Status 2 is an inventory read error.
+lists() {
+  holds "$1" "$2" || return
+  if held_back "$1" "$2"; then return 1; else test "$?" -lt 2 || return 2; fi
+}
+
+# must CHECK...: CHECK's answer; an inventory read error (status 2) stops
+# the run (docs/manual/server.md, "Installing by class").
+must() {
+  local rc=0
+  "$@" || rc=$?
+  test "$rc" -lt 2 || die "cannot inspect the saved inventory ($*); stop and check the saved builds before running ti-release again"
+  return "$rc"
+}
 
 # holds DIR PROGRAM: DIR's checksums.txt lists PROGRAM and its file is in DIR. The six-program ti-release saved an eight-program release's
 # whole checksums.txt but only its own six files, so a line alone does not
@@ -1766,7 +1804,7 @@ lists() { holds "$1" "$2" && ! held_back "$1" "$2"; }
 # inspection error must never count as an absent program.
 holds() {
   local digest
-  digest=$(awk -v f="$2" '$2 == f { print $1 }' "$1/checksums.txt") || die "cannot inspect $1/checksums.txt for $2"
+  digest=$(awk -v f="$2" '$2 == f { print $1 }' "$1/checksums.txt") || return 2
   test -n "$digest" && test -f "$1/$2"
 }
 
@@ -1928,7 +1966,15 @@ install_from() {
       auto | weekend) ! is_untouched "$p" || continue ;;
       *) echo "$p has no known install class" >&2; return 1 ;;
     esac
-    if test "$dir" != "$releases/.staging" && ! lists "$dir" "$p"; then continue; fi
+    if test "$dir" != "$releases/.staging"; then
+      if lists "$dir" "$p"; then :
+      elif test "$?" -gt 1; then echo "cannot inspect the saved inventory for $p in $dir" >&2; return 1
+      elif test "$class" = engine && test "$mode" = rollback && test "$dir" = "$releases/$prev"; then
+        # The rollback preflight required the pair (server.md, "Release state").
+        echo "the previous build ($prev) lacks $p since its check; it was not put back" >&2; return 1
+      else continue
+      fi
+    fi
     selected+=" $p"
   done
   if test "$identity" = initial && valid_build_identity "$dir/BUILD"; then identity=$(cat "$dir/BUILD"); fi
@@ -1973,7 +2019,10 @@ install_from() {
 # is none, or it is already installed, operator is left as it is.
 match_operator() {
   local src
-  src=$(operator_source "$@") || return 0
+  local rc=0
+  src=$(operator_source "$@") || rc=$?
+  if test "$rc" -gt 1; then echo "cannot inspect the kept operator of the installed engine" >&2; return 1; fi
+  test "$rc" = 0 || return 0
   if ! operator_matches "$src"; then
     if test "$asks" = 2 && test "$asked_operator" != 1; then
       log "operator now needs replacing but was not in the confirmation request"
@@ -2088,7 +2137,7 @@ keep_uncarried() {
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
-    if ! lists "$releases/$1" "$p" && test -f "$bin/$p" && test ! -f "$k"; then
+    if ! must lists "$releases/$1" "$p" && test -f "$bin/$p" && test ! -f "$k"; then
       # Copied to a name of its own and renamed into place, so a copy that was
       # cut short is never mistaken for the original.
       rm -f "$k.tmp" "$k.sha256.tmp"
@@ -2160,7 +2209,8 @@ drop_legacy_starter() {
 has_kept() {
   local k
   k=$releases/$1/$(kept_name "$2")
-  { test -f "$k" || test -e "$k.sha256" || test -L "$k.sha256"; } && ! lists "$releases/$1" "$2"
+  { test -f "$k" || test -e "$k.sha256" || test -L "$k.sha256"; } || return 1
+  if lists "$releases/$1" "$2"; then return 1; else test "$?" -lt 2 || return 2; fi
 }
 
 # check_kept NAME: every copy kept with NAME that restore_kept would install
@@ -2171,6 +2221,8 @@ check_kept() {
   for p in $programs; do
     if has_kept "$1" "$p"; then
       kept_ok "$1" "$p" || return 1
+    elif test "$?" -gt 1; then
+      return 1
     fi
   done
 }
@@ -2188,13 +2240,13 @@ restore_kept() {
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
     ! is_untouched "$p" || continue
-    if has_kept "$1" "$p"; then
-      if kept_ok "$1" "$p"; then
-        todo+=" $p"
-      else
-        log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
-        failed=1
-      fi
+    if ! has_kept "$1" "$p"; then
+      test "$?" -lt 2 || { log "ALERT: cannot inspect the saved inventory for $p in $1"; return 1; }
+    elif kept_ok "$1" "$p"; then
+      todo+=" $p"
+    else
+      log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
+      failed=1
     fi
   done
   if test "$failed" = 1; then
@@ -2205,6 +2257,11 @@ restore_kept() {
     k=$releases/$1/$(kept_name "$p")
     if ! require_publish "$p" || ! install -m 0755 "$k" "$bin/.$p.new" || ! require_publish "$p" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
       log "ALERT: the previous $p could not be put back"
+      return 1
+    fi
+    # Verify what was published, as install_from does (server.md, "Installing a build").
+    if ! installed_mode "$p" || ! cmp -s "$bin/$p" "$k"; then
+      log "ALERT: $bin/$p does not match the copy kept with $1"
       return 1
     fi
   done
@@ -2314,7 +2371,9 @@ restored_kept() {
   for p in $had; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
-    if has_kept "$1" "$p"; then
+    if ! has_kept "$1" "$p"; then
+      if test "$?" -gt 1; then printf '%s lost %s\n' "$p" "its saved inventory in $releases/$1 could not be read"; return 1; fi
+    else
       why='' kind=lost
       if test ! -f "$k"; then
         why="its copy is missing, though its checksum was recorded"
@@ -2808,7 +2867,7 @@ if test "$mode" = release; then
       weekend) if test "$auto_only" = 1; then untouched="$untouched $p"; continue; fi ;;
     esac
     moving="$moving $p"
-    if test "$cur" = "$tag" && { held_back "$releases/$tag" "$p" || differs "$releases/$tag" "$p"; }; then still_held=1; fi
+    if test "$cur" = "$tag" && { must held_back "$releases/$tag" "$p" || differs "$releases/$tag" "$p"; }; then still_held=1; fi
   done
   untouched=${untouched# }
   if test "$engine" = 1 && test "$cur" = "$tag"; then check_engine_entries; fi
@@ -2850,7 +2909,7 @@ if test "$mode" = release; then
   # The shadow-replay result blocks the engine alone (docs/manual/server.md,
   # "Installing a release"): --engine checks and verifies it here; any other
   # install keeps it as released, unjudged, for a later --engine --rollback to
-  # this build. Never discard a kept result for lack of a replacement.
+  # this build. A kept result is never replaced without --engine (above).
   replay_result=
   if test "$engine" = 1; then
     replay_result=shadow-replay.txt
@@ -2860,13 +2919,19 @@ if test "$mode" = release; then
     check_replay_result "$stage" || die "the engine in $tag is not installable (docs/manual/shadow-replay.md); nothing installed. The other programs install without --engine"
   elif ! fetch "$base_url/$tag/shadow-replay.txt" "$stage/shadow-replay.txt" \
     || ! fetch "$base_url/$tag/shadow-replay.sha256" "$stage/shadow-replay.sha256"; then
+    rm -f "$stage/shadow-replay.txt" "$stage/shadow-replay.sha256" || true
+    replay_fetched=0
+    log "no shadow-replay result could be fetched for $tag, so --engine --rollback will refuse this build; the other programs do not need it"
+  fi
+  # Only --engine verifies a result, so no other install may replace a kept
+  # one with different or missing files (server.md, "Installing a release").
+  if test "$engine" = 0; then
     for f in shadow-replay.txt shadow-replay.sha256; do
-      if test -e "$releases/$tag/$f" || test -L "$releases/$tag/$f"; then
-        die "could not fetch the shadow-replay result for $tag. Refusing to replace the kept result; nothing installed. Retry when both files are available"
+      if { test -e "$releases/$tag/$f" || test -L "$releases/$tag/$f"; } &&
+        { test "${replay_fetched:-1}" = 0 || ! cmp -s "$releases/$tag/$f" "$stage/$f"; }; then
+        die "the kept build $tag holds a shadow-replay result that this install would replace with one it cannot verify; nothing installed. Repair it with sudo ti-release --engine $tag at an approved fresh run, or stop and ask the owner"
       fi
     done
-    rm -f "$stage/shadow-replay.txt" "$stage/shadow-replay.sha256" || true
-    log "no shadow-replay result could be fetched for $tag, so --engine --rollback will refuse this build; the other programs do not need it"
   fi
   printf 'eight\n' >"$stage/.programs" || die "could not mark the build $tag as a full release build; nothing installed"
   require_native_programs "$stage"
@@ -2940,7 +3005,7 @@ if test "$mode" = release; then
     finished=1
     last=$(moved_between "$releases/moved" "$from" "$cur") || last=
     for p in $had; do
-      if held_back "$releases/$cur" "$p"; then finished=0; fi
+      if must held_back "$releases/$cur" "$p"; then finished=0; fi
       if test -n "$last" && ! grep -qxF -e "$p" <<<"$mark"$'\n'"$last"; then finished=0; fi
     done
     if test "$finished" = 1 && { ! mv -f "$releases/moved.next" "$releases/moved" || ! flush "$releases"; }; then
@@ -3066,7 +3131,7 @@ finish=$cur
 if test "$cur" = initial; then finish='<tag>'; fi
 test -z "$state_installing" || die "the last install or rollback did not finish, so the installed programs may be from more than one build and a rollback could leave some of them; nothing changed. Finish it first: sudo ti-release$(class_flag "$releases/installing") $finish, or a newer tag"
 test "$prev" != "$cur" || die "no previous build to roll back to: an install of it died before it was recorded; nothing changed"
-if ! holds "$releases/$prev" ti-gateway-start; then
+if ! must holds "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release$(class_flag "$releases/moved") $cur or a newer tag; nothing changed"
 fi
 unknown=$(unknown_unit "$releases/$prev")
@@ -3090,13 +3155,13 @@ for p in $programs; do
   had=$(recorded "$releases/$prev" "$p") || die "cannot inspect the saved inventory for $p in $releases/$prev"
   if ! printf '%s\n' "$moving" | tr ' ' '\n' | awk -v f="$p" '$1 == f { found = 1 } END { exit !found }'; then
     untouched="$untouched $p"
-  elif held_back "$releases/$prev" "$p" && test "${had#* }" != none && test ! -f "$releases/$prev/$(kept_name "$p")"; then
+  elif must held_back "$releases/$prev" "$p" && test "${had#* }" != none && test ! -f "$releases/$prev/$(kept_name "$p")"; then
     die "the previous build ($prev) left $p on ${had%% *}, and no copy of it was kept, so it could not be put back; nothing changed. Roll forward instead: sudo ti-release$(class_flag "$releases/moved") $cur or a newer tag"
   fi
 done
 untouched=${untouched# }
 # The pair moves together or not at all; only the hand-installed build can lack one.
-if test "$engine" = 1 && { ! lists "$releases/$prev" ti-engine || ! lists "$releases/$prev" operator; }; then
+if test "$engine" = 1 && { ! must lists "$releases/$prev" ti-engine || ! must lists "$releases/$prev" operator; }; then
   die "the previous build ($prev) does not hold both ti-engine and operator, so the pair cannot be put back; nothing changed. sudo ti-release --rollback puts back its other programs"
 fi
 # The previous build's engine passes the check an --engine install makes
@@ -3176,7 +3241,7 @@ if ! flush "$releases/$prev"; then
   weekend_note=
   if test "$(finish_flag)" != " --auto-only"; then
     for p in $moving; do
-      if test "$(class_of "$p")" = weekend && held_back "$releases/$prev" "$p"; then
+      if test "$(class_of "$p")" = weekend && must held_back "$releases/$prev" "$p"; then
         weekend_note="; it also replaces the weekend programs put back from the copies kept with $prev with that tag's own, so run it at a weekend"
         break
       fi

@@ -732,8 +732,8 @@ Releases are installed on the server with
 `sudo ti-release vX.Y.Z`. A plain `sudo ti-release --rollback` puts back
 the non-engine programs changed by the last install. `ti-release --status`
 says which release each program is on. Repeating a tag checks the selected
-programs' bytes and permissions. A repair stops if it would lose saved
-shadow-replay evidence or if the completed install's rollback history
+programs' bytes and permissions. A repair without `--engine` stops if the saved
+build holds a shadow-replay result, and any repair stops if the completed install's rollback history
 cannot be verified (see [Upgrading the programs](docs/manual/server.md#upgrading-the-programs)).
 `--auto-only` installs only the `auto` class below. To change the engine
 build, use `--engine` at an owner-approved fresh run with all engines
