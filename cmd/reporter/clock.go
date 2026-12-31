@@ -94,11 +94,14 @@ func runClockCheck(command string, now time.Time) report.ClockCheck {
 
 // hostClock is the host-level clock state, shared by every reporter instance
 // on the host: the channels that took the clock alert, the last check, and how
-// many checks in a row have failed.
+// many checks in a row have failed. Resolving, as in the Gateway's record,
+// says that the delivery records beside a failed check are an earlier
+// incident's whose close is still pending, not this one's.
 type hostClock struct {
 	delivered
-	Last     *report.ClockCheck `json:"last,omitempty"`
-	Failures int                `json:"consecutive_failures"`
+	Last      *report.ClockCheck `json:"last,omitempty"`
+	Failures  int                `json:"consecutive_failures"`
+	Resolving bool               `json:"resolving,omitempty"`
 }
 
 // errClockFailures is a refused consecutive failure count (refusedCount).
@@ -152,18 +155,26 @@ func loadHostClock(path string) (hostClock, error) {
 // closes nothing (alerts-and-dashboard.md, "How an issue closes"). It returns
 // the check the summary shows, if any.
 func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (_ *report.ClockCheck, retErr error) {
+	// A lock that cannot be taken never withholds the check or its page: the
+	// step goes on unlocked, a sibling may then page too, every page says the
+	// state may not be saved, and the fault is returned (ADR 0019,
+	// "Alerting": a page is never withheld, and a repeated page is the safe
+	// side of that).
+	var lockErr error
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("reporter: the host clock state's lock: %w", err)
-	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			h, err := loadHostClock(path)
-			return h.Last, err
+		lockErr = fmt.Errorf("reporter: the host clock state's lock: %w", err)
+	} else {
+		defer func() { _ = lock.Close() }()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				h, err := loadHostClock(path)
+				return h.Last, err
+			}
+			lockErr = fmt.Errorf("reporter: the host clock state's lock: %w", err)
 		}
-		return nil, fmt.Errorf("reporter: the host clock state's lock: %w", err)
 	}
+	defer func() { retErr = errors.Join(retErr, lockErr) }()
 	h, loadErr := loadHostClock(path)
 	if loadErr != nil && !countsRefused(loadErr) {
 		return nil, loadErr
@@ -204,13 +215,16 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	// error (ADR 0019, "Alerting": a page is never withheld, and a state that
 	// cannot be saved is said).
 	stateNote := ""
+	if lockErr != nil {
+		stateNote = clockUnlocked
+	}
 	record := func() error {
 		d := deliveredOf(seen, sent, keepRefused(repeats, refused), nil)
 		failures := h.Failures
 		if refusedCount(storedFailures) {
 			failures = storedFailures
 		}
-		raw, err := json.Marshal(hostClock{delivered: d, Last: h.Last, Failures: failures})
+		raw, err := json.Marshal(hostClock{delivered: d, Last: h.Last, Failures: failures, Resolving: h.Resolving})
 		if err == nil {
 			err = writeAtomic(path, raw)
 		}
@@ -250,18 +264,13 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		default:
 			h.Failures = nextCount(h.Failures)
 		}
-		// A saved pass beside a delivery means a pending close, like the
-		// Gateway's Resolving. Forget the old incident before saving the new
-		// failure so it cannot suppress a page. A resolver set aside still
-		// needs its key to close the issue (ADR 0019, "Alerting";
-		// alerts-and-dashboard.md, "How an issue closes").
-		if h.Last != nil && h.Last.Passed && !c.Passed && deliveredAnywhere(seen, key) {
-			keep := awaitingResolve(setAside)
-			for channel := range keep {
-				delete(sent, channelKey(channel, key))
-			}
-			forgetAlert(key, keep, seen, sent, repeats)
-		}
+		// A saved pass beside a delivery is a pending close. A failure after
+		// it keeps the close pending (Resolving) rather than dropping it: a
+		// pass before any page is due still closes the earlier incident, and
+		// its records are forgotten only just before a new page goes, as the
+		// Gateway's are (alerts-and-dashboard.md, "How an issue closes").
+		pending := h.Resolving || (h.Last != nil && h.Last.Passed && deliveredAnywhere(seen, key))
+		h.Resolving = !c.Passed && pending && deliveredAnywhere(seen, key)
 		h.Last = &c
 		// A passing check of a delivered alert rides in one write with the
 		// forget of its phone records, so no save creates a passing check
@@ -282,25 +291,47 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			return h.Last, errors.Join(saveErr, closeAfterForget(key, senders, setAside, seen, sent, repeats, now, nil, record))
 		}
 		return h.Last, errors.Join(saveErr, closeDurably(key, senders, setAside, seen, sent, repeats, now, nil, record))
-	case !h.Last.Passed && (checkErr != nil || failuresRefused || h.Failures >= clockPagesAfter):
-		// A lost first failure could leave every check one short of a page.
-		// Page now and say why (ADR 0019, "Alerting": a failed save never
-		// withholds a page).
+	case !h.Last.Passed && (checkErr != nil || failuresRefused || h.Failures >= clockPagesAfter || (deliveredAnywhere(seen, key) && !h.Resolving)):
+		// A lost first failure could leave every check one short of a page,
+		// so a failure whose save fails pages now and says why; and an
+		// incident already delivered on any channel is due on every other,
+		// so a firing after a partial delivery finishes it rather than wait
+		// for the count (ADR 0019, "Alerting": a failed save never withholds
+		// a page).
 		// No paging policy: a clock fault is capital-safety, which the policy
 		// sends to every channel at once (alerts-and-dashboard.md, "Paging
 		// invariant"). A count of zero says the run is not known.
 		failures := h.Failures
-		if failuresRefused || checkErr != nil {
+		early := !failuresRefused && h.Failures < clockPagesAfter
+		if failuresRefused || early {
 			failures = 0
 		}
+		if h.Resolving {
+			// The new page is due while the earlier incident's close is
+			// pending: its records are forgotten now, just before the page,
+			// so none suppresses it. A channel set aside that can close
+			// keeps its record, the open issue now standing for this
+			// incident, and closes it when the clock next passes (the
+			// Gateway's rule).
+			keep := awaitingResolve(setAside)
+			for channel := range keep {
+				delete(sent, channelKey(channel, key))
+			}
+			forgetAlert(key, keep, seen, sent, repeats)
+			h.Resolving = false
+		}
 		page := report.ClockDriftAlert(host, *h.Last, failures)
-		if checkErr != nil {
+		if early {
 			page.Body = "The run of failures could not be saved, so the reporter is paging immediately. " + page.Body
 		}
 		return h.Last, errors.Join(saveErr, deliverNoted(senders, page, seen, sent, repeats, now, every, record, nil, func() string { return stateNote }))
 	}
 	return h.Last, saveErr
 }
+
+// clockUnlocked is the note on a clock page sent without the host clock
+// state's lock (clockStep).
+const clockUnlocked = "The reporter could not take the host clock state's lock, so its record may not be saved and another reporter on this server may send this alert too. Check the reporter's output and the state folder's permissions."
 
 // countsRefused reports a host record whose only fault is a refused count
 // (refusedCount), which fails the firing but holds back no page.
@@ -548,6 +579,7 @@ type clockRecordAtPing struct {
 	Sent      jsontext.Value `json:"sent"`
 	Repeats   jsontext.Value `json:"repeats"`
 	Baselines jsontext.Value `json:"baselines"`
+	Resolving jsontext.Value `json:"resolving"`
 }
 
 // clockAtPing judges the host clock record for the heartbeat ping. It returns
