@@ -4173,9 +4173,13 @@ run v1.0.0 >/dev/null
 run v1.1.0 >/dev/null
 mv "$TI_PREFIX/bin/ti-reporter" "$work/linked-reporter"
 ln -s "$work/linked-reporter" "$TI_PREFIX/bin/ti-reporter"
+# A download cut short leaves scratch in .staging; a refusal keeps it too.
+mkdir -p "$TI_PREFIX/releases/.staging"
+echo partial >"$TI_PREFIX/releases/.staging/ti-reporter"
 on_disk >"$work/disk.before"
 : >"$work/curl.log"
 expect "same tag over a linked program" 1 "$(run v1.1.0)"
+test -f "$TI_PREFIX/releases/.staging/ti-reporter" || fail "same tag over a linked program removed the scratch of a download cut short"
 says "same tag over a linked program" "the installed ti-reporter ($TI_PREFIX/bin/ti-reporter) is a symbolic link"
 says "same tag over a linked program" "nothing was changed"
 says "same tag over a linked program" "docs/manual/server.md, Installing by class"
@@ -4184,6 +4188,16 @@ on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over a linked 
 test ! -s "$work/curl.log" || fail "same tag over a linked program fetched the release"
 rm "$TI_PREFIX/bin/ti-reporter"
 mv "$work/linked-reporter" "$TI_PREFIX/bin/ti-reporter"
+rm -rf "$TI_PREFIX/releases/.staging"
+# A program with the right bytes and mode but another owner than the install
+# leaves is refused; the rehearsal names another owner, as it cannot chown.
+other_owner="$(($(id -u) + 1)):$(id -g)"
+on_disk >"$work/disk.before"
+expect "same tag over a program with another owner" 1 "$(TI_RELEASE_OWNER=$other_owner run v1.1.0)"
+says "same tag over a program with another owner" "is owned by uid:gid $(id -u):$(id -g), not $other_owner"
+says "same tag over a program with another owner" "nothing was changed"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag over a program with another owner: nothing to do"; fi
+on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over a program with another owner changed the disk"
 chmod 0644 "$TI_PREFIX/bin/ti-dashboard"
 on_disk >"$work/disk.before"
 expect "same tag over a program with mode 0644" 1 "$(run v1.1.0)"
@@ -4227,6 +4241,40 @@ says "same tag over an operator with mode 0644" "the installed operator ($TI_PRE
 says "same tag over an operator with mode 0644" "from the kept build in $TI_PREFIX/releases/v1.0.0,"
 if grep -q 'nothing to do' "$work/out"; then fail "same tag over an operator with mode 0644: nothing to do"; fi
 on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over an operator with mode 0644 changed the disk"
+# A kept build whose operator is a link is never named as the place to put
+# operator back from, even when the link leads to the right bytes.
+mv "$TI_PREFIX/releases/v1.0.0/operator" "$work/linked-operator"
+ln -s "$work/linked-operator" "$TI_PREFIX/releases/v1.0.0/operator"
+on_disk >"$work/disk.before"
+expect "same tag over an operator whose kept build holds a link" 1 "$(run v1.1.0)"
+says "same tag over an operator whose kept build holds a link" "$TI_PREFIX/releases/v1.0.0/operator or its checksums.txt is a link or not a regular file, so no build is named"
+says "same tag over an operator whose kept build holds a link" "To compare operator with the engine"
+if grep -q 'from the kept build in' "$work/out"; then fail "same tag over an operator whose kept build holds a link: named it as the source"; fi
+on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over an operator whose kept build holds a link changed the disk"
+rm "$TI_PREFIX/releases/v1.0.0/operator"
+mv "$work/linked-operator" "$TI_PREFIX/releases/v1.0.0/operator"
+chmod 0755 "$TI_PREFIX/bin/operator"
+# A checksum read that fails, even after printing the right digest, refuses:
+# an incomplete read authorizes nothing (fail closed). The stand-in awk fails
+# each read of ti-reporter's checksum after the first, which check_dir makes.
+mkdir -p "$work/shim-awk"
+real_awk=$(command -v awk)
+: >"$work/awk-reads"
+cat >"$work/shim-awk/awk" <<SHIM
+#!/bin/bash
+"$real_awk" "\$@"; s=\$?
+if test "\${2:-}" = f=ti-reporter && test "\${3:-}" = '\$2 == f { print \$1 }' && test "\${4##*/}" = checksums.txt; then
+  echo read >>"$work/awk-reads"
+  if test "\$(wc -l <"$work/awk-reads")" -gt 1; then exit 2; fi
+fi
+exit "\$s"
+SHIM
+chmod +x "$work/shim-awk/awk"
+expect "same tag whose checksum read fails" 1 "$(PATH="$work/shim-awk:$PATH" run v1.1.0)"
+says "same tag whose checksum read fails" "could not be read from $TI_PREFIX/releases/v1.1.0/checksums.txt"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag whose checksum read fails: nothing to do"; fi
+expect "same tag with the checksums readable again" 0 "$(run v1.1.0)"
+says "same tag with the checksums readable again" "already installed; nothing to do"
 
 fi
 

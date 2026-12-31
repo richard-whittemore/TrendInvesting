@@ -990,17 +990,20 @@ differs() {
 }
 
 # installed_wrong PROGRAM SHA256: what keeps the installed PROGRAM from being
-# the file an install leaves (a regular file, not a link, mode 0755, the bytes
+# the file an install leaves (a regular file, not a link, mode 0755, owned by
+# the user and group the install runs as, root:root on the server, the bytes
 # SHA256 names), else nothing. A same-tag install says nothing to do only
 # when nothing is printed for any program it would install (fail closed,
 # docs/manual/server.md, "Installing by class").
 installed_wrong() {
-  local f=$bin/$1 now mode
+  local f=$bin/$1 now mode owner
   if test -L "$f"; then echo "is a symbolic link"; return 0; fi
   now=$(state_entry "$f" file digest) || now=
   if test -z "$now"; then echo "is missing or not a regular file"; return 0; fi
   mode=$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "04o"))' "$f" 2>/dev/null) || mode=
   if test "$mode" != 0755; then echo "has mode ${mode:-that could not be read}, not 0755"; return 0; fi
+  owner=$(python3 -I -c 'import os, sys; i = os.lstat(sys.argv[1]); print("%d:%d" % (i.st_uid, i.st_gid))' "$f" 2>/dev/null) || owner=
+  if test -z "$owner" || test "$owner" != "$install_owner"; then echo "is owned by uid:gid ${owner:-that could not be read}, not $install_owner"; return 0; fi
   if test -z "$2" || test "$now" != "$2"; then echo "has other bytes than the release's checksums.txt records"; fi
 }
 
@@ -1244,6 +1247,11 @@ fi
 if test "${TI_RELEASE_NO_ROOT:-0}" != 1 && test "$(id -u)" -ne 0; then
   die "run as root (sudo ti-release ...)"
 fi
+# The user and group an install leaves on each program: root:root, or, in a
+# rehearsal without root, the rehearsal's own (TI_RELEASE_OWNER may name
+# others there, so a wrong owner can be shown without root).
+install_owner=0:0
+if test "${TI_RELEASE_NO_ROOT:-0}" = 1; then install_owner=${TI_RELEASE_OWNER:-$(id -u):$(id -g)}; fi
 
 if test "$mode" = install; then
   install -d -m 0755 /usr/local/sbin
@@ -2787,17 +2795,32 @@ if test "$mode" = release; then
     # before anything is written, pending included (docs/manual/server.md,
     # "Installing by class"). operator without --engine is held to the
     # engine's own build, as the condition above compares it.
+    # A checksum read that fails or finds nothing authorizes nothing, even
+    # if it printed a digest (fail closed). This run has not made .staging,
+    # so its exit removes only the lock: a refusal changes nothing, a
+    # download cut short included.
+    trap 'close_window || true; cleanup_release' EXIT
     checked=$moving sums=$releases/$cur/checksums.txt
     if test "$engine" = 1; then checked="$checked ti-engine operator"; fi
     for p in $checked; do
-      why=$(installed_wrong "$p" "$(awk -v f="$p" '$2 == f { print $1 }' "$sums")")
+      want=$(awk -v f="$p" '$2 == f { print $1 }' "$sums") && test -n "$want" \
+        || die "$tag is recorded as installed, but the checksum of $p could not be read from $sums; nothing was changed. Check that file, then run the same command again (docs/manual/server.md, Installing by class)"
+      why=$(installed_wrong "$p" "$want")
       # The engine goes back only at the approved fresh run, like every
       # engine install (docs/manual/server.md, "Installing by class").
       when=; if test "$p" = ti-engine; then when=", only at the approved fresh run"; fi
       test -z "$why" || die "$tag is recorded as installed, but the installed $p ($bin/$p) $why; nothing was changed. Put $p back by hand from the kept build in $releases/$cur$when, then run the same command again (docs/manual/server.md, Installing by class)"
     done
+    # The engine's own build is not checked by check_dir, so it is read, and
+    # named as the place to put operator back from, only while its operator
+    # and checksums.txt are regular files, not links (fail closed,
+    # docs/manual/server.md, "Installing by class").
     if test "$engine" = 0 && test -n "$src"; then
-      why=$(installed_wrong operator "$(awk '$2 == "operator" { print $1 }' "$src/checksums.txt")")
+      { test ! -L "$src/operator" && test -f "$src/operator" && test ! -L "$src/checksums.txt" && test -f "$src/checksums.txt"; } \
+        || die "$tag is recorded as installed, but the installed engine's own build $src/operator or its checksums.txt is a link or not a regular file, so no build is named to put operator back from; nothing was changed. Stop and ask the owner to check $src, then put operator back only as docs/manual/server.md, To compare operator with the engine, verifies it"
+      want=$(awk '$2 == "operator" { print $1 }' "$src/checksums.txt") && test -n "$want" \
+        || die "$tag is recorded as installed, but the checksum of operator could not be read from $src/checksums.txt; nothing was changed. Check that file, then run the same command again (docs/manual/server.md, Installing by class)"
+      why=$(installed_wrong operator "$want")
       test -z "$why" || die "$tag is recorded as installed, but the installed operator ($bin/operator) $why; nothing was changed. Put operator back by hand from the kept build in $src, then run the same command again (docs/manual/server.md, Installing by class)"
     fi
     if test "$engine" = 1 && test -n "$state_pending"; then
