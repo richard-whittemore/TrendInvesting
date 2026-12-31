@@ -869,11 +869,11 @@ CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
-and gives each shard its own runner. Each shard's time limit is warn 12 /
-fail 14: over 12 minutes the shard's log shows a warning that asks for a
-rebalance or a split of the slow test, and the check stays green; over 14
-minutes it fails the check. Only a passing shard gets that message; a
-shard whose tests fail gets the ordinary failure report.
+and gives each shard its own runner. When a shard's tests pass but take
+more than 12 minutes, the job log and a warning annotation on the GitHub
+Actions run page ask for a rebalance or a split of the slow test. The check
+stays green through 14 minutes. Over 14 minutes the annotation is an error
+and the check fails. A shard whose tests fail gets the ordinary failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

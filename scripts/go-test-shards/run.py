@@ -366,6 +366,22 @@ def list_shards(a, flags, times, tmp):
     return names, shards
 
 
+def report_budget(message, *, failed, env):
+    """Keep the log line and surface it on the run page (docs/development.md, "Sharded Go tests")."""
+    line = f"{'FAIL' if failed else 'warning'}: {message}"
+    print(line, file=sys.stderr)
+    if env.get("GITHUB_ACTIONS") == "true":
+        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::{'error' if failed else 'warning'}::{escaped}")
+    summary = env.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as out:
+                print(f"- {line}", file=out)
+        except OSError as e:
+            print(f"go-test-shards: cannot append to GITHUB_STEP_SUMMARY: {e}", file=sys.stderr)
+
+
 def main(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--shards", type=int, required=True)
@@ -455,9 +471,10 @@ def main(argv):
         over = [job for job in slow if job.elapsed > ENGINE_FAIL_MINUTES * 60]
         for job in slow:
             # Tenths of a minute rounded up, so an overrun never reads as within budget (docs/development.md, "Sharded Go tests").
-            print(f"{'FAIL' if job in over else 'warning'}: shard {job.engine_shard} took "
-                  f"{ceil(job.elapsed / 6) / 10:.1f}m (warn above {ENGINE_WARN_MINUTES}m, fail above "
-                  f"{ENGINE_FAIL_MINUTES}m): rebalance engine-times.json or split the slow test", file=sys.stderr)
+            message = (f"shard {job.engine_shard} took {ceil(job.elapsed / 6) / 10:.1f}m "
+                       f"(warn above {ENGINE_WARN_MINUTES}m, fail above {ENGINE_FAIL_MINUTES}m): "
+                       "rebalance engine-times.json or split the slow test")
+            report_budget(message, failed=job in over, env=os.environ)
         if failed or over:
             return 1
         merge_profiles([job.profile for job in jobs], a.profile)
