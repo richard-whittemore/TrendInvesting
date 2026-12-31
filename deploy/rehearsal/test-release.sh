@@ -6057,6 +6057,18 @@ expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed F
 says "$what" "could not be forced to disk after a copy kept with it could not be removed (see the WARNING or ALERT above"
 if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
 expect "$what: the mark" marked "$(marked)"
+# The copy is left without its checksum, so the finishing command stops for
+# the owner until that copy is gone: the message puts the removal first
+# (docs/manual/server.md, "After an install or rollback that died").
+says "$what" "Check the disk, remove that copy by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
+expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
+says "$what: the finishing command before the removal" "no checksum was recorded for that copy"
+expect "$what: the mark before the removal" marked "$(marked)"
+rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed"
+expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
+expect "$what: current after it" v1.1.0 "$(state current)"
+expect "$what: previous after it" v1.3.0 "$(state previous)"
+expect "$what: the mark after it" unmarked "$(marked)"
 # Under --engine --rollback the engine mark stays too, and the finishing
 # command is the --engine install, run at the approved fresh run (ADR 0027
 # section 6).
