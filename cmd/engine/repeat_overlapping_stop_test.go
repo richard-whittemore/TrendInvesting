@@ -99,9 +99,12 @@ func overlapRepeat(t *testing.T, operatorFirst, abandoned bool) {
 	first := stopDuringRepeat(t, guard, run)
 	disk.release <- len(tail)
 	if !abandoned {
-		// With a stop already armed, committedLocked returns the apply
-		// error directly. The recordingFailed wrapper and confirmed
-		// operator sequence are absent from this reply (ADR 0027 §4).
+		// Pinned as found: with a stop already armed, committedLocked
+		// returns the apply error directly, without the recordingFailed
+		// wrapper or the confirmed operator sequence. The overlapping-stop
+		// case table (Path 8) states the recording-failure reply here; this
+		// pin records today's reply, not that one. The run fails closed
+		// either way: it is stopped and every later decision is refused.
 		durability := &journal.DurabilityError{Input: in.ID, Err: &journal.LogFailedError{Err: fmt.Errorf("write: %w", disk.fault)}}
 		message := fmt.Sprintf("apply event %s at sequence %d: %v\n%s", in.ID, recorded.Sequence, durability, a.reason())
 		shutdownFrame(t, reader, transport.CodeDeciderFailed, message, in.ID)
