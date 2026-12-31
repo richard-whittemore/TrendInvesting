@@ -90,7 +90,7 @@ func TestResumeErrorPreservesWrappedDurabilityError(t *testing.T) {
 	cause := errors.New("flush failed")
 	applyErr := fmt.Errorf("apply: %w", &DurabilityError{Input: "evt-1", Err: cause})
 	var r Recorder
-	got := r.resumeError("evt-1", applyErr)
+	got := r.resumeError(event.Envelope{ID: "evt-1"}, applyErr)
 	if any(got) != any(applyErr) {
 		t.Errorf("resumeError = %p, want original Apply error %p", got, applyErr)
 	}
@@ -110,7 +110,7 @@ func TestResumeErrorKeepsRecorderFailureOnce(t *testing.T) {
 	t.Run("panicking_matcher", func(t *testing.T) {
 		r := Recorder{failed: failure}
 		unsafe := errors.Join(panicMatcher{errors.New("other")}, wrapped)
-		got := r.resumeError("evt-1", unsafe)
+		got := r.resumeError(event.Envelope{ID: "evt-1"}, unsafe)
 		if any(got) == any(unsafe) || !errors.Is(got, failure) || errors.As(got, new(*DurabilityError)) ||
 			strings.Count(got.Error(), failure.Error()) != 1 || !strings.Contains(got.Error(), "cannot be inspected") {
 			t.Fatalf("want recorder failure once and an inspection diagnostic, got %v", got)
@@ -127,7 +127,7 @@ func TestResumeErrorKeepsRecorderFailureOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := Recorder{failed: failure}
-			if got := r.resumeError("evt-1", tc.err); any(got) != any(tc.want) {
+			if got := r.resumeError(event.Envelope{ID: "evt-1"}, tc.err); any(got) != any(tc.want) {
 				t.Errorf("resume error = %v, want original %v", got, tc.want)
 			}
 		})
@@ -154,7 +154,7 @@ func TestResumeErrorIdentityBudget(t *testing.T) {
 			children[len(children)-1] = failure
 			applyErr := errors.Join(children...)
 			r := Recorder{failed: failure}
-			got := r.resumeError("evt-1", applyErr)
+			got := r.resumeError(event.Envelope{ID: "evt-1"}, applyErr)
 			if position == limit {
 				if any(got) != any(applyErr) {
 					t.Fatal("lost handler context at the search limit")
@@ -162,7 +162,7 @@ func TestResumeErrorIdentityBudget(t *testing.T) {
 				return
 			}
 			if !errors.Is(got, failure) || errors.Is(got, applyErr) || strings.Count(got.Error(), failure.Error()) != 1 ||
-				!strings.Contains(got.Error(), "inspection limit") {
+				!strings.Contains(got.Error(), fmt.Sprintf("inspection limit of %d errors", limit)) {
 				t.Fatalf("want recorder failure once and a limit diagnostic, got %.150v", got)
 			}
 		})
@@ -205,7 +205,7 @@ func TestResumeErrorHonorsCustomMatches(t *testing.T) {
 	for _, cause := range []error{&ResumeDivergenceError{Input: "evt-1"}, &DurabilityError{Input: "evt-1", Err: errors.New("failed")}} {
 		var r Recorder
 		handler := resumeMatch{cause}
-		if got := r.resumeError("evt-1", handler); any(got) != handler {
+		if got := r.resumeError(event.Envelope{ID: "evt-1"}, handler); any(got) != handler {
 			t.Errorf("resume ignored custom match for %T", cause)
 		}
 	}

@@ -1875,7 +1875,7 @@ func checkStateDecoding(t *testing.T) {
 					want = step.err.Error() + "\n" + want
 				}
 				if wantDivergence != "" {
-					want += "\n" + wantDivergence
+					want = wantDivergence + "\n" + want
 				}
 				return hasStampCause(err, location, detail) && err.Error() == want
 			}

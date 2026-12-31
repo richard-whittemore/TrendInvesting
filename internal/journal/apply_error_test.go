@@ -452,3 +452,47 @@ func TestResumeKeepsDurabilityFailureBehindLimitRefusal(t *testing.T) {
 		t.Fatalf("disk failure lost on resume: %.300v", err)
 	}
 }
+
+// zeroArr is a zero-length array of an uncomparable element type: reflect
+// reports it comparable, but == on it panics and it cannot be a map key.
+type zeroArr [0]struct{ B []byte }
+
+func (zeroArr) Error() string { return "zero-length uncomparable array" }
+
+// A handler error that == cannot compare or hash, beside a typed nil, is
+// refused on Apply and on resume, never a panic (ADR 0027 §6, ADR 0030 §3).
+func TestApplyErrorRefusesUncomparableValueWithoutPanic(t *testing.T) {
+	handlerErr := errors.Join(zeroArr{}, (*journal.DurabilityError)(nil))
+	handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, handlerErr
+	})
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "nil *journal.DurabilityError in Apply error") {
+			t.Fatalf("want a refusal naming the nil durability failure, got %v", err)
+		}
+	}
+	t.Run("apply", func(t *testing.T) {
+		r := durableRecorder(t, handler, &disk{})
+		_, err := r.Apply(t.Context(), testEnvelope(1))
+		check(t, err)
+		if !r.Failed() {
+			t.Fatal("recorder kept recording after the refusal")
+		}
+	})
+	t.Run("resume", func(t *testing.T) {
+		r := durableRecorder(t, handler, &disk{})
+		err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+		check(t, err)
+		if !r.Failed() {
+			t.Fatal("recorder kept recording after the refusal")
+		}
+	})
+	t.Run("resume_handler", func(t *testing.T) {
+		r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return nil, nil
+		}), &disk{})
+		err := journal.Resume(t.Context(), handler, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+		check(t, err)
+	})
+}
