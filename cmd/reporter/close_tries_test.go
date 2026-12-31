@@ -3,7 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +26,261 @@ import (
 // account takes (report: engineStateKey, the state, reason and scope, then
 // the event time and the account).
 const haltedEngineStateKey = "engine-state:Halted:risk-limit-breached:||:2024-01-02T21:00:00Z@joint"
+
+// A fault that clears and returns while GitHub is set aside, by an
+// unrelated refused count or by its missing token, needs a fresh issue after
+// repair, and the old issue's close says the fault is current again
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
+// closes").
+func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		key   string
+		count int
+		want  error
+	}{
+		{"cursor out of range", closedCursorKey("old"), -1, errCountOutOfRange},
+		{"count without key", channelKey(issuesChannel, "old"), 1, errCountWithoutKey},
+		{"token missing", "", 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
+			b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				b.gh.handler(w, httptest.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), req.Body))
+				return w.Result(), nil
+			})
+			dir := t.TempDir()
+			path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+			args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+			tokenless := tc.want == nil
+			fire := func(n int) error {
+				at := t0.Add(time.Duration(n) * time.Minute)
+				// Without its token, GitHub is set aside from firing 1 to 3.
+				return run(args, env(b.settings(tokenless && n >= 1 && n < 4)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+			}
+			const notice = "cannot read the adapter's incomplete-read record"
+			writeFileT(t, path, "[]")
+			ranAs(t, false, fire(0))
+			b.want(t, "first incident", notice, true)
+
+			if !tokenless {
+				setStateCount(t, state, tc.key, tc.count)
+			}
+			aside := func(n int) {
+				t.Helper()
+				err := fire(n)
+				if tokenless && err == nil || !tokenless && (!errors.Is(err, tc.want) || !strings.Contains(err.Error(), "the "+issuesChannel+" channel is set aside")) {
+					t.Fatalf("firing %d: want GitHub set aside for %v, got %v", n, tc.want, err)
+				}
+			}
+			aside(1)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			aside(2)
+			writeFileT(t, path, "[]")
+			aside(3)
+			b.want(t, "recurrence while set aside", notice, true)
+			if n := count(b.relay.to(ntfyHost), notice); n != 2 {
+				t.Errorf("ntfy delivered %d notices, want one per incident", n)
+			}
+
+			st, err := loadFiringState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wantRefused := map[bool]int{true: 0, false: 1}[tokenless]; len(st.refused) != wantRefused || !tokenless && st.refused[tc.key] != tc.count {
+				t.Fatalf("want only the original refused count, got %v", st.refused)
+			}
+			if tries, ok := st.repeats[closeTriesKey(report.IncompleteReadUnreadableKeyPrefix("boost"))]; !ok || tries != 0 {
+				t.Errorf("want the first close pending with zero attempts, got %v", st.repeats)
+			}
+			// Remove only the damaged cursor or the count for a nonexistent issue.
+			if err := saveState(state, st.seen, st.sent, st.repeats, st.baselines); err != nil {
+				t.Fatal(err)
+			}
+			ranAs(t, false, fire(4))
+			b.want(t, "repair", notice, false)
+			if closed := b.issues(notice)[0]; !slices.ContainsFunc(closed.comments, func(c string) bool { return strings.Contains(c, currentAgainLine) }) {
+				t.Errorf("the old issue closed without saying the fault is current again: %q", closed.comments)
+			}
+			ranAs(t, false, fire(5))
+			b.want(t, "next firing", notice, false, true)
+			ranAs(t, false, fire(6))
+			b.want(t, "continuing incident", notice, false, true)
+		})
+	}
+}
+
+// A firing in which a fault ends and nothing else is delivered saves the
+// pending close before GitHub closes the issue, so a firing stopped right
+// after the close (systemd's TimeoutStartSec) cannot lose it: the fault
+// returning before the next firing still gets a fresh issue
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
+// closes").
+func TestACloseIsSavedPendingBeforeGitHubClosesTheIssue(t *testing.T) {
+	b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
+	dir := t.TempDir()
+	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	// atClose is the state file as GitHub is first asked to close an issue.
+	var atClose []byte
+	watch := false
+	b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if watch && atClose == nil && req.Method == http.MethodPatch {
+			var err error
+			if atClose, err = os.ReadFile(state); err != nil {
+				t.Error(err)
+			}
+		}
+		w := httptest.NewRecorder()
+		b.gh.handler(w, httptest.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), req.Body))
+		return w.Result(), nil
+	})
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+	fire := func(n int) error {
+		at := t0.Add(time.Duration(n) * time.Minute)
+		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	const notice = "cannot read the adapter's incomplete-read record"
+	writeFileT(t, path, "[]")
+	ranAs(t, false, fire(0))
+	b.want(t, "first incident", notice, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	watch = true
+	ranAs(t, false, fire(1))
+	watch = false
+	b.want(t, "fault ended", notice, false)
+	if atClose == nil {
+		t.Fatal("GitHub was never asked to close the issue")
+	}
+	// The firing stops right after the close: its last save never happens.
+	writeFileT(t, state, string(atClose))
+	st, err := loadFiringState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tries, ok := st.repeats[closeTriesKey(report.IncompleteReadUnreadableKeyPrefix("boost"))]; !ok || tries != 0 {
+		t.Fatalf("the state saved before the close holds no pending close: %v", st.repeats)
+	}
+	writeFileT(t, path, "[]")
+	_ = fire(2)
+	if n := count(b.relay.to(ntfyHost), notice); n != 2 {
+		t.Errorf("ntfy delivered %d notices, want one per incident", n)
+	}
+	ranAs(t, false, fire(3))
+	b.want(t, "recurrence", notice, false, true)
+}
+
+// closeBench is a bench whose GitHub hands each close request (a PATCH) to
+// atClose first, with the state file as it is at that moment.
+func closeBench(t *testing.T, state string, atClose func([]byte)) *asideBench {
+	t.Helper()
+	b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
+	b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPatch && atClose != nil {
+			raw, err := os.ReadFile(state)
+			if err != nil {
+				t.Error(err)
+			}
+			atClose(raw)
+		}
+		w := httptest.NewRecorder()
+		b.gh.handler(w, httptest.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), req.Body))
+		return w.Result(), nil
+	})
+	return b
+}
+
+// A firing whose save of a newly pending close fails leaves the issue open
+// rather than close it with the close unsaved: a stop after such a close
+// would leave the fault's delivery records on disk beside a closed issue,
+// and its return would reach neither the phone nor GitHub. The open issue
+// stands for the fault until a later firing closes it
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue closes").
+func TestACloseWhosePendingSaveFailedLeavesTheIssueOpen(t *testing.T) {
+	dir := t.TempDir()
+	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	b := closeBench(t, state, nil)
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+	fire := func(n int) error {
+		at := t0.Add(time.Duration(n) * time.Minute)
+		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	const notice = "cannot read the adapter's incomplete-read record"
+	writeFileT(t, path, "[]")
+	ranAs(t, false, fire(0))
+	b.want(t, "first incident", notice, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// Every save of the firing fails before its rename, as a firing stopped
+	// after the close would leave the file.
+	saved := syncFile
+	syncFile = func(*os.File) error { return errors.New("disk full") }
+	err := fire(1)
+	syncFile = saved
+	if err == nil {
+		t.Fatal("a firing whose saves failed did not fail")
+	}
+	b.want(t, "pending close unsaved", notice, true)
+	writeFileT(t, path, "[]")
+	_ = fire(2)
+	b.want(t, "fault back after the failed save", notice, true)
+}
+
+// A second incident under a prefix whose close is already pending ends with
+// its forget saved before GitHub closes the issue, so a firing stopped right
+// after the close cannot leave the second incident's phone records on disk
+// and silence the third (alerts-and-dashboard.md, "One issue per alert" and
+// "How an issue closes").
+func TestAForgetIsSavedBeforeTheCloseWhenTheCloseWasAlreadyPending(t *testing.T) {
+	dir := t.TempDir()
+	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	var atClose []byte
+	watch := false
+	b := closeBench(t, state, func(raw []byte) {
+		if watch && atClose == nil {
+			atClose = raw
+		}
+	})
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+	fire := func(n int, aside bool) error {
+		at := t0.Add(time.Duration(n) * time.Minute)
+		return run(args, env(b.settings(aside)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	const notice = "cannot read the adapter's incomplete-read record"
+	writeFileT(t, path, "[]")
+	ranAs(t, false, fire(0, false))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ranAs(t, true, fire(1, true))
+	writeFileT(t, path, "[]")
+	ranAs(t, true, fire(2, true))
+	if n := count(b.relay.to(ntfyHost), notice); n != 2 {
+		t.Fatalf("ntfy delivered %d notices, want one per incident", n)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	watch = true
+	ranAs(t, false, fire(3, false))
+	watch = false
+	b.want(t, "second incident ended", notice, false)
+	if atClose == nil {
+		t.Fatal("GitHub was never asked to close the issue")
+	}
+	// The firing stops right after the close: its last save never happens.
+	writeFileT(t, state, string(atClose))
+	writeFileT(t, path, "[]")
+	_ = fire(4, false)
+	if n := count(b.relay.to(ntfyHost), notice); n != 3 {
+		t.Errorf("ntfy delivered %d notices, want one per incident", n)
+	}
+}
 
 // A damaged state whose close-retry record names an active Halted incident
 // does not close that incident's issue, and the refusal is reported.
@@ -218,5 +478,35 @@ func TestAnOutOfRangeCloseRetryCountIsRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// keepClosesPending writes a zero-try close only for a GitHub delivery it is
+// given, never resets a close already pending, and says when it wrote one
+// (alerts-and-dashboard.md, "How an issue closes").
+func TestKeepClosesPending(t *testing.T) {
+	key := report.IncompleteReadUnreadableKeyPrefix("boost") + "x"
+	for _, tc := range []struct {
+		name            string
+		prefixes, exact []string
+		seen            map[string]bool
+		repeats, want   map[string]int
+	}{
+		{"nil", nil, nil, nil, map[string]int{}, map[string]int{}},
+		{"empty", []string{}, []string{}, map[string]bool{}, map[string]int{}, map[string]int{}},
+		{"no GitHub delivery", []string{key}, nil, map[string]bool{channelKey("ntfy", key): true}, map[string]int{}, map[string]int{}},
+		{"by prefix", []string{report.IncompleteReadUnreadableKeyPrefix("boost")}, nil, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{}, map[string]int{closeTriesKey(key): 0}},
+		{"by exact key", nil, []string{key}, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{}, map[string]int{closeTriesKey(key): 0}},
+		{"already pending", nil, []string{key}, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{closeTriesKey(key): 2}, map[string]int{closeTriesKey(key): 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantKept := len(tc.want) > len(tc.repeats)
+			if kept := keepClosesPending(tc.prefixes, tc.exact, tc.seen, tc.repeats); kept != wantKept {
+				t.Errorf("kept = %v, want %v", kept, wantKept)
+			}
+			if fmt.Sprint(tc.repeats) != fmt.Sprint(tc.want) {
+				t.Fatalf("repeats = %v, want %v", tc.repeats, tc.want)
+			}
+		})
 	}
 }

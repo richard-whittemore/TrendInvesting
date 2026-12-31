@@ -1300,6 +1300,113 @@ func TestARecorderRefusalAfterOperatorInputsStopsTheRun(t *testing.T) {
 	}
 }
 
+// TestARecorderRefusalWithAStopArmedStatesTheOperatorSequence: when the
+// wire arms a stop while the decision runs (ADR 0014) and the recorder then
+// refuses the adapter's input of its own (its emission ceiling, ADR 0017),
+// the refusal still states the last operator input's sequence when one was
+// recorded first, as it does with no stop armed. With nothing recorded
+// first it names no sequence (docs/manual/engine.md, "What can go wrong,
+// and what the program does then").
+func TestARecorderRefusalWithAStopArmedStatesTheOperatorSequence(t *testing.T) {
+	const hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	for name, operatorFirst := range map[string]bool{"operator-first": true, "nothing-recorded-first": false} {
+		t.Run(name, func(t *testing.T) {
+			guard := &wireGuard{}
+			burst := burstHandler("adapter:2")
+			handler := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.ID == "adapter:2" {
+					guard.beforeRefusal(errors.New(duplicateFrameReason))
+				}
+				return burst.Apply(ctx, in)
+			})
+			engine, recorder, err := durableWiring(t, filepath.Join(t.TempDir(), "run-1.log"), hash, handler, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbox := directInbox(t, recorder, hash)
+			decide := newDecider(guard, engine, recorder, "test", hash, inbox)
+			if _, err := decide(context.Background(), adapterInput(t, "adapter:1", 1, hash)); err != nil {
+				t.Fatal(err)
+			}
+			if operatorFirst {
+				writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
+			}
+			_, err = decide(context.Background(), adapterInput(t, "adapter:2", 2, hash))
+			if !errors.Is(guard.failure(), errRefusedDuringDecision) {
+				t.Fatalf("stop cause = %v, want the refusal during the decision", guard.failure())
+			}
+			var limit *journal.EmissionLimitError
+			var sequenced *transport.SequencedError
+			if !errors.As(err, &limit) {
+				t.Fatalf("err = %v, want the emission ceiling's refusal", err)
+			}
+			if !operatorFirst {
+				if errors.As(err, &sequenced) {
+					t.Fatalf("err = %#v, want no sequence: nothing was recorded first", err)
+				}
+				return
+			}
+			if !errors.As(err, &sequenced) || sequenced.Sequence != 2 || !strings.Contains(err.Error(), "recorded through sequence 2, so adapter:2 was not recorded") {
+				t.Fatalf("err = %#v (%v), want the refusal stating sequence 2, the operator input's", err, err)
+			}
+		})
+	}
+}
+
+// TestACommittedInputWithAStopArmedStatesItsOwnSequence: when the wire
+// arms a stop while the decision runs (ADR 0014) and the adapter's input is
+// then committed after an operator record, with an error of its own (a
+// reducer refusal committed with it, or a deadline that passed while it
+// ran), the error states the sequence the input was recorded at and never
+// claims it was not recorded: durable means possibly sent (ADR 0027 §4).
+func TestACommittedInputWithAStopArmedStatesItsOwnSequence(t *testing.T) {
+	const hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	for name, pastDeadline := range map[string]bool{"committed-refusal": false, "committed-past-deadline": true} {
+		t.Run(name, func(t *testing.T) {
+			guard := &wireGuard{}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.ID != "adapter:2" {
+					return nil, nil
+				}
+				guard.beforeRefusal(errors.New(duplicateFrameReason))
+				if pastDeadline {
+					cancel()
+					return nil, nil
+				}
+				return nil, errors.New("the reducer refuses adapter:2")
+			})
+			engine, recorder, err := durableWiring(t, filepath.Join(t.TempDir(), "run-1.log"), hash, handler, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbox := directInbox(t, recorder, hash)
+			decide := newDecider(guard, engine, recorder, "test", hash, inbox)
+			if _, err := decide(context.Background(), adapterInput(t, "adapter:1", 1, hash)); err != nil {
+				t.Fatal(err)
+			}
+			writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
+			_, err = decide(ctx, adapterInput(t, "adapter:2", 2, hash))
+			if err == nil {
+				t.Fatal("err = nil, want the committed input's own error")
+			}
+			committed, ok := recorder.Committed("adapter:2")
+			if !ok || committed.Input.Sequence != 3 {
+				t.Fatalf("committed = %#v, %v; want adapter:2 recorded at sequence 3", committed, ok)
+			}
+			var sequenced *transport.SequencedError
+			if strings.Contains(err.Error(), "not recorded") || !errors.As(err, &sequenced) || sequenced.Sequence != 3 {
+				t.Fatalf("err = %#v (%v), want the input's own error stating sequence 3, where it was recorded", err, err)
+			}
+			guard.close()
+			if failure := guard.runFailure(); failure == nil || strings.Contains(failure.Error(), "not recorded") {
+				t.Fatalf("runFailure = %v, want no claim that a committed input was not recorded", failure)
+			}
+		})
+	}
+}
+
 // burstHandler decides more than the recorder takes from one input
 // (journal.MaxEmissionsPerInput, ADR 0017) for the input named id, and
 // nothing for any other.

@@ -112,7 +112,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   gate still has no snapshot. The bar or accepted approval must match
   the run's configuration hash and full strategy version, including the
   build. The builder refuses repeated or non-ASCII keys in the dry bar
-  and accepts only approvals recorded by the engine.
+  and accepts only approvals recorded by the engine, and only the exact
+  approval, down to its bytes, ID, schema version, source, strategy
+  version, configuration, input number and times, that the handler
+  accepted.
   The builder stops before commit for a refused first dry bar, a recovered
   decision or an incident still in force. It also stops if an accepted
   approval lacks a new book with readable cash in `USD`, or if the
@@ -452,6 +455,17 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   and those settlement IDs, even with no input pending. Either check
   stops the adapter if it finds a lone surrogate.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
+- **A fresh warm-up can repeat settled sessions under a new configuration
+  or rules version if the data stays identical.** When the drain selects a
+  stream entry under a settled input ID in `.run-ended`, it strikes the
+  entry unsent only if both sides identify the same supported market-data
+  kind and the entry matches every settlement apart from five
+  [run and send fields](docs/manual/redelivery.md). A corrected close,
+  a different instrument list or a warm-up start that changes the
+  adjustment base stops the adapter. So does an encoder change that
+  alters payload bytes and their hash, even for equal decoded data.
+  The entry stays queued for a person to investigate under
+  [market-data recovery](docs/manual/market-data.md#what-happens-to-the-file).
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any
   decision fails this check, the relay refuses the whole reply and keeps
@@ -595,6 +609,15 @@ alert key. Read the full text on the project's own ntfy server or, for alerts
 it lists, the dashboard. The private GitHub alerts repository gets a redacted
 copy. The daily summary goes to ntfy. Only the Boost reporter pings
 Healthchecks, after a clean check.
+
+One reporter fix awaits installation. If GitHub delivery is set aside (a
+damaged repeat count, or its token missing) or a firing stops part way while
+a history, restored-log or incomplete-read alert clears, the reporter
+[remembers to close the old issue](docs/manual/alerts-and-dashboard.md#alerts-as-github-issues)
+once GitHub works, so a recurrence can open a new one. If it cannot first
+save that the alert cleared, it leaves the issue open for a later firing to
+close. A damaged close-retry count is set to 0, not removed, to keep that
+close.
 
 **The data job in the daily summary (built, not yet installed on the
 server).** Each account's summary says when its data job last ran, whether it
@@ -829,8 +852,11 @@ refused (`docs/development.md`, "Local checks").
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
-`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests)
-and gives each shard its own runner.
+`cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
+and gives each shard its own runner. Each shard's time limit is warn 12 /
+fail 14: over 12 minutes the shard's log shows a warning that asks for a
+rebalance or a split of the slow test, and the check stays green; over 14
+minutes it fails the check.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

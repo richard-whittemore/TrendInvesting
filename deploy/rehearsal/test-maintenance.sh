@@ -58,12 +58,29 @@ done
 reports=$work/reports
 mkdir -p "$reports"
 hk='unit-failed:ti-engine@boost.service/abc'
-printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
+printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accepted a duplicate hold member"; fi
-printf '{"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+printf '{"keys":[],"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accepted a malformed window end"; fi
-printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:20:00Z >/dev/null 2>&1; then fail "held_at accepted another window's end"; fi
+
+# A session boundary can discard the attempt only after the reporter could
+# read the whole record (cmd/reporter/unitfailed.go, loadUnitRecord).
+boundary_class() {
+  local held
+  held=$(held_at "$hk" 2026-10-30T09:40:00Z) || return 1
+  engine_class --held "$held" 2026-10-30T05:29:59-0400 2026-10-30T05:30:00-0400
+}
+expect "boundary with a valid hold" retry "$(boundary_class)"
+for fraction in 1 12 123 1234 12345 123456 1234567 12345678 123456789; do
+  printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59.%sZ"}}' "$hk" "$fraction" >"$reports/unit-failures.json"
+  expect "boundary hold with ${#fraction} fractional digits" retry "$(boundary_class)"
+done
+for fields in '"baselines":{}' '"keys":["broken"]' '"keys":[],"baselines":null' '"keys":[],"repeats":{"runs|old":-1}'; do
+  printf '{%s,"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$fields" "$hk" >"$reports/unit-failures.json"
+  if boundary_class >/dev/null 2>&1; then fail "boundary retry discarded invalid record with $fields"; fi
+done
 
 # Even if the diagnostic times out, failed starts must reach the shared
 # handler and report the original failure (AGENTS.md rule 5).
@@ -310,7 +327,7 @@ PY
 incident_firing() {
   case $fault in
     discarded) : >"$reports/unit-failures.json" ;;
-    lost-times|changed-time|bad-time|orphaned-send-time|receipt-time|cancel-time)
+    lost-times|changed-time|bad-time|orphaned-send-time|receipt-time|cancel-time|null-observed|bad-run)
       python3 -I - "$reports/unit-failures.json" "$fault" "$expected_key" <<'PY'
 from datetime import datetime, timedelta
 import json, sys
@@ -319,6 +336,10 @@ with open(path) as src:
     state = json.load(src)
 if fault == "lost-times":
     del state["sent"]
+elif fault == "null-observed":
+    state["sent"]["observed|" + key] = None
+elif fault == "bad-run":
+    state["sent"]["run:abc|" + key] = "bad"
 elif fault == "orphaned-send-time":
     state["sent"]["ntfy|" + key + "-other"] = state["sent"]["ntfy|" + key]
 elif fault in ("receipt-time", "cancel-time"):
@@ -362,8 +383,11 @@ expiry_case() (
         return 1 ;;
       "show -p Result --value ti-data.service")
         case $fault in timeout-*|stall-start) fail "read Result after a failed timeout" ;; esac
-        if test "$fault" = timed-out; then echo timeout; else echo exit-code; fi ;;
-      "show -p InvocationID --value ti-data.service") echo "$invocation" ;;
+        if test "$fault" = timed-out; then echo timeout; else echo exit-code; fi
+        test "$fault" != fail-Result ;;
+      "show -p InvocationID --value ti-data.service")
+        echo "$invocation"
+        test "$fault" != fail-InvocationID ;;
       "start ti-reporter@boost.service")
         if ti-maintenance is-open; then fail "reporter fired before expiry"; fi
         fired=$((fired + 1))
@@ -379,8 +403,8 @@ expiry_case() (
     # The hook may take its whole 15-second deadline, and must hold inside the window.
     if test "$fault" = slow; then clock=$((clock + 15)); fi
     ti-maintenance is-open || fail "the window expired before the hook's deadline"
-    if test "$fault" = missing; then echo '{}' >"$reports/unit-failures.json"; return; fi
-    printf '{"sent":{"held:%s|unit-failed:ti-data.service/%s":"2026-10-28T15:06:41Z"}}' \
+    if test "$fault" = missing; then echo '{"keys":[]}' >"$reports/unit-failures.json"; return; fi
+    printf '{"keys":[],"sent":{"held:%s|unit-failed:ti-data.service/%s":"2026-10-28T15:06:41Z"}}' \
       "$(window_until "$marker")" "$invocation" >"$reports/unit-failures.json"
   }
   check_window_pages() {
@@ -401,10 +425,25 @@ expiry_case() (
   # (docs/development.md, "Ending processes").
   timeout() {
     case $fault in timeout-*) return "${fault#timeout-}" ;; esac
-    test "$*" = "--foreground --kill-after=1 30 systemctl start ti-data.service" || fail "unsafe start timeout: $*"
-    if test "$fault" = stall-start; then
-      command timeout "$1" "$2" 1 bash -c 'trap "" TERM; echo ready; exec sleep 6' >"$reports/stalled"
-      return
+    local stage answer=''
+    case "$*" in
+      "--foreground --kill-after=1 30 systemctl start ti-data.service") stage=start ;;
+      "--foreground --kill-after=1 5 systemctl show -p Result --value ti-data.service") stage=Result; answer=exit-code ;;
+      "--foreground --kill-after=1 5 systemctl show -p InvocationID --value ti-data.service") stage=InvocationID; answer=$invocation ;;
+      *) fail "unsafe data timeout: $*" ;;
+    esac
+    if test "$fault" = "stall-$stage"; then
+      # Even a plausible answer is untrusted if the query never finishes.
+      local began status=0
+      began=$(date +%s)
+      command timeout "$1" "$2" 1 bash -s -- "$reports/stalled" "$answer" <<'STUB' || status=$?
+trap "" TERM
+echo ready >"$1"
+if test -n "$2"; then echo "$2"; fi
+exec sleep 6
+STUB
+      echo "$(($(date +%s) - began))" >"$reports/elapsed"
+      return "$status"
     fi
     shift 3
     "$@"
@@ -422,13 +461,25 @@ for rc in 124 125 126 127 137; do
   if expiry_case "timeout-$rc" 2>"$work/out"; then fail "accepted start status $rc"; fi
   grep -Fq "systemctl start ti-data.service failed with status $rc" "$work/out" || fail "wrong start refusal for $rc: $(cat "$work/out")"
 done
-: >"$reports/stalled"
-began=$(date +%s)
-if expiry_case stall-start 2>"$work/out"; then fail "accepted a stalled data start"; fi
-expect "data start stall" ready "$(cat "$reports/stalled")"
-grep -Fq "systemctl start ti-data.service failed with status" "$work/out" || fail "wrong start stall refusal: $(cat "$work/out")"
-test "$(($(date +%s) - began))" -le 4 || fail "stalled data start outlasted timeout"
+for stage in start Result InvocationID; do
+  case $stage in
+    start) reason="systemctl start ti-data.service failed with status" ;;
+    Result) reason="cannot read the data job's result" ;;
+    InvocationID) reason="cannot read the data job invocation" ;;
+  esac
+  if test "$stage" != start; then
+    if expiry_case "fail-$stage" 2>"$work/out"; then fail "accepted a failed data $stage query"; fi
+    grep -Fq "$reason" "$work/out" || fail "wrong $stage refusal: $(cat "$work/out")"
+  fi
+  : >"$reports/stalled"
+  : >"$reports/elapsed"
+  if expiry_case "stall-$stage" 2>"$work/out"; then fail "accepted a stalled data $stage"; fi
+  expect "data $stage stall" ready "$(cat "$reports/stalled")"
+  grep -Fq "$reason" "$work/out" || fail "wrong $stage stall refusal: $(cat "$work/out")"
+  grep -qx '[0-4]' "$reports/elapsed" || fail "stalled data $stage outlasted timeout"
+done
 delivery_faults=(discarded patch label resolved lost-times changed-time bad-time bad-offset orphaned-send-time receipt-time cancel-time)
+delivery_faults+=(null-observed bad-run)
 check_refusal() {
   local reason
   case $2 in
@@ -442,7 +493,7 @@ check_refusal() {
     patch|label) reason="the second firing wrote to GitHub" ;;
     resolved) reason="is missing, closed or resolved" ;;
     changed-time) reason="channel send times changed" ;;
-    bad-time|bad-offset) reason="invalid channel send time" ;;
+    bad-time|bad-offset|null-observed|bad-run) reason="invalid channel send time" ;;
     orphaned-send-time) reason="send time without a matching delivery key" ;;
     receipt-time|cancel-time) reason="send time for a receipt or cancellation" ;;
   esac

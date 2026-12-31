@@ -12,6 +12,7 @@ envelope is sent; every other field goes as written. Synthetic figures
 only; nothing here reaches IBKR.
 """
 import contextlib
+import copy
 import functools
 import hashlib
 import io
@@ -52,7 +53,10 @@ from reports import FILL_TYPE, UnreportableOrder
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
 from sender import SESSION_ZONE
 import delivery
+import loop as loop_module
+import outbox_guard
 import relay
+from wire import kinds
 
 RUN = "engine"
 BAR = "market.bar.completed"
@@ -662,6 +666,232 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn("journal_checked", batches[0])
         self.assertEqual(batches[-1]["journal_checked"], JOURNAL_CHECKED)
         self.assertEqual(loop.delivery.journal_checked_snapshots(), frozenset([batches[-1]["snapshot"]]))
+
+    def record_settlement(self, envelope, run="run-a"):
+        PendingInput(self.pending).record_run_ended({
+            "input": envelope, "refused": relay.RUN_ENDED, "reason": "a fresh run", "run": run,
+            "unsent": [], "outbox": [], "at": "2027-01-15T07:30:00+00:00", "session_date": "2027-01-15"})
+
+    def assert_stream_kept(self, loop, ident, provenance, pending):
+        """A quiet turn reaches the selected copy and stops there (docs/manual/redelivery.md, "What can go wrong")."""
+        def evidence():
+            # All saved inputs (including absent files), stream files and the engine log.
+            return {p: (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes())
+                    for p in Path(self.dir.name).rglob("*") if p.is_file()}
+
+        self.assertEqual([e["id"] for e in loop.outbox.load()], [ident])
+        before = evidence()
+        received, placed = list(self.engine.received), list(self.fake.placed)
+        watched = [(loop.outbox, "strike"), (loop.outbox, "strike_all"), (loop.pending, "record_run"),
+                   (loop.relay, "exchange"), (loop, "_settled")]
+        if loop.delivery is not None:
+            tracking = copy.deepcopy(loop.delivery._tracking)
+            self.assertIn(ident, tracking["ids"])
+            watched.extend([(loop.delivery, "settled"), (loop.delivery, "dropped")])
+        with contextlib.ExitStack() as stack:
+            spies = {name: stack.enter_context(mock.patch.object(obj, name, wraps=getattr(obj, name)))
+                     for obj, name in watched}
+            selected = stack.enter_context(mock.patch.object(loop_module, "_next_entry", wraps=loop_module._next_entry))
+            if pending:
+                stack.enter_context(mock.patch.object(loop_module, "_pending_there", return_value=True))
+            try:
+                loop.step()
+            except OutboxInvalid as err:
+                self.assertIs(type(err), OutboxInvalid)
+                message = str(err)
+            else:
+                spies["strike"].assert_called_once_with(ident)
+                spies["_settled"].assert_called_once_with(ident, answered=False)
+                self.assertEqual(loop.outbox.load(), [])
+                self.fail(f"{ident!r} struck and settled with answered=False instead of OutboxInvalid")
+        selected.assert_called_once()
+        self.assertEqual(selected.call_args.args[0][0]["id"], ident)
+        for spy in spies.values():
+            spy.assert_not_called()
+        self.assertEqual(evidence(), before)
+        self.assertEqual(self.engine.received, received)
+        self.assertEqual(self.fake.placed, placed)
+        if loop.delivery is not None:
+            self.assertEqual(loop.delivery._tracking, tracking)
+        reason = "is no market-data copy" if provenance else "differs from .run-ended"
+        summary = f"outbox {relay._shown_id(ident)} {reason}, kept unsent: "
+        self.assertLessEqual(len(summary), 120)
+        warning = outbox_guard._CHECK_PENDING + " " if pending else ""
+        stop = outbox_guard._do_not_edit(loop.pending, loop.outbox, loop.delivery)
+        self.assertEqual(message, summary + warning + stop)
+        self.assertIn(loop.outbox.path, stop)
+        self.assertIn(loop.pending.run_ended_path, stop)
+        self.assertNotIn("resolve --run-ended", message)
+        self.assertNotIn(ACCOUNT, message)
+        self.assertNotIn("\n", message)
+        if "\n" in ident:
+            self.assertIn("\\n", summary)
+        self.assertIn(summary + warning.rstrip(), ("adapter stopped: OutboxInvalid: " + message)[:300])
+
+    def test_a_market_data_copy_under_a_settled_id_with_a_changed_close_stops_the_adapter(self):
+        # The three bar views and history as the encoder writes them (adapter/marketdata/encode.py).
+        bar, close = session_envelopes([FRIDAY])
+        views = {"raw": "raw", "split_adjusted": "split-adjusted", "adjusted": "split-and-dividend-adjusted"}
+        prices = {key: dict(view=label, open=400.0, high=402.0, low=399.5, close=400.5, volume=1000.0)
+                  for key, label in views.items()}
+        base = "2027-01-12"
+        bar = _envelope(*kinds.BAR, bar["id"], bar["event_time"],
+                        dict(bar["payload"], adjusted_base=base, **prices), 1)
+        history = _envelope(*kinds.HISTORY, f"marketdata:history:SPY:{FRIDAY}", bar["event_time"],
+                            dict(instrument_id="SPY", session=str(FRIDAY), adjusted_base=base,
+                                 closes=[dict(session=str(FRIDAY), close=400.5)]), 1)
+        old_config = {"configuration_hash": "sha256:" + "2" * 64}
+        old_rules = {"strategy_version": "target-weight-boost/0.9.0"}
+
+        def earlier(envelope, **fields):
+            return dict(envelope, correlation_id="run-a", sequence=7, recorded_at="2027-01-14T22:06:00Z", **fields)
+
+        def changed(envelope, **fields):
+            return _envelope(envelope["type"], envelope["schema_version"], envelope["id"], envelope["event_time"],
+                             dict(envelope["payload"], **fields), envelope["sequence"])
+
+        def refuse(name, queued, settled, *, fresh=True, provenance=False, tracked=False, pending=False):
+            with self.subTest(variant=name):
+                self.setUp()
+                self.record_settlement(settled)
+                loop = self.loop(streams=tracked)
+                if fresh:
+                    # Check the entire new file against the new run. Damaged saved copies bypass fresh ingress.
+                    lines = [bar, queued] if queued["type"] == CLOSED else [queued, close]
+                    path = write_stream(self.folder, FRIDAY, lines)
+                    stream = read_stream(str(path), RUN, self.engine.configuration_hash, self.engine.strategy_version)
+                    queued = next(e for e in stream.envelopes if e["id"] == queued["id"])
+                    if tracked:
+                        loop.delivery.record.begin({"run": RUN, "snapshot": "snapshot",
+                                                    "files": [{"name": stream.name, "sha256": stream.sha256,
+                                                               "lines": len(lines)}]})
+                        loop.delivery.record.mark_queued()
+                loop.outbox.append(dict(id=queued["id"], event_type=queued["type"], event_time=queued["event_time"],
+                                        schema_version=queued["schema_version"], payload=queued["payload"],
+                                        envelope=queued))
+                loop.start()
+                self.assert_stream_kept(loop, queued["id"], provenance, pending)
+                if tracked:
+                    loop.close()
+                    again = self.loop()
+                    again.start()
+                    self.assert_stream_kept(again, queued["id"], provenance, pending)
+
+        corrected = changed(bar, **{key: dict(view, close=401.0) for key, view in prices.items()})
+        for name, identity in (("same", {}), ("configuration", old_config), ("rules", old_rules),
+                               ("both", dict(old_config, **old_rules))):
+            refuse("corrected close " + name, corrected, earlier(bar, **identity))
+        for key, view in prices.items():
+            refuse(key + " close", changed(bar, **{key: dict(view, close=401.0)}), earlier(bar))
+        refuse("tracked and restarted", corrected, earlier(bar), tracked=True)
+        refuse("volume", changed(bar, raw=dict(prices["raw"], volume=999.0)), earlier(bar))
+        refuse("adjusted_base", changed(bar, adjusted_base="2027-01-11"), earlier(bar))
+        refuse("new warm_up_start", changed(bar, adjusted_base="2027-01-11",
+                                            adjusted=dict(prices["adjusted"], close=401.0)), earlier(bar, **old_config))
+        refuse("history closes", changed(history, closes=[dict(session=str(FRIDAY), close=401.0)]), earlier(history))
+        instruments = changed(close, instrument_ids=["IEF", "SPY"])
+        refuse("instrument_ids", instruments, earlier(close))
+        refuse("new instruments", instruments, earlier(close, **old_config))
+        refuse("history session", history, earlier(history, payload=dict(history["payload"], session=base)))
+        refuse("period_end", bar, earlier(bar, payload=dict(bar["payload"], period_end="2027-01-13T21:00:00Z")))
+        for name, fields, other in (("false vs zero", {"flag": False}, {"flag": 0}),
+                                    ("int vs float", {"n": 1}, {"n": 1.0}), ("absent vs null", {}, {"n": None}),
+                                    ("nested sequence", {"sequence": 1}, {"sequence": 2})):
+            queued = changed(bar, **fields)
+            refuse(name, queued, earlier(queued, payload=dict(bar["payload"], **other)))
+
+        def without(envelope, field):
+            return {k: v for k, v in envelope.items() if k != field}
+
+        prior = earlier(bar)
+        for field, value in (("event_time", "2027-01-14T21:00:01Z"), ("envelope_version", 2),
+                             ("payload_hash", "0" * 64)):
+            refuse(field, bar, dict(prior, **{field: value}))
+            refuse("missing " + field, bar, without(prior, field))
+        refuse("extra settled key", bar, dict(prior, extra=None))
+        refuse("extra queued key", dict(bar, extra=None), prior, fresh=False)
+        long_id = "bar:" + ACCOUNT + "\n" + "x" * 80
+        refuse("masked ID and pending warning", dict(corrected, id=long_id), dict(prior, id=long_id), pending=True)
+        refuse("provenance, masked ID and pending warning", dict(bar, id=long_id),
+               dict(prior, id=long_id, source="ibkr"), provenance=True, pending=True)
+
+        missing = object()
+
+        def damage(envelope, field, value):
+            return without(envelope, field) if value is missing else dict(envelope, **{field: value})
+
+        for value in ("ibkr", "unknown", missing, None):
+            q, s = damage(bar, "source", value), damage(prior, "source", value)
+            label = "missing" if value is missing else repr(value)
+            refuse("queued source " + label, q, prior, fresh=False, provenance=True)
+            refuse("settled source " + label, bar, s, provenance=True)
+            refuse("both sources " + label, q, s, fresh=False, provenance=True)
+        ordinary = without(dict(prior, source="ibkr", type="account.cost", schema_version=1), "correlation_id")
+        refuse("ordinary IBKR", bar, ordinary, provenance=True)
+        refuse("other type", history, earlier(history, type=kinds.CALENDAR[0]), provenance=True)
+        refuse("other version", bar, earlier(bar, schema_version=1), provenance=True)
+        refuse("other pair", bar, earlier(bar, type=kinds.HISTORY[0], schema_version=1), provenance=True)
+        for field in ("type", "schema_version"):
+            refuse("missing " + field, bar, without(prior, field), provenance=True)
+        for envelope, kind, version in ((bar, "unknown", 2), (bar, BAR, 1), (bar, BAR, 2.0),
+                                        (history, kinds.HISTORY[0], True), (bar, *kinds.MARK)):
+            q = dict(envelope, type=kind, schema_version=version)
+            refuse(f"both {kind} v{version}", q, earlier(q), fresh=False, provenance=True)
+        # The outbox and settlement readers refuse a type that is not text before the drain. The kind
+        # check refuses it on its own too, even against a hashed kind table, rather than raise TypeError.
+        listed = dict(bar, type=[BAR])
+        with mock.patch.object(loop_module.kinds, "KINDS", frozenset(kinds.KINDS)):
+            for queued, settled in ((listed, prior), (bar, earlier(listed)), (listed, earlier(listed))):
+                with self.subTest(variant="list type", queued=queued["type"], settled=settled["type"]):
+                    self.assertIs(loop_module._same_market_data_kind(queued, settled), False)
+
+        for field in ("correlation_id", "recorded_at", "configuration_hash", "strategy_version", "sequence"):
+            values = (missing, None, True, 1.0, "1") if field == "sequence" else (missing, None, "", 1)
+            for value in values:
+                label = field + (" missing" if value is missing else f" {value!r}")
+                refuse("queued " + label, damage(bar, field, value), prior, fresh=False)
+                refuse("settled " + label, bar, damage(prior, field, value))
+
+    def assert_warm_up_repeats(self, **earlier):
+        """The first session is settled twice. Its copies count once each and the next session goes through."""
+        self.setUp()
+        written = session_envelopes([date(2027, 1, 13), FRIDAY])
+        for envelope in written[:2]:
+            for run in ("run-a", "run-before-a"):
+                self.record_settlement(dict(envelope, **earlier), run)
+        write_stream(self.folder, FRIDAY, written)
+        loop = self.loop()
+        loop.start()
+        with mock.patch.object(loop, "_settled", wraps=loop._settled) as settled, \
+                mock.patch.object(loop.outbox, "strike", wraps=loop.outbox.strike) as strike, \
+                self.assertLogs("ibkr", level="INFO") as logs:
+            self.settle(loop)
+        for e in written[:2]:
+            ident = e["id"]
+            self.assertNotIn(ident, [r["id"] for r in self.engine.received])
+            self.assertEqual([c for c in strike.call_args_list if c.args[0] == ident], [mock.call(ident)])
+            self.assertEqual([c for c in settled.call_args_list if c.args[0] == ident],
+                             [mock.call(ident, answered=False)])
+        self.assertEqual(self.types(), FIRST + DAY)
+        self.assertEqual(self.ids()[-1], written[-1]["id"])
+        self.assertEqual(loop.outbox.load(), [])
+        outcome = [line for line in logs.output if "outcome=delivered" in line]
+        self.assertEqual(len(outcome), 1, outcome)
+        self.assertIn("inputs=8 answered=6 struck=2", outcome[0])
+
+    def test_a_fresh_warm_up_that_repeats_settled_market_data_ids_exactly_is_struck_unsent_and_never_stops(self):
+        send = dict(correlation_id="run-a", sequence=8, recorded_at="2027-01-14T22:06:00Z")
+        for fields in ({}, *({k: v} for k, v in send.items()), send):
+            with self.subTest(changed=list(fields)):
+                self.assert_warm_up_repeats(**fields)
+
+    def test_a_fresh_run_under_a_new_configuration_repeats_settled_sessions_unsent(self):
+        identity = dict(configuration_hash="sha256:" + "2" * 64, strategy_version="target-weight-boost/0.9.0")
+        all_five = dict(identity, correlation_id="run-a", sequence=8, recorded_at="2027-01-14T22:06:00Z")
+        for fields in ({"configuration_hash": identity["configuration_hash"]},
+                       {"strategy_version": identity["strategy_version"]}, identity, all_five):
+            with self.subTest(changed=list(fields)):
+                self.assert_warm_up_repeats(**fields)
 
     def test_an_earlier_runs_stream_left_in_the_outbox_is_struck_off_unsent(self):
         # The owner started a fresh run before the last run's stream was

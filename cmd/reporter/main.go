@@ -436,6 +436,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	examined := false
 	var forgotten []string
+	// forgot is whether a forget below removed any record, and closesUnsaved
+	// whether a save made before the closes failed (closeForgotten).
+	forgot, closesUnsaved := false, false
 	withIssueEvidence(senders, *journalPath)
 	withIssueRecords(senders, repeats)
 	if !waiting && refused == nil {
@@ -453,7 +456,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		// A whole chain clears every break delivered for the account, so a
 		// break after a repair is a new incident (ADR 0019, "Alerting":
 		// once per incident).
-		forget(report.HistoryUnavailableKeyPrefix(account), seen, sent, repeats)
+		forgot = forget(report.HistoryUnavailableKeyPrefix(account), seen, sent, repeats) || forgot
 		forgotten = append(forgotten, report.HistoryUnavailableKeyPrefix(account))
 	}
 	// A break at a link withdraws every other kind's alert at exactly that
@@ -469,22 +472,36 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if i := slices.IndexFunc(alerts, func(a report.Alert) bool { return a.Kind == report.KindHistoryUnavailable }); !waiting && refused == nil && history.Broken != nil && i >= 0 {
 		currentHistory = alerts[i].Key
 		superseded = report.HistorySupersededKeys(account, history.Broken)
-		if supersedeHistory(currentHistory, superseded, seen, sent, repeats) {
+		// The close is pending before the forget is saved, so a stop between
+		// the two cannot lose it, and it is saved before GitHub closes. Only
+		// an unsaved forget can send the earlier alert again; an unsaved
+		// close alone is said by stateNotWritten.
+		kept := keepClosesPending(nil, superseded, seen, repeats)
+		if removed := supersedeHistory(currentHistory, superseded, seen, sent, repeats); removed || kept {
 			if err := record(); err != nil {
 				failures = append(failures, err)
-				alerts[i].Body += " " + historyStateNotSaved
+				closesUnsaved = true
+				if removed {
+					alerts[i].Body += " " + historyStateNotSaved
+				}
 			}
 		}
 	}
 	wholeChain := !waiting && refused == nil && history.Broken == nil
+	// A restored-log or incomplete-read issue whose alert this firing finds
+	// again closes as current again, never as cleared (alerts-and-dashboard.md,
+	// "How an issue closes").
 	closingLine := func(key string) string {
+		if retriedFamily(key) != string(report.KindHistoryUnavailable) && slices.ContainsFunc(alerts, func(a report.Alert) bool { return a.Key == key }) {
+			return currentAgainLine
+		}
 		return historyClosingLine(key, currentHistory, superseded, wholeChain)
 	}
 	if !waiting && refused == nil && examined && !slices.ContainsFunc(alerts, func(a report.Alert) bool { return a.Kind == report.KindRestoredLogNewer }) {
 		// A folder examined with no log newer than the current run clears
 		// the restored-log alerts delivered for the account, so the same log restored wrongly again
 		// is a new incident (ADR 0019, "Alerting": once per incident).
-		forget(report.RestoredLogNewerKeyPrefix(account), seen, sent, repeats)
+		forgot = forget(report.RestoredLogNewerKeyPrefix(account), seen, sent, repeats) || forgot
 		forgotten = append(forgotten, report.RestoredLogNewerKeyPrefix(account))
 	}
 	// The heartbeat is checked first so a refused journal's alert can say
@@ -540,9 +557,26 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		paged, ended := incompleteReadAlerts(*incompleteRead, instance, now())
 		alerts = append(alerts, paged...)
 		for _, prefix := range ended {
-			forget(prefix, seen, sent, repeats)
+			forgot = forget(prefix, seen, sent, repeats) || forgot
 		}
 		forgotten = append(forgotten, ended...)
+	}
+	// A fault can return before GitHub can close its issue: a refused count
+	// or a missing token sets GitHub aside, or the firing stops after a
+	// delivery saves the forget. Keep the old issue's close pending without
+	// spending a try, so the recurrence gets its own issue
+	// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
+	// closes"). It and every forget are saved at once, so a firing that
+	// delivers nothing still has them on disk before GitHub closes the
+	// issue, even when the close was already pending. A save that fails is
+	// said on every later page and fails the firing, and no page is held
+	// back; it also holds the closes of this firing (fail closed): the
+	// issues stay open, and a later firing closes them.
+	if kept := keepClosesPending(forgotten, superseded, seen, repeats); kept || forgot {
+		if err := record(); err != nil {
+			failures = append(failures, err)
+			closesUnsaved = true
+		}
 	}
 	// Each delivery is saved as soon as a channel takes it, so a run stopped
 	// before it ends (systemd stops one at its TimeoutStartSec) makes the
@@ -616,7 +650,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		failures = append(failures, err)
 	}
 	// A forgotten alert closes its issue, so its next incident is a new one.
-	if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
+	// No issue is closed while the save before the closes has failed: a stop
+	// after such a close would leave the fault's phone records on disk beside
+	// a closed issue, and its return would reach no one (alerts-and-dashboard.md,
+	// "How an issue closes").
+	if closesUnsaved {
+		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no issue is closed at this firing; a later firing closes them")
+	} else if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
 		failures = append(failures, err)
 	}
 	if err := record(); err != nil {
@@ -1156,11 +1196,15 @@ func cancelAsideReceipts(senders []sender, keys []string, seen map[string]bool, 
 
 // forget removes from the delivery state every channel's record of the
 // alerts whose keys begin with prefix, except an issue tracker's: its record
-// is dropped once closeForgotten has closed the alert's issue.
-func forget(prefix string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) {
+// is dropped once closeForgotten has closed the alert's issue. It reports
+// whether it removed anything, so the caller saves the forget before the
+// issue closes.
+func forget(prefix string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) bool {
+	removed := false
 	for k := range sent {
 		if ch, key, ok := strings.Cut(k, "|"); ok && (ch == "escalation" || ch == "observed") && strings.HasPrefix(key, prefix) {
 			delete(sent, k)
+			removed = true
 		}
 	}
 	for k := range seen {
@@ -1168,8 +1212,10 @@ func forget(prefix string, seen map[string]bool, sent map[string]time.Time, repe
 			delete(seen, k)
 			delete(sent, k)
 			delete(repeats, k)
+			removed = true
 		}
 	}
+	return removed
 }
 
 // recoverLogFile recovers the durable log at path, read as a stream so an
@@ -1971,8 +2017,9 @@ func supersedeHistory(current string, superseded []string, seen map[string]bool,
 // by a break of another kind at its link; the current break's own key, its
 // earlier close pending, is current again; a chain read whole has cleared;
 // any other history key's pending close says only that it was pending.
-// Keys of other families close as cleared, as before
-// (alerts-and-dashboard.md, "How an issue closes").
+// Keys of other families close as cleared, unless the firing's closing
+// line finds their alert current again (alerts-and-dashboard.md, "How an
+// issue closes").
 func historyClosingLine(key, current string, superseded []string, whole bool) string {
 	switch {
 	case retriedFamily(key) != string(report.KindHistoryUnavailable):

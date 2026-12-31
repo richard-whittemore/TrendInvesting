@@ -2453,9 +2453,30 @@ every other input does ([re-delivery](redelivery.md)). So:
   and goes on in parts;
 - a fresh run that finds an earlier run's last batch with parts still
   staged drops that batch, whether or not a part of it is still in the
-  outbox (that part is then struck off unsent, as any earlier run's batch
-  left there is): a resume of that run gets its files again behind a fresh
-  snapshot.
+  outbox. The adapter strikes that earlier run's batch off unsent.
+  A resume of that run gets its files again behind a fresh snapshot.
+
+**When a warm-up repeats a settled input.** A bar or session close can
+have the same ID in two runs. When the drain chooses a stream entry whose
+ID names a settled input in `.run-ended`, it checks the envelope against
+every such input before striking it off unsent. Both sides must identify
+the same supported market-data kind. A new configuration or rules version
+is fine if the repeated sessions' data is identical. Only the five
+[run and send fields](redelivery.md#what-it-does) may differ.
+
+A corrected close, a change to the session's `instrument_ids` or a change
+to `warm_up_start` that moves `adjusted_base` and changes adjusted closes
+stops the adapter. So does an encoder change that alters the payload bytes
+and therefore `payload_hash`, even when the decoded payloads are equal.
+The chosen entry stays queued. Earlier work in the same drain stands.
+
+**Recovery requires a person.** If the message says a pending input was
+waiting, check IBKR's open orders, executions and order history first.
+Leave the adapter stopped. Preserve the recordings, stream files, logs
+and all the files named in the message. Give the developer the message
+to compare the queued and settled copies with the recordings and the
+engine logs. Do not edit the files or repeat `resolve --run-ended`.
+Restarting with the same conflict stops again when the drain selects it.
 
 **Installing this build, and rolling it back.** The first build that sends
 in parts can be installed while an earlier build's batch is still being

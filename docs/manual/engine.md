@@ -540,6 +540,22 @@ the key while the bytes state another, so nothing in it is trusted.
   that is not a plain lower-case name reads `a key`), or, for a key outside
   ASCII, `... a key outside ASCII, which encoding/json can match to another
   key, at <path>`. It never shows a value.
+- The engine reads one adapter frame at a time on its one connection, so
+  another frame reaches it during this recording only after the adapter's
+  request has timed out. If that frame repeats a top-level envelope key (a
+  key repeated only inside its payload waits for the decision like any
+  input), it gets its own `invalid_frame` refusal, stops the run and stays
+  the first stop cause; the timed-out request gets no late decision reply.
+  If the write or flush then fails, the engine's final error in the service journal
+  names the stop first, then `the decision still running then failed to
+  record: engine: recording failed, ...`. Recover the log to see where it
+  ends. Without a timeout the overlap cannot happen on the socket; a test
+  injects it to pin the guard's reply, `engine: recording failed`, whose
+  only sequence is that of the last operator or Flex input confirmed in
+  the same exchange. If the input was instead committed with an error of
+  its own (a refusal committed with it, or its deadline passed after it was
+  recorded), that error states the sequence the input was recorded at and
+  never says it was not recorded.
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).
@@ -1041,6 +1057,31 @@ their cutoff, including fractional seconds. The gate still has no
 snapshot. On a fresh run the prior log name and hash stay
 on the approval input. Neither comparison needs to follow that link
 when the owner supplies the book. Tests replay these starts byte for byte.
+
+The handler keeps, in memory only, the identity of the approval it
+accepted: the input ID, the schema version, the SHA-256 of the exact
+payload bytes it decoded (never the envelope's own hash field), and the
+envelope's source, strategy version, configuration hash, input number
+and both times. The times are compared as instants in UTC, as the
+log's canonical bytes render them. A refused
+approval sets nothing. The opening builder states the books only when
+the accepted input it is given has that same identity. The builder first
+runs its other checks: the source, decoding, run, account and latch. If
+those pass and the identity differs, it stops before commit with "the
+accepted approval is not the one this Boost handler accepted", alongside
+any missing-book or incident reason. Tests check a changed cash amount,
+holding, cutoff, owner name, book added or removed, reordered keys,
+schema version, input ID, source, strategy version, input number, event
+time and recorded time, and a second approval given to the builder
+directly. The same times given in another time zone still match. A
+restart that recovers only the configuration restores no identity: the
+builder refuses an accepted opening until the fresh handler has applied
+the approval again, and then builds it as on a first start. A handler
+marked approved with no identity refuses it too. Resuming a committed
+opening from its log through a fresh handler, writer and recorder
+rewrites the log byte for byte and rebuilds the identity from the
+recorded approval bytes, including an approval whose keys arrived in
+another order.
 
 A refused approval leaves both comparisons empty.
 
@@ -1641,8 +1682,15 @@ also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
 allows up to 1024 errors in the whole tree. If the same error appears
 more than once, the recorder inspects it each time and counts each
-occurrence toward that limit. It reports a diagnostic in place of a
-typed nil or an unsafe branch and keeps other causes it can inspect safely.
+occurrence toward that limit. Every slot in a list of causes counts,
+an empty one included. It reports a diagnostic in place of a
+typed nil, a cycle or a branch past a limit, and keeps other causes it
+can inspect safely. An error can pass once and panic the next time, so
+once any error panics or cannot be unwrapped the recorder keeps no
+error at all, only the diagnostics. On resume, once the handler's error
+or the recorder's own failure holds such an error, or the recorder's
+own Apply met one, the other is not kept either: resume returns only the
+first difference and the diagnostics, and stops for a person.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

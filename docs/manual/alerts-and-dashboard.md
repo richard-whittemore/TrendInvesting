@@ -849,20 +849,27 @@ in the same firing starts "Reporter state not saved." (with the unit's
 instruction kept). This is decided once, before its first channel, so if a
 save fails while it is going out, the copies its later channels get are not
 marked. The hook and the periodic check each wait at most 10 seconds for the lock of
-`unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
-the page's own delivery still fits both units' start timeouts: for a
-periodic firing, no wait for a late line but up to two journal commands of up
-to 15 seconds each (the run's own output, then systemd's lines for a run with
-none), then up to 30 seconds on each channel in turn, and, for a failure
-already in the record, first the retry of a Pushover cancellation it still
-has pending, up to 30 seconds; for the hook, its bounded journal rereads
-while it waits for the run's own late line (four reads of up to 15 seconds and
-about 3 seconds of re-reads), at most one Pushover cancellation of up to 30
-seconds, then up to 30 seconds on each channel in turn ([server](server.md),
-"A failed unit"). An unrecorded page sent when the lock cannot be got has no
-record, so no cancellation, and no wait for a late line: up to the same two
-journal commands of up to 15 seconds each. A
-healthy holder keeps the lock through its own sends and journal reads, so
+`unit-failures.json` (`unit-failures.json.lock`). The short wait leaves time
+for delivery within both units' start timeouts. These estimates assume the
+usual case of at most one outstanding Pushover receipt per failure. A
+periodic firing first tries any pending cancellation for that failure,
+including one just requested by a scheduled IBKR maintenance window, for
+up to 30 seconds. It then runs up to two journal
+commands of up to 15 seconds each (the run's own output, then systemd's lines
+for a run with none), without waiting for a late line, and spends up to 30
+seconds on each channel in turn. The hook allows four journal reads of up to
+15 seconds each and about 3 seconds of re-reads while it waits for the run's
+own late line, up to 30 seconds per channel in turn and up to 30 seconds for
+one Pushover cancellation, either before the reads or after the page
+([server](server.md), "A failed unit"). A restored record can hold several
+receipts for one failure. Both the firing and the hook process each eligible
+receipt in turn while Pushover is available. Each request can take up to
+30 seconds, so cancellation can take longer than the estimate.
+
+If the lock is unavailable, the unrecorded page skips cancellation and the
+wait for a late line. It uses
+up to the same two journal commands of up to 15 seconds each. A healthy
+holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
 the lock cannot be opened, or another holder keeps it past those 10 seconds,
@@ -947,19 +954,25 @@ is near, and that decision routes the unit's page as well as its hold: an
 engine, adapter or Gateway failure classified capital-safety when the session
 becomes near (05:30 ET) reaches Pushover in the same firing, even when the
 firing began before 05:30. A reporter or data-job failure decided at 05:31
-stays operational and is held during maintenance. The failure hook likewise
-classifies the failure once, under the unit-state lock, and counts as near
-when either its first reading or the reading under the lock is near: that
-classification decides the hold, before any journal read, and routes the
-page. When the hook then pages its own run, it waits under the lock for the
-run's own late journal line (a few bounded rereads, [server](server.md), "A
-failed unit") and decides the route once more, with the clock read after
-that wait, under the same classification: a window or a Pushover deadline
-reached during the wait applies to the page and to any reminder the hook
-sends with it. A window reached during the wait also asks for the
-cancellation of the failure's operational Pushover emergency: the request is
-saved before the page and tried once after it, and kept for the next firing
-if it fails; one already tried before the wait is not tried again. A hook
+stays operational and is held during maintenance.
+
+The failure hook decides the explicit maintenance hold under the unit-state
+lock, before any journal read. If a session is near at the hook's first
+reading or at that decision, it counts as near for the rest of the hook.
+When paging its own run, the hook waits under the lock for the run's late
+journal line ([server](server.md), "A failed unit") and routes the page
+again with the clock read after the wait. For a reminder of that same run,
+the hook reads the clock again after the page and any new cancellations.
+Each route can also find the session near at its own reading. For an
+operational failure, each checks the scheduled IBKR window and Pushover
+deadline at that time. If a quiet window closes during page delivery,
+a channel that took the page earlier can get a due reminder in the same hook.
+
+If the page's route after the wait finds a quiet window, the hook requests
+cancellation of the failure's operational Pushover emergencies. It tries to
+save the new requests before the page and attempts each once afterwards.
+If Pushover refuses, the [retry rules](#paging-invariant) apply to the saved request.
+The hook never retries a cancellation it already tried before the wait. A hook
 that cannot get the lock pages unrecorded, as above, with up to two journal
 commands of up to 15 seconds each and no wait. A
 broader rule, no ping while any capital-safety incident is open on any
@@ -2015,7 +2028,23 @@ the alert resolves:
   is gone (the read completed), and an unreadable-record notice whose record
   can be read again close their issues at the end of the firing that finds
   them so, so the same fault arising again opens a new issue that notifies
-  you. If GitHub refuses that close, it is tried again at the end of each of
+  you. The reporter saves each such close as pending, without spending a
+  try, before it saves that the fault has ended and before it asks GitHub
+  to close the issue, so a GitHub set aside (a refused repeat count, or
+  its token or settings missing) or a firing stopped part way cannot lose
+  it. A history break whose kind changes saves the earlier kind's close the
+  same way. That the fault has ended is saved before any close too, even
+  when its close was already pending. If that save fails, the firing
+  closes no issue of these four kinds: every page is still sent and says
+  the state could not be saved, the firing fails, and the issues stay open
+  for a later firing to close. Even if the fault returns before GitHub
+  works again, the reporter closes the old issue at the end of the first
+  firing in which it does, and the fresh issue opens at the next firing.
+  For each of the four kinds, when the closing comment is first posted at
+  a firing that finds the fault again, it says the alert is current again,
+  not that it has cleared; a close tried again keeps a closing comment an
+  earlier try already posted.
+  If GitHub refuses a close, it is tried again at the end of each of
   the next firings, whether or not the fault is back; after 3 firings it is
   given up, and the fault's next incident opens a new issue that begins by
   naming the earlier one, left open, for you to close by hand. Only a close
@@ -3937,8 +3966,8 @@ the other cards are unaffected.
 | "github-issues: issue has more than 1000 comments, so whether this delivery was made cannot be told and nothing is written" | That issue takes no more comments, so its repeats and reminders fail on GitHub every firing; Pushover and ntfy still get them, but each such firing fails the reporter's unit (its failure page) and sends no outside heartbeat ping | If the phone shows `[redacted]`, [find the full key on the server](#account-numbers-on-the-phone). Run `operator acknowledge` with the full key to stop repeats. The issue then closes, with no closing comment and with its `alert` label taken off, and the alert's next incident opens a new issue that does not name it (find the closed one by the label `alert-resolved`) |
 | "github-issues: resolve: ... (given up after 3 firings: the next incident opens a fresh issue)" | GitHub refused, three firings running, to close the issue of a broken history made whole, a restored log cleared, an incomplete-read page or an unreadable incomplete-read record's notice. The reporter stops trying, so the fault's next incident is not held back: it opens a new issue that names the old one | Close the issue it names by hand |
 | "github-issues: the close-retry record github-issues\|close-tries: of an unknown family (key hash <hash>) is refused: it names no alert of a family whose close is retried, so it closes nothing" | The state file holds a record to retry closing an issue that the reporter never writes: it names an alert outside the four kinds whose close-retry records are acted on (a broken history, a restored log, an incomplete read, an unreadable incomplete-read record), such as an engine-state incident. The record's key is never printed, since it can hold an account number: `<hash>` is the first 12 characters of the key's SHA-256. The state file is damaged. The record closes nothing and is kept, every alert is still sent, and every firing fails naming it, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent | Don't move the state file on your own: a new state file starts from the firing that creates it and treats everything logged before as history, so one-shot alerts (an order refusal, say) logged since the last firing are never sent. Keep the file as it is for diagnosis, and ask for the damaged record to be removed from a checked copy that keeps every other record. The alerts keep going out meanwhile |
-| "github-issues: the close-retry record github-issues\|close-tries: of family <family> (key hash <hash>) is refused: its count <n> is out of range, so it closes nothing" | The state file holds a record to retry closing the issue of one of the four retried kinds of alert with a count no firing writes: 3 or more (the record is dropped at 3). The state file is damaged. The issue is neither closed nor given up, even if this firing cleared the fault; the record and the alert's delivery record are kept, every alert is still sent, and every firing fails naming it, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent. The key is never printed: `<hash>` is the first 12 characters of its SHA-256 | As for the refused record above: keep the file, and ask for the damaged record to be removed from a checked copy that keeps every other record. Close the alert's issue by hand if its fault is over |
-| "reporter: <n> repeat counts in the state file are refused, kept and not used (<file>): repeat count out of range" or "...: repeat count without a matching delivery key" (both, joined by a comma, when both are found), and once `<account>: the reporter cannot deliver to github-issues` when a refused count is under that channel | The account's state file holds a repeat count below zero or at the largest number the reporter can hold, or a channel's repeat count whose delivery key is missing from `keys`, which no firing writes. The state file is damaged. The count is never used and is kept in the file as it was. On ntfy and Pushover that alert's next repeat is counted as if it had taken none, so it is still sent; for a count without its key, the alert is sent as a first page and its delivery is recorded as any other, beside the count kept as it was. The reporter never drops or rewrites a refused count itself, even when the alert's incident ends: it stays in the file until it is corrected. Neither ntfy nor Pushover sends a repeat number, so once that delivery is recorded the count no longer lacks its key and later firings read it as an ordinary count; only the firings that found it without its key fail, so act on the first failure page. A count colliding with an alert's paging clock (`observed` or `escalation`) is refused the same way, and the clock is saved, so a delayed page comes due on time. The rule for a count without its key applies to the account's state file only; the shared unit-failure record reads such a count as before. When the count is under the GitHub issues channel (a repeat's comment, a close retry, an issue left open, the closed-check cursor), that channel is set aside at every firing: nothing is written to GitHub or recorded as delivered there, and its open issues are neither commented on, closed nor replaced until the count is corrected. The set-aside alert says "The secrets are not at fault" and that its records are refused, and the run's error also says "reporter: the github-issues channel is set aside: ...", so the channel is named even when no other channel is left to page it. Every page is still sent on the other channels and recorded. Every firing that finds such a count fails with this message, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent. The record's key is never printed | Don't move or edit the state file on your own; keep it for diagnosis, and ask for the damaged count to be corrected in a checked copy that keeps every other record. Correct a GitHub issues count, never just remove one that is not named below as removable: a removed count is read as none, so the GitHub issues channel would take its next repeats as already posted and silently skip that many comments. A repeat count (a repeat's comment) is set to the number of repeat comments the reporter has already posted on that alert's issue; an "issue left open" record is set to 1; a closed-check cursor (`closed-cursor:...`) is set to 1 or removed (its next closed checks then start from the first record); only a close-retry count is removed, as for the refused close-retry record above. A count under ntfy or Pushover is set to 0 or removed: neither sends a repeat number, and its next repeat is counted as if it had taken none either way. A count "without a matching delivery key" cannot be corrected by its number alone. Under ntfy or Pushover, remove it: the next page is a first one. Under the GitHub issues channel (a repeat's comment), the evidence is on GitHub: the issue the reporter opened for the alert carries a hidden `ti-alert-key:` marker, and each repeat comment a `ti-alert-delivery:` marker with its number. If that issue exists, the checked copy adds the key back to `keys` and sets the count to the number of repeat comments on it. If no issue for the alert exists, the count is removed, and the next firing opens one. If GitHub cannot show which issue, if any, belongs to the alert, leave the file as it is and stop for a person: GitHub stays set aside and the other channels keep paging meanwhile. The next firing then delivers to GitHub as before and ends the set-aside incident under every name its page can have carried (the journal's account, the instance's `-account` name, or the journal file's name): the page's delivery records are dropped on every paging channel before that firing sends any page, whether or not the channel works, and the end is saved at once, so a later refused count pages again on every channel, ntfy and Pushover included, even while Pushover is set aside or the cancel below is still pending. Only the Pushover emergency's receipt is kept: after that firing's pages, the set-aside page's Pushover emergency is cancelled. A cancel that fails or gets no answer fails the firing with "the records set-aside page's emergency was not cancelled, kept to retry"; that one, or one not sent because Pushover is set aside (the firing then fails on that channel), is kept, and the following firings try it again until it succeeds or Pushover's own expiry has stopped the emergency, whether or not the count is refused again; a firing stopped before the save or the cancel leaves the next firing to end the incident and cancel. The cancel stops only the emergency of the ended incident, never a new page sent for a count refused again. The alerts keep going out on ntfy and Pushover meanwhile |
+| "github-issues: the close-retry record github-issues\|close-tries: of family <family> (key hash <hash>) is refused: its count <n> is out of range, so it closes nothing" | The state file holds a record to retry closing the issue of one of the four retried kinds of alert with a count no firing writes: 3 or more (the record is dropped at 3). The state file is damaged. The issue is neither closed nor given up, even if this firing cleared the fault; the record and the alert's delivery record are kept, every alert is still sent, and every firing fails naming it, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent. The key is never printed: `<hash>` is the first 12 characters of its SHA-256 | Keep the file, and ask for the damaged count to be set to 0 in a checked copy that keeps every other record; never remove it. The record is the issue's pending close: at 0, the next firing closes the issue, and if the fault is back, the firing after opens a fresh issue. A removed record loses that close, so a fault that came back is absorbed into the old issue and does not notify you |
+| "reporter: <n> repeat counts in the state file are refused, kept and not used (<file>): repeat count out of range" or "...: repeat count without a matching delivery key" (both, joined by a comma, when both are found), and once `<account>: the reporter cannot deliver to github-issues` when a refused count is under that channel | The account's state file holds a repeat count below zero or at the largest number the reporter can hold, or a channel's repeat count whose delivery key is missing from `keys`, which no firing writes. The state file is damaged. The count is never used and is kept in the file as it was. On ntfy and Pushover that alert's next repeat is counted as if it had taken none, so it is still sent; for a count without its key, the alert is sent as a first page and its delivery is recorded as any other, beside the count kept as it was. The reporter never drops or rewrites a refused count itself, even when the alert's incident ends: it stays in the file until it is corrected. Neither ntfy nor Pushover sends a repeat number, so once that delivery is recorded the count no longer lacks its key and later firings read it as an ordinary count; only the firings that found it without its key fail, so act on the first failure page. A count colliding with an alert's paging clock (`observed` or `escalation`) is refused the same way, and the clock is saved, so a delayed page comes due on time. The rule for a count without its key applies to the account's state file only; the shared unit-failure record reads such a count as before. When the count is under the GitHub issues channel (a repeat's comment, a close retry, an issue left open, the closed-check cursor), that channel is set aside at every firing: nothing is written to GitHub or recorded as delivered there, and its open issues are neither commented on, closed nor replaced until the count is corrected. The set-aside alert says "The secrets are not at fault" and that its records are refused, and the run's error also says "reporter: the github-issues channel is set aside: ...", so the channel is named even when no other channel is left to page it. Every page is still sent on the other channels and recorded. Every firing that finds such a count fails with this message, so the reporter's unit fails (its failure page) and no outside heartbeat ping is sent. The record's key is never printed | Don't move or edit the state file on your own; keep it for diagnosis, and ask for the damaged count to be corrected in a checked copy that keeps every other record. Correct a GitHub issues count, never just remove one that is not named below as removable: a removed count is read as none, so the GitHub issues channel would take its next repeats as already posted and silently skip that many comments. A repeat count (a repeat's comment) is set to the number of repeat comments the reporter has already posted on that alert's issue; an "issue left open" record is set to 1; a closed-check cursor (`closed-cursor:...`) is set to 1 or removed (its next closed checks then start from the first record); a close-retry count is set to 0, never removed, as for the close-retry record out of range above (one of an unknown family is removed, as for the refused close-retry record above). A count under ntfy or Pushover is set to 0 or removed: neither sends a repeat number, and its next repeat is counted as if it had taken none either way. A count "without a matching delivery key" cannot be corrected by its number alone. Under ntfy or Pushover, remove it: the next page is a first one. Under the GitHub issues channel (a repeat's comment), the evidence is on GitHub: the issue the reporter opened for the alert carries a hidden `ti-alert-key:` marker, and each repeat comment a `ti-alert-delivery:` marker with its number. If that issue exists, the checked copy adds the key back to `keys` and sets the count to the number of repeat comments on it. If no issue for the alert exists, the count is removed, and the next firing opens one. If GitHub cannot show which issue, if any, belongs to the alert, leave the file as it is and stop for a person: GitHub stays set aside and the other channels keep paging meanwhile. The next firing then delivers to GitHub as before and ends the set-aside incident under every name its page can have carried (the journal's account, the instance's `-account` name, or the journal file's name): the page's delivery records are dropped on every paging channel before that firing sends any page, whether or not the channel works, and the end is saved at once, so a later refused count pages again on every channel, ntfy and Pushover included, even while Pushover is set aside or the cancel below is still pending. Only the Pushover emergency's receipt is kept: after that firing's pages, the set-aside page's Pushover emergency is cancelled. A cancel that fails or gets no answer fails the firing with "the records set-aside page's emergency was not cancelled, kept to retry"; that one, or one not sent because Pushover is set aside (the firing then fails on that channel), is kept, and the following firings try it again until it succeeds or Pushover's own expiry has stopped the emergency, whether or not the count is refused again; a firing stopped before the save or the cancel leaves the next firing to end the incident and cancel. The cancel stops only the emergency of the ended incident, never a new page sent for a count refused again. The alerts keep going out on ntfy and Pushover meanwhile |
 | "github-issues: GitHub's listing named an issue without its number or its state" | GitHub's answer was not one the reporter can trust, so nothing is written to GitHub that firing | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "github-issues: GitHub did not name the token's user", or "github-issues: GitHub named a comment without its author, so whether this delivery was made cannot be told and nothing is written" | The reporter cannot tell its own comments from others', so a delivery that must check them (a repeat, a reminder, a close, or a first delivery whose earlier issue is closed) writes nothing; the token's user is asked once a firing, so every such delivery that firing fails at once. A first delivery with no earlier issue still opens its issue | Usually clears at the next firing; if it persists, check `TI_GITHUB_API_URL` points at GitHub's API |
 | "ntfy: server answered 403 Forbidden" (or another status), "pushover: server answered 400 Bad Request", "pushover: the answer did not acknowledge the message", or "post failed" | That channel failed, so the alert is not delivered, even if the other channel took it. Only the failed channel is retried, at every firing, until it takes the alert | A wrong topic, server, token or user key: correct `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN` or `TI_PUSHOVER_USER_KEY` in `secrets.env`. A network fault clears by itself |
@@ -4145,15 +4174,23 @@ nor that nothing was analysed ("Its log", above).
   container and runs the reporter with its unit's own command line.
   In the systemd container, the maintenance drill checks that the failure
   hook succeeds and the reporter refreshes the hold on the same failed
-  data job without notifying anyone. The first firing after the window
-  closes must page ntfy and Pushover and open one GitHub issue. The next
-  firing must send nothing, including no reminder comment. For both the
-  data job and the engine, the drill checks that the original issue stays
-  open with the `alert` label and without `alert-resolved`, and that all three
-  channel send times stay unchanged. It also checks that each channel send
-  time has a matching delivery key and that no receipt or cancellation
-  has a send time. Bookkeeping times can stand alone (see "The delivery
-  rules"). For an engine failure the drill also checks the recorded hold
-  time against New York session hours. A capital-safety hold fails the
-  drill even if the clock crossed a session boundary while the hook or
-  reporter ran.
+  data job without notifying anyone. After the data job fails, the drill
+  gives each query for its result and invocation ID five seconds. A failed
+  query stops the drill even if it printed an answer.
+  The first firing after the window closes must page ntfy and Pushover
+  and open one GitHub issue. The next firing must send nothing, including
+  no reminder comment. For both the data job and the engine, the drill
+  checks that the original issue stays open with the `alert` label and
+  without `alert-resolved`, and that all three channel send times stay
+  unchanged. For holds and completed deliveries alike, the drill requires
+  a regular file and checks the whole record before any session boundary
+  retry. It requires the `keys` array and rejects unknown fields, duplicate
+  members, invalid Unicode, nulls and out-of-range repeat counts. It checks every
+  send time, bookkeeping time and channel baseline. Each channel send
+  time needs a matching delivery key. Bookkeeping times can stand alone.
+  Repeat keys need a channel or bookkeeping prefix and an alert separated
+  by `|`. The drill rejects a send time or repeat count for a receipt or
+  cancellation (see "The delivery rules"). For an engine failure it also
+  checks the recorded hold time against New York session hours.
+  A capital-safety hold fails the drill even if the clock crossed a
+  session boundary while the hook or reporter ran.

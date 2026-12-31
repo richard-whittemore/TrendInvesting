@@ -393,19 +393,20 @@ func TestRecorderRejectsPanickingNilWrapper(t *testing.T) {
 
 // Inspection must remain safe after the recorder stops, including when
 // Resume classifies the error and when a later input is refused (ADR 0027).
+// After a wrapper fails to unwrap no error is kept, a separate
+// processing failure included (ADR 0027 §6).
 func TestRecorderUninspectableApplyError(t *testing.T) {
 	var bad *json.MarshalerError
 	sibling := &event.ProcessingFailedError{InputID: "evt-1", InputType: "test.event", Err: errors.New("separate failure")}
 	for _, tc := range []struct {
-		name        string
-		err         error
-		wantSibling bool
+		name string
+		err  error
 	}{
-		{"direct", bad, false},
-		{"wrapped", fmt.Errorf("encode: %w", bad), false},
-		{"joined", errors.Join(bad, sibling), true},
-		{"invalid_sibling", errors.Join((*journal.LogFailedError)(nil), bad, sibling), true},
-		{"nil_before_failure", errors.Join((*event.ProcessingFailedError)(nil), bad, sibling), true},
+		{"direct", bad},
+		{"wrapped", fmt.Errorf("encode: %w", bad)},
+		{"joined", errors.Join(bad, sibling)},
+		{"invalid_sibling", errors.Join((*journal.LogFailedError)(nil), bad, sibling)},
+		{"nil_before_failure", errors.Join((*event.ProcessingFailedError)(nil), bad, sibling)},
 	} {
 		for _, writer := range []bool{false, true} {
 			for _, stamp := range []bool{false, true} {
@@ -426,7 +427,7 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 						errors.As(err, &logFailure) || errors.Is(err, (*event.ProcessingFailedError)(nil)) ||
 						strings.Contains(err.Error(), "cannot be journalled") != stamp ||
 						errors.As(err, &durability) != later || errors.Is(err, bad) ||
-						errors.As(err, &failed) != tc.wantSibling || tc.wantSibling && failed != sibling || errors.Is(err, sibling) != tc.wantSibling {
+						errors.As(err, &failed) || errors.Is(err, sibling) {
 						t.Fatalf("unsafe wrapper or missing diagnostic: %v", err)
 					}
 				}
@@ -504,13 +505,14 @@ func TestRecorderRejectsCauselessLogReadError(t *testing.T) {
 func TestRecorderRejectsUnprintableApplyError(t *testing.T) {
 	cause := errors.New("encoding failed")
 	for _, tc := range []struct {
-		name               string
-		bad                error
-		ceiling, wantCause bool
+		name    string
+		bad     error
+		ceiling bool
 	}{
-		{"leaf", (*json.SyntaxError)(nil), false, false},
-		{"ceiling", (*json.SyntaxError)(nil), true, false},
-		{"wrapper", &json.MarshalerError{Err: cause}, false, true},
+		{"leaf", (*json.SyntaxError)(nil), false},
+		{"ceiling", (*json.SyntaxError)(nil), true},
+		// After the wrapper panics its cause is not kept either.
+		{"wrapper", &json.MarshalerError{Err: cause}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &disk{}
@@ -525,7 +527,7 @@ func TestRecorderRejectsUnprintableApplyError(t *testing.T) {
 			var limit *journal.EmissionLimitError
 			if out != nil || !r.Failed() || len(d.calls) != before || err == nil ||
 				!strings.Contains(err.Error(), "cannot be inspected") || errors.Is(err, tc.bad) ||
-				errors.Is(err, cause) != tc.wantCause || errors.As(err, &limit) != tc.ceiling {
+				errors.Is(err, cause) || errors.As(err, &limit) != tc.ceiling {
 				t.Fatalf("released=%d failed=%t log calls=%d err=%v", len(out), r.Failed(), len(d.calls)-before, err)
 			}
 		})
@@ -651,14 +653,10 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 			if !errors.As(err, &got) || got.Input != in.ID || !strings.Contains(got.Reason, "position 2") ||
 				!strings.Contains(got.Reason, recorded.ID) || !strings.Contains(got.Reason, replayed.ID) ||
 				!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "not recorded again") ||
-				errors.Is(err, handlerErr) != (tc.inner != nil) {
+				errors.Is(err, handlerErr) != (tc.inner != nil && tc.want == "") {
 				t.Fatalf("want first mismatch without a missing group and %q, got %.500v", tc.want, err)
 			}
-			// When the recorder's own failure fails reinspection, its safe
-			// prefix can repeat the difference; telling the copies apart
-			// would compare error values by identity, so only the other
-			// paths pin a single report (ADR 0030 §3).
-			if tc.name != "recorder_panic" && strings.Count(err.Error(), got.Error()) != 1 {
+			if strings.Count(err.Error(), got.Error()) != 1 {
 				t.Fatalf("want exactly one recorder divergence, got %.500v", err)
 			}
 			if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
@@ -707,9 +705,15 @@ func TestResumeRejectionReportsRecorderDivergenceFirst(t *testing.T) {
 	}
 }
 
+// The replay engine wraps the recorder's failure on the production
+// path, so the limit diagnostic is pinned once through a wrapper too
+// (ADR 0027 §6).
 func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
-	for _, field := range []string{"type", "version"} {
-		t.Run(field, func(t *testing.T) {
+	for _, tc := range []struct{ field, through string }{
+		{"type", "recorder"}, {"version", "recorder"}, {"type", "wrapped"}, {"version", "wrapped"},
+	} {
+		field := tc.field
+		t.Run(field+"/"+tc.through, func(t *testing.T) {
 			out := invalidGroup(1)
 			want := "event type is required"
 			if field == "type" {
@@ -721,13 +725,23 @@ func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
 			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 				return out, leaves(1023)
 			}), &disk{}, true)
-			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var through replay.Handler = r
+			if tc.through == "wrapped" {
+				through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					out, err := r.Apply(ctx, in)
+					return out, fmt.Errorf("apply: %w", err)
+				})
+			}
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
 			var first *journal.ResumeDivergenceError
 			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
 				!strings.Contains(err.Error(), "emission 1 of event evt-1 cannot be journalled") ||
 				!strings.Contains(err.Error(), "event source is required") || !strings.Contains(err.Error(), want) ||
 				!strings.Contains(err.Error(), "inspection limit of 1032 errors") {
 				t.Fatalf("want indexed stamp failure and the limit diagnostic: %.350v", err)
+			}
+			if strings.Count(err.Error(), first.Error()) != 1 || strings.Count(err.Error(), "inspection limit of 1032 errors") != 1 {
+				t.Fatalf("want the divergence and the limit diagnostic once each: %.600v", err)
 			}
 		})
 	}
