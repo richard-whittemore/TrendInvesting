@@ -237,12 +237,26 @@ print("present")
 # (docs/manual/server.md, "The engine snapshot").
 dir_identity() { state_entry "$1" directory identity; }
 
-# A failed lookup cannot establish that the recovery copy or mark is ours
-# (docs/manual/server.md, "The engine snapshot").
+# A retry would accept a changed entry as its starting point, so a failed
+# recheck needs the owner's inspection (docs/manual/server.md, "The engine snapshot").
+snapshot_owner_check="Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+# close_before_owner_line: once the full exit trap exists, close the window
+# and remove the lock now, as die_after_put_back does, adding any failure to
+# cleanup, so a cleanup ALERT comes before the final line and the owner
+# sentence stays last (docs/manual/server.md, "If a release fails part way").
+close_before_owner_line() {
+  trap '' HUP INT TERM
+  trap - EXIT
+  close_window || cleanup+=" ALERT: the maintenance window could not be closed."
+  cleanup_release full || cleanup+=" ALERT: the release lock could not be removed."
+}
+
+# The full exit trap exists once keep_replaced is set with it.
 snapshot_changed() {
-  local unfinished=''
+  local unfinished='' cleanup=''
   if test -n "$state_pending"; then unfinished=" The engine install is still unfinished."; fi
-  die "$1 changed or could not be checked. $2$unfinished Check the release state before retrying"
+  if test -n "${keep_replaced:-}"; then close_before_owner_line; fi
+  die "$1 changed or could not be checked. $2$unfinished$cleanup ${3:-Check the release state before retrying}"
 }
 
 # Fail with the first changed or uninspectable path. Check the parent
@@ -2302,7 +2316,7 @@ put_back() {
       # run names none (ADR 0027 §6; server.md, "The engine snapshot").
       snapshot_suspect=$engine_problem
       remedy="sudo ti-release --status only, then stop for the owner to check $releases/.engine-before against the installed engine before any retry"
-      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. $snapshot_owner_check"
       engine_restored=0
     elif ! check_engine_set "$d" checksums; then
       log "ALERT: the engine snapshot $d ${engine_problem:-could not be checked}"
@@ -2416,7 +2430,7 @@ put_back() {
   if test "$clear_after_restore" = 1 && ! clear_pending; then
     snapshot_suspect=$pending_changed
     put_back_unfinished+="${put_back_unfinished:+, }$pending_changed changed or could not be checked, so the pending mark was kept"
-    log "ALERT: $pending_changed changed or could not be checked after the engine was put back, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+    log "ALERT: $pending_changed changed or could not be checked after the engine was put back, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. $snapshot_owner_check"
   fi
   test "$restored" = 1
 }
@@ -2463,9 +2477,11 @@ finish_put_back() {
 # die_pending_kept WHAT [NOTE]: WHAT is installed and recorded, but the
 # snapshot or mark changed before pending could be cleared, so the mark stays
 # and no retry is named: one would adopt the change (docs/manual/server.md,
-# "The engine snapshot").
+# "The engine snapshot"). It runs under the full exit trap.
 die_pending_kept() {
-  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+  local cleanup=''
+  close_before_owner_line
+  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}.$cleanup $snapshot_owner_check"
 }
 
 # die_after_put_back NAME REASON ROLE [NOTE]: the requested change failed
@@ -2581,7 +2597,7 @@ keep_engine() {
   local keep_failed="could not keep a copy of the installed engine; nothing installed"
   local f v engine_present changed
   check_engine_entries
-  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Nothing installed."
+  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Nothing installed." "$snapshot_owner_check"
   if test -n "$state_pending"; then
     # A crash can leave the mark visible before either directory reached
     # disk. Make it durable before replacing any program (ADR 0027 §6).
@@ -2645,7 +2661,7 @@ with open(sys.argv[1], "xb") as mark:
     die "could not create $releases/.engine-before/pending. Stop and check the release state. Nothing installed"
   fi
   if ! flush "$releases/.engine-before" "$releases"; then
-    clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending."
+    clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending." "$snapshot_owner_check"
     die "could not mark the engine copy; nothing installed"
   fi
 }
@@ -2747,7 +2763,7 @@ if test "$mode" = release; then
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
     if test "$engine" = 1 && test -n "$state_pending"; then
       flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
-      clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending."
+      clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending." "$snapshot_owner_check"
     fi
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then say_engine_left; fi
