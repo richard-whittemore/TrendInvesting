@@ -267,6 +267,13 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     return [record.write(directory, rec) for rec, _ in fetched]
 
 
+def read_nasdaq(path, f=None):
+    """Read the screener with the same checks as restart (manual, Market data, "Memory the data job needs")."""
+    rec = {}
+    rec["rows"] = list(record.stream_checked(path, rec, key="rows", file=f))
+    return rec
+
+
 def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     """The newest ``kind`` recording dated on or before ``session`` and no
     more than ``max_age_days`` before it. Raises MissingData otherwise.
@@ -283,7 +290,9 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     if (session - best[0]).days > max_age_days:
         raise MissingData("the latest {} recording, {}, is more than {} days before {}".format(
             kind, best[0], max_age_days, session))
-    rec = (read or record.read)(best[1])
+    if read is None:
+        read = read_nasdaq if kind == "sectors-nasdaq" else record.read
+    rec = read(best[1])
     try:
         fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     except (TypeError, ValueError):

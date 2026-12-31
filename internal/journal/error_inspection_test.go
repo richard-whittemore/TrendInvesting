@@ -8,7 +8,27 @@ import (
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
+
+func TestResumePreservesConstructionErrorWithNilLog(t *testing.T) {
+	type promotedWriter struct{ AccountStateWriter }
+	for _, tc := range []struct {
+		name    string
+		handler replay.Handler
+		want    error
+	}{
+		{"promoted writer", promotedWriter{}, ErrAccountStateRecorderRequired},
+		{"typed nil handler", (*Recorder)(nil), errNoHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewDurableRecorder(tc.handler, nil, DefaultMaxRecords)
+			if err := Resume(t.Context(), r, r, Recovery{}); !errors.Is(err, tc.want) {
+				t.Errorf("Resume() = %v, want cause %v", err, tc.want)
+			}
+		})
+	}
+}
 
 func TestNilJournalErrorReceivers(t *testing.T) {
 	type wrappedError interface {

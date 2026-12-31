@@ -267,10 +267,13 @@ func (r *crashRun) direct(t *testing.T, sink journal.SyncWriter, drive func()) {
 	r.sink.SyncWriter = durableLogSink(file)
 	r.log, err = journal.CreateLog(sink, logHeader(c))
 	startCheck(t, err)
-	if _, ok := c.handler.(journal.AccountStateWriter); ok != r.enabled {
-		t.Fatal("wrong writer before recorder creation")
+	kind := plainDurableRecorder
+	if r.enabled {
+		kind = accountStateRecorder
 	}
-	r.rec = journal.NewDurableRecorder(c.handler, r.log, durableRecordLimit)
+	recorder, err := kind.constructor(c.handler)
+	startCheck(t, err)
+	r.rec = recorder(r.log)
 	if r.inbox != nil {
 		r.inbox.recorder = r.rec
 	}

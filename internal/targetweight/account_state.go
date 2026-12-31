@@ -46,9 +46,9 @@ type stateWriter struct {
 	noUsableStart bool
 }
 
-// WithAccountState opts one run into account state recording (ADR 0030 §§1–3).
+// WithAccountState builds a handler that emits account state (ADR 0030 §§1–3).
 // Supply a fresh deterministic builder for this strategy on every run and
-// replay. Pass the returned handler directly to the durable recorder.
+// replay. Pass the returned handler directly to NewAccountStateRecorder.
 func WithAccountState(inner StateHandler, build func(StateResult) (event.AccountStatePayload, error)) *stateWriter {
 	return &stateWriter{inner: inner, build: build}
 }

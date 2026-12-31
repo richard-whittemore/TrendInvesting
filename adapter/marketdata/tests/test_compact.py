@@ -51,6 +51,19 @@ class CompactShapeTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_momentum_refuses_the_same_duplicate_sector_as_restart(self):
+        d = self.tmp.name
+        day = D(2026, 11, 30)
+        path = Path(d, "sectors-nasdaq_2026-11-30.json")
+        # Keep the original value last so a last-field-wins decoder would accept the digest.
+        path.write_text(path.read_text().replace('"sector":', '"sector": "Finance", "sector":', 1))
+        now = lambda: dt.datetime(2026, 11, 30, 23, 30, tzinfo=dt.timezone.utc)
+        with self.assertRaisesRegex(record.Corrupt, "sectors-nasdaq.*repeated"):
+            sectors.record_sectors(d, day, get=self.fail, now=now)
+        for replay in (compact, run):
+            with self.subTest(replay=replay.__name__), self.assertRaisesRegex(record.Corrupt, "sectors-nasdaq.*repeated"):
+                replay(d)
+
     def test_an_undated_member_action_excludes_the_stock_but_refuses_a_holding(self):
         d = self.tmp.name
         record.write(d, {"kind": "dividends", "source": "massive", "session": "2026-11-25", "from": "2026-11-20",

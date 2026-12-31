@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
@@ -92,7 +93,7 @@ func (e *EmissionLimitError) Error() string {
 // MaxEmissionsPerInput records, and an input emitting more than the ceiling
 // is refused whole rather than recorded in part.
 //
-// A durable Recorder (NewDurableRecorder) also appends each input's group to
+// A durable Recorder also appends each input's group to
 // a durable log, flushed, before Apply returns any of its decisions:
 // journal-before-send (ADR 0019, amended 2026-09-24; ADR 0026 §3; ADR 0027).
 // Apply's return is the only path a decision has towards an adapter, so a
@@ -109,7 +110,7 @@ type Recorder struct {
 	// for a durable Recorder built without one (durable tells them apart;
 	// that one is failed from the start).
 	log *LogWriter
-	// durable is set by NewDurableRecorder, log or no log, so a durable
+	// Both durable constructors set durable, log or no log, so a durable
 	// Recorder's refusal is a *DurabilityError even when it has no log.
 	durable bool
 	// writesAccountState is fixed before the first input, even on resume.
@@ -148,10 +149,11 @@ type committedGroup struct {
 // (Recorder.NoteSent), or zero when none was stated. The log holds the input
 // as recorded, not as sent, so a group Resume recovers has none.
 //
-// WritesAccountState identifies an opted-in run. AccountStatesBefore
-// counts its state decisions strictly before this group, so a reply can
-// recover the original decision numbers without changing storage (ADR
-// 0030 §1). Both values are in memory only and rebuilt on resume.
+// WritesAccountState identifies a run created with NewAccountStateRecorder.
+// AccountStatesBefore counts its state decisions strictly before this
+// group, so a reply can recover the original decision numbers without
+// changing storage (ADR 0030 §1). Both values are in memory only and
+// rebuilt on resume.
 type Committed struct {
 	Input               event.Envelope
 	Decisions           []event.Envelope
@@ -167,7 +169,7 @@ type Committed struct {
 // append. An invalid or uninspectable Apply error stops any recorder
 // without a commit, except for the stamp-failure evidence a plain durable
 // recorder keeps (ADR 0027, ADR 0030 §3).
-// For an AccountStateWriter, an invalid stamped decision or a
+// With NewAccountStateRecorder, an invalid stamped decision or a
 // missing or invalid required state or mark stops recording without a
 // commit. The live journal keeps the input and every decision that passed
 // stamping before the first bad stamp, even an unreadable state (ADR 0030 §§1, 3).
@@ -245,22 +247,55 @@ func NewBoundedRecorder(handler replay.Handler, maxRecords int) *Recorder {
 	return &Recorder{handler: handler, maxRecords: maxRecords}
 }
 
-// NewDurableRecorder returns a Recorder holding up to maxRecords records
-// that also streams every input's group to log before releasing any of its
-// decisions (ADR 0027). A handler implementing AccountStateWriter opts
-// into the state and refusal mark checks before any input is applied
-// (ADR 0030 §§1, 3).
-//
-// log is required. Without one the Recorder is failed from the start and
-// refuses every input before its handler sees it: a nil log must never
-// leave a durable Recorder releasing decisions held in memory only.
+// NewDurableRecorder holds up to maxRecords records and appends each group
+// to log before releasing decisions (ADR 0027). It performs no account-state
+// or refusal mark checks. Use NewAccountStateRecorder to opt in (ADR 0030
+// §§1, 3). A missing log, a nil handler or an AccountStateWriter fails the
+// recorder before any input reaches the handler or any decision can be released.
 func NewDurableRecorder(handler replay.Handler, log *LogWriter, maxRecords int) *Recorder {
-	if log == nil {
-		return &Recorder{handler: handler, maxRecords: maxRecords, durable: true, failed: errNoDurableLog}
+	r := &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true}
+	if IsNilHandler(handler) {
+		r.failed = errNoHandler
+	} else if _, ok := handler.(AccountStateWriter); ok {
+		r.failed = ErrAccountStateRecorderRequired
+	} else if log == nil {
+		r.failed = errNoDurableLog
 	}
-	_, writesAccountState := handler.(AccountStateWriter)
-	return &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true, writesAccountState: writesAccountState}
+	return r
 }
+
+// NewAccountStateRecorder opts a durable recorder into account-state and
+// refusal mark checks before each commit, including on resume (ADR 0030
+// §§1, 3). The outer handler must declare WritesAccountState. As with
+// NewDurableRecorder, maxRecords bounds the records held in memory. A nil
+// log or handler fails the recorder before any input reaches the handler.
+func NewAccountStateRecorder(handler AccountStateWriter, log *LogWriter, maxRecords int) *Recorder {
+	r := &Recorder{handler: handler, maxRecords: maxRecords, log: log, durable: true, writesAccountState: true}
+	if log == nil {
+		r.failed = errNoDurableLog
+	} else if IsNilHandler(handler) {
+		r.failed = errNoHandler
+	}
+	return r
+}
+
+// IsNilHandler reports whether a handler is nil, including a typed nil,
+// so the engine can refuse it before creating the durable log (ADR 0027 §4).
+func IsNilHandler(handler replay.Handler) bool {
+	v := reflect.ValueOf(handler)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return handler == nil
+	}
+}
+
+var errNoHandler = errors.New("journal: a recorder requires a handler to record")
+
+// ErrAccountStateRecorderRequired reports an account-state writer passed
+// to the plain durable recorder (ADR 0030 §§1, 3).
+var ErrAccountStateRecorderRequired = errors.New("journal: an account-state handler must be recorded with NewAccountStateRecorder")
 
 // errNoDurableLog is why a durable Recorder built without a log refuses
 // every input (ADR 0027, journal-before-send).
@@ -278,8 +313,8 @@ func cloneEnvelope(e event.Envelope) event.Envelope {
 // DurabilityError reports an input whose records could not be made durable
 // or that a durable Recorder refused after recording stopped (ADR 0027).
 // Err holds the cause, including a log or stamp failure, a record or
-// emission limit, or missing or invalid state or mark from an AccountStateWriter.
-// For an AccountStateWriter, a state or mark violation or any stamp failure
+// emission limit, or a missing or invalid state or mark.
+// With NewAccountStateRecorder, a state or mark violation or any stamp failure
 // leaves the input and stamped prefix in the live journal without a commit,
 // even if the group requires neither state nor mark (ADR 0030 §§1, 3).
 // No decisions are released.
@@ -311,14 +346,14 @@ func (r *Recorder) Failed() bool { return r.failed != nil }
 // 0027). A handler refusal may include a valid explanation. A recording
 // failure releases nothing and stops the recorder in either mode.
 func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
-	if r.handler == nil {
-		return nil, errors.New("journal: a recorder requires a handler to record")
-	}
 	if r.failed != nil {
 		if !r.durable {
 			return nil, r.failed
 		}
 		return nil, &DurabilityError{Input: input.ID, Err: r.failed}
+	}
+	if r.handler == nil {
+		return nil, errNoHandler
 	}
 	// Before the input is recorded, so nothing of this input reaches the
 	// journal without the decisions it caused.
@@ -355,7 +390,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	}
 	// Check the original Apply error before either call to record. A
 	// stamp failure would otherwise replace it for a partial append.
-	// An AccountStateWriter must stamp even exempt groups in full (ADR 0030 §1).
+	// An opted-in run must stamp even exempt groups in full (ADR 0030 §1).
 	// A recorder without account-state checks keeps a stamp failure's
 	// valid prefix below even when the Apply error is also invalid (ADR 0027).
 	if invalid == nil {

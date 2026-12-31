@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
@@ -17,7 +18,10 @@ import (
 // configuration: the handler every input is applied to, the run's identity
 // (ADR 0016), and the configuration input that opens its journal.
 type composition struct {
-	handler           replay.Handler
+	handler replay.Handler
+	// The composition chooses the recorder before any input, including
+	// on resume. Only tests enable account-state checks (ADR 0030 §§1, 3).
+	recorder          recorderKind
 	configurationHash string
 	strategyVersion   string
 	configEnvelope    event.Envelope
@@ -32,6 +36,40 @@ type composition struct {
 	// adapter is the adapter the configuration names (ADR 0025, point 3),
 	// the one a serving engine accepts.
 	adapter string
+}
+
+type recorderKind uint8
+
+const (
+	plainDurableRecorder recorderKind = iota + 1
+	accountStateRecorder
+)
+
+// constructor resolves the choice before log creation. Both choices bind
+// the handler to the run's durable log before any input (ADR 0027 §4).
+func (kind recorderKind) constructor(handler replay.Handler) (func(*journal.LogWriter) *journal.Recorder, error) {
+	if journal.IsNilHandler(handler) {
+		return nil, errors.New("engine: the recorder requires a handler")
+	}
+	writer, writesState := handler.(journal.AccountStateWriter)
+	switch kind {
+	case plainDurableRecorder:
+		if writesState {
+			return nil, journal.ErrAccountStateRecorderRequired
+		}
+		return func(log *journal.LogWriter) *journal.Recorder {
+			return journal.NewDurableRecorder(handler, log, durableRecordLimit)
+		}, nil
+	case accountStateRecorder:
+		if !writesState {
+			return nil, errors.New("engine: the account-state recorder requires an account-state writer")
+		}
+		return func(log *journal.LogWriter) *journal.Recorder {
+			return journal.NewAccountStateRecorder(writer, log, durableRecordLimit)
+		}, nil
+	default:
+		return nil, errors.New("engine: the composition chose no recorder")
+	}
 }
 
 // configurationKind is the one field read before a configuration is decoded:
@@ -188,7 +226,8 @@ func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigu
 		Payload:           encoded,
 	}
 	return composition{
-		handler: handler, configurationHash: hash, strategyVersion: strategyVersion,
+		handler: handler, recorder: plainDurableRecorder,
+		configurationHash: hash, strategyVersion: strategyVersion,
 		configEnvelope: envelope, mode: cfg.Mode, accountID: cfg.AccountID, strategyID: cfg.StrategyID, adapter: cfg.Adapter,
 	}, nil
 }

@@ -13,13 +13,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
-// AccountStateWriter opts a handler into the durable recorder's state and
-// mark checks (ADR 0030 §§1, 3). The outer handler must declare it at
-// construction, including on resume. On marked inputs a ProcessingFailedError
-// must name the input's ID and type. A v1 mark must record the exact Apply
-// error text for an ordinary refusal with state or a plain stopping refusal,
-// and the ProcessingFailedError text for a typed stopping refusal. A counted
-// failure's v2 mark must record the underlying cause (ProcessingFailedError.Err).
+// AccountStateWriter is the handler capability NewAccountStateRecorder
+// requires for state and refusal mark checks, including on resume (ADR 0030
+// §§1, 3). NewDurableRecorder refuses an outer handler that implements it.
+// On marked inputs a ProcessingFailedError must name the input's ID and
+// type. A v1 mark must record the exact Apply error text for an ordinary
+// refusal with state or a plain stopping refusal, and the ProcessingFailedError
+// text for a typed stopping refusal. A counted failure's v2 mark must record
+// the underlying cause (ProcessingFailedError.Err).
 type AccountStateWriter interface {
 	replay.Handler
 	WritesAccountState()

@@ -113,7 +113,18 @@ or making any request. For example, `AAA,,BBB` fails with
 Whole-market recordings keep the original symbols. See [Encoding](#encoding)
 for how diagnostics display them.
 
-**When a file is installed.** The job writes and syncs a temporary file,
+**When a file is installed.** The job checks each temporary recording before
+it can acquire its final name. The entire file must fit in 256 MiB and nest
+at most 64 objects and arrays deep, counting the outer document and the
+`record` object. JSON escapes, spaces and the digest can put a recording
+over the byte limit even when the downloaded pages fit. Grouped bars,
+splits, dividends and Nasdaq screener rows also pass the streaming checks
+below before installation. If a limit stops a write, `new record for <path>
+not installed` identifies the rejected temporary file. Any recording already
+at that path is unchanged. Keep it and report the file name and limit to
+the orchestrator.
+
+The job writes and syncs a temporary file,
 then installs it under its final name with a hard link (ADR 0018). The
 same rule applies to streams. A failure before the link leaves the final
 name unchanged. Earlier files from the same run stay in place.
@@ -859,17 +870,17 @@ open either way.
    **What the check costs.** The job encodes the recordings once, from
    `warm_up_start` through the newest file's last session, and compares each
    file with its own sessions of that one encoding, so the check grows with
-   the number of sessions, not with the number of files. Measured on the Mac
-   mini with market-sized recordings (about 11,000 tickers a session) for a
-   warm-up from 2025-01-02 and ten daily files (447 sessions): about 8
-   seconds for the check, about 16 seconds for a whole daily run (the check
-   and the new file each read the history once), 8 seconds for a firing that
-   finds the day already written. That grows by about 18 milliseconds a
-   session per read, so a year more of sessions adds about 5 seconds to
-   each; allow two or three times as long on the Lightsail server. Encoding
-   every file separately instead would have cost about 8 seconds per file,
-   over half an hour a run after a year, against the unit's one-hour
-   timeout. For the cost of streaming large action recordings, see
+   the number of sessions, not with the number of files. A daily publication
+   reads the history twice, once for the check and once for the new file.
+   A firing that finds the day already written reads it once.
+
+   **Historical timings with the previous grouped reader.** On the Mac mini,
+   a warm-up from 2025-01-02 and ten daily files (447 sessions, about 11,000
+   tickers each) took about 8 seconds to check, or 18 milliseconds per session
+   per read. A whole daily run took about 16 seconds. The current reader scans
+   nesting and checks each bar as it decodes it. Use elapsed times from the
+   current job on the server to judge how close it comes to the unit's
+   one-hour timeout. For the cost of streaming large action recordings, see
    "Memory the data job needs" below.
 5. Writes the engine's input for the new sessions: SPY's bar, then the
    session close, for each session, to
@@ -970,19 +981,24 @@ These are estimates for that one recording, not timings on the server.
   recordings changed. These counts exclude the manifest's separate file
   hashes.
 
-The job fetches new recordings after the window check, so each new recording
-takes two passes on a Boost warm-up and four on a Boost daily publication.
+The job fetches new recordings after the window check. In addition to the
+check before installation, each new recording takes two passes on a Boost
+warm-up and four on a Boost daily publication.
 If the exact window the job sets out to record is already on disk,
 verifying its digest adds one pass over that recording.
 
-Writing a recording holds no whole copy of its text either. The job takes
-the digest and writes the file as the record is encoded, so writing a
-synthetic 22.9 MB recording peaks at about 0.2 MB beyond the record itself
-(holding three whole copies, as before 2026-12-26, it peaked at about
-76 MB). The price is time again:
-the file is encoded twice by Python's slower step-by-step encoder, so that
-write takes about 4 s instead of 0.7 s; a 10,000-instrument day's
-recording, about 1 MB, takes about 0.2 s. A window's split and dividend
+Writing a recording holds no whole copy of its text either. The job encodes
+the record twice, once for the digest and once for the file. It then scans
+the temporary file and, for the streamed formats, reads it back a row at a
+time before installing it. The write test allows 2 MiB beyond the synthetic
+200,000-bar record itself. Before the installation check was added, writing
+that 22.9 MB synthetic recording took about 4 s and peaked at 0.2 MB beyond
+the record itself. The earlier writer that held three whole copies before
+2026-12-26 took about 0.7 s and peaked at about 76 MB. Writing a
+10,000-instrument day (about 1 MB) took about 0.2 s with the step-by-step
+encoder before the installation check.
+
+A window's split and dividend
 recordings found already recorded, on a rerun or when another job records
 one first, are checked against their digests a row at a time too, so a
 rerun's check of a synthetic 29.4 MB dividend recording peaks at about
@@ -994,27 +1010,48 @@ written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
 148 MB).
 
-Before streaming any rows, the job counts the nesting of objects and arrays
-in the recording's text, a chunk at a time. This applies both when checking
-existing files and when replaying actions, including the pass that finds
-which dates the recordings cover. If any part nests more than 64 levels
-deep (a row or bar, another field, or a value that a repeated field name
-later replaces), the job reads the whole file once for that pass. Memory
-then grows with the file's size. A nesting scan that finds invalid UTF-8
-also defers to the whole reader. If the decoder refuses the recording, the
-job names the corrupt file before using any row or counting the window as
-covered.
+**Row-by-row verification and replay use the same recording checks.**
+Before streaming action windows, screener rows or grouped bars, the job
+checks the size of the open file. The limit is 256 MiB (268,435,456 bytes),
+the same as for a paged download. A larger recording is refused as corrupt
+with the file name and limit. Each pass reads at most one byte past the
+limit if the file grows. The cap applies to the entire recording, even
+when its digest is valid. Neither verification nor replay retries with
+a whole-file read.
 
-For recordings at most 64 levels deep, verification reads the file whole
-only if the row check fails. The whole read decides whether to accept the
-file and gives the same message as before on refusal. For a different file
-layout, verification reads the file whole a second time only if the first
-read refuses it, it holds no list of rows, or its record is not an object.
-The second read starts once the first is freed, so a refused recording
-peaks at about one whole read. A recording in the job's
-layout with no list of rows peaks higher, as its other fields are held
-while it is read whole. Measured on synthetic
-sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
+Before yielding any rows, the job rewinds the open file to byte zero,
+scans the UTF-8 text in chunks and counts nested objects and arrays,
+starting with the outer object. It refuses invalid UTF-8 or more than
+64 levels anywhere in the file,
+including inside a value hidden by a repeated field. It then rewinds the
+same open file and checks one row or bar at a time. The reader compares
+the open file's size and modification time with their starting values
+at rewind and again before returning the header. A difference at either
+check invalidates the recording. The pass that finds which dates an
+action window covers uses the same checks.
+
+A single buffered JSON value, including one row, bar or field name, may
+occupy at most 1 MiB (1,048,576 UTF-8 bytes). The other fields of `record`
+together may occupy at most 64 KiB (65,536 bytes), counting the encoded
+names and values, including quotes and escapes. The reader tracks strings,
+escapes and nested containers across chunks. It stops at the value limit
+even when a string never closes or a damaged field name makes the rows
+look like a header field.
+
+Both checks refuse a recording outside the writer's layout, even with a
+valid digest. The document must contain a `record` object followed by a
+`sha256` string. Field names must be unique and sorted in each object,
+and the expected `rows` or `bars` must be a list. Malformed JSON or a
+digest mismatch also makes the recording corrupt. The digest comes last,
+so a failure invalidates every row already read from that file.
+
+Momentum checks Nasdaq screener rows this way both on restart and when
+encoding sector labels. Grouped replay keeps a session's bars only while
+their timestamps pass the session check. At the first bad bar it releases
+the earlier bars and drains the rest without keeping them, so a corrupt
+digest still takes precedence over a bar error.
+
+On synthetic sessions of 10,000 instruments, the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to
@@ -2723,10 +2760,15 @@ ticker, which the IRA's job requires of a session it encodes. It names each
 NYSE session with neither file and no recorded retraction, so an empty or
 wrong folder fails.
 
+For grouped files the command checks the same layout, ordering, size and
+nesting limits as backfill, reuse in a universe, and replay by both engines.
+Repeated fields are refused even if the digest matches the last value.
+
 It reports each failing bar file and the first failure of each independent
 check. For example, it reports the first repeated ticker and can still
 report a bad fetch time and a disagreement between the two files. It goes
-no further in a file it cannot read or whose bars are not a list of rows.
+no further in a file it cannot read, whose bars are not a list of rows,
+or whose grouped bars were discarded after a timestamp error.
 In `N recordings checked, M failed`, M counts messages, so it can exceed N.
 It does not check bar values, splits, dividends, sectors or the written streams.
 

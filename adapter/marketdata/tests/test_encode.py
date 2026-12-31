@@ -846,6 +846,8 @@ class LoadRetractionsTest(unittest.TestCase):
             with self.subTest(field), tempfile.TemporaryDirectory() as self.dir:
                 rec = {"kind": "retraction", "source": encode.RETRACTION_SOURCE, "session": "2026-11-25",
                        "fetched_at": "2026-11-24T23:00:00Z", "reason": "NYSE closed (synthetic)", field: value}
+                if rec["kind"] == "grouped":
+                    rec["bars"] = []
                 path = record.write(self.dir, rec)
                 os.rename(path, os.path.join(self.dir, "retraction_2026-11-25.json"))
                 with self.assertRaisesRegex(encode.Malformed, "retraction_2026-11-25.json is not a retraction "
