@@ -551,6 +551,12 @@ day itself returns the last real session's file unchanged, and the next
 session's file follows on from that one. A split or dividend dated on the
 cancelled day counts from the next session.
 
+Before stepping back from a cancelled session, both jobs check for its
+`grouped_` and `universe_` files. If either file exists or the job cannot
+tell whether it exists, the firing stops for a person. It publishes nothing,
+even if Massive would report no trading. Stop every data timer and keep the
+recordings unchanged for the owner.
+
 **Both jobs check the day with Massive.** Neither engine could notice a
 retraction of a day that really traded, and the IRA's file is never rewritten.
 So each firing that steps over a cancelled day, Boost's or the Traditional
@@ -569,10 +575,10 @@ so it asks about every one in its history.
   wrong one to `/var/lib/trend-investing/data/quarantine/` and start the job
   again.
 - Anything else (an error, or an answer that "does not confirm" the day) is
-  no confirmation, and no file is written. A 403 for the latest day waits for
-  the next firing until 08:00, then fails and pages, as for any session. Until
-  a firing confirms the day, that account gets no new file and its engine
-  decides nothing new.
+  no confirmation. The job publishes no new stream. A 403 for the latest day
+  waits for the next firing until 08:00, then fails and pages, as for any
+  session. Until a firing confirms the day, that account gets no new file
+  and its engine decides nothing new.
   Leave the retraction in place if you know the exchange closed, and go by the
   job's message:
   - For "does not confirm that the day had no trading", read the reason
@@ -664,6 +670,15 @@ screener response has no `sector` field, or in which either
 source's stocks map to no Morningstar sector at all: a renamed column or vocabulary is an
 outage to fix, not a month of unlabelled stocks.
 
+At download, verification and replay, every Nasdaq row must have a
+nonblank text `symbol`. At least one row must have a `sector` field.
+An individual row can omit it or supply `null` or empty text for no label.
+Any other value must be text. A bad row stops the download before either
+new file is installed. So does a screener download that repeats a JSON
+field anywhere, even if its last value would pass. Verification and replay also reject duplicate JSON
+fields anywhere in the IWV file, including the outer document and its
+`record` object, even if the last values match the digest.
+
 The iShares file is read from the address the fund page's own Download link
 gives (`.../ishares-russell-3000-etf/latest-holdings.csv`). The older
 `.ajax?fileType=csv` address began answering with the fund's web page instead
@@ -686,6 +701,12 @@ latest session"). A rerun checks existing recordings and fetches only missing
 sources. If both recordings pass, the check succeeds even after the window closes.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
+
+For both sources, verification and replay require the recorded URL to use
+HTTPS on `www.ishares.com` or `api.nasdaq.com`, as for the final download
+after redirects. The fetch time must be inside the session's window and
+match the writer's whole-second UTC format exactly, for example
+`2026-03-27T22:00:00Z`.
 
 #### A recorded retraction with a bad fetch time
 
@@ -1485,7 +1506,17 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    the memory it needs is its longest line (a day's universe snapshot, under
    1 MB) and a few hundred bytes an input, not the log: a test reads a year of
    daily snapshots inside the 64 MiB budget.
-4. Checks the run's folder against its **manifest**, `manifest.json`
+4. For the latest settled session, the job first records its sector labels.
+   The sources serve only that session's files. This keeps the labels even
+   if an earlier recording stops the job or Massive fails. A source that is
+   down gives a warning. A recording already on disk that fails its checks
+   stops the job. Between the next close and settlement, two verified
+   recordings let the job continue without a fetch or a missing-label
+   warning. The job then asks the ECB for exchange rates for dividends paid
+   in another currency ("Dividend currencies", below). A failed download
+   gives a warning, but a revised or broken rate history stops the job.
+
+   The job checks the run's folder against its **manifest**, `manifest.json`
    beside the files, which the job writes whole each time it publishes one:
    each file's name, first and last session, length and SHA-256, the
    sessions in it written without a universe, and the split and dividend
@@ -1495,9 +1526,13 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    unbroken chain from the warm-up. A newest file that the manifest does not
    list yet (the job stopped between the two writes, or a directory sync
    after its link failed with `NotDurable`) is taken in only if it
-   encodes again byte for byte. Its folders are then synced and its entry
-   written to the manifest before the firing links any other file, so a
-   second sync failure still leaves only one file unlisted. If the sync of
+   encodes again byte for byte. Before taking it in, the job checks the
+   sector files from seven calendar days before its first session through
+   its last, even for sessions written without a universe. A bad recording
+   keeps the file unlisted and stops the job for a person even after the
+   next session settles. When the checks pass, the job syncs the folders
+   and writes the entry to the manifest before linking any other file.
+   A second sync failure still leaves only one file unlisted. If the sync of
    the file's folders fails, the firing stops with `NotDurable`. If the
    manifest write fails, it stops with the operating system's own error
    (not `NotDurable`). Either way nothing more is linked. If the write
@@ -1514,34 +1549,35 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    The manifest is written before the run's first file too, so a stop between the two is
    taken in the same way. The requested file of a firing
    that finds its session already written is always encoded again.
-5. Records first, before asking Massive anything, the latest session's
-   sector labels (the sources serve only that session's files, so a morning
-   when Massive fails still keeps them; a source that is down is named in a
-   warning line, but a sector recording already on disk that cannot be read
-   or fails its checks stops the job, below). Between the next close and
-   settlement, two verified recordings let the job continue without a fetch
-   or a missing-label warning. Then the ECB's exchange rates for dividends paid in
-   another currency ("Dividend currencies", below): a failed download is a
-   warning line and the job goes on, but a revised or broken rate history
-   stops it. Then each session since the run's last file: the
-   whole-market bars once (skipped if Boost's job already recorded them; a
-   cancelled session recorded with `retract` is asked for only to confirm it
-   had no trading, and nothing is written unless it is confirmed: "A session
-   the exchange cancels", above; a file
-   is never named after one: when the latest session is cancelled, the
-   firing's session is the last real close before it (its file, if not yet
-   written, is written now and named after that close), and the next file
-   begins after the cancelled day and carries its retraction; see
-   "Cancelled sessions, one rule" below), and the
-   universe (the common-stock listing dated that session, written with the
-   very bars just recorded, so the two recordings agree) of every such
-   session that has labels from both sources within the week up to it. So
-   when every firing of a month's first morning failed, the next morning's
+5. Records whole-market bars once for each session since the run's last
+   file, skipping bars Boost's job already recorded. For a session cancelled
+   with `retract`, it asks Massive only to confirm there was no trading.
+   Without confirmation it publishes no new stream ("A session the exchange
+   cancels", above). Any sector labels, ECB recordings or manifest entries
+   saved in step 4 stay in place. If the latest session was cancelled, the
+   job uses the last real close before it and writes that file if needed.
+   The file takes the date of the real close. The next file begins after
+   the cancelled day and carries its retraction (see "Cancelled sessions,
+   one rule" below).
+
+   Just before building the universes, the job lists the sector files
+   so it sees labels that arrived during the ECB request or the bar downloads.
+   It checks every sector file from seven calendar days before the first
+   new session through the last, even if the other source is missing.
+   Both the job and the encoder require dates in sector filenames to be
+   exactly `YYYY-MM-DD`. An incomplete directory read, a bad name or a
+   failed recording check stops publication for a person. The same applies
+   if a grouped or universe lookup fails, or if a session with both labels
+   still lacks a universe when the job lists omissions.
+   For each session with labels from both sources within the week up to it,
+   the job records the common-stock listing dated that session with the
+   same bars, so the two recordings agree. If every firing on the first
+   morning of a month failed, the next morning's
    catch-up still writes the month-end universe and histories. A session
    with no labels within a week gets no universe. For the latest session
    the labels can still be fetched until its next close, so before 08:00 on
-   the next trading day (the firings at 06:15 and 07:15) the job writes
-   nothing and the next firing asks again (`the sector labels of ... are not
+   the next trading day (the firings at 06:15 and 07:15) the job holds
+   the stream and the next firing asks again (`the sector labels of ... are not
    recorded yet`). From 08:00 on (the last morning firing at 08:15, or a run
    you start by hand after 08:00) it writes the file without that universe, one warning line names
    every session left without one, a decision on any of them is withheld
@@ -1569,6 +1605,11 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    and on a month's last session the 500 ranked stocks' histories, to
    `/var/lib/trend-investing/data/streams/trad-ira/<TI_RUN>/trad-ira-<YYYY-MM-DD>.jsonl`.
    Here `<TI_RUN>` stays the first run's name after a crash resume.
+   Before the adapter can see the file, the job compares the sessions
+   missing a universe in the temporary stream with the list it will put in
+   the manifest. If they differ, for example because a universe file
+   disappeared, the job stops for a person without publishing or listing
+   the new stream.
    The ranker is `/opt/trend-investing/bin/universe-rank`, run on a
    private copy of the configuration checked against the engine's log, so
    a file edited while the job runs cannot change the ranking. The stocks
@@ -1666,20 +1707,38 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - "the sector recording of ... is refused: ...; this stops the job for a
   person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
   session's recording path cannot be looked up or does not resolve to a
-  regular file, or the job cannot read the file or verify its digest and
-  layout. Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`)
-  at once. This firing publishes nothing. The job still checks the recording
-  after the next session closes, but a later firing can proceed once that
-  session settles. Leave the file unchanged and show the owner the file
-  and the reason for refusal. Restore only from a separate, unchanged copy
-  of the recording files with all data timers stopped. Never roll the server
-  back to a snapshot for it.
+  regular file, or the job cannot verify the digest, kind, source, session,
+  fetch window or layout of the holdings text or screener rows. Reasons
+  include `invalid screener row`, `the screener response has no 'sector' field`,
+  `duplicate field` or `expected an object holding a "record"` for IWV,
+  and `has an invalid source URL` or `has fetch time ...` for a bad header.
+  Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`) at once.
+  Listing the session in the manifest does not clear the stop. Each firing
+  for the latest settled session checks its recordings again. Even after
+  the next session settles, a new or unlisted stream whose seven-day
+  look-back includes the damaged recording still stops the job. Replay
+  also stops if it needs that recording. Leave the file unchanged and
+  show the owner the file and the reason for refusal. Restore only from a
+  separate, unchanged copy of the recording files with all data timers
+  stopped. Never roll the server back to a snapshot for it.
+- `cannot list sector recordings in ...` or `invalid sector recording name ...`
+  means the job could not read the whole directory or found a filename
+  outside the exact date format. Follow the sector recording stop above.
+- `... cannot be looked up (...)` means a grouped or universe file lookup
+  failed. `... is missing despite labels from both sources` means a session
+  that should have a universe lacks one. Stop every data timer, keep the
+  recordings unchanged and show the owner the named path.
+- `cannot read recordings for the stream` means the encoder could not read
+  its inputs. `without_universe does not match the temporary stream` means
+  the missing snapshots differ from the omissions the job would record.
+  Publication stops. Stop every data timer and show the owner the error
+  with the recordings unchanged.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows
   only the warning "the sector labels of ... were not recorded", and the
-  universe is written with the last labels of that week.) Before 08:00 nothing
-  is written and the next firing (or `sudo systemctl start ti-data@trad-ira`)
+  universe is written with the last labels of that week.) Before 08:00 the job
+  holds the stream and the next firing (or `sudo systemctl start ti-data@trad-ira`)
   asks the sources again.
 - "no universe is recorded for ... session(s)": the labels were still
   missing at the 08:15 firing (or a start after 08:00), so the file was
@@ -1810,8 +1869,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the closure before that earlier session's file is written does not help
   either, by the same rule.
 - "... is retracted, but Massive has bars for it", or "... does not confirm
-  that the day had no trading": a cancelled day is not confirmed, so no file
-  is written past it. "A session the exchange cancels", above, has the steps.
+  that the day had no trading": a cancelled day is not confirmed, so no new
+  stream is published past it. "A session the exchange cancels", above,
+  has the steps.
 - "... is retracted, but its grouped bars are recorded": a session was
   cancelled after its bars were recorded. Check which is true; a wrong
   retraction is moved to `/var/lib/trend-investing/data/quarantine/` as for

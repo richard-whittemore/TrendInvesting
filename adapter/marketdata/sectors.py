@@ -34,9 +34,10 @@ after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
 """
+import contextlib
 import csv
 import datetime as dt
-import glob
+import hashlib
 import io
 import json
 import os
@@ -46,7 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import nyse_calendar, record
+from . import massive, nyse_calendar, record
 from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
 from .steps import SETTLE, MissingData, _now, require_settled, utc_stamp
 
@@ -144,17 +145,29 @@ def parse_iwv(text):
     return as_of, _unambiguous(rows)
 
 
-def parse_nasdaq(body):
-    """{symbol: sector} from the screener's JSON response."""
-    rows = (body.get("data") or {}).get("rows") if isinstance(body, dict) else None
-    if not rows or not all(isinstance(r, dict) and r.get("symbol") for r in rows):
-        raise Unusable("the screener response has no rows of symbols")
-    if not any("sector" in r for r in rows):
+def _nasdaq_rows(rows):
+    """Check each screener row at fetch, verification and replay (docs/manual/market-data.md, "Encoding").
+    Exhaust the rows to check that the source still supplies a sector field."""
+    has_sector = False
+    for row in rows:
+        if (not isinstance(row, dict) or not massive._text(row.get("symbol"))
+                or (row.get("sector") is not None and not isinstance(row["sector"], str))):
+            raise Unusable("invalid screener row")
+        has_sector |= "sector" in row
+        yield row
+    if not has_sector:
         # As for the iShares column: a renamed field is refused, not read as
         # no label for every row.
         raise Unusable("the screener response has no 'sector' field")
+
+
+def parse_nasdaq(body):
+    """{symbol: sector} from the screener's JSON response."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+        raise Unusable("the screener response has no rows of symbols")
     out = {}
-    for r in rows:
+    for r in _nasdaq_rows(data["rows"]):
         _put(out, norm(r["symbol"]), (r.get("sector") or "").strip())
     return _unambiguous(out)
 
@@ -217,7 +230,10 @@ def _fetch_nasdaq(get, day, now):
     text, url = get(NASDAQ_URL)
     done = now()
     try:
-        body = json.loads(text)
+        # A repeated field is refused, not resolved to its last value, so the
+        # rows checked are the rows the screener sent
+        # (docs/manual/market-data.md, "Sector labels").
+        body = json.loads(text, object_pairs_hook=massive._unique_fields)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
     parse_nasdaq(body)
@@ -235,6 +251,82 @@ class RefusedRecording(record.Corrupt):
     """A sector recording already on disk that cannot be looked up, read or checked. Unlike a source that is
     down, or a Corrupt raised while fetching, waiting cannot clear it, so the data job stops for a person
     (docs/manual/market-data.md, "A job for the IRAs")."""
+
+
+def recording_day(name, kind):
+    """Require the writer's exact name so aliases cannot tie on replay
+    (docs/manual/market-data.md, "A job for the IRAs")."""
+    try:
+        day = dt.date.fromisoformat(name[len(kind) + 1:-len(".json")])
+    except (TypeError, ValueError):
+        pass
+    else:
+        if name == record.filename({"kind": kind, "session": day.isoformat()}):
+            return day
+    raise RefusedRecording("invalid sector recording name {}".format(name))
+
+
+def _check_header(path, kind, day, rec):
+    """Bind the checked content to the requested source, session and fetch window (manual, Market data,
+    "Encoding"). The digest alone cannot detect a different recording copied under this name."""
+    source = {"sectors-iwv": IWV_SOURCE, "sectors-nasdaq": NASDAQ_SOURCE}.get(kind)
+    if (source is None or not isinstance(rec, dict) or rec.get("kind") != kind or rec.get("source") != source
+            or rec.get("session") != day.isoformat()):
+        raise RefusedRecording("{} has the wrong recording kind, source or session".format(path))
+    try:
+        valid_url = isinstance(rec.get("url"), str) and _is_source(rec["url"])
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise RefusedRecording("{} has an invalid source URL".format(path))
+    try:
+        fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        if utc_stamp(fetched) != rec["fetched_at"]:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise Backdated("{} has fetch time {!r}".format(path, rec.get("fetched_at"))) from None
+    start, until = _window(day)
+    if not start <= fetched < until:
+        raise Backdated("{} was fetched at {}, outside {}'s window {} to {}".format(
+            path, rec["fetched_at"], day, start.isoformat(), until.isoformat()))
+
+
+def verify_recording(path, kind):
+    """Check an existing sector file without fetching missing sources (manual, Market data, "A job for the IRAs")."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError as e:
+        raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+    if not stat.S_ISREG(mode):
+        raise RefusedRecording("{} is not a regular file".format(path))
+    # Raises RefusedRecording rather than trusting a damaged file, or one that cannot be read, so the data
+    # job tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
+    # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
+    # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
+    try:
+        day = recording_day(os.path.basename(path), kind)
+        if kind == "sectors-nasdaq":
+            rec = {}
+            for _ in _nasdaq_rows(record.stream_checked(path, rec, key="rows")):
+                pass
+        else:
+            rec = read_iwv(path)
+        _check_header(path, kind, day, rec)
+        if kind == "sectors-iwv":
+            if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
+                raise RefusedRecording("{} has an invalid holdings layout".format(path))
+            parse_iwv(rec["body"])
+    except (Unusable, Backdated, csv.Error, ValueError) as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
+    except record.Corrupt as e:
+        reason = str(e)
+        if reason == path:   # the reader names only the file when its digest or layout check fails
+            reason = "{} fails its digest or layout check".format(path)
+        raise RefusedRecording(reason) from None
+    except RecursionError as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
+    except OSError as e:
+        raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
 
 
 def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
@@ -262,30 +354,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             continue
         except OSError as e:
             raise RefusedRecording("{} cannot be looked up: {}".format(path, e.strerror or e)) from None
-        try:
-            mode = os.stat(path).st_mode
-        except OSError as e:
-            raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
-        if not stat.S_ISREG(mode):
-            raise RefusedRecording("{} is not a regular file".format(path))
-        # Raises RefusedRecording rather than trusting a damaged file, or one that cannot be read, so the data
-        # job tells it from a source that is down and stops for a person (docs/manual/market-data.md, "A job
-        # for the IRAs"). The screener recording is checked a row at a time; the iShares one is a single
-        # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
-        try:
-            if kind == "sectors-nasdaq":
-                record.verify(path, key="rows")
-            else:
-                record.read(path)
-        except record.Corrupt as e:
-            reason = str(e)
-            if reason == path:   # the reader names only the file when its digest or layout check fails
-                reason = "{} fails its digest or layout check".format(path)
-            raise RefusedRecording(reason) from None
-        except RecursionError as e:
-            raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
-        except OSError as e:
-            raise RefusedRecording("{} cannot be read: {}".format(path, e.strerror or e)) from None
+        verify_recording(path, kind)
     # Until the next session settles, the job still checks this session's recordings even after its
     # download window closes (docs/manual/market-data.md, "A job for the IRAs").
     if not missing:
@@ -301,10 +370,29 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     return [record.write(directory, rec) for rec, _ in fetched]
 
 
+def read_iwv(path, f=None):
+    """Reject repeated fields before checking the IWV digest (docs/manual/market-data.md, "Encoding").
+    Use the encoder's open file when it has checked the listing."""
+    with (open(path, "rb") if f is None else contextlib.nullcontext(f)) as source:
+        try:
+            doc = json.loads(source.read().decode("utf-8"), object_pairs_hook=massive._unique_fields)
+            if not isinstance(doc, dict) or "record" not in doc:
+                raise ValueError('expected an object holding a "record"')
+            digest = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
+        except (ValueError, RecursionError) as e:
+            raise RefusedRecording("{} is not a recording: {}".format(path, e)) from None
+    if digest != doc.get("sha256"):
+        raise RefusedRecording("{} fails its digest or layout check".format(path))
+    return doc["record"]
+
+
 def read_nasdaq(path, f=None):
     """Read the screener with the same checks as restart (manual, Market data, "Memory the data job needs")."""
     rec = {}
-    rec["rows"] = list(record.stream_checked(path, rec, key="rows", file=f))
+    try:
+        rec["rows"] = list(_nasdaq_rows(record.stream_checked(path, rec, key="rows", file=f)))
+    except Unusable as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     return rec
 
 
@@ -315,8 +403,15 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     of the folder's own listing, and ``read`` reads the one chosen (a listing
     taken once for a whole encode, and its checked read)."""
     best = None
-    for path in glob.glob(os.path.join(directory, kind + "_*.json")) if paths is None else paths:
-        day = dt.date.fromisoformat(os.path.basename(path)[len(kind) + 1:-len(".json")])
+    seen = set()
+    if paths is None:
+        with os.scandir(directory) as entries:
+            paths = [e.path for e in entries if e.name.startswith(kind + "_") and e.name.endswith(".json")]
+    for path in paths:
+        day = recording_day(os.path.basename(path), kind)
+        if day in seen:
+            raise RefusedRecording("duplicate {} recording for {}".format(kind, day))
+        seen.add(day)
         if day <= session and (best is None or day > best[0]):
             best = (day, path)
     if best is None:
@@ -325,14 +420,7 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
         raise MissingData("the latest {} recording, {}, is more than {} days before {}".format(
             kind, best[0], max_age_days, session))
     if read is None:
-        read = read_nasdaq if kind == "sectors-nasdaq" else record.read
+        read = read_nasdaq if kind == "sectors-nasdaq" else read_iwv
     rec = read(best[1])
-    try:
-        fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    except (TypeError, ValueError):
-        raise Backdated("{} has fetch time {!r}".format(best[1], rec.get("fetched_at"))) from None
-    start, until = _window(best[0])
-    if not start <= fetched < until:
-        raise Backdated("{} was fetched at {}, outside {}'s window {} to {}".format(
-            best[1], rec["fetched_at"], best[0], start.isoformat(), until.isoformat()))
+    _check_header(best[1], kind, best[0], rec)
     return rec

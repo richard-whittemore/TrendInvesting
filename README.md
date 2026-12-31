@@ -64,6 +64,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. For whole-market bars it checks the raw
   adjustment flag and each bar's New York date at fetch and replay.
+  Before publishing a [Momentum stream](docs/manual/market-data.md#a-job-for-the-iras),
+  the job checks sector recordings across the full seven-day look-back.
+  It applies the same Nasdaq row checks at download, verification and replay.
+  Verification and replay also reject duplicate IWV fields, URLs outside
+  the two HTTPS sources and fetch times outside the writer's UTC format.
+  A failed recording lookup or incomplete directory read stops publication.
   One-day recovery is built and awaits a `ti-data` install. After quarantine,
   with both jobs idle and no retraction in progress,
   [`ti-data --data DATA --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)

@@ -1,6 +1,7 @@
 """Tests for the sector-label recordings (GICS from iShares IWV, Nasdaq's
 screener as the fallback). Every response is synthetic; no network."""
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -10,7 +11,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from marketdata import record, sectors, steps
+from marketdata import encode, record, sectors, steps
 from marketdata.massive import MarketDataError
 
 D = dt.date
@@ -171,6 +172,71 @@ class LabelsTest(unittest.TestCase):
 
 
 class RecordTest(unittest.TestCase):
+    def assert_recording_refused(self, directory, path, kind, replay_error=sectors.RefusedRecording):
+        day = D(2026, 3, 27)
+        with self.subTest(step="verify"), self.assertRaisesRegex(sectors.RefusedRecording, os.path.basename(path)):
+            sectors.verify_recording(path, kind)
+        with self.subTest(step="direct replay"), self.assertRaisesRegex(replay_error, os.path.basename(path)):
+            sectors.latest(directory, kind, day)
+        universe = {"tickers": [{"ticker": "B", "type": "CS"}], "bars": [{"T": "B", "c": 10, "v": 100}]}
+        with self.subTest(step="listed replay"), self.assertRaisesRegex(replay_error, os.path.basename(path)):
+            encode._universe_rows(directory, day, universe, 7, set(), listing=encode.list_recordings(directory))
+
+    def test_bad_screener_rows_refuse_both_downloads_and_any_replay(self):
+        for bad in ((" \t", "Energy"), ("B", False), ("B", 0), ("B", []), ("B", {})):
+            rows = [("A", "Energy"), bad]
+            iwv, nasdaq = records([("A", "Energy", "Equity")], rows)
+            with self.subTest(row=bad), tempfile.TemporaryDirectory() as d:
+                get, _ = getter(iwv["body"], screener(*rows))
+                with self.subTest(step="fetch"), self.assertRaises(sectors.Unusable):
+                    sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+                with self.subTest(step="install"):
+                    self.assertEqual(os.listdir(d), [])
+                with self.subTest(step="labels"), self.assertRaises(sectors.Unusable):
+                    sectors.labels(iwv, nasdaq)
+            with self.subTest(row=bad), tempfile.TemporaryDirectory() as d:
+                record.write(d, iwv)
+                self.assert_recording_refused(d, record.write(d, nasdaq), nasdaq["kind"])
+
+    def test_a_screener_download_with_a_duplicate_field_is_refused_and_nothing_is_written(self):
+        # The earlier value is the bad one, so a decoder keeping the last
+        # value would pass the rows' checks (docs/manual/market-data.md,
+        # "Sector labels").
+        good = screener(("A", "Energy"))
+        cases = {"symbol": good.replace('"symbol": "A"', '"symbol": " ", "symbol": "A"', 1),
+                 "rows": good.replace('"rows": [', '"rows": [{"symbol": " "}], "rows": [', 1)}
+        for field, body in cases.items():
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d:
+                get, _ = getter(iwv_csv(("A", "Energy", "Equity")), body)
+                with self.assertRaises(sectors.Unusable):
+                    sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_duplicate_iwv_fields_refuse_verification_and_replay_even_with_a_matching_digest(self):
+        iwv, nasdaq = records([("A", "Energy", "Equity")], [("B", "Energy")])
+        for field in ("record", "sha256", "body", "session"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d:
+                record.write(d, nasdaq)
+                path = record.write(d, iwv)
+                # Leave the original value last so a decoder keeping it would see the original digest.
+                key = json.dumps(field) + ":"
+                with open(path) as f:
+                    text = f.read()
+                with open(path, "w") as f:
+                    f.write(text.replace(key, key + " null, " + key, 1))
+                self.assert_recording_refused(d, path, iwv["kind"])
+
+    def test_sector_headers_require_a_source_url_and_the_writers_utc_spelling(self):
+        pair = records([("A", "Energy", "Equity")], [("B", "Energy")])
+        for rec, other in (pair, pair[::-1]):
+            for field, value in (("url", "https://other.example/test"), ("url", rec["url"].replace("https:", "http:")),
+                                 ("url", "https://[broken"), ("fetched_at", "2026-3-27T22:0:0Z")):
+                with self.subTest(kind=rec["kind"], value=value), tempfile.TemporaryDirectory() as d:
+                    record.write(d, other)
+                    path = record.write(d, dict(rec, **{field: value}))
+                    error = sectors.Backdated if field == "fetched_at" else sectors.RefusedRecording
+                    self.assert_recording_refused(d, path, rec["kind"], error)
+
     def test_both_sources_are_recorded_for_the_session(self):
         get, opener = getter(iwv_csv(("AAPL", "Information Technology", "Equity")), screener(("SHOP", "Technology")))
         with tempfile.TemporaryDirectory() as d:
@@ -218,6 +284,36 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW), [])
             self.assertEqual(opener.requests, [])
 
+    def test_sector_verification_requires_identity_and_source_layout_even_with_valid_digest(self):
+        iwv, nasdaq = records([("A", "Energy", "Equity")], [("A", "Energy")])
+        for rec in (iwv, nasdaq):
+            wrong = [None, {}, dict(rec, kind="grouped"), dict(rec, source="massive"),
+                     dict(rec, session="2026-03-26"), dict(rec, url=None), dict(rec, fetched_at=""),
+                     dict(rec, fetched_at="2026-03-27T12:00:00Z")]
+            if rec is iwv:
+                wrong.extend([dict(rec, body=None), dict(rec, body=""), dict(rec, body="not a CSV"),
+                              dict(rec, as_of=[])])
+            else:
+                wrong.extend(dict(rec, rows=rows) for rows in (
+                    [], [None], [{"symbol": "A"}], [{"symbol": "", "sector": "Energy"}],
+                    [{"symbol": "A", "sector": 1}]))
+            for bad in wrong:
+                with tempfile.TemporaryDirectory() as d, self.subTest(kind=rec["kind"], bad=bad):
+                    name = record.filename(rec)
+                    path = os.path.join(d, name)
+                    digest = hashlib.sha256(record.canonical(bad).encode()).hexdigest()
+                    with open(path, "w") as f:
+                        f.write(record.canonical({"record": bad, "sha256": digest}))
+                    with self.assertRaisesRegex(sectors.RefusedRecording, name):
+                        sectors.verify_recording(path, rec["kind"])
+
+    def test_replay_refuses_misfiled_sector_headers(self):
+        for rec in records([("A", "Energy", "Equity")], [("A", "Energy")]):
+            name = record.filename(rec)
+            for bad in (None, {}, dict(rec, source="massive"), dict(rec, session="2026-03-26")):
+                with self.subTest(name=name, bad=bad), self.assertRaisesRegex(sectors.RefusedRecording, name):
+                    sectors.latest("", rec["kind"], D(2026, 3, 27), paths=[name], read=lambda _: bad)
+
     def test_a_rerun_checks_the_screener_recording_a_row_at_a_time(self):
         # The screener recording is a list of rows: its rerun check never reads it whole. The iShares recording is
         # one text, which a check must hold whole anyway.
@@ -226,13 +322,12 @@ class RecordTest(unittest.TestCase):
                 record.write(d, rec)
             screener_path = os.path.join(d, "sectors-nasdaq_2026-03-27.json")
             get, _ = getter()
-            real_read, real_verify = record.read, record.verify
-            read, verified = [], []
-            with mock.patch.object(record, "read", lambda p, *a, **k: read.append(p) or real_read(p, *a, **k)), \
-                    mock.patch.object(record, "verify", lambda p, *a, **k: verified.append((p, k)) or real_verify(p, *a, **k)):
+            with mock.patch.object(record, "read", wraps=record.read) as read, \
+                    mock.patch.object(record, "stream_checked", wraps=record.stream_checked) as stream:
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
-            self.assertNotIn(screener_path, read)
-            self.assertEqual(verified, [(screener_path, {"key": "rows"})])
+            self.assertNotIn(mock.call(screener_path), read.call_args_list)
+            stream.assert_called_once_with(screener_path, mock.ANY, key="rows")
+            self.assertEqual(stream.call_args.args[1]["source"], sectors.NASDAQ_SOURCE)
 
     def test_a_corrupt_recording_found_on_a_rerun_is_refused_with_nothing_fetched_or_written(self):
         for kind in ("sectors-iwv", "sectors-nasdaq"):
@@ -349,6 +444,25 @@ class RecordTest(unittest.TestCase):
 
 
 class LatestTest(unittest.TestCase):
+    def test_latest_propagates_a_directory_read_error(self):
+        with mock.patch("os.scandir", side_effect=OSError("sector scan failed")), self.assertRaisesRegex(
+                OSError, "sector scan failed"):
+            sectors.latest("data", "sectors-iwv", D(2026, 3, 27))
+
+    def test_replay_refuses_duplicate_sector_dates_in_either_order(self):
+        iwv, _ = records([("A", "Energy", "Equity")], [])
+        name = record.filename(iwv)
+        alias = "sectors-iwv_20260327.json"
+        for paths in ([name, alias], [alias, name], [name, name]):
+            with self.subTest(paths=paths), self.assertRaises(sectors.RefusedRecording):
+                sectors.latest("", "sectors-iwv", D(2026, 3, 27), paths=paths, read=lambda _: iwv)
+
+    def test_sector_recording_day_requires_the_complete_name(self):
+        for name in (None, "", "sectors-iwv_.json", "sectors-iwv_2026-02-30.json",
+                     "sectors-iwv_2026-03-27.part", "sectors-xxx_2026-03-27.json"):
+            with self.subTest(name=name), self.assertRaisesRegex(sectors.RefusedRecording, "invalid sector recording name"):
+                sectors.recording_day(name, "sectors-iwv")
+
     def test_the_latest_recording_on_or_before_the_session_within_the_age_limit(self):
         with tempfile.TemporaryDirectory() as d:
             for session in ("2026-03-20", "2026-03-25", "2026-03-30"):
