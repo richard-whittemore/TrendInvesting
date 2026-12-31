@@ -3077,6 +3077,55 @@ def _broker_order_key(order_id):
         return None
 
 
+def _report_identity_problem(kind, payload):
+    """Why the order IBKR's report (a lifecycle or fill input of kind) is on cannot be told, or None if it can.
+
+    A lifecycle report states its IBKR order ID (reports.LIFECYCLE_FIELDS)
+    and a fill its client order ID (internal/event TargetWeightFillPayload),
+    so either missing, or any order ID or client order ID it states that
+    cannot be read (_broker_order_key, text that is not empty), leaves its
+    order unknown. A fill need state no IBKR order ID. Any other input kind
+    has no problem here.
+    """
+    if kind not in (LIFECYCLE_TYPE, FILL_TYPE):
+        return None
+    if not isinstance(payload, dict):
+        return "with a payload that is not an object"
+    if "client_order_id" in payload and not _is_text(payload["client_order_id"]):
+        return "with a client_order_id that is not text or is empty"
+    if kind == FILL_TYPE and "client_order_id" not in payload:
+        return "with no client_order_id"
+    if (kind == LIFECYCLE_TYPE or "order_id" in payload) and _broker_order_key(payload.get("order_id")) is None:
+        return "whose IBKR order ID is missing or cannot be read"
+    return None
+
+
+def _refuse_unreadable_report_identity(waiting, queued, named):
+    """Refuse (ResolveRefused) a settlement when the waiting input or any queued report's order cannot be told.
+
+    Every queued report is read (_report_identity_problem), whatever
+    settlement or set-aside text names its ID, before anything is set
+    aside, recorded or struck, so no settlement is ever written on, or
+    finished past, a report whose order is unknown: a retry of a settled
+    report could not show it adds nothing for that order, and the restart
+    journal could seed its status on the wrong order. Such an entry is
+    never set aside with set_aside_malformed either. The refusal carries
+    named, the set-aside texts the input's settlements name, for their
+    notices (docs/manual/redelivery.md, "Who runs the commands"; fail
+    closed, AGENTS.md rule 5).
+    """
+    reports = [("the waiting input", waiting.get("id"), waiting.get("type"), waiting.get("payload"))] + [
+        ("outbox entry", e["id"], e["event_type"], e["payload"]) for e in queued]
+    for where, ident, kind, payload in reports:
+        problem = _report_identity_problem(kind, payload)
+        if problem:
+            raise ResolveRefused(
+                "this command changed nothing: {} {} is a report from IBKR {}, so the order it is on cannot be "
+                "told, and it cannot be set aside with --set-aside-malformed. Leave the adapter stopped and start "
+                "nothing; keep the files as they are, check IBKR's orders and executions and give this message "
+                "to the supervisor".format(where, _shown_id(ident), problem), named)
+
+
 def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed, listed):
     """Refuse (ResolveRefused) a retry of a settled report's settlement that would add anything to it.
 
@@ -3095,11 +3144,11 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
     journal keys an order by) refuses it. That last holds whatever the
     session-bounded log search (run_logs) returns: the settlement's own
     cancellation can end the order and leave its run's log out of the
-    search. A queued report whose IBKR order ID cannot be read
-    (_broker_order_key), or a lifecycle report's that is missing (every one
-    states it, reports.LIFECYCLE_FIELDS; a fill states none), counts as
-    naming one; such an ID in the settlement itself refuses every retry,
-    whatever is queued, since which order that report is on is unknown. An entry
+    search. A report in the settlement itself whose order cannot be told
+    (_report_identity_problem; a settlement an earlier build recorded)
+    refuses every retry, whatever is queued, since which order that report
+    is on is unknown; a queued one is refused before this, on every
+    settlement (_refuse_unreadable_report_identity). An entry
     queued under input_id itself must be the settled input, compared as the
     loop compares one (loop.AdapterLoop._is_settled_copy; ADR 0027, the
     restart model), or the retry is refused. No addition is exempt: the
@@ -3124,23 +3173,22 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
         cids.update(line["unsent"])
         for record in [line["input"]] + line["outbox"]:
             payload = record.get("payload")
+            kind = record.get("type", record.get("event_type"))
+            if _report_identity_problem(kind, payload):
+                unread = record
             if not isinstance(payload, dict):
                 continue
             if _is_text(payload.get("client_order_id")):
                 cids.add(payload["client_order_id"])
-            kind = record.get("type", record.get("event_type"))
-            if "order_id" in payload or kind == LIFECYCLE_TYPE:
-                key = _broker_order_key(payload.get("order_id"))
-                if key is not None:
-                    keys.add(key)
-                elif kind in (LIFECYCLE_TYPE, FILL_TYPE):
-                    unread = record
+            key = _broker_order_key(payload.get("order_id"))
+            if key is not None:
+                keys.add(key)
     if unread:
         raise ResolveRefused(
             "this command changed nothing: input {} is already settled in .run-ended and its settlement holds report "
-            "{} whose IBKR order ID is missing or cannot be read, so which order it is on is unknown and no retry "
-            "can show it adds nothing for that order. Leave the adapter stopped and start nothing; keep the files "
-            "as they are, check IBKR's orders and executions and give this message to the "
+            "{} whose IBKR order ID or client order ID is missing or cannot be read, so which order it is on is "
+            "unknown and no retry can show it adds nothing for that order. Leave the adapter stopped and start "
+            "nothing; keep the files as they are, check IBKR's orders and executions and give this message to the "
             "supervisor".format(_shown_id(input_id), _shown_id(unread.get("id"))), named)
 
     def names_a_settled_order(entry):
@@ -3208,7 +3256,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     not a regular file (a link, dangling or not, a FIFO or a folder), read
     only as the file inspected (PendingInput.run_of_for_owner). A retry must match the
     recorded input and any of its recorded outbox entries still queued,
-    type for type as JSON (AGENTS.md rule 5). A retry for a settled
+    type for type as JSON (AGENTS.md rule 5). A waiting input or queued
+    report whose order cannot be told refuses with nothing changed, never
+    set aside (_refuse_unreadable_report_identity). A retry for a settled
     lifecycle or fill input that would list anything new refuses with
     nothing changed (_refuse_settled_report_additions). If the pending file has
     changed at the check before recording, the command also refuses
@@ -3345,6 +3395,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # AGENTS.md).
         texts = outbox.load_texts()
         queued = [e for e, _ in texts]
+        _refuse_unreadable_report_identity(waiting, queued, named)
         retirements, malformed = _queued_retirements(queued)
         if malformed and not set_aside_malformed:
             raise _not_a_queued_retirement(outbox.path, malformed[0])
@@ -3378,18 +3429,6 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]
-        # A report's client order ID that is not text names no order this
-        # adapter could have released, and cannot be told from one, so the
-        # command refuses rather than guess whose report it is (fail closed,
-        # AGENTS.md rule 5).
-        for e in queued:
-            if (e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)
-                    and "client_order_id" in e["payload"] and not _is_text(e["payload"]["client_order_id"])):
-                raise ResolveRefused(
-                    "this command changed nothing: outbox entry {} is a report from IBKR with a client_order_id "
-                    "that is not text, so the order it is on cannot be told. Leave the adapter stopped and start "
-                    "nothing; keep the files as they are, check IBKR's orders and executions and give this message "
-                    "to the supervisor".format(_shown_id(e["id"])), named)
         behind = [e for e in queued if e["id"] != input_id and e["id"] not in recorded and e["id"] not in aside
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)

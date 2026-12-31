@@ -43,8 +43,12 @@ def lifecycle(ident, status, cid=ORDER, *, fractional=False):
 
 
 class ReportRetryTests(unittest.TestCase):
-    def left_by_an_earlier_run(self, version=2, *, sell=False, session=False, only=False, recorded_at=None):
-        """An earlier run released ORDER (and OTHER unless sell or only) and left a report input awaiting its reply."""
+    def left_by_an_earlier_run(self, version=2, *, sell=False, session=False, only=False, recorded_at=None,
+                               change=None):
+        """An earlier run released ORDER (and OTHER unless sell or only) and left a report input awaiting its reply.
+
+        change, if given, is applied to the waiting report's payload before it is queued.
+        """
         site = self.site = test_loop.LoopTests()
         self.addCleanup(site.doCleanups)
         site.setUp()
@@ -70,6 +74,8 @@ class ReportRetryTests(unittest.TestCase):
             entry = lifecycle("ibkr:report:9", "canceled" if sell else "submitted", fractional=version == 4)
             if sell:
                 entry["payload"]["side"] = "sell"
+        if change:
+            change(entry["payload"])
         self.outbox.append(entry)
         self.waiting = site.loop()._envelope(entry, site.engine)
         if recorded_at:
@@ -97,14 +103,24 @@ class ReportRetryTests(unittest.TestCase):
                 self.resolve(aside=aside)
         self.assertEqual(self.pending.load(), self.waiting)
 
-    def assert_refused_unchanged(self, *, aside=False, cause="this retry would list new entries"):
-        """The retry refuses before any write, twice, with every file byte for byte as it was."""
+    def interrupt_as_an_earlier_build(self, step, *, aside=False):
+        """interrupt, by a build that recorded a settlement without reading each report's order identity."""
+        with mock.patch.object(relay, "_report_identity_problem", return_value=None, create=True):
+            self.interrupt(step, aside=aside)
+
+    def assert_refused_unchanged(self, *, aside=False, cause="this retry would list new entries", settled=True):
+        """The command refuses before any write, twice, with every file byte for byte as it was.
+
+        settled: the refusal names the input as already settled in .run-ended.
+        """
         before = snapshot(self.site.dir.name)
         for _ in range(2):
             with writers_watched() as writes, self.assertRaises(relay.ResolveRefused) as caught:
                 self.resolve(aside=aside)
-            for part in ("this command changed nothing", self.ident, "already settled in .run-ended",
-                         cause, "Leave the adapter stopped"):
+            parts = ["this command changed nothing", cause, "Leave the adapter stopped"]
+            if settled:
+                parts += [self.ident, "already settled in .run-ended"]
+            for part in parts:
                 self.assertIn(part, str(caught.exception))
             for write in writes:
                 write.assert_not_called()
@@ -297,7 +313,7 @@ class ReportRetryTests(unittest.TestCase):
                 late = lifecycle("late", "submitted", "tw-paper-9")
                 late["payload"]["order_id"] = order_id
                 self.outbox.append(late)
-                self.assert_refused_unchanged()
+                self.unreadable_identity()
 
     def test_a_settlement_holding_an_unreadable_broker_order_id_refuses_a_retry_with_a_queued_report(self):
         # The settlement's own cancellation states an IBKR order ID that
@@ -307,7 +323,7 @@ class ReportRetryTests(unittest.TestCase):
         cancel = lifecycle("cancel", "canceled")
         cancel["payload"]["order_id"] = "order:11:8x"
         self.outbox.append(cancel)
-        self.interrupt("clear")
+        self.interrupt_as_an_earlier_build("clear")
         late = lifecycle("late", "submitted", "tw-paper-9")
         late["payload"]["order_id"] = "order:11:8"
         self.outbox.append(late)
@@ -323,7 +339,7 @@ class ReportRetryTests(unittest.TestCase):
         late = lifecycle("late", "submitted", "tw-paper-9")
         del late["payload"]["order_id"]
         self.outbox.append(late)
-        self.assert_refused_unchanged()
+        self.unreadable_identity()
 
     def test_a_queued_fill_on_an_unnamed_order_still_stays_queued(self):
         # A fill states no IBKR order ID, so its absence names nothing.
@@ -353,8 +369,138 @@ class ReportRetryTests(unittest.TestCase):
                     else:
                         cancel["payload"]["order_id"] = order_id
                     self.outbox.append(cancel)
+                    self.interrupt_as_an_earlier_build(stop)
+                    if stop == "strike_all":
+                        # Still queued, so it is read as every queued report is.
+                        self.unreadable_identity()
+                    else:
+                        self.assert_refused_unchanged(cause="cannot be read")
+
+    def unreadable_identity(self, *, aside=False):
+        """The command refuses a report whose order cannot be told, twice, writing nothing, whatever the flag."""
+        # A first run's lock is not a change it makes to the input's files.
+        Path(self.pending.lock_path).touch()
+        self.assert_refused_unchanged(aside=aside, cause="cannot be set aside with --set-aside-malformed",
+                                      settled=False)
+
+    def test_a_queued_report_with_an_unreadable_broker_order_id_under_another_settlements_id_is_refused(self):
+        # The ID another settlement lists says nothing of which order the
+        # report is on (fail closed, AGENTS.md rule 5).
+        for stop in ("strike_all", "clear"):
+            with self.subTest(stop=stop):
+                self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+                self.outbox.append(lifecycle("cancel", "canceled"))
+                self.interrupt(stop)
+                [line] = self.pending.run_ended()
+                elsewhere = lifecycle("elsewhere", "canceled", "tw-paper-9")
+                elsewhere["payload"]["order_id"] = "order:11:9"
+                self.pending.record_run_ended(dict(line, input=dict(line["input"], id="ibkr:report:other"),
+                                                   outbox=[elsewhere]))
+                late = lifecycle("elsewhere", "submitted", "tw-paper-9")
+                late["payload"]["order_id"] = 7
+                self.outbox.append(late)
+                self.unreadable_identity()
+
+    def test_a_set_aside_status_report_with_no_broker_order_id_is_refused(self):
+        # Named as a retirement, so the first settlement set its text aside;
+        # still queued after a stop, it is a status report whose order cannot
+        # be told (fail closed, AGENTS.md rule 5).
+        self.left_by_an_earlier_run()
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        odd = lifecycle(relay.RETIRED_ID + "tw-odd", "submitted", "tw-paper-9")
+        del odd["payload"]["order_id"]
+        self.outbox.append(odd)
+        self.interrupt_as_an_earlier_build("strike_all", aside=True)
+        [line] = self.pending.run_ended()
+        self.assertEqual(len(line["set_aside"]), 1)
+        self.unreadable_identity(aside=True)
+
+    def test_a_queued_fill_with_no_client_order_id_or_one_that_is_not_text_is_refused(self):
+        # A fill names its order only by its client order ID
+        # (internal/event TargetWeightFillPayload), so one without a usable
+        # one cannot be told from a fill on a settled order.
+        for value in ("missing", "", None, ["tw-paper-9"]):
+            for stop in ("strike_all", "clear"):
+                with self.subTest(value=value, stop=stop):
+                    self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+                    self.outbox.append(lifecycle("cancel", "canceled"))
                     self.interrupt(stop)
-                    self.assert_refused_unchanged(cause="cannot be read")
+                    payload = fill_payload("e.9.01", ACCOUNT)
+                    if value == "missing":
+                        payload.pop("client_order_id", None)
+                    else:
+                        payload["client_order_id"] = value
+                    self.outbox.append(dict(id="fill-9", event_type=relay.FILL_TYPE, schema_version=5,
+                                            event_time=payload["filled_at"], payload=payload))
+                    self.unreadable_identity()
+
+    def test_a_settled_fill_with_no_client_order_id_refuses_any_retry(self):
+        # Which order the settled fill is on is unknown, so no retry can show
+        # it adds nothing for that order (fail closed, AGENTS.md rule 5).
+        for value in ("missing", ["tw-paper-1"]):
+            def change(payload):
+                if value == "missing":
+                    del payload["client_order_id"]
+                else:
+                    payload["client_order_id"] = value
+
+            for stop in ("strike_all", "clear"):
+                with self.subTest(value=value, input=True, stop=stop):
+                    # The waiting input is read on every run.
+                    self.left_by_an_earlier_run(5, only=True, recorded_at=TUESDAY, change=change)
+                    self.outbox.append(lifecycle("cancel", "canceled"))
+                    self.interrupt_as_an_earlier_build(stop)
+                    self.unreadable_identity()
+            with self.subTest(value=value, input=False):
+                # A fill an earlier build listed with the settlement.
+                self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+                self.outbox.append(lifecycle("cancel", "canceled"))
+                self.interrupt("clear")
+                [line] = self.pending.run_ended()
+                payload = dict(fill_payload("e.1.01", ACCOUNT), client_order_id=ORDER)
+                change(payload)
+                fill = dict(id="fill-1", event_type=relay.FILL_TYPE, schema_version=5,
+                            event_time=payload["filled_at"], payload=payload)
+                Path(self.pending.run_ended_path).write_text("")
+                self.pending.record_run_ended(dict(line, outbox=line["outbox"] + [fill]))
+                self.assert_refused_unchanged(cause="cannot be read")
+
+    def test_a_first_settlement_with_a_report_whose_order_cannot_be_told_writes_nothing(self):
+        # Refused before the first write, so no settlement is recorded that a
+        # retry would then have to refuse (fail closed, AGENTS.md rule 5).
+        def no_order_id(payload):
+            del payload["order_id"]
+
+        def bad_order_id(payload):
+            payload["order_id"] = "order:11:8x"
+
+        def no_client_order_id(payload):
+            del payload["client_order_id"]
+
+        cases = [(2, no_order_id, None), (2, bad_order_id, None), (5, no_client_order_id, None),
+                 (2, None, no_order_id), (2, None, bad_order_id)]
+        for version, waiting, queued in cases:
+            with self.subTest(version=version, waiting=waiting and waiting.__name__,
+                              queued=queued and queued.__name__):
+                self.left_by_an_earlier_run(version, change=waiting)
+                cancel = lifecycle("cancel", "canceled")
+                if queued:
+                    queued(cancel["payload"])
+                self.outbox.append(cancel)
+                self.unreadable_identity()
+                self.assertEqual(self.pending.run_ended(), [])
+
+    def test_a_retirement_named_status_report_with_a_client_order_id_not_text_cannot_be_set_aside(self):
+        # The owner's --set-aside-malformed remedy does not apply: the
+        # command refuses either way, with the same message.
+        for aside in (False, True):
+            with self.subTest(aside=aside):
+                self.left_by_an_earlier_run()
+                odd = lifecycle(relay.RETIRED_ID + "tw-odd", "submitted")
+                odd["payload"]["client_order_id"] = ["tw-paper-1"]
+                self.outbox.append(odd)
+                self.unreadable_identity(aside=aside)
+                self.assertEqual(self.pending.run_ended(), [])
 
     def test_a_report_with_a_client_order_id_that_is_not_text_is_refused_with_the_notices(self):
         for value in (["tw-paper-1"], {"id": "tw-paper-1"}):

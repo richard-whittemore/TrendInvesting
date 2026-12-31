@@ -380,23 +380,40 @@ covers a report, a retirement or a set-aside text the settlement would
 list, and any queued report on an order the settlement names (its input,
 its listed entries or its unsent orders, by client order ID or by IBKR
 order ID), even when the earlier run's log is no longer searched because
-the settlement's own cancellation ended its last open order. A queued
-report whose IBKR order ID cannot be read, or a queued status report with
-none (every status report states one; a fill states none), counts as
-naming one. A settlement whose own report has an IBKR order ID that is
-missing or cannot be read refuses every retry, whatever is queued, with
-**"… whose IBKR order ID is missing or cannot be read"**: which order that
-report is on is unknown. A queued report whose client order ID is not
-text refuses too, with **"… with a client_order_id that is not text"**,
-for the first run of the command as for a retry. A repeated cancellation is refused too: nothing is exempt. An
+the settlement's own cancellation ended its last open order. A
+repeated cancellation is refused too: nothing is exempt. A settlement
+whose own report's order cannot be told (an IBKR order ID, or a fill's
+client order ID, that is missing or cannot be read, as only an older
+build could record) refuses every retry, whatever is queued, with **"…
+whose IBKR order ID or client order ID is missing or cannot be read"**. An
 outbox entry under the waiting input's own ID that is not that settled
 report (a changed status or fill) refuses with **"… does not match the
-settled input"**, also changing no file. On any refusal once the
-settlement matches the waiting input (these, a changed copy of a listed
-entry, or a queued report this build cannot read) the command still
-prints the notice for each entry the settlement already set aside,
-masked and with any character a terminal cannot print escaped, as it
-does when it settles.
+settled input"**, also changing no file.
+
+**A report whose order cannot be told stops every run.** On every run of
+`resolve --run-ended`, the first as well as a retry and whatever the
+waiting input is, the command reads the waiting input, if it is a report
+from IBKR, and every report queued in the outbox, whichever settlement or
+set-aside text names its entry ID. A status report must state an IBKR
+order ID it can read (`order:` then two numbers) and a fill a client
+order ID that is text and not empty; a fill need state no IBKR order ID,
+but one it states must be readable, and a client order ID a status report
+states must be text and not empty. Any other refuses with **"this command
+changed nothing: … is a report from IBKR …, so the order it is on cannot
+be told, and it cannot be set aside with --set-aside-malformed"**, before
+anything is set aside, recorded, struck or cleared, so no settlement is
+written that a retry would then refuse. Such an entry cannot be set aside
+with `--set-aside-malformed`, even when its entry ID starts with
+`order-retired:`: the command refuses with the flag as without it. Give
+the message to the supervisor.
+
+On the refusals above, and on a changed copy of a listed entry
+(**"does not match the settlement record"**) or a queued report this
+build cannot read (**"nothing is settled: …"**), the command still prints
+the notice for each entry the settlement already set aside, masked and
+with any character a terminal cannot print escaped, as it does when it
+settles. Other refusals print no notice; the entries stay named in
+`PENDING_FILE.run-ended` and kept in the `.outbox.set-aside` file.
 
 So after an interrupted `resolve --run-ended` (an error, a stop or
 **SettledNotCleared**), run the same command again **before any start**.
@@ -472,9 +489,14 @@ and after a crash.
   cancellation ended (also when the earlier run's log is no longer searched,
   and when only the IBKR order ID matches), a cancellation a stopped start
   queued, a repeated cancellation, an unrelated report, a retirement or a
-  set-aside text; a queued status report with no IBKR order ID; a settlement
-  whose report's IBKR order ID is missing or unreadable, whatever is queued;
-  a report whose client order ID is not text. Earlier refusals still print
+  set-aside text; a settlement whose report's IBKR order ID, or a fill's
+  client order ID, is missing or unreadable, whatever is queued. On the first
+  run as on a retry, the waiting input or any queued report whose order
+  cannot be told (a status report with no readable IBKR order ID, a fill with
+  no client order ID, a client order ID that is not text) refuses with every
+  file unchanged, also under another settlement's entry ID, under an
+  `order-retired:` ID already set aside, and with `--set-aside-malformed`.
+  Earlier refusals still print
   the set-aside notices, even for an ID no terminal can print. A retry with
   nothing new still finishes, a queued fill on an order nothing names stays
   queued, and a session input's retry still lists a new report.
@@ -718,7 +740,8 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | The adapter stops (at startup or while running) or `resolve --run-ended` refuses, naming `.run-ended` and one or two line numbers | An outbox ID occurs twice or also names a settled input, one ID names different inputs, or a repeat for the same input and run adds no new outbox entry or set-aside text. The message counts blank lines. Delivery stays paused and the command leaves the evidence intact. | Leave the adapter stopped. Keep the files as they are. Check IBKR's open orders, executions and order history for the orders involved. Give the developer the message and the line numbers. |
-| `resolve --run-ended` refuses with "this command changed nothing: input ... is already settled in .run-ended and this retry would list new entries (...)" | The waiting input is an IBKR order report already settled, and this retry would list something new: an entry behind it, a set-aside text, or a queued report on an order the settlement names (a status report with no IBKR order ID, or one that cannot be read, counts as naming one). The same stop says "whose IBKR order ID is missing or cannot be read" when the settlement's own report has no readable IBKR order ID, and "with a client_order_id that is not text" for such a queued report. A second line would repeat the report, which can overwrite a later status of its order, so every addition is refused ("Who runs the commands"). It also prints the notices of entries the settlement already set aside. Nothing is set aside, recorded, struck or removed. | Leave the adapter stopped and start nothing. Keep the files as they are. Check IBKR's open orders, executions and order history for the orders named. Give the message to the supervisor and wait: the remedy for a retry refused after a start is not built yet. |
+| `resolve --run-ended` refuses with "this command changed nothing: input ... is already settled in .run-ended and this retry would list new entries (...)" | The waiting input is an IBKR order report already settled, and this retry would list something new: an entry behind it, a set-aside text, or a queued report on an order the settlement names. The same stop says "whose IBKR order ID or client order ID is missing or cannot be read" when the settlement's own report names no order that can be read (only an older build could record one). A second line would repeat the report, which can overwrite a later status of its order, so every addition is refused ("Who runs the commands"). It also prints the notices of entries the settlement already set aside. Nothing is set aside, recorded, struck or removed. | Leave the adapter stopped and start nothing. Keep the files as they are. Check IBKR's open orders, executions and order history for the orders named. Give the message to the supervisor and wait: the remedy for a retry refused after a start is not built yet. |
+| `resolve --run-ended` refuses with "this command changed nothing: ... is a report from IBKR ..., so the order it is on cannot be told, and it cannot be set aside with --set-aside-malformed" (for example "with a client_order_id that is not text or is empty", "with no client_order_id" or "whose IBKR order ID is missing or cannot be read") | On any run of the command, the first as well as a retry and whatever the waiting input is, the waiting input or an entry queued in the outbox is a report from IBKR whose order cannot be told: a client order ID that is not text or is empty, a fill with no client order ID, or a status report (or a fill that states one) whose IBKR order ID is missing or cannot be read. It is checked whatever settlement or set-aside text names the entry's ID ("Who runs the commands"). Nothing is set aside, recorded, struck or removed. Such an entry cannot be set aside with `--set-aside-malformed`, even under an `order-retired:` ID: the command refuses with the flag as without it. | Leave the adapter stopped and start nothing. Keep the files as they are; never edit or delete the entry by hand. Check IBKR's open orders, executions and order history. Give the message to the supervisor and wait: the remedy is not built yet. |
 | `resolve --run-ended` refuses with "this command changed nothing: input ... is already settled in .run-ended and outbox entry ... under its ID does not match the settled input" | The waiting input is an IBKR order report already settled, and the outbox holds a different entry (a changed status or fill) under its ID ("Who runs the commands"). Nothing is set aside, recorded, struck or removed. | Leave the adapter stopped and start nothing. Keep the files as they are. Check IBKR's open orders, executions and order history for the order. Give the message to the supervisor and wait: the remedy is not built yet. |
 | The adapter stops with "input ... is in .run-ended: replay stopped." | A settlement names the ID awaiting the current run's reply, either as its input or in its list of outbox entries. At startup or on a later drain, the adapter stops before asking for that reply again and leaves the input pending. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. Do not run `resolve --run-ended` for this [stop](ibkr-adapter.md#every-stop-and-the-command-that-settles-it). |
 | The adapter stops with "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The replay check rejects a missing, empty or non-text pending ID. It also rejects a lone surrogate in the pending ID or any input or outbox ID in the settlement file. The engine would read it as a replacement character, so two different IDs could mean the same input. The check leaves the input pending and sends or removes nothing. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. |

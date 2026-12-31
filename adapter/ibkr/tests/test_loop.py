@@ -5879,7 +5879,7 @@ class LoopTests(unittest.TestCase):
         second = self.left_waiting_by_the_first_run("session:2", commits=False)
         behind = {"id": "ibkr:execution.order.lifecycle:late", "event_type": LIFECYCLE_TYPE, "schema_version": 2,
                   "event_time": "2026-10-16T20:00:01Z",
-                  "payload": {"client_order_id": "tw-paper-1", "status": "canceled",
+                  "payload": {"client_order_id": "tw-paper-1", "order_id": "order:11:7", "status": "canceled",
                               "occurred_at": "2026-10-16T20:00:01Z"}}
         Outbox(self.pending + OUTBOX_SUFFIX).append(behind)
         self.assertEqual(relay_main(["resolve", "--run-ended", self.pending, "session:2", "--journal",
@@ -5911,7 +5911,7 @@ class LoopTests(unittest.TestCase):
         outbox = Outbox(self.pending + OUTBOX_SUFFIX)
         report = {"id": "ibkr:execution.order.lifecycle:late", "event_type": LIFECYCLE_TYPE, "schema_version": 2,
                   "event_time": "2026-10-16T20:00:01Z",
-                  "payload": {"client_order_id": "tw-paper-1", "status": "canceled",
+                  "payload": {"client_order_id": "tw-paper-1", "order_id": "order:11:7", "status": "canceled",
                               "occurred_at": "2026-10-16T20:00:01Z"}}
         fresh = {"id": "session:3", "event_type": "market.session.closed", "schema_version": 1,
                  "event_time": SESSION_CLOSED, "payload": {"period_end": SESSION_CLOSED, "instrument_ids": ["SPY"]}}
@@ -6188,7 +6188,8 @@ class LoopTests(unittest.TestCase):
         outbox = Outbox(self.pending + OUTBOX_SUFFIX)
         behind = {"id": "ibkr:execution.order.lifecycle:late", "event_type": LIFECYCLE_TYPE, "schema_version": 2,
                   "event_time": "2026-10-16T20:00:01Z",
-                  "payload": {"client_order_id": "tw-paper-1", "occurred_at": "2026-10-16T20:00:01Z"}}
+                  "payload": {"client_order_id": "tw-paper-1", "order_id": "order:11:7",
+                              "occurred_at": "2026-10-16T20:00:01Z"}}
         outbox.append(behind)
         self.assertEqual(relay_main(["resolve", "--run-ended", self.pending, "session:2", "--journal",
                                      str(second.path), "--reason", "a fresh run after a reboot"]), 0)
