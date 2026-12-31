@@ -522,10 +522,14 @@ def adapter_suites(makefile):
     return found
 
 
-def raw_change(path, status=b"M", old=b"100644", new=b"100644"):
+PR_BLOBS = ("a" * 40, "b" * 40)
+MERGE_BLOBS = ("d" * 40, "e" * 40)
+
+
+def raw_change(path, status=b"M", old=b"100644", new=b"100644", *, blobs=PR_BLOBS):
     """One git diff --raw --no-abbrev -z record (docs/development.md, "What CI runs")."""
-    before = (b"0" if old == b"000000" else b"a") * 40
-    after = (b"0" if new == b"000000" else b"b") * 40
+    before = b"0" * 40 if old == b"000000" else blobs[0].encode("ascii")
+    after = b"0" * 40 if new == b"000000" else blobs[1].encode("ascii")
     return b":" + b" ".join((old, new, before, after, status)) + b"\0" + path + b"\0"
 
 
@@ -535,7 +539,8 @@ class ChangedPathsTest(unittest.TestCase):
     BASE, HEAD, MERGE = "a" * 40, "b" * 40, "c" * 40
 
     def check_output(self, expected, paths, event="pull_request", status=0, warning="",
-                     before=b"old", after=b"new", merged=None, merge_sha=MERGE, history=None):
+                     before=b"old", after=b"new", merged=None, merge_sha=MERGE, history=None,
+                     merged_before=b"base", merged_after=b"merged"):
         base, head, merge = self.BASE, self.HEAD, self.MERGE
         with tempfile.TemporaryDirectory() as folder:
             git = Path(folder, "git")
@@ -561,7 +566,7 @@ exit "$STATUS"
             Path(folder, "paths").write_bytes(paths)
             Path(folder, "merged").write_bytes(paths if merged is None else merged)
             Path(folder, "history").write_text(f"{merge} {base} {head}\n" if history is None else history)
-            for oid, blob in ((base, before), (head, after)):
+            for oid, blob in zip(PR_BLOBS + MERGE_BLOBS, (before, after, merged_before, merged_after)):
                 if blob is not None:
                     Path(folder, oid).write_bytes(blob)
             env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"],
@@ -619,6 +624,16 @@ exit "$STATUS"
             self.check_output("false", raw_change(b"README", b"A", old=b"000000"), after=binary)
         self.check_output("true", raw_change(b"docs/image.png"), before=binary, after=binary)
         self.check_output("true", raw_change(b"notes.md", b"A", old=b"000000"), before=None, after="✓".encode())
+
+    def test_bad_prose_only_in_the_merge_diff_requires_the_full_set(self):
+        edit = raw_change(b"docs/notes.md")
+        merged = raw_change(b"docs/notes.md", blobs=MERGE_BLOBS)
+        self.check_output("true", edit, merged=merged)
+        for blob in (b"bad\0", b"bad\xff", None):
+            with self.subTest(blob=blob, side="before"):
+                self.check_output("false", edit, merged=merged, merged_before=blob)
+            with self.subTest(blob=blob, side="after"):
+                self.check_output("false", edit, merged=merged, merged_after=blob)
 
     def test_only_regular_non_executable_files_on_each_side_qualify(self):
         for mode in (b"100755", b"120000", b"160000"):
@@ -678,10 +693,18 @@ exit "$STATUS"
             for token in tokens[start:]:
                 self.assertRegex(token, r'^(?:"[^"\\]*"|`[^`]*`)$', f"{filename}: unresolved documentation path")
             parts = [token[1:-1] for token in tokens[start:]]
+            prefix = tokens[:start]
             # writeDeclarations builds a temporary ADR tree, including deliberately
             # invalid references (cmd/engine/shadow_test.go, TestADeclarationMustCiteAnExistingSection).
-            if filename == "shadow_test.go" and tokens[:start] == ["repo"] and parts == ["docs", "adr"]:
+            if (filename == "shadow_test.go" and prefix == ["repo"]
+                    and parts in (["docs", "adr"], ["docs", "adr", "0026-test.md"])):
                 continue
+            self.assertIn(prefix, (["root"], ['".."', '".."']), f"{filename}: unresolved documentation root")
+            # An enclosing call can change the joined path. Count only Go syntax,
+            # ignoring parentheses in comments and literals (docs/development.md, "What CI runs").
+            code = re.sub(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                          "", text[:match.start()], flags=re.S)
+            self.assertEqual(code.count("("), code.count(")"), f"{filename}: nested documentation join")
             names.add("/".join(parts))
         if filename == "shadow_test.go":
             names.difference_update({"docs/adr/0026-test.md", "docs/adr/0099-absent.md",
@@ -711,9 +734,16 @@ exit "$STATUS"
         with self.assertRaises(AssertionError):
             self.engine_doc_paths("shadow_test.go", '"docs/adr"')
 
+    def test_joined_engine_docs_require_a_known_repository_root(self):
+        for prefix in ('"..", "..", "archive"', 'root, "archive"', '".."', 'other'):
+            with self.subTest(prefix=prefix), self.assertRaises(AssertionError):
+                self.engine_doc_paths("example.go", f'filepath.Join({prefix}, "docs", "manual", "engine.md")')
+
     def test_docs_literals_outside_resolved_joins_fail_the_inventory(self):
         source = 'package engine\nvar known = filepath.Join(root, "docs", "manual", "engine.md")\n'
         for expr in ('filepath.Join(repoRoot(t), "docs", "manual", "restart.md")',
+                     'filepath.Join(filepath.Dir(filepath.Join(root, "docs", "manual", "engine.md")), "restart.md")',
+                     'filepath.Join(\n    "archive", /* ) */\n    filepath.Join(root, "docs", "manual", "engine.md"),\n)',
                      'filepath.Join(root, "docs", manual, "restart.md")',
                      'filepath.Join("docs" + suffix, "docs", "manual", "engine.md")',
                      'other.Join(root, "docs", "manual", "restart.md")', '`docs`'):
