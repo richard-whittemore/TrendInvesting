@@ -9,8 +9,9 @@
 # - the install advice links the pinned release and never suggests brew;
 # - the pin is set once, at workflow level, and the job that runs make
 #   check-main-ci installs the checksum-verified release;
-# - the same workflow cancels only the jobs of a pull request's replaced head;
-#   on main it never cancels a run that has started, only a waiting one that a
+# - on a pull request, cancellation applies only to unfinished jobs that both
+#   runs start in the same concurrency group. On main the workflow never
+#   cancels a run that has started, only a waiting one that a
 #   newer one replaces (docs/development.md, "Local checks").
 set -eu
 
@@ -116,13 +117,12 @@ check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main-ci' | head -n 1 |
 [ "$install_line" -lt "$check_line" ] \
   || fail "the go-amd64 job installs the verified shellcheck after the step that runs make check-main-ci"
 
-# A push to a pull request cancels the unfinished jobs of the head it replaced,
-# and marking a draft ready cancels its light-set jobs, which the full run
-# repeats; a re-run keeps its event, so re-running an older run does the same
-# to the newer run, which only blocks the merge. No other event cancels a job:
-# a reopened pull request's jobs are for the same head, and they and a run on
-# main have groups of their own. A pull
-# request's groups are on the jobs and never on the whole workflow or on `go`:
+# Pushing to a pull request or marking a draft ready can cancel only
+# unfinished jobs that both runs start in the same concurrency group.
+# A re-run keeps its event, so re-running an older run can cancel matching
+# jobs in a newer run and block the merge. Reopened pull requests and runs
+# on main have groups of their own. A pull request's groups are on the jobs
+# and never on the whole workflow or on `go`:
 # `go` always runs, so a cancelled run would last until `go` got a runner, and
 # the new head's jobs would wait for it (docs/development.md, "Local checks").
 needed_jobs() {
@@ -141,7 +141,8 @@ printf '    needs:\n      - first\n\n      - second\n      # last job\n      - r
 second
 rule-surface-append-only" ] || fail "a blank line or comment cut short the needs list"
 
-needed=$(needed_jobs "$ci")
+# Several jobs need the same changed-paths output (docs/development.md, "What CI runs").
+needed=$(needed_jobs "$ci" | sort -u)
 [ -n "$needed" ] || fail "cannot read the gating jobs from ci.yml"
 for name in $needed; do
   job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")
