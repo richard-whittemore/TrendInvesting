@@ -749,18 +749,25 @@ in name order, keeping the other entries and two decimal places.
 The current file uses relative weights. The local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
-The weights use the partition from CI run `52866168997`, which started
-on 2026-12-30 UTC. These are the `cmd/engine` package times in seconds
-from that run, before rebalancing.
+The weights were first scaled from the partition of CI run `52866168997`
+(2026-12-30 UTC). They were rescaled again from the partition of CI run
+`52885817375`, which started on 2026-12-31 UTC with those weights. These
+are the `cmd/engine` package times in seconds from that run, before
+rebalancing.
 
 | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
 |---|---:|---:|---:|---:|
-| amd64 | 339.238 | 426.694 | 1132.448 | 413.491 |
-| arm64 | 318.365 | 692.403 | 1010.480 | 505.314 |
+| amd64 | 380.124 | 941.482 | 806.240 | 296.223 |
+| arm64 | 437.258 | 805.134 | 571.337 | 365.001 |
 
-Shard 3 supplied the reference scale of 574.00 local seconds per 1132.448
-CI seconds. Three unmeasured Git fixture tests kept their previous weights.
-Tests added since that CI run use their local seconds.
+Each shard's tests had 342.05 seconds of weight in that run. Shard 3
+kept the reference scale of 342.05 weight seconds per 806.240 CI
+seconds, so its weights did not change. Following the steps below, the
+other groups' weights were multiplied by 0.5423 (shard 1), 1.1677
+(shard 2) and 0.4527 (shard 4). Three tests missing from the file had
+the default weight of 4.84 and received their group's factor. The new
+partition predicts about 637 CI seconds (10.6 minutes) for each shard,
+a quarter of the larger per-shard times summed.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
