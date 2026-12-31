@@ -12,8 +12,8 @@ import (
 var (
 	errEarlierGroupUndecided = errors.New("earlier group undecided")
 	errUnsupportedOpening    = errors.New("the Momentum opening builder cannot state this input")
-	// The handler keeps no copy of the book it accepted, so nothing the
-	// opening is given can show that the book it reads is that one
+	// The builder does not yet check the book against the handler's
+	// accepted-approval record, so the opening still stops for a person
 	// (ADR 0030 §§1–2).
 	errStartingBookUnestablished = errors.New("the Momentum opening cannot establish the accepted approval's starting book")
 )

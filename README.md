@@ -397,8 +397,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string or whose run record names
-  an empty run, and a settlement too deeply nested to write or read
-  back; only a missing pending file
+  an empty run, a run record (`PENDING_FILE.run`) that is not a regular
+  file (a link, dangling or not, a FIFO or a folder), and a settlement too
+  deeply nested to write or read back; only a missing pending file
   counts as an input already settled. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
@@ -417,12 +418,17 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   already have released. At startup an unreadable delivery record can stop
   the adapter before that warning. Check IBKR for any orders a pending
   input may have released even then.
-  Before dropping any queued margin reading or urgent snapshot input
-  during a run, the adapter checks them all against every input committed
-  under their IDs in this run's log. A disagreement (even one hidden by
-  rounding), an unreadable log or a broken record hash chain stops the
-  adapter with nothing dropped.
-  Exact repeats are dropped together. The pending ID stays for replay.
+  **Startup stops for a person if any pending input file is present
+  alongside a queued margin reading or urgent snapshot input.** Even
+  a matching copy stops cleanup before replay or release of held reports.
+  On later turns the pending ID stays for replay. At startup and on
+  each turn, cleanup refuses margin readings with a retirement ID, run
+  tag or stream envelope. Before dropping anything it checks the remaining
+  candidates against every commit under their IDs in this run's log.
+  A disagreement (even one hidden by rounding), a lone surrogate in a
+  checked ID, an unreadable log or a broken record hash chain stops
+  cleanup with nothing dropped. Otherwise one write removes committed
+  copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
   Before replay, it checks the pending ID and every input and outbox ID
