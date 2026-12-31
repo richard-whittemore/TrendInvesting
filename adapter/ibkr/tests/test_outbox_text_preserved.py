@@ -213,6 +213,44 @@ class GuardStopsFirstTests(unittest.TestCase):
                 cleanup.assert_not_called()
 
 
+class CommittedMoreThanOnceTests(unittest.TestCase):
+    """More than one commit under an ID is never read as one (fail closed, AGENTS.md; ADR 0027 section 4)."""
+
+    def commit(self, sequence, figure):
+        return relay.CommittedInput(*(("margin", guard.MARGIN_READING_TYPE, 1, sequence,
+                                      dict(guard.reading("margin", nl=figure)["payload"]))
+                                     + (None,) * (len(relay.CommittedInput._fields) - 5)))
+
+    def test_the_log_view_judges_every_commit_under_the_id(self):
+        content = outbox_guard._content(guard.reading("margin", nl=100), "outbox")
+        refusal = outbox_guard.Refusal("margin", "outbox", "why", content)
+        same = {"margin": [self.commit(1, 100)]}
+        self.assertEqual(outbox_guard._log_view(refusal, same), "committed, same content")
+        for commits in ([self.commit(1, 7), self.commit(2, 100)], [self.commit(1, 100), self.commit(2, 100)]):
+            with self.subTest(commits=len(commits)):
+                self.assertEqual(outbox_guard._log_view(refusal, {"margin": commits}),
+                                 "committed more than once, could not be judged against the engine log")
+        self.assertEqual(outbox_guard._log_view(refusal, {}), "absent from the engine log on the first read")
+        self.assertEqual(outbox_guard._log_view(refusal, None), "could not be judged against the engine log")
+
+    def test_only_sequence_edges(self):
+        log = mock.Mock(inputs=[self.commit(1, 1), self.commit(2, 1), mock.Mock(id="other", sequence=3)])
+        self.assertIs(outbox_guard._only_sequence(log, "margin"), outbox_guard._MORE_THAN_ONE)
+        self.assertEqual(outbox_guard._only_sequence(log, "other"), 3)
+        self.assertIsNone(outbox_guard._only_sequence(log, "missing"))
+        self.assertIsNone(outbox_guard._only_sequence(log, None))
+        self.assertIsNone(outbox_guard._only_sequence(mock.Mock(inputs=[]), "margin"))
+
+    def test_the_handover_check_sends_the_person_to_ibkr_for_an_id_committed_twice(self):
+        site = guard.StartTests.fresh(self)
+        envelope = guard.StartTests.waiting(self, guard.reading("margin"), committed=False)
+        current = mock.Mock(inputs=[self.commit(1, 100)._replace(id=envelope["id"]),
+                                    self.commit(2, 100)._replace(id=envelope["id"])], released=[])
+        risk = outbox_guard._handover(site.pending, self.site.engine_log, current)
+        self.assertIn("committed more than once in the engine log; " + outbox_guard._CHECK_ANY, risk)
+        self.assertNotIn("released no orders", risk)
+
+
 class BatchedMarginReadingTests(unittest.TestCase):
     """A margin reading is only ever queued as an ordinary entry (docs/manual/ibkr-adapter.md, "The margin ratio")."""
 
@@ -290,6 +328,57 @@ class BatchedMarginReadingTests(unittest.TestCase):
         self.engine.decide(adapter._envelope(figure, relay.read_engine_log(self.site.engine_log)))
         adapter.outbox.append(self.shapes(adapter, figure)["run"])
         self.refused('"margin"', BATCHED, "committed, same content")
+
+    def test_a_half_moved_entry_whose_copies_differ_only_in_decimal_text_is_refused(self):
+        # A staged copy and its outbox copy that read as one float but state
+        # different digits are not one input (docs/manual/redelivery.md,
+        # "What can go wrong"); the start stops before resume strikes either.
+        for raw in ("outbox", "staged"):
+            with self.subTest(raw=raw):
+                adapter = self.fresh()
+                tail = guard.snapshot("tail", excess=0.005)
+                encode = json.dumps if raw == "outbox" else (lambda e: json.dumps(e).replace("0.005", RAW.decode()))
+                guard.stage(adapter, [tail], queued=0, encode=encode)
+                adapter.outbox.append(tail)
+                if raw == "outbox":
+                    path = Path(adapter.outbox.path)
+                    path.write_bytes(path.read_bytes().replace(b"0.005", RAW))
+                refusals = outbox_guard.start_refusals(adapter.pending, adapter.outbox, adapter.delivery)[0]
+                self.assertEqual([r.why for r in refusals], ["cannot be judged: its copies disagree"])
+
+    def test_a_pending_copy_stating_a_field_twice_is_never_shown_as_committed(self):
+        # The last of the two values matches the commit; which one the
+        # reading meant is ambiguous (relay._stated_once), so it is unjudged.
+        adapter = self.fresh()
+        self.waiting(guard.reading("margin", excess=0, nl=0.005), committed=True)
+        path = Path(adapter.pending.path)
+        data = path.read_bytes()
+        self.assertEqual(data.count(b'"net_liquidation"'), 1)
+        path.write_bytes(data.replace(b'"net_liquidation"', b'"net_liquidation": 7, "net_liquidation"'))
+        message = self.refused('"margin"', "zero rule", "could not be judged against the engine log")
+        self.assertNotIn("committed, same content", message)
+
+    def test_a_pending_text_that_changes_around_its_load_is_never_shown_as_committed(self):
+        # The load read RAW; the file then says 0.005: the second read cannot
+        # say what the load read, so the content is unjudged.
+        adapter = self.fresh()
+        self.waiting(guard.reading("margin", excess=0, nl=0.005), committed=True)
+        path = Path(adapter.pending.path)
+        exact = path.read_bytes()
+        path.write_bytes(exact.replace(b"0.005", RAW))
+        real = relay.PendingInput.load
+
+        def load_then_replace(box):
+            item = real(box)
+            if box is adapter.pending:
+                path.write_bytes(exact)
+            return item
+        with mock.patch.object(relay.PendingInput, "load", load_then_replace), \
+                mock.patch.object(type(adapter), "_drop_unsent", side_effect=AssertionError("cleanup ran")), \
+                self.assertRaises(relay.OutboxInvalid) as caught:
+            adapter.start()
+        self.assertIn("could not be judged against the engine log", str(caught.exception))
+        self.assertNotIn("committed, same content", str(caught.exception))
 
     def test_an_ordinary_margin_reading_and_a_batched_snapshot_still_pass(self):
         # Control: only a margin reading's batch membership is refused.

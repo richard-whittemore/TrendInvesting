@@ -304,10 +304,13 @@ def _states_exactly(item, text):
     cleanup reads it; any other text, or one that no longer reads as item,
     leaves the commit unjudged (fail closed, AGENTS.md; ADR 0019;
     docs/manual/ibkr-adapter.md, "Never late").
+    A text stating one field twice in an object is ambiguous evidence
+    (relay._stated_once), so it is never read as exact either.
     """
     if text is None:
         return False
     try:
+        relay._strict_loads(text)
         return relay._same_json(relay.engine_log.exact_loads(text), item)
     except (ValueError, RecursionError, TypeError, OverflowError):
         return False
@@ -336,11 +339,15 @@ def start_refusals(pending, outbox, delivery):
         why = _problem(item, source)
         if why:
             refusals.append(Refusal(ident, where, why, _content(item, source) if exact else None))
+        return exact
 
     # Read first, strictly: a settlement that cannot be read stops the start
     # before delivery.resume can finish a half-made move and strike its
     # entries (docs/manual/redelivery.md, "What can go wrong").
     pending.run_ended()
+    # The pending text is read before and after its load: only a text that
+    # did not change around the load can say what digits the load read.
+    before = _saved_text(pending.path)
     try:
         waiting = pending.load()
     except UnicodeDecodeError as err:
@@ -354,19 +361,21 @@ def start_refusals(pending, outbox, delivery):
         refusals.append(Refusal(None, where, f"cannot be judged: holds {_shown_value(waiting)}, not an input object",
                                 None))
     elif waiting is not None:
-        judge(waiting, "pending", f"pending {pending.path}", _saved_text(pending.path))
+        after = _saved_text(pending.path)
+        judge(waiting, "pending", f"pending {pending.path}", after if after == before else None)
     for index, (entry, text) in enumerate(outbox.load_texts(), 1):
-        judge(entry, "outbox", f"outbox {outbox.path} element {index}", text)
-        held[entry["id"]] = entry
+        held[entry["id"]] = (entry, judge(entry, "outbox", f"outbox {outbox.path} element {index}", text))
 
     def staged(entry, path, line, text):
         where = f"staged {path} line {line}"
-        judge(entry, "staged", where, text)
+        exact = judge(entry, "staged", where, text)
         # A staged copy and the outbox copy under one ID are one input only
-        # when they are equal as whole entries; otherwise which is right is
-        # a person's to decide (docs/manual/redelivery.md, "What can go wrong").
-        other = held.get(entry["id"])
-        if other is not None and not relay._same_json(entry, other):
+        # when they are equal as whole entries, each read from its own text
+        # exactly (a float can round a decimal difference away); otherwise
+        # which is right is a person's to decide (docs/manual/redelivery.md,
+        # "What can go wrong"; fail closed, AGENTS.md).
+        other, other_exact = held.get(entry["id"], (None, False))
+        if other is not None and not (exact and other_exact and relay._same_json(entry, other)):
             refusals.append(Refusal(entry["id"], where, "cannot be judged: its copies disagree", None))
             contents[entry["id"]].add(None)
 
@@ -522,9 +531,14 @@ def _log_view(refusal, committed):
     # No content: the refusal's copies differ, or none can be read whole.
     if committed is None or refusal.ident is None or refusal.content is None:
         return "could not be judged against the engine log"
-    saved = committed.get(refusal.ident)
-    if saved is None:
+    saved = committed.get(refusal.ident, [])
+    if not saved:
         return "absent from the engine log on the first read"
+    # Every commit under the ID is judged: commits that disagree, or more than
+    # one, leave the content unjudged (fail closed, AGENTS.md; ADR 0027 section 4).
+    if len(saved) > 1:
+        return "committed more than once, could not be judged against the engine log"
+    saved = saved[0]
     if relay._same_json([saved.event_type, saved.schema_version, saved.payload], list(refusal.content)):
         return "committed, same content"
     return "committed, other content"
@@ -609,6 +623,22 @@ def _trusted_log(path):
     return log
 
 
+_MORE_THAN_ONE = object()
+
+
+def _only_sequence(log, ident):
+    """The sequence of ident's one commit in log, None when absent, _MORE_THAN_ONE when committed more than once.
+
+    The releases of one commit cannot speak for another under the same ID,
+    so more than one sends the person to IBKR (fail closed, AGENTS.md; ADR
+    0027 section 4).
+    """
+    found = [i.sequence for i in log.inputs if i.id == ident]
+    if len(found) > 1:
+        return _MORE_THAN_ONE
+    return found[0] if found else None
+
+
 def _handover(pending, path, current, unread=None):
     """Describe all orders for the waiting input, including any a failed record leaves in doubt."""
     try:
@@ -635,7 +665,9 @@ def _handover(pending, path, current, unread=None):
         return warning + f"{prefix}: released orders could not be judged against the engine log{why}; {_CHECK_ANY}"
 
     unsent = ()
-    sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
+    sequence = _only_sequence(current, ident)
+    if sequence is _MORE_THAN_ONE:
+        return warning + f"{prefix}: committed more than once in the engine log; {_CHECK_ANY}"
     if sequence is None:
         try:
             earlier = relay.earlier_run(pending, path)
@@ -656,8 +688,8 @@ def _handover(pending, path, current, unread=None):
             current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, OSError) as err:
             return warning + f"{prefix}: its log could not be read for released orders: {err}; {_CHECK_ANY}"
-        sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
-        if earlier.input_id != ident or sequence is None:
+        sequence = _only_sequence(current, ident)
+        if earlier.input_id != ident or sequence is None or sequence is _MORE_THAN_ONE:
             return warning + f"{prefix}: its log no longer confirms the committed input; {_CHECK_ANY}"
         unsent = earlier.unsent
 
@@ -698,7 +730,11 @@ def check_at_start(pending, outbox, delivery, engine_log_path):
     if failed_load is not None:
         lines = [str(failed_load)]
     else:
-        committed = {i.id: i for i in current.inputs} if current is not None else None
+        committed = None
+        if current is not None:
+            committed = defaultdict(list)
+            for i in current.inputs:
+                committed[i.id].append(i)
         lines = ["Saved margin readings refused at start:"]
         for refusal in refusals:
             ident = _shown_id(refusal.ident)
