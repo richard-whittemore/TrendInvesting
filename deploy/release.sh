@@ -240,10 +240,20 @@ dir_identity() { state_entry "$1" directory identity; }
 # A retry would accept a changed entry as its starting point, so a failed
 # recheck needs the owner's inspection (docs/manual/server.md, "The engine snapshot").
 snapshot_owner_check="Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+# Once the full exit trap exists (keep_replaced is set with it), the window
+# is closed and the lock removed first, as die_after_put_back does, so a
+# cleanup ALERT comes before the final line and the owner sentence stays last
+# (docs/manual/server.md, "If a release fails part way").
 snapshot_changed() {
-  local unfinished=''
+  local unfinished='' cleanup=''
   if test -n "$state_pending"; then unfinished=" The engine install is still unfinished."; fi
-  die "$1 changed or could not be checked. $2$unfinished ${3:-Check the release state before retrying}"
+  if test -n "${keep_replaced:-}"; then
+    trap '' HUP INT TERM
+    trap - EXIT
+    close_window || cleanup+=" ALERT: the maintenance window could not be closed."
+    cleanup_release full || cleanup+=" ALERT: the release lock could not be removed."
+  fi
+  die "$1 changed or could not be checked. $2$unfinished$cleanup ${3:-Check the release state before retrying}"
 }
 
 # Fail with the first changed or uninspectable path. Check the parent
@@ -2303,7 +2313,7 @@ put_back() {
       # run names none (ADR 0027 §6; server.md, "The engine snapshot").
       snapshot_suspect=$engine_problem
       remedy="sudo ti-release --status only, then stop for the owner to check $releases/.engine-before against the installed engine before any retry"
-      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+      log "ALERT: the engine snapshot could NOT be put back. $engine_problem changed or could not be checked. The engine install is still unfinished. $snapshot_owner_check"
       engine_restored=0
     elif ! check_engine_set "$d" checksums; then
       log "ALERT: the engine snapshot $d ${engine_problem:-could not be checked}"
@@ -2417,7 +2427,7 @@ put_back() {
   if test "$clear_after_restore" = 1 && ! clear_pending; then
     snapshot_suspect=$pending_changed
     put_back_unfinished+="${put_back_unfinished:+, }$pending_changed changed or could not be checked, so the pending mark was kept"
-    log "ALERT: $pending_changed changed or could not be checked after the engine was put back, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+    log "ALERT: $pending_changed changed or could not be checked after the engine was put back, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. $snapshot_owner_check"
   fi
   test "$restored" = 1
 }
@@ -2466,7 +2476,7 @@ finish_put_back() {
 # and no retry is named: one would adopt the change (docs/manual/server.md,
 # "The engine snapshot").
 die_pending_kept() {
-  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}. Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
+  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}. $snapshot_owner_check"
 }
 
 # die_after_put_back NAME REASON ROLE [NOTE]: the requested change failed

@@ -1119,13 +1119,20 @@ expect "$what keeps the new holder" 999999 "$(state .lock/pid)"
 test -f "$before_dir/pending" || fail "$what removed pending"
 
 # A failed flush must also keep a changed mark while we still hold the
-# lock (docs/manual/server.md, "The engine snapshot").
+# lock. The refusal stops the run there, and a window that will not close
+# is named before the owner line, which stays last (docs/manual/server.md,
+# "The engine snapshot").
 fresh_server
 what="pending changed during a failed engine mark flush"
 expect "$what setup" 0 "$(run --engine v1.0.0)"
 bin_was=$(tree_sums "$TI_PREFIX/bin")
-expect "$what" 1 "$(SWAP=pending PATH=$work/mark-flush:$PATH run --engine v1.1.0)"
-says "$what" "$before_dir/pending changed or could not be checked. Refusing to clear pending. The engine install is still unfinished. $owner_check"
+expect "$what" 1 "$(FAKE_MAINT_FAIL=end SWAP=pending PATH=$work/mark-flush:$PATH run --engine v1.1.0)"
+expect "$what ends with the owner line" \
+  "ti-release: $before_dir/pending changed or could not be checked. Refusing to clear pending. The engine install is still unfinished. ALERT: the maintenance window could not be closed. $owner_check" \
+  "$(tail -1 "$work/out")"
+says "$what" "ALERT: the maintenance window could not be closed; it ends by itself"
+if grep -Fq "could not mark the engine copy" "$work/out"; then fail "$what ran on past the refusal"; fi
+test ! -e "$TI_PREFIX/releases/.lock" || fail "$what left the lock"
 expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
 expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
 
