@@ -4,14 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 var (
-	errEarlierGroupUndecided = errors.New("earlier group undecided")
-	errUnsupportedOpening    = errors.New("the Momentum opening builder cannot state this input")
+	errUnsupportedOpening = errors.New("the Momentum opening builder cannot state this input")
 	// The builder does not yet check the book against the handler's
 	// accepted-approval record, so the opening still stops for a person
 	// (ADR 0030 §§1–2).
@@ -26,67 +24,24 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 		if err := h.momentumOpeningApproval(r); err != nil {
 			return event.AccountStatePayload{}, err
 		}
-		standing, err := h.momentumOpeningStanding()
-		if err != nil {
-			return event.AccountStatePayload{}, err
-		}
-		// The opening restores no incident, so it has no sale. Every
-		// opening has its own empty release set (ADR 0030 §2).
-		return event.AccountStatePayload{
+		p := event.AccountStatePayload{
 			AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID,
 			InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
-			Standing: []event.StateStanding{standing},
-			Strategy: event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}},
-			Orders:   []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
-			Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{}, Releases: []event.StateRelease{},
-			CashAccount: []event.StateCashAccount{h.momentum.openingCash()}, Book: momentumOpeningBooks(),
-		}, nil
+		}
+		for _, write := range [...]func(StateResult, *event.AccountStatePayload) error{
+			h.momentumStateStanding,
+			h.momentumStateOrders,
+			h.momentumStateFills,
+			h.momentumStateRebalance,
+			h.momentumStateCash,
+			h.momentumStateBook,
+		} {
+			if err := write(r, &p); err != nil {
+				return event.AccountStatePayload{}, err
+			}
+		}
+		return p, nil
 	}
-}
-
-// momentumOpeningStanding projects the gate before any switch, reading,
-// adopted account snapshot or incident. Even a cleared setting would need
-// its evidence, and an opening names no earlier group (ADR 0030 §§2, 4).
-func (h *Handler) momentumOpeningStanding() (event.StateStanding, error) {
-	g := h.gate.StandingSnapshot()
-	if g.KillEngaged || g.KillID != "" || g.LastKillSet || g.LastKill != "" || !g.LastKillAt.IsZero() ||
-		h.gate.HasMarginReading() || g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != event.MarginAlarmClear || g.AlarmID != "" ||
-		h.momentum.snapshot != nil {
-		return event.StateStanding{}, errors.New("a Momentum opening cannot state switch or reading evidence")
-	}
-	if g.IncidentID != "" || g.State != event.EngineStateNormal || g.OrdersUnknown || len(g.ScopeInstrumentIDs) != 0 ||
-		len(g.ScopeCashComponents) != 0 || len(g.ScopeOrderIDs) != 0 || len(g.ScopeOrderInstruments) != 0 || h.momentum.carried != nil {
-		return event.StateStanding{}, fmt.Errorf("a Momentum opening cannot state an incident or carried rebalance: %w", errEarlierGroupUndecided)
-	}
-	return event.StateStanding{AccountID: g.AccountID, State: g.State, MarginLevel: g.AlarmLevel,
-		ScopeInstrumentIDs: g.ScopeInstrumentIDs, ScopeCashComponents: g.ScopeCashComponents,
-		ScopeOrderIDs: g.ScopeOrderIDs, ScopeOrderInstruments: g.ScopeOrderInstruments, OrdersUnknown: g.OrdersUnknown}, nil
-}
-
-// Before the first snapshot U and its as-of are unknown (ADR 0030 §2).
-func (r *momentumRun) openingCash() event.StateCashAccount {
-	c := event.StateCashAccount{AccountID: r.h.cfg.AccountID, CashRule: r.exec.CashRule}
-	if r.exec.AccountType != "" {
-		c.AccountType = new(r.exec.AccountType)
-	}
-	if c.CashRule == event.CashRuleCashAccount {
-		c.Settlement = &event.StateSettlement{WindowDays: int64(event.CashAccountSettlementWindow / (24 * time.Hour)), FillIDs: []string{}}
-	}
-	return c
-}
-
-// A dry or refused start has no book: every basis is unstated and the gate
-// has no snapshot (ADR 0030 §2).
-func momentumOpeningBooks() []event.StateBook {
-	books := []event.StateBook{{Basis: "cumulative"}, {Basis: "daily"}, {Basis: "gate"}}
-	for i := range books {
-		b := &books[i]
-		b.Positions = []event.StatePosition{}
-		b.InterveningCashlessSnapshotIDs = []string{}
-		b.FillsThroughBasis = []event.StateFillReference{}
-		b.WindowFills = []event.StateFillReference{}
-	}
-	return books
 }
 
 // Only a dry calendar or a refused start can open. An accepted approval is

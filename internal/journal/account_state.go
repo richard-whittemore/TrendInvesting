@@ -342,8 +342,8 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 }
 
 // errorWalk counts every occurrence toward the 1024-error limit. The
-// recorder inspects a shared error each time it appears because its
-// methods can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
+// recorder inspects a shared error until a method fails because it
+// can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
 type errorWalk struct {
 	budget    int
 	exhausted bool // the budget refusal has been reported once
@@ -352,13 +352,31 @@ type errorWalk struct {
 	// (ADR 0027 §6). Apply itself inspects with none.
 	allowance int
 	// Resume classifies the error during this guarded walk (ADR 0027 §6).
-	target error // recorder failure to match by identity
-	found  bool
-	stop   bool // divergence or durability failure
-	// met is set when the walk meets an error that panicked or failed to
-	// unwrap. An error can pass at one occurrence and panic at the next,
-	// so after one no error is kept, only the diagnostics (ADR 0027 §6).
-	met bool
+	target      error // recorder failure to match by identity
+	occurrences int
+	stop        bool // divergence or durability failure
+	// met includes a panic, failed unwrap or unknown identity from Apply
+	// or this walk. An error can pass once and panic at the next occurrence,
+	// so after one no error is kept, only the diagnostics (ADR 0027 §6,
+	// ADR 0030 §3, docs/manual/engine.md, "Apply error inspection").
+	met         bool
+	diagnostics []inspectionDiagnostic
+}
+
+// A diagnostic belongs to the error that failed inspection. A size
+// limit applies to the whole walk, even when different wrappers put
+// different nodes just beyond it (ADR 0027 §6).
+type inspectionDiagnostic struct {
+	origin  error
+	message string
+}
+
+// report records provenance during the bounded inspection. Only the
+// generated text can reach a caller through this error (ADR 0027 §6,
+// docs/manual/engine.md, "Apply error inspection").
+func (walk *errorWalk) report(origin error, message string) error {
+	walk.diagnostics = append(walk.diagnostics, inspectionDiagnostic{origin, message})
+	return errors.New(message)
 }
 
 // inspectApplyError checks every recorder's failure chain before exemptions
@@ -366,38 +384,52 @@ type errorWalk struct {
 // panic cannot reach callers through a retained wrapper.
 // An error can pass at one occurrence and panic at the next, so once
 // the walk meets an error that panics or fails to unwrap it keeps no
-// error at all, only the diagnostics (ADR 0027 §6, ADR 0030 §3).
+// error at all, only the diagnostics (ADR 0027 §6, ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection").
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	walk.met = false
-	safe, failures, invalid = walk.inspectOnce(in, err)
-	if walk.met {
-		safe = nil
-	}
-	return safe, failures, invalid
+	return walk.inspectOnce(in, err, false)
 }
 
-func (walk *errorWalk) inspectOnce(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+// Every resume walk, and Apply before committing a resumed group,
+// requires identity even to unwrap a node. A slice has none. The outer walk inherits failed origins only for comparison
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCommit bool) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+	prior := len(walk.diagnostics)
 	walk.budget = maxApplyErrorNodes + walk.allowance
-	walk.exhausted, walk.found, walk.stop = false, false, false
+	walk.exhausted, walk.occurrences, walk.stop = false, 0, false
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && sameError(node, walk.target) {
-			walk.found = true
+			walk.occurrences++
+		}
+		if (beforeResumeCommit || walk.met || walk.allowance != 0) && !sameError(node, node) {
+			return walk.unknownIdentity(node)
+		}
+		if walk.met {
+			for _, d := range walk.diagnostics {
+				if sameError(node, d.origin) {
+					return errors.New(d.message)
+				}
+			}
 		}
 		switch any(node) {
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil), (*ResumeDivergenceError)(nil):
-			return fmt.Errorf("journal: nil %T in Apply error", node)
+			return walk.report(node, fmt.Sprintf("journal: nil %T in Apply error", node))
 		case (*event.ProcessingFailedError)(nil):
-			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+			return walk.report(node, fmt.Sprintf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence))
 		}
 		switch any(node).(type) {
 		case *ResumeDivergenceError, *DurabilityError:
 			walk.stop = true
 		}
 		if e, ok := any(node).(*LogReadError); ok && e.Err == nil {
-			invalid = errors.New("journal: LogReadError with nil cause in Apply error")
+			invalid = walk.report(node, "journal: LogReadError with nil cause in Apply error")
 		}
 		return nil
 	})
+	walk.diagnostics = walk.diagnostics[prior:]
+	if walk.met {
+		safe = nil
+	}
 	if problem != nil {
 		return safe, nil, errors.Join(problem, invalid)
 	}
@@ -420,13 +452,14 @@ const resumeWrapperAllowance = 8
 // the walk used: 1024 for Apply, plus the wrapper allowance on resume
 // (ADR 0027 §6, docs/manual/engine.md, "Account state in tests").
 func (walk *errorWalk) errApplyErrorTooLarge() error {
-	return fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes+walk.allowance)
+	return walk.report(nil, fmt.Sprintf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes+walk.allowance))
 }
 
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
 // siblings for diagnosis. After a panic or a failed unwrap the caller
-// keeps none of them (ADR 0027 §6, ADR 0030 §3).
+// keeps none of them (ADR 0027 §6, ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection").
 func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
 	if node == nil {
 		return nil, nil, nil
@@ -439,10 +472,10 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
 	if len(path) >= maxApplyErrorDepth+walk.allowance {
-		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance)
+		return nil, nil, walk.report(node, fmt.Sprintf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance))
 	}
 	if slices.ContainsFunc(path, func(seen error) bool { return sameError(seen, node) }) {
-		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
+		return nil, nil, walk.report(node, fmt.Sprintf("journal: cycle through %T in Apply error", node))
 	}
 	as, hasAs := any(node).(interface{ As(any) bool })
 	is, hasIs := any(node).(interface{ Is(error) bool })
@@ -450,7 +483,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if err := visit(node); err != nil {
 		return nil, nil, err
 	}
-	next, err := unwrapNode(node)
+	next, err := walk.unwrapNode(node)
 	if err != nil {
 		walk.met = true
 		return nil, nil, err
@@ -458,14 +491,15 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if failed, ok := any(node).(*event.ProcessingFailedError); ok {
 		failures = append(failures, failed)
 	}
-	// Once a child fails, causes holds the safe children so far. Each
+	// After a failed child or a repeated recorder failure, causes holds
+	// the safe children so far, with the first failure only. Each
 	// slot, nil included, counts toward the limit, and the children past
 	// it are neither copied nor scanned (ADR 0030 §3).
 	var causes []error
 	for i, child := range next {
 		if walk.budget <= 0 {
 			// The remaining children cannot be inspected, so none is kept.
-			if problem == nil {
+			if causes == nil {
 				causes = slices.Clone(next[:i])
 			}
 			if problem == nil || !walk.exhausted {
@@ -478,17 +512,18 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			walk.budget--
 			continue
 		}
+		before := walk.occurrences
 		cause, matches, issue := inspectBranch(child, path, walk, visit)
 		failures = append(failures, matches...)
-		switch {
-		case issue != nil:
-			if problem == nil {
-				causes = slices.Clone(next[:i])
-			}
+		repeated := walk.occurrences > 1 && walk.occurrences > before
+		if causes == nil && (issue != nil || repeated) {
+			causes = slices.Clone(next[:i])
+		}
+		if causes != nil {
 			causes = append(causes, cause)
+		}
+		if issue != nil {
 			problem = errors.Join(problem, issue)
-		case problem != nil:
-			causes = append(causes, child)
 		}
 	}
 	if problem != nil {
@@ -501,7 +536,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			walk.met = true
 			safe = nil
 			failures = nil
-			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
+			problem = walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be inspected", node))
 		}
 	}()
 	if hasIs {
@@ -538,7 +573,20 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		}
 	}
 	_ = node.Error()
+	// Inspect every occurrence, but keep only the first recorder failure
+	// and rebuild wrappers that also carried another copy (ADR 0027 §6).
+	if walk.occurrences > 1 && sameError(node, walk.target) {
+		return nil, failures, nil
+	}
+	if causes != nil {
+		return errors.Join(causes...), failures, nil
+	}
 	return node, failures, nil
+}
+
+func (walk *errorWalk) unknownIdentity(node error) error {
+	walk.met = true
+	return walk.report(nil, fmt.Sprintf("journal: %T in the Apply error cannot be inspected because its identity is unknown", node))
 }
 
 // sameError reports whether a and b are the same error value. Values that
@@ -557,10 +605,10 @@ func sameError(a, b error) (same bool) {
 // unwrapNode stops recording when a wrapper's Unwrap panics, for example
 // on a nil receiver: an error tree that cannot be walked cannot prove a
 // valid failure chain (ADR 0030 §3). It never formats the wrapper itself.
-func unwrapNode(node error) (next []error, err error) {
+func (walk *errorWalk) unwrapNode(node error) (next []error, err error) {
 	defer func() {
 		if recover() != nil {
-			next, err = nil, fmt.Errorf("journal: %T in the Apply error cannot be unwrapped", node)
+			next, err = nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be unwrapped", node))
 		}
 	}()
 	switch e := any(node).(type) {

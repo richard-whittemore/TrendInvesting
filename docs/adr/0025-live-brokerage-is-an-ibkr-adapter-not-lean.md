@@ -713,10 +713,14 @@ money or settings:
    that reads the file (today, `resolve --run-ended`) runs, so a start stops
    even with no command run.
 
-Deploy order: before the first build with rule 1's or rule 4's check in
-the `.run-ended` reader is installed, the server's `.run-ended` files are read, read-only, for a repeat and for any report
-rule 1 refuses; if any holds either, the install waits for the owner.
-Until then no start or command reports such a repeat already in a file, and
-each start replays it. Whether the files should also be read before then is
-an open point, not decided. A retry refused under rule 3 has no recorded
-way forward; that is the owner's to decide.
+Deploy order: before each build that adds rule 1's or rule 4's check to the
+`.run-ended` reader is installed, the server's `.run-ended` files are read,
+read-only, for a repeat and for any report rule 1 refuses; if any holds
+either, the install waits for the owner. So if the two rules come in
+separate builds, the files are read again before the second. Until rule 4's
+check is installed, no start or command reports such a repeat already in a
+file, and each start replays it. Whether the files should also be read
+earlier than the first such build is an open point, not decided. A retry refused under rule 3 has
+no recorded way forward; that is the owner's to decide. (Clarified
+2026-12-31: the reading is repeated before each such build, not only the
+first.)

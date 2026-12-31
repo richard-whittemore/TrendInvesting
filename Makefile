@@ -214,6 +214,12 @@ deploy-shards-check:
 deploy-test: deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7
 
 deploy-test-1: deploy-shards-check
+	./deploy/rehearsal/test-release.sh engine
+
+deploy-test-2: deploy-shards-check
+	./deploy/rehearsal/test-release.sh maintenance
+
+deploy-test-3: deploy-shards-check
 	./deploy/rehearsal/test-platform.sh
 	./deploy/rehearsal/test-build.sh
 	./deploy/rehearsal/test-release-programs.sh
@@ -237,17 +243,11 @@ deploy-test-1: deploy-shards-check
 	./deploy/rehearsal/test-render-ibc-config.sh
 	./deploy/rehearsal/test-gateway-guard.sh
 	./deploy/rehearsal/test-adapter-venv.sh
-	./deploy/rehearsal/test-release.sh engine
-
-deploy-test-2: deploy-shards-check
-	./deploy/rehearsal/test-release.sh confirm
-	./deploy/rehearsal/test-release.sh maintenance
-
-deploy-test-3: deploy-shards-check
 	./deploy/rehearsal/test-release.sh verification
 
 deploy-test-4: deploy-shards-check
 	./deploy/rehearsal/test-release.sh rollback
+	./deploy/rehearsal/test-release.sh confirm
 
 deploy-test-5: deploy-shards-check
 	./deploy/rehearsal/test-release.sh classes
