@@ -1664,7 +1664,7 @@ class ReadOnceTests(ReadOnceHarness):
         for amount in self.INEXACT_AMOUNTS:
             with self.subTest(amount):
                 self.assert_costs_set_aside(self.restated_statement(amount), "900000107", str(Decimal(amount)),
-                                            "exactly", "was fee -10.0 USD")
+                                            "exactly", "recorded: fee -10.0 USD")
         self.assertTrue(self.read(FakeFlex()), "the ledger is still one both readers accept")
 
     def test_a_cost_restated_from_1_005_to_1_0049999999999999_is_never_read_as_unchanged(self):
@@ -1672,7 +1672,8 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertTrue(self.read(FakeFlex(statements=(self.restated_statement("-1.005"),))))
         self.assertEqual(self.costs_status()["restated"], 1)
         self.assert_costs_set_aside(self.restated_statement("-1.0049999999999999"), "900000107",
-                                    "-1.0049999999999999")
+                                    "-1.0049999999999999", "recorded: fee -1.005 USD")
+        self.assertNotIn(", now ", self.costs_status()["reason"], "never the rounded figure as IBKR's")
         self.assertTrue(self.read(FakeFlex(statements=(self.restated_statement("-1.0050"),))),
                         "the same value in other digits is unchanged")
         self.assertEqual(self.costs_status().get("restated", 0), 0)
@@ -2939,7 +2940,7 @@ class DividendTests(ReadOnceHarness):
             with self.subTest(amount):
                 self.assert_dividends_alone_set_aside(
                     self.with_dividends(("900000301", "Dividends", "20270113", amount, "SPY")),
-                    "900000301", str(Decimal(amount)), "exactly", "was dividend SPY 100.0 USD")
+                    "900000301", str(Decimal(amount)), "exactly", "recorded: dividend SPY 100.0 USD")
         self.assertEqual(len(self.dividends()), 1, "nothing written")
 
     def test_a_dividend_restated_from_1_005_to_1_0049999999999999_is_never_read_as_unchanged(self):
@@ -2949,7 +2950,8 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(len(self.dividends()), 2)
         self.assert_dividends_alone_set_aside(
             self.with_dividends(("900000301", "Dividends", "20270113", "1.0049999999999999", "SPY")),
-            "900000301", "1.0049999999999999")
+            "900000301", "1.0049999999999999", "recorded: dividend SPY 1.005 USD")
+        self.assertNotIn(", now ", self.dividends_status()["reason"], "never the rounded figure as IBKR's")
         self.assertTrue(self.read_dividends(self.with_dividends(
             ("900000301", "Dividends", "20270113", "1.0050", "SPY"))), "the same value in other digits is unchanged")
         self.assertEqual(len(self.dividends()), 2)

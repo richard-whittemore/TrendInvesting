@@ -1442,9 +1442,10 @@ def _checked_cost(record, amount, restatement=False):
 
 
 def _recorded_said(record):
-    """For a restatement record, the figure already recorded and the one IBKR now states (its note), so a refusal
-    names both and the owner can see which recorded line it compares against; "" for a new record."""
-    return " ({})".format(record["note"]) if "note" in record else ""
+    """For a restatement record, the line already recorded (its note's "was" part, up to ", now "), so a refusal
+    names it beside IBKR's own figure; never the note's "now" part, which is the figure as written, rounded for
+    exactly the amounts refused; "" for a new record."""
+    return " (recorded: {})".format(record["note"][len(RESTATED_NOTE):].split(", now ")[0]) if "note" in record else ""
 
 
 def _write_whole(path, text, *, opener=None):

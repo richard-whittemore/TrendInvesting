@@ -855,7 +855,7 @@ A line recorded before this rule was built from a figure that did not fit was
 written rounded. IBKR's own figure now differs from it, so each reading takes it
 for a restatement it cannot write and sets the costs (or dividends) aside again,
 for as long as that transaction is inside the statement's window. The reason
-names both figures: the recorded line ("was ...") and IBKR's. None is expected,
+names both figures: IBKR's, and the recorded line ("recorded: ..."). None is expected,
 since IBKR states these amounts to a few places. If you see one, don't edit the
 ledger (recorded evidence is never rewritten): report it as a defect, and treat
 the cash it leaves unexplained as in the row "A dividend, interest charge, fee
