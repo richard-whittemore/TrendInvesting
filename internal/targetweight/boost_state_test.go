@@ -2,6 +2,7 @@ package targetweight
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"reflect"
 	"strings"
@@ -292,6 +293,66 @@ func testBoostOpeningBook(t *testing.T) {
 	}
 }
 
+// Match the adapter's readable range (docs/manual/ibkr-adapter.md,
+// "The book basis", adapter/ibkr/values.py, is_unset_figure).
+func TestBoostOpeningCash(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cash     float64
+		readable bool
+	}{
+		{"positive_marker", math.MaxFloat64, false},
+		{"negative_marker", -math.MaxFloat64, false},
+		{"positive_threshold", 1.7e308, false},
+		{"negative_threshold", -1.7e308, false},
+		{"positive_subnormal", math.SmallestNonzeroFloat64, false},
+		{"negative_subnormal", -math.Nextafter(0x1p-1022, 0), false},
+		{"zero", 0, true},
+		{"smallest_normal", 0x1p-1022, true},
+		{"negative_balance", -4211.37, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, w := boostOpening(t, true)
+			a := boostApproval(h, "first_holdings")
+			a.StartingBook.TotalCash = tc.cash
+			in := boostApprovalInput(t, h, a)
+			out, err := w.Apply(t.Context(), in)
+			if !h.approved {
+				t.Fatalf("approval did not reach the builder as accepted: %v", err)
+			}
+			if !tc.readable {
+				checkNoBoostStart(t, w, in, out, err, "unreadable starting cash")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkOpeningBooks(t, checkBoostStart(t, h, in, out, "accepted"), &a)
+		})
+	}
+}
+
+// The comparison bases can move independently (ADR 0030 §2). Check the
+// builder's values before encoding and decoding would separate them.
+func TestBoostOpeningBooksIndependent(t *testing.T) {
+	h, _ := boostOpening(t, true)
+	a := boostApproval(h, "first_holdings")
+	in := boostApprovalInput(t, h, a)
+	books := boostOpeningBooks(in, a)
+	cumulative, daily := books[0], books[1]
+	*cumulative.SourceID, *cumulative.SourceSequence = "later", 3
+	*cumulative.Cutoff = a.ApprovedAt.Add(time.Hour)
+	*cumulative.Currency, *cumulative.TotalCash = "changed", 0
+	cumulative.Positions[0].Quantity++
+	if *daily.SourceID != in.ID || *daily.SourceSequence != in.Sequence || !daily.Cutoff.Equal(a.ApprovedAt) ||
+		*daily.Currency != "USD" || *daily.TotalCash != 4000.25 || daily.Positions[0].Quantity != 3 {
+		t.Fatal("changing the cumulative book changed the daily book")
+	}
+	if a.StartingBook.Currency != "USD" || a.StartingBook.TotalCash != 4000.25 || a.StartingBook.Positions[0].Quantity != 3 {
+		t.Fatal("changing the cumulative book changed the owner's book")
+	}
+}
+
 func testBoostDeferred(t *testing.T) {
 	for _, kind := range []string{"plain_no_book", "latched", "halted", "attempted", "sent_id", "retired_settled", "attempted_after_retired", "degraded_scope", "incident_with_book"} {
 		t.Run(kind, func(t *testing.T) {
@@ -361,8 +422,20 @@ func TestBoostStandingPart(t *testing.T) {
 // A decorator must pass the result from the bound handler. An accepted
 // disposition alone cannot authorize a different account's book (ADR 0030 §§1–2).
 func TestBoostOpeningResult(t *testing.T) {
-	for _, fault := range []string{"foreign_book", "different_latch", "broken_payload", "wrong_disposition", "unexpected_decision", "wrong_count", "prior_switch"} {
-		t.Run(fault, func(t *testing.T) {
+	for _, tc := range []struct{ fault, reason string }{
+		{"control", ""},
+		{"foreign_book", "accepted approval does not match this Boost handler"},
+		{"different_latch", "accepted approval does not match this Boost handler"},
+		{"broken_payload", "decode the approval"},
+		{"wrong_disposition", "unsupported Boost opening input or disposition"},
+		{"unexpected_decision", "unsupported Boost opening state"},
+		{"wrong_count", "rejection count disagrees with its order history"},
+		{"prior_switch", "cannot state switch or reading evidence"},
+		{"watched", "cannot state order history"},
+		{"undecided", "cannot state order history"},
+		{"rejected", "cannot state order history"},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
 			h, w := boostOpening(t, true)
 			a := boostApproval(h, "first_holdings")
 			in := boostApprovalInput(t, h, a)
@@ -370,7 +443,7 @@ func TestBoostOpeningResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"}
-			switch fault {
+			switch tc.fault {
 			case "foreign_book":
 				a.AccountID = "other"
 				r.Input = boostApprovalInput(t, h, a)
@@ -388,9 +461,22 @@ func TestBoostOpeningResult(t *testing.T) {
 				if err := h.gate.SetKillSwitch("off", event.KillSwitchPayload{AccountID: a.AccountID, AsOf: refusalAt, Operator: "owner", Detail: "off"}); err != nil {
 					t.Fatal(err)
 				}
+			case "watched":
+				h.watch = &watched{order: event.OrderReleasedPayload{ClientOrderID: "watched"}}
+			case "undecided":
+				h.verdicts.undecided = []undecidedOrder{{id: "pending"}}
+			case "rejected":
+				h.verdicts.rejections = 1
+				h.verdicts.inARow = []event.BoostRejectedOrder{{ClientOrderID: "rejected"}}
 			}
-			if _, err := w.build(r); err == nil {
-				t.Fatal("built an opening from inconsistent approval evidence")
+			s, err := w.build(r)
+			if tc.fault == "control" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkOpeningBooks(t, s, &a)
+			} else if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("want refusal containing %q, got %v", tc.reason, err)
 			}
 		})
 	}

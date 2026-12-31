@@ -2,6 +2,7 @@ package targetweight
 
 import (
 	"errors"
+	"math"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
@@ -20,6 +21,10 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 		}
 		if h.verdicts.Rejections() != len(h.verdicts.inARow) {
 			return event.AccountStatePayload{}, errors.New("the Boost rejection count disagrees with its order history")
+		}
+		// The opening has no orders to support these references (ADR 0030 §§2, 4).
+		if h.watch != nil || len(h.verdicts.undecided) != 0 || len(h.verdicts.inARow) != 0 {
+			return event.AccountStatePayload{}, errors.New("a Boost opening cannot state order history without its orders")
 		}
 		standing, err := boostOpeningStanding(h.gate.StandingSnapshot())
 		if err != nil {
@@ -67,6 +72,14 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 	if h.approved && approval.StartingBook == nil {
 		missing = append(missing, errors.New("the Boost comparison bases require the earlier group identity"))
 	}
+	if book := approval.StartingBook; book != nil {
+		// A finite amount can still be IBKR's unset marker or subnormal.
+		// Keep explicit zero (docs/manual/ibkr-adapter.md, "The book basis",
+		// adapter/ibkr/values.py, is_unset_figure).
+		if cash := math.Abs(book.TotalCash); cash >= 1.7e308 || (cash != 0 && cash < 0x1p-1022) {
+			missing = append(missing, errors.New("cannot build Boost comparison books from unreadable starting cash"))
+		}
+	}
 	if standing.IncidentID != nil || approval.IncidentInForce != nil {
 		missing = append(missing, errors.New("cannot state the Boost incident sale without its trigger evidence"))
 	}
@@ -84,8 +97,8 @@ func boostOpeningBooks(in event.Envelope, approval event.OperatorRunApprovedPayl
 		b.FillsThroughBasis = []event.StateFillReference{}
 		b.WindowFills = []event.StateFillReference{}
 		if book := approval.StartingBook; book != nil && b.Basis != "gate" {
-			b.SourceID, b.SourceSequence, b.Cutoff = &in.ID, &in.Sequence, &approval.ApprovedAt
-			b.Currency, b.TotalCashRead, b.TotalCash = &book.Currency, true, &book.TotalCash
+			b.SourceID, b.SourceSequence, b.Cutoff = new(in.ID), new(in.Sequence), new(approval.ApprovedAt)
+			b.Currency, b.TotalCashRead, b.TotalCash = new(book.Currency), true, new(book.TotalCash)
 			for _, p := range book.Positions {
 				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
 			}

@@ -92,12 +92,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   first account state after configuration, if processing input 2 fails,
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
-  In Boost opening tests, the writer reads the handler and risk gate
-  after a dry bar or approval. An accepted starting book supplies both
-  cash comparisons, even on a fresh run with a previous log. The gate
-  still has no snapshot. The builder stops before commit for a recovered
-  decision, an accepted approval without a new book or an incident still
-  in force.
+  The Boost opening builder reads the handler and risk gate after a
+  successful dry bar or an approval. An accepted starting book supplies
+  both cash comparisons, even on a fresh run with a previous log. The
+  gate still has no snapshot. The builder stops before commit for a
+  refused first dry bar, for a recovered decision, or while an incident
+  is still in force. It also stops if an accepted approval lacks a new
+  book or states unreadable cash, or if the handler already tracks a
+  watched, undecided or rejected order.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a

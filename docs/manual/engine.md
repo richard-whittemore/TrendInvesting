@@ -1032,21 +1032,30 @@ recording whether the owner's approval took effect. The same checks apply
 on replay.
 
 The Boost opening builder reads the handler's latch and order history
-and the risk gate's restrictions. A dry run starting with a bar has no
-approval and no book. If Boost accepts an approval with a starting book
-and no incident in force, both the daily and cumulative comparisons start
-with the owner's whole shares and total cash, including an explicit zero.
+and the risk gate's restrictions. A successful first bar in a dry run
+has no approval and no book. If Boost accepts an approval with a readable
+starting book and no incident in force, the daily and cumulative comparisons
+each get a separate copy of the owner's whole shares and total cash,
+including an explicit zero.
 Their cutoff is the approval time, including fractional seconds. The gate
 still has no snapshot. On a fresh run the prior log name and hash stay
 on the approval input. Neither comparison needs to follow that link
 when the owner supplies the book. Tests replay these starts byte for byte.
 
-The builder stops before committing a recovered decision or an accepted
-approval that needs a book from an earlier run. It also stops for an
-incident still in force, even with a new book, because it cannot establish
-what triggered the incident sale. Only the configuration remains for
-replay. Other tests still use synthetic account facts to check how the
-writer records inherited sales, Momentum and later inputs.
+Only the configuration remains for replay if the builder stops before
+commit. This happens on a refused first dry bar, a recovered decision
+or an accepted approval that needs a book from an earlier run. The
+builder also stops in these cases.
+
+- Starting cash is [IBKR's unset marker of either sign or a nonzero
+  subnormal amount](ibkr-adapter.md#the-book-basis).
+- The handler already tracks a watched, undecided or rejected order.
+  The opening state has no orders to support those references.
+- An incident is still in force. Even with a new book, the builder
+  cannot establish what triggered the incident sale.
+
+Other tests still use synthetic account facts to check how the writer
+records inherited sales, Momentum and later inputs.
 
 - **Configuration alone** is still a start cut short. The log contains
   no account state or clean stop marker. A requested stop also writes
