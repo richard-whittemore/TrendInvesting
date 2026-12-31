@@ -262,15 +262,15 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 CI splits `make check` across parallel amd64 runners.
 
-A ready pull request starts 24 jobs and a push to `main` starts 23.
-At most 20 can run at once on a ready pull request. Three summaries wait
+A ready pull request starts 26 jobs and a push to `main` starts 25.
+At most 22 can run at once on a ready pull request. Three summaries wait
 for their matrices and `go` waits for the summaries. A draft runs only the
 **light set**. The **full set** runs once the pull request is ready for review.
 
 | Set | Jobs | Runs on |
 |---|---|---|
 | light | `go-amd64` (including lint and the race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
-| full | the four `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, the four `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
+| full | the five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, the five `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
 
 A draft's push starts four jobs. Marking the pull request ready for review
 (`ready_for_review`) starts a full run on the same head, and so does every later
@@ -297,13 +297,13 @@ nothing there.
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main-ci` runs the same checks as local `check-main` with `rest-test` in place of `coverage`. It uploads `rest.out` on full runs. |
-| `go-amd64-engine-shard` | Four runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
-| `go-amd64-coverage` | Requires `go-amd64` and all four engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
+| `go-amd64-engine-shard` | Five runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
+| `go-amd64-coverage` | Requires `go-amd64` and all five engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | Runs the race-enabled Go tests outside `cmd/engine` with `--select rest`, then `make adapter-test`. |
-| `go-arm64-engine-shard` | Four arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
-| `go-arm64-engine` | Requires all four arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
+| `go-arm64-engine-shard` | Five arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
+| `go-arm64-engine` | Requires all five arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
@@ -315,14 +315,14 @@ that omits a shard cannot pass the summary.
 
 For attempt A, the arm64 engine summary downloads the manifests into a
 new `arm64-manifests` directory. It runs `--check-manifests` with
-`--attempt "$GITHUB_RUN_ATTEMPT"` and requires exactly four artifact folders
+`--attempt "$GITHUB_RUN_ATTEMPT"` and requires exactly five artifact folders
 named `go-arm64-manifest-A-engine-K`, each holding only its `engine-K.json`.
 
 The coverage job downloads each artifact into its own folder under
 `$RUNNER_TEMP/profiles`, outside the checkout. For attempt A, `make coverage-merge`
 passes `--attempt "$GITHUB_RUN_ATTEMPT"` to the runner. It requires exactly
 `go-profile-A-rest` with only `rest.out` and `go-profile-A-engine-K` for K
-from 1 through 4, each with only `engine-K.out` and its `engine-K.json`
+from 1 through 5, each with only `engine-K.out` and its `engine-K.json`
 manifest. A missing, extra or misplaced file or folder fails the merge.
 Each profile must have an atomic header and counters. The manifests must
 agree on the full partition and select each shard once ("Sharded Go tests").
@@ -665,7 +665,7 @@ until then. `make parallel-tests-test` runs its tests.
 ### Sharded Go tests
 
 Local `make test` and both CI architectures use `scripts/go-test-shards/run.py`
-with four `cmd/engine` shards, the race detector and a 20-minute timeout per
+with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
@@ -749,32 +749,26 @@ in name order, keeping the other entries and two decimal places.
 The current file uses relative weights. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
-They were last rescaled from three CI runs made after
-`TestStateCrashReplay` was split into seven top-level tests:
-`52926948720`, `52925401376` and `52925599697` (all 2026-12-31 UTC).
-All three used the same weights and partition. These are their
-`cmd/engine` package times in seconds, before rebalancing.
+They were last rescaled from CI run `52932866356` (2026-12-31 UTC), which
+had four shards and whose shard 1 went over the budget on both
+architectures. These are its `cmd/engine` package times in seconds, and the
+reason CI now runs five shards.
 
 | Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
 |---|---|---:|---:|---:|---:|
-| `52926948720` | amd64 | 396.286 | 536.699 | 567.510 | 1144.093 |
-| `52926948720` | arm64 | 269.377 | 586.078 | 574.732 | 1028.635 |
-| `52925401376` | amd64 | 373.224 | 541.438 | 628.267 | 976.475 |
-| `52925401376` | arm64 | 339.999 | 578.434 | 467.288 | 1028.791 |
-| `52925599697` | amd64 | 325.353 | 642.606 | 512.969 | 1128.212 |
-| `52925599697` | arm64 | 332.635 | 468.071 | 577.132 | 1034.881 |
+| `52932866356` | amd64 | 819.830 | 430.757 | 627.380 | 550.975 |
+| `52932866356` | arm64 | 755.462 | 649.124 | 649.677 | 475.541 |
 
-Each run gives every test an implied CI time: its weight times its
-shard's larger CI time, divided by that shard's total weight. Each test
-carries the largest of its three estimates, divided by the reference
-scale, shard 3 of run `52925599697` (577.132 CI seconds for 298.56 weight
-seconds), and rounded to two decimal places. The 22 tests that had no
-entry in those runs started from the default weight, 4.23, so their
-entries are rougher than the rest. The new partition predicts at most
-about 703 CI seconds (11.7 minutes) for each shard on either
-architecture. That is close to the 12-minute budget, so check the shard
-times of later runs. The largest test, `TestAmbiguousPayloadInStateLog`,
-accounts for about 366 of those seconds.
+The run gives every test it listed an implied CI time: its weight times its
+shard's larger CI time, divided by that shard's total weight. That estimate
+is divided by the reference scale, shard 3 of the same run (649.677 CI
+seconds for 363.58 weight seconds), and rounded to two decimal places. The
+four tests added since that run carry their raw local seconds. On each
+architecture's own times from that run, the new five-shard partition
+predicts at most 8.7 minutes on amd64 and 8.6 on arm64, under the 12-minute
+budget. CI times vary between runs, so check the shard times of later runs.
+The largest test, `TestAmbiguousPayloadInStateLog`, accounts for about 427
+of those seconds.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
@@ -826,8 +820,8 @@ go's default of one package per processor: with the shards beside it, that
 default would run about twice as many race-built test binaries as there are
 processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to
 2 s) that such contention can break. `-p` bounds go's build actions as well
-as its test binaries. The floor of 2 keeps a local run with four processors
-and four shards from compiling and testing every other package one at a
+as its test binaries. The floor of 2 keeps a local run with five processors
+and five shards from compiling and testing every other package one at a
 time. On CI, `--select rest` has all the runner's processors available.
 
 The run fails closed: it stops before any test starts unless every line

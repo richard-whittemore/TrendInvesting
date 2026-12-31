@@ -48,7 +48,7 @@ fmt-check-test:
 # other packages, each listed test in exactly one, and the coverage profiles
 # merged (docs/development.md, "Sharded Go tests"); one process took most of
 # the timeout on CI's amd64 runner.
-ENGINE_TEST_SHARDS ?= 4
+ENGINE_TEST_SHARDS ?= 5
 GO_TEST_SHARDS = python3 scripts/go-test-shards/run.py --shards $(ENGINE_TEST_SHARDS) --shard-package ./cmd/engine --times scripts/go-test-shards/engine-times.json
 test:
 	$(GO_TEST_SHARDS) --profile $(COVERAGE_PROFILE) -- -race -timeout 20m -covermode=atomic

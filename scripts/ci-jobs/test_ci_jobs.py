@@ -193,7 +193,7 @@ def engine_coverage(found):
     gate = found["go-amd64-coverage"]
     if (list(shard) != SHARD_JOB_KEYS or shard["name"] != "go-amd64-engine-shard (${{ matrix.shard }})"
             or shard["if"] != FULL_SET or shard["runs-on"] != "ubuntu-24.04"
-            or shard["strategy"] != {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4"]}}
+            or shard["strategy"] != {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4", "5"]}}
             or gate.get("needs") != ["go-amd64", "go-amd64-engine-shard"]):
         return False
     test = "./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}"
@@ -536,7 +536,7 @@ class CIJobsTest(unittest.TestCase):
         found = jobs(self.workflow)
         self.assertTrue({"go-amd64-engine-shard", "go-amd64-coverage"} <= set(dependencies(found)))
         for old in ("      - go-amd64-engine-shard\n", "      - go-amd64-coverage\n",
-                    "        shard: [1, 2, 3, 4]", " SHARD=${{ matrix.shard }}",
+                    "        shard: [1, 2, 3, 4, 5]", " SHARD=${{ matrix.shard }}",
                     "    needs: [go-amd64, go-amd64-engine-shard]",
                     "          SHARDS_RESULT: ${{ needs.go-amd64-engine-shard.result }}",
                     "python3 scripts/ci-jobs/check_shards.py engine",
@@ -599,7 +599,7 @@ class CIJobsTest(unittest.TestCase):
           pattern: go-arm64-manifest-${{ github.run_attempt }}-*
           path: arm64-manifests
       - name: Check engine partitions
-        run: python3 scripts/go-test-shards/run.py --shards 4 --check-manifests arm64-manifests --attempt "$GITHUB_RUN_ATTEMPT"
+        run: python3 scripts/go-test-shards/run.py --shards 5 --check-manifests arm64-manifests --attempt "$GITHUB_RUN_ATTEMPT"
 """
         self.assertEqual(gate.lines, expected.splitlines())
         self.assertEqual(gate, jobs("jobs:\n  go-arm64-engine:\n" + expected)["go-arm64-engine"])
@@ -607,7 +607,7 @@ class CIJobsTest(unittest.TestCase):
 
     def check_engine_summary(self, step, prefix):
         shards = [{"name": f"{prefix} ({n})", "status": "completed", "conclusion": "success"}
-                  for n in range(1, 5)]
+                  for n in range(1, 6)]
         with tempfile.TemporaryDirectory() as folder:
             def passes(entries, rest="success", matrix="success"):
                 Path(folder, "engine-jobs.json").write_text(json.dumps([{"total_count": len(entries), "jobs": entries}]))
@@ -624,7 +624,7 @@ class CIJobsTest(unittest.TestCase):
                     self.assertFalse(passes([*shards[:-1], dict(shards[-1], conclusion=result)]))
             self.assertFalse(passes(shards[:-1]))
             self.assertFalse(passes([*shards, shards[-1]]))
-            self.assertFalse(passes([*shards, dict(shards[-1], name=f"{prefix} (5)")]))
+            self.assertFalse(passes([*shards, dict(shards[-1], name=f"{prefix} (6)")]))
 
     def test_ci_splits_only_the_go_tests_and_floor(self):
         local = checks(self.makefile, "check-main") - {"check-main", "coverage", "test"}
@@ -648,7 +648,7 @@ class CIJobsTest(unittest.TestCase):
                                                               f"--select {select} --profile {profile}")))
         merged = commands("coverage-merge")
         self.assertEqual(merged[1:], local[1:])
-        self.assertEqual(shlex.split(merged[0]), ["python3", "scripts/go-test-shards/run.py", "--shards", "4",
+        self.assertEqual(shlex.split(merged[0]), ["python3", "scripts/go-test-shards/run.py", "--shards", "5",
                                                   "--merge", "$RUNNER_TEMP/profiles", "--attempt", "$GITHUB_RUN_ATTEMPT",
                                                   "--profile", "coverage.out"])
 
@@ -673,7 +673,7 @@ class CIJobsTest(unittest.TestCase):
         shard = found["go-arm64-engine-shard"]
         self.assertEqual(list(shard), SHARD_JOB_KEYS)
         self.assertEqual(shard["name"], "go-arm64-engine-shard (${{ matrix.shard }})")
-        self.assertEqual(shard["strategy"], {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4"]}})
+        self.assertEqual(shard["strategy"], {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4", "5"]}})
         self.assertEqual(shard["runs-on"], "ubuntu-24.04-arm")
         self.assertEqual(len(shard["steps"]), 5)
         checkout, setup, fetch, test, upload = shard["steps"]
@@ -1009,7 +1009,7 @@ class CIJobsTest(unittest.TestCase):
     def test_a_draft_starts_at_most_five_jobs_and_a_ready_one_starts_them_all(self):
         found = jobs(self.workflow)
         everything = started(found, pull_request_event("synchronize", False))
-        self.assertEqual(len(everything), 24)
+        self.assertEqual(len(everything), 26)
         self.assertEqual(started(found, push_event()), [job for job in everything if job != ON_PULL_REQUESTS])
         for action in ("opened", "synchronize", "reopened"):
             with self.subTest(action=action):
