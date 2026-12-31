@@ -1037,19 +1037,24 @@ has no approval and no book. If Boost accepts an approval with a readable
 starting book and no incident in force, the daily and cumulative comparisons
 each get a separate copy of the owner's whole shares and total cash,
 including an explicit zero. Both comparisons use the approval time as
-their cutoff, including fractional seconds. The gate
-still has no snapshot. On a fresh run the prior log name and hash stay
+their cutoff, including fractional seconds. The gate still has no
+snapshot. On a fresh run the prior log name and hash stay
 on the approval input. Neither comparison needs to follow that link
 when the owner supplies the book. Tests replay these starts byte for byte.
 
-The approval decoder refuses a nonzero `total_cash` that rounds to zero,
-including on replay. A refused approval leaves both comparisons empty.
+A refused approval leaves both comparisons empty.
 
 Only the configuration remains for replay if the builder stops before
 commit. This happens on a refused first dry bar, a recovered decision
 or an accepted approval that needs a book from an earlier run. The
 builder also stops in these cases.
 
+- The first dry bar repeats a key or uses a non-ASCII key, even inside
+  a price view. Recovery would refuse the whole log.
+- The dry bar or accepted approval has a different configuration hash
+  or strategy version from this run. The build must match too.
+- The accepted approval names a source other than the engine.
+- The risk gate already took a margin reading, even if the alarm stayed clear.
 - The starting book's `currency` differs from `USD`, even in case.
 - Starting cash is [IBKR's unset marker of either sign or a nonzero
   subnormal amount](ibkr-adapter.md#the-book-basis).

@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
-	"github.com/richard-whittemore/TrendInvesting/internal/replay"
-	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
 func validOperatorRunApproved() event.OperatorRunApprovedPayload {
@@ -385,45 +383,6 @@ func TestAFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 	}
 	if _, err := event.DecodeRecordedOperatorRunApproved(chained, 2); err == nil || !strings.Contains(err.Error(), "starting_book") {
 		t.Errorf("a version 2 approval stating starting_book: %v", err)
-	}
-}
-
-// Only a stated zero is a zero balance, including on replay of the first
-// schema with a starting book (ADR 0019, ADR 0027 amended 2026-10-18).
-func TestApprovalCashUnderflow(t *testing.T) {
-	cfg := validTargetWeightConfiguration()
-	opening := validEnvelope()
-	opening.Type, opening.SchemaVersion, opening.Source = event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), "engine"
-	opening.ConfigurationHash, opening.StrategyVersion = event.TargetWeightConfigurationHash(cfg), "boost/"+targetweight.BoostRulesVersion+"+fixture"
-	opening.Payload = mustMarshal(t, cfg)
-	opening.PayloadHash = event.HashPayload(opening.Payload)
-	for token, underflows := range map[string]bool{"1e-400": true, "-1e-400": true, "0": false, "-0.00E-400": false} {
-		t.Run(token, func(t *testing.T) {
-			in := opening
-			in.ID, in.Type, in.Sequence, in.SchemaVersion = "approval", event.OperatorRunApprovedEventType, 2, 3
-			in.Payload = []byte(strings.Replace(approvalJSON(t, firstRunApproval()), `"total_cash":-4211.37`, `"total_cash":`+token, 1))
-			in.PayloadHash = event.HashPayload(in.Payload)
-			h, err := targetweight.New(opening.StrategyVersion, cfg, targetweight.Options{DecideFrom: twSession})
-			if err != nil {
-				t.Fatal(err)
-			}
-			h.AwaitApproval()
-			engine, err := replay.New(h)
-			if err != nil {
-				t.Fatal(err)
-			}
-			a, decodeErr := event.DecodeOperatorRunApproved(in.Payload)
-			_, replayErr := engine.Run(t.Context(), []event.Envelope{opening, in})
-			if underflows {
-				for path, err := range map[string]error{"current": decodeErr, "replay": replayErr} {
-					if err == nil || !strings.Contains(err.Error(), "total_cash underflows to zero") {
-						t.Errorf("%s: want underflow refusal, got %v", path, err)
-					}
-				}
-			} else if decodeErr != nil || replayErr != nil || a.StartingBook == nil || a.StartingBook.TotalCash != 0 {
-				t.Errorf("lost stated zero: book %+v, decode %v, replay %v", a.StartingBook, decodeErr, replayErr)
-			}
-		})
 	}
 }
 

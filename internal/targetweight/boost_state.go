@@ -26,7 +26,7 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 		if h.watch != nil || len(h.verdicts.undecided) != 0 || len(h.verdicts.inARow) != 0 {
 			return event.AccountStatePayload{}, errors.New("a Boost opening cannot state order history without its orders")
 		}
-		standing, err := boostOpeningStanding(h.gate.StandingSnapshot())
+		standing, err := boostOpeningStanding(h.gate.StandingSnapshot(), h.gate.HasMarginReading())
 		if err != nil {
 			return event.AccountStatePayload{}, err
 		}
@@ -51,17 +51,29 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStanding) (event.OperatorRunApprovedPayload, error) {
 	in := r.Input
 	var approval event.OperatorRunApprovedPayload
+	// A usable start must belong to this run, down to the build (ADR 0030 §§1, 4).
+	matchesRun := in.ConfigurationHash == h.hash && in.StrategyVersion == h.strategyVersion
 	switch {
 	case in.Type == event.CompletedBarEventType && r.ApprovalDisposition == "dry" && h.cfg.Mode == event.TradingModeDryRun && r.Err == nil:
-		// A dry bar supplies no comparison basis.
+		if !matchesRun {
+			return approval, errors.New("dry bar does not match this Boost handler")
+		}
+		// Recovery checks keys at every depth before reading the log (ADR 0030 §4).
+		if err := event.RefuseAmbiguousPayload(in.Type, in.Payload); err != nil {
+			return approval, err
+		}
 	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "required-approval-not-accepted" && r.Err != nil && !h.approved:
 		// Never decode a refused approval, even to recover a single field.
 	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "accepted" && r.Err == nil && h.approved:
+		// Only the engine records approvals (docs/manual/restart.md, "Resuming after a crash").
+		if in.Source != "engine" {
+			return approval, errors.New("accepted approval must come from the engine")
+		}
 		a, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
 		if err != nil {
 			return approval, err
 		}
-		if in.ConfigurationHash != h.hash || a.AccountID != h.cfg.AccountID || a.Boost.Latched == nil || *a.Boost.Latched != h.latched {
+		if !matchesRun || a.AccountID != h.cfg.AccountID || a.Boost.Latched == nil || *a.Boost.Latched != h.latched {
 			return approval, errors.New("accepted approval does not match this Boost handler")
 		}
 		approval = a
@@ -113,9 +125,9 @@ func boostOpeningBooks(in event.Envelope, approval event.OperatorRunApprovedPayl
 
 // boostOpeningStanding projects the gate before any switch or reading
 // (ADR 0030 §2). Even a cleared setting would need its evidence.
-func boostOpeningStanding(g risklimit.StandingSnapshot) (event.StateStanding, error) {
+func boostOpeningStanding(g risklimit.StandingSnapshot, hasMarginReading bool) (event.StateStanding, error) {
 	if g.KillEngaged || g.KillID != "" || g.LastKillSet || g.LastKill != "" || !g.LastKillAt.IsZero() ||
-		g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != event.MarginAlarmClear || g.AlarmID != "" {
+		hasMarginReading || g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != event.MarginAlarmClear || g.AlarmID != "" {
 		return event.StateStanding{}, errors.New("a Boost opening cannot state switch or reading evidence")
 	}
 	var incident *string

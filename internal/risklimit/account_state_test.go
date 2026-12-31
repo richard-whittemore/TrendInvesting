@@ -20,6 +20,19 @@ func TestStandingSnapshot(t *testing.T) {
 		}
 	}
 	t.Run("fresh", func(t *testing.T) { check(t, gate(t, limits(), "dry-run"), fresh) })
+	t.Run("clear_margin_reading", func(t *testing.T) {
+		g := gate(t, limits(), "paper")
+		if g.HasMarginReading() {
+			t.Fatal("fresh gate reports a margin reading")
+		}
+		_, err := g.ObserveMarginReading("reading", event.MarginReadingPayload{
+			AccountID: "joint", AsOf: at, Currency: "USD", NetLiquidation: 10000, ExcessLiquidity: 9000,
+		})
+		if err != nil || !g.HasMarginReading() {
+			t.Fatalf("gate lost the clear margin reading: %v", err)
+		}
+		check(t, g, fresh)
+	})
 	t.Run("restored_scope", func(t *testing.T) {
 		g := gate(t, limits(), "paper")
 		in := event.IncidentInForce{IncidentID: "incident", State: event.EngineStateDegraded,

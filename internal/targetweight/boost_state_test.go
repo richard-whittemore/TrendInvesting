@@ -149,39 +149,98 @@ func TestBoostDryOpeningRefused(t *testing.T) {
 	for _, mode := range []string{event.TradingModeDryRun, event.TradingModePaper} {
 		t.Run(mode, func(t *testing.T) {
 			h, w, opening := newBoostOpening(t, mode)
-			var buf durableLog
-			log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
-			if _, err := rec.Apply(t.Context(), opening); err != nil {
-				t.Fatal(err)
-			}
-			before := buf.Len()
 			instrument := h.cfg.Boost.InstrumentID
 			if mode == event.TradingModeDryRun {
 				instrument = "OTHER"
 			}
 			in := boostOpeningBar(t, h, instrument)
-			var result StateResult
-			build := w.build
-			w.build = func(r StateResult) (event.AccountStatePayload, error) {
-				result = r
-				return build(r)
-			}
-			out, err := rec.Apply(t.Context(), in)
-			if result.ApprovalDisposition != "dry" || (result.Err != nil) != (mode == event.TradingModeDryRun) {
-				t.Fatalf("unexpected disposition %q or bar result %v", result.ApprovalDisposition, result.Err)
-			}
-			if s, err := w.build(result); err == nil || !strings.Contains(err.Error(), reason) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
-				t.Errorf("builder returned state or missed refusal %q: %v", reason, err)
-			}
-			checkNoBoostStart(t, w, in, out, err, reason)
-			if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || buf.Len() != before {
-				t.Error("bar must fail before commit")
-			}
+			checkBoostOpeningRefusal(t, h, w, opening, in, "dry", mode == event.TradingModeDryRun, reason)
 		})
+	}
+}
+
+// A dry opening must pass the same key checks as log recovery (ADR 0030 §4).
+func TestBoostDryOpeningAmbiguousPayload(t *testing.T) {
+	for _, tc := range []struct{ name, key, extra string }{
+		{"top_level", `"instrument_id":`, `"instrument_id":"OTHER",`},
+		{"nested", `"close":`, `"close":1,`},
+		{"non_ascii", `"open":`, `"é":1,`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+			in := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
+			in.Payload = []byte(strings.Replace(string(in.Payload), tc.key, tc.extra+tc.key, 1))
+			in.PayloadHash = event.HashPayload(in.Payload)
+			err := event.RefuseAmbiguousPayload(in.Type, in.Payload)
+			if err == nil {
+				t.Fatal("fixture must fail the durable reader's key check")
+			}
+			checkBoostOpeningRefusal(t, h, w, opening, in, "dry", false, err.Error())
+		})
+	}
+}
+
+// Resume binds both starts to the run, including the build. Only the engine
+// records approvals (ADR 0030 §§1, 4, docs/manual/restart.md, "Resuming after a crash").
+func TestBoostOpeningInputIdentity(t *testing.T) {
+	for _, tc := range []struct{ disposition, fault, reason string }{
+		{"dry", "configuration_hash", "dry bar does not match this Boost handler"},
+		{"dry", "strategy_build", "dry bar does not match this Boost handler"},
+		{"accepted", "strategy_build", "accepted approval does not match this Boost handler"},
+		{"accepted", "source", "accepted approval must come from the engine"},
+	} {
+		t.Run(tc.disposition+"/"+tc.fault, func(t *testing.T) {
+			h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+			in := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
+			if tc.disposition == "accepted" {
+				w.AwaitApproval()
+				in = boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+			}
+			switch tc.fault {
+			case "configuration_hash":
+				in.ConfigurationHash = event.HashPayload([]byte("foreign"))
+			case "strategy_build":
+				in.StrategyVersion = "boost/" + BoostRulesVersion + "+other"
+			case "source":
+				in.Source = "operator"
+			}
+			checkBoostOpeningRefusal(t, h, w, opening, in, tc.disposition, false, tc.reason)
+		})
+	}
+}
+
+func checkBoostOpeningRefusal(t *testing.T, h *Handler, w *stateWriter, opening, in event.Envelope, disposition string, applyFailed bool, reason string) {
+	t.Helper()
+	var buf durableLog
+	log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+	if _, err := rec.Apply(t.Context(), opening); err != nil {
+		t.Fatal(err)
+	}
+	before := buf.Len()
+	var result StateResult
+	build := w.build
+	w.build = func(r StateResult) (event.AccountStatePayload, error) {
+		result = r
+		return build(r)
+	}
+	out, err := rec.Apply(t.Context(), in)
+	if result.ApprovalDisposition != disposition || (result.Err != nil) != applyFailed {
+		t.Fatalf("unexpected disposition %q or handler result %v", result.ApprovalDisposition, result.Err)
+	}
+	if s, err := w.build(result); err == nil || !strings.Contains(err.Error(), reason) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+		t.Errorf("builder returned state or missed refusal %q: %v", reason, err)
+	}
+	checkNoBoostStart(t, w, in, out, err, reason)
+	if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || buf.Len() != before {
+		t.Error("input must fail before commit")
+	}
+	recovered, err := journal.RecoverLog(&buf)
+	if err != nil || recovered.Torn != nil || len(recovered.Entries) != 1 || recovered.Entries[0].Envelope.ID != opening.ID {
+		t.Errorf("want only the opening configuration on recovery, got %d entries, %v", len(recovered.Entries), err)
 	}
 }
 
@@ -298,6 +357,7 @@ func boostApproval(h *Handler, kind string) event.OperatorRunApprovedPayload {
 func boostApprovalInput(t *testing.T, h *Handler, a event.OperatorRunApprovedPayload) event.Envelope {
 	t.Helper()
 	in := reportOf(t, h, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, a)
+	in.Source = "engine"
 	in.Sequence = 2
 	return in
 }
@@ -473,7 +533,7 @@ func TestBoostStandingPart(t *testing.T) {
 					t.Fatal(err)
 				}
 				g := h.gate.StandingSnapshot()
-				s, err := boostOpeningStanding(g)
+				s, err := boostOpeningStanding(g, h.gate.HasMarginReading())
 				want := event.StateStanding{AccountID: a.AccountID, State: i.State, IncidentID: &i.IncidentID,
 					ScopeInstrumentIDs:    append([]string{}, i.ScopeInstrumentIDs...),
 					ScopeCashComponents:   append([]string{}, i.ScopeCashComponents...),
@@ -513,6 +573,7 @@ func TestBoostOpeningResult(t *testing.T) {
 		{"unexpected_decision", "unsupported Boost opening state"},
 		{"wrong_count", "rejection count disagrees with its order history"},
 		{"prior_switch", "cannot state switch or reading evidence"},
+		{"clear_margin_reading", "cannot state switch or reading evidence"},
 		{"broker_and_alarm", "cannot state switch or reading evidence"},
 		{"watched", "cannot state order history"},
 		{"undecided", "cannot state order history"},
@@ -551,6 +612,13 @@ func TestBoostOpeningResult(t *testing.T) {
 				if err := h.gate.SetKillSwitch("off", event.KillSwitchPayload{AccountID: a.AccountID, AsOf: refusalAt, Operator: "owner", Detail: "off"}); err != nil {
 					t.Fatal(err)
 				}
+			case "clear_margin_reading":
+				obs, err := h.gate.ObserveMarginReading("reading", event.MarginReadingPayload{
+					AccountID: a.AccountID, AsOf: refusalAt, Currency: "USD", NetLiquidation: 10000, ExcessLiquidity: 9000,
+				})
+				if err != nil || obs.Alarm != nil {
+					t.Fatalf("expected a reading without an alarm change, got %+v, %v", obs, err)
+				}
 			case "broker_and_alarm":
 				obs, err := h.gate.ObserveBroker("reading", event.BrokerSnapshotPayload{
 					AccountID: a.AccountID, AsOf: refusalAt, NetLiquidation: 10000, ExcessLiquidity: 100,
@@ -567,7 +635,7 @@ func TestBoostOpeningResult(t *testing.T) {
 					"alarm_level": {AlarmLevel: g.AlarmLevel},
 					"alarm_id":    {AlarmID: g.AlarmID, AlarmLevel: event.MarginAlarmClear},
 				} {
-					if _, err := boostOpeningStanding(one); err == nil || !strings.Contains(err.Error(), tc.reason) {
+					if _, err := boostOpeningStanding(one, false); err == nil || !strings.Contains(err.Error(), tc.reason) {
 						t.Errorf("%s alone: want refusal containing %q, got %v", field, tc.reason, err)
 					}
 				}
@@ -585,8 +653,8 @@ func TestBoostOpeningResult(t *testing.T) {
 					t.Fatal(err)
 				}
 				checkOpeningBooks(t, s, &a)
-			} else if err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("want refusal containing %q, got %v", tc.reason, err)
+			} else if err == nil || !strings.Contains(err.Error(), tc.reason) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+				t.Fatalf("want empty state and refusal containing %q, got %v", tc.reason, err)
 			}
 		})
 	}

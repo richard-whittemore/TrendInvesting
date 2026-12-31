@@ -23,6 +23,10 @@ type StandingSnapshot struct {
 	BrokerID, AlarmLevel, AlarmID                          string
 }
 
+// HasMarginReading reports whether the gate has taken a reading, even
+// when the alarm stayed clear and there is no broker snapshot (ADR 0030 §2).
+func (g *Gate) HasMarginReading() bool { return g.lastReadingSet }
+
 // StandingSnapshot returns a detached view in scope order (ADR 0030 §2).
 // Orders without a known instrument appear only in ScopeOrderIDs.
 func (g *Gate) StandingSnapshot() StandingSnapshot {
