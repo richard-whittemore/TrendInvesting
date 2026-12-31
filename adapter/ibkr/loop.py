@@ -1680,14 +1680,14 @@ class AdapterLoop:
                 # Apply the log reader's exact-number check to the original
                 # outbox text too. Rounding can hide a cash difference (ADR 0019).
                 try:
-                    entry = json.loads(candidates[committed.id], parse_float=engine_log._exact_float)
-                except engine_log._Inexact:
+                    entry = engine_log.exact_loads(candidates[committed.id])
+                except engine_log.Inexact:
                     raise _content_conflict(committed.id) from None
                 _check_committed_content(entry, committed)
                 matched.add(committed.id)
         self.outbox.strike_all(list(candidates))
         if readings:
-            self.margin.dropped([e["id"] for e in readings])
+            self.margin.dropped([e["id"] for e in readings], matched)
         if snapshots:
             self.urgent.dropped([e["id"] for e in snapshots], matched)
 

@@ -72,7 +72,7 @@ from account import (EXCESS_LIQUIDITY, NET_LIQUIDATION, SnapshotIncomplete, _ser
                      end_account_values)
 from connection import NotConnected
 from delivery import QUEUING, SESSION_OPEN, _remaining, market_open, nyse_calendar
-from relay import _strict_loads, read_engine_log
+from relay import _shown_id, _strict_loads, read_engine_log
 from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS, margin_balance_problems
 from values import is_unset_figure
 from wire import kinds
@@ -202,8 +202,13 @@ class MarginReadings:
         return [e for e in left if waiting is None or waiting.get("id") != e["id"]]
 
     @staticmethod
-    def dropped(ids):
-        log.info("ibkr margin reading dropped unsent: %s was not sent when it was read", ", ".join(ids))
+    def dropped(ids, committed=()):
+        repeats = [_shown_id(i) for i in ids if i in committed]
+        unsent = [_shown_id(i) for i in ids if i not in committed]
+        if repeats:
+            log.info("ibkr margin reading dropped copies already committed: %s", ", ".join(repeats))
+        if unsent:
+            log.info("ibkr margin reading dropped unsent: %s was not sent when it was read", ", ".join(unsent))
 
     def step(self, conn, held):
         """Take and record the reading of a tick not yet judged; True once one is in the outbox, for the caller to send.

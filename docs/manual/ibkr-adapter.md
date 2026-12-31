@@ -1132,9 +1132,11 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 - **A time already read is never read again.** The adapter checks the
   engine's log, not its memory. If the log already holds a reading for this
   5-minute mark, nothing is read, even after a restart a few seconds later.
-  A restart within the minute may try again an attempt that left no trace in
-  the log: a failed read, or a reading dropped unsent. That still gives the
-  engine one reading for the mark at most.
+  A restart within the minute may retry a failed read or an unsent reading
+  if the engine's log has no record of it. During a run, the adapter logs
+  those unsent readings as `dropped unsent`. A separate line,
+  `margin reading dropped copies already committed`, means the engine
+  recorded the reading and the adapter removed only the outbox copy.
 - **Per engine run.** The check covers one engine log. A fresh engine run
   has a new log, and sends nothing until its first full snapshot is in it.
   If that snapshot lands within the minute after a mark the old run already

@@ -289,7 +289,7 @@ class UrgentSnapshots:
         # snapshot can release the sale (ADR 0019, amended 2026-12-15).
         repeats = ["{} {}".format("snapshot" if i.endswith(ID_SUFFIX) else "reconciliation", _shown(i))
                    for i in ids if i in committed]
-        unsent = [i for i in ids if i not in committed]
+        unsent = [_shown(i) for i in ids if i not in committed]
         if repeats:
             log.info("ibkr extra full snapshot dropped copies already committed: %s", ", ".join(repeats))
         if unsent:

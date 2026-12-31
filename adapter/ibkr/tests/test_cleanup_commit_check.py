@@ -16,11 +16,12 @@ if str(tests_dir) not in sys.path:
 import test_urgent_snapshot as urgent
 from margin_reading import MARGIN_READING_TYPE
 from outbox_guard import WhileRunningRefused, check_while_running
-from relay import OutboxInvalid, ResolveRefused, read_engine_log
+from relay import OutboxInvalid, ResolveRefused, _shown_id, read_engine_log
 from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE
 from test_delivery import commit
 from test_reading_duplicate_execution import FILL
+from wire import marketdata_module
 
 
 def queued(envelope):
@@ -114,6 +115,17 @@ class CleanupTests(unittest.TestCase):
                 else:
                     change(pair[0 if case == "reconciliation" else 1])
                 self.refused(pair)
+
+    def test_exact_loads_preserves_number_types_and_refuses_rounding(self):
+        engine_log = marketdata_module("engine_log")
+        integer, amount = engine_log.exact_loads("[9007199254740993, 1.0]")
+        self.assertIs(type(integer), int)
+        self.assertEqual(integer, 9007199254740993)
+        self.assertIs(type(amount), float)
+        self.assertEqual(amount, 1.0)
+        for text in ("0.0049999999999999999999", "1e-400"):
+            with self.subTest(text=text), self.assertRaises(engine_log.Inexact):
+                engine_log.exact_loads(text)
 
     def test_cash_conflict_hidden_by_float_rounding(self):
         reading, = self.recorded("margin")
@@ -212,11 +224,29 @@ class CleanupTests(unittest.TestCase):
                     change(entries[-1])
                 self.cleaned(entries)
 
+    def test_margin_cleanup_distinguishes_committed_and_unsent(self):
+        for case in ("committed", "unsent", "mixed"):
+            with self.subTest(case=case):
+                reading, = self.recorded("margin")
+                unsent = dict(reading, id="unsent:DU1234567\n" + "x" * 100)
+                entries, expected = [], []
+                if case != "unsent":
+                    entries.append(reading)
+                    expected.append("ibkr margin reading dropped copies already committed: " + _shown_id(reading["id"]))
+                if case != "committed":
+                    entries.append(unsent)
+                    expected.append("ibkr margin reading dropped unsent: {} was not sent when it was read".format(
+                        _shown_id(unsent["id"])))
+                with self.assertLogs("ibkr", "INFO") as said:
+                    self.cleaned(entries)
+                messages = [r.getMessage() for r in said.records]
+                self.assertCountEqual([m for m in messages if "margin reading dropped" in m], expected)
+
     def test_urgent_cleanup_distinguishes_committed_and_unsent(self):
         for count in (2, 0, 1):
             with self.subTest(committed=count):
                 self.recorded("margin")
-                pair = urgent.urgent_pair("alarm")
+                pair = urgent.urgent_pair("alarm" if count else "alarm:DU1234567\n")
                 committed, unsent = pair[:count], pair[count:]
                 for entry in committed:
                     commit(self.engine, entry["id"], kind=entry["event_type"],
@@ -233,8 +263,8 @@ class CleanupTests(unittest.TestCase):
                     self.assertTrue(repeats[0].endswith(", ".join(names)), repeats[0])
                 if unsent:
                     self.assertTrue(warnings[0].startswith("WARNING:"))
-                    self.assertIn("dropped unsent: {} was not sent".format(", ".join(e["id"] for e in unsent)),
-                                  warnings[0])
+                    names = ", ".join(_shown_id(e["id"]) for e in unsent)
+                    self.assertIn("dropped unsent: {} was not sent".format(names), warnings[0])
 
     def test_cleanup_keeps_the_pending_id(self):
         for index, case in enumerate(("margin", "reconciliation", "snapshot")):
