@@ -1664,7 +1664,7 @@ class ReadOnceTests(ReadOnceHarness):
         for amount in self.INEXACT_AMOUNTS:
             with self.subTest(amount):
                 self.assert_costs_set_aside(self.restated_statement(amount), "900000107", str(Decimal(amount)),
-                                            "exactly")
+                                            "exactly", "was fee -10.0 USD")
         self.assertTrue(self.read(FakeFlex()), "the ledger is still one both readers accept")
 
     def test_a_cost_restated_from_1_005_to_1_0049999999999999_is_never_read_as_unchanged(self):
@@ -2939,7 +2939,7 @@ class DividendTests(ReadOnceHarness):
             with self.subTest(amount):
                 self.assert_dividends_alone_set_aside(
                     self.with_dividends(("900000301", "Dividends", "20270113", amount, "SPY")),
-                    "900000301", str(Decimal(amount)), "exactly")
+                    "900000301", str(Decimal(amount)), "exactly", "was dividend SPY 100.0 USD")
         self.assertEqual(len(self.dividends()), 1, "nothing written")
 
     def test_a_dividend_restated_from_1_005_to_1_0049999999999999_is_never_read_as_unchanged(self):

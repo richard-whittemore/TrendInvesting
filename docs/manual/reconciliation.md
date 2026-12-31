@@ -850,6 +850,16 @@ recorded exactly, so `1.0050` is unchanged from a recorded `1.005`, and
 `1.0049999999999999` never is. Every amount that already fit is written byte
 for byte as before. The dividends file follows the same rule, and setting it
 aside leaves the dividends aside alone.
+
+A line recorded before this rule was built from a figure that did not fit was
+written rounded. IBKR's own figure now differs from it, so each reading takes it
+for a restatement it cannot write and sets the costs (or dividends) aside again,
+for as long as that transaction is inside the statement's window. The reason
+names both figures: the recorded line ("was ...") and IBKR's. None is expected,
+since IBKR states these amounts to a few places. If you see one, don't edit the
+ledger (recorded evidence is never rewritten): report it as a defect, and treat
+the cash it leaves unexplained as in the row "A dividend, interest charge, fee
+or fill the journal has not recorded" ("What can go wrong").
 A row whose amount is not a number at all has the whole statement refused,
 deposits and withdrawals included ("What can go wrong"). The reporter and the dashboard count each cost once, at its
 latest value. The costs text counts every restatement line, so a cost restated

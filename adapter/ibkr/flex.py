@@ -1435,10 +1435,16 @@ def _checked_cost(record, amount, restatement=False):
     if not _exactly_written(amount) or not _cost_as_written(record["payload"], restatement):
         raise StatementRefused("cost {} is stated as {} {}, which is not a cost this reader can write (a finite "
                                "amount its JSON number holds exactly, non-zero unless a restatement, and a "
-                               "transaction ID not holding {!r}); nothing is written for it".format(
+                               "transaction ID not holding {!r}); nothing is written for it{}".format(
                                    record["payload"]["transaction_id"], amount, record["payload"]["currency"],
-                                   RESTATED))
+                                   RESTATED, _recorded_said(record)))
     return record
+
+
+def _recorded_said(record):
+    """For a restatement record, the figure already recorded and the one IBKR now states (its note), so a refusal
+    names both and the owner can see which recorded line it compares against; "" for a new record."""
+    return " ({})".format(record["note"]) if "note" in record else ""
 
 
 def _write_whole(path, text, *, opener=None):
@@ -2033,9 +2039,9 @@ def _dividend_record(posting, restates=None):
     if not _exactly_written(posting.amount) or not _dividend_as_written(payload, restates is not None):
         raise StatementRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
                                "write (a symbol, a finite amount its JSON number holds exactly, non-zero unless a "
-                               "restatement, and a transaction ID not holding {!r}); nothing is written".format(
+                               "restatement, and a transaction ID not holding {!r}); nothing is written{}".format(
                                    posting.kind, posting.transaction_id, posting.amount, posting.currency,
-                                   posting.symbol, RESTATED))
+                                   posting.symbol, RESTATED, _recorded_said(record)))
     return record
 
 
