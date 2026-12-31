@@ -283,7 +283,7 @@ func TestHostRecordsRefuseNullAndDuplicateCounts(t *testing.T) {
 		{"clock duplicate failures", `{"keys":[],"consecutive_failures":-1,"consecutive_failures":0}`, true},
 		{"clock mixed case duplicate failures", `{"keys":[],"consecutive_failures":-1,"CONSECUTIVE_FAILURES":0}`, true},
 		{"clock mixed case null repeats", `{"keys":[],"Repeats":null}`, true},
-		{"clock mixed case duplicate repeats", `{"keys":[],"repeats":{"ntfy|clock-drift:h":1},"Repeats":null}`, true},
+		{"clock mixed case duplicate repeats", `{"keys":["ntfy|clock-drift:h"],"repeats":{"ntfy|clock-drift:h":1},"Repeats":{"ntfy|clock-drift:h":2}}`, true},
 		{"clock null repeat", `{"keys":[],"repeats":{"ntfy|clock-drift:h":null},"consecutive_failures":0}`, true},
 		{"clock duplicate repeat", `{"keys":[],"repeats":{"ntfy|clock-drift:h":-1,"ntfy|clock-drift:h":1},"consecutive_failures":0}`, true},
 		{"clock distinct repeat keys", `{"keys":[],"repeats":{"ntfy|clock-drift:h":1,"ntfy|clock-drift:H":2}}`, false},

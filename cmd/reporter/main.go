@@ -235,7 +235,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// every save and never used (ADR 0019, "Alerting": a page is never
 	// withheld; alerts-and-dashboard.md, "The delivery rules").
 	if len(refusedCounts) > 0 {
-		failures = append(failures, fmt.Errorf("reporter: %d repeat counts in the state file are refused, kept and not used (%s): %w", len(refusedCounts), *statePath, errCountOutOfRange))
+		failures = append(failures, fmt.Errorf("reporter: %d repeat counts in the state file are refused, kept and not used (%s): %w", len(refusedCounts), *statePath, st.countRefusal("")))
 	}
 	// The issue tracker's records (a repeat's comment, a close retry, an
 	// abandoned issue) cannot be read as absent: a repeat counted as the first
@@ -244,11 +244,14 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the next incident. So a refused count under the tracker sets it aside
 	// for the firing, and the other channels page that it is (ADR 0019,
 	// "Alerting": fail closed).
-	trackerRefused := slices.ContainsFunc(slices.Collect(maps.Keys(refusedCounts)), func(k string) bool { return deliveryChannel(k) == issuesChannel })
-	recordsErr := fmt.Errorf("its records in the state file are refused (%w), so nothing is written to it until they are corrected", errCountOutOfRange)
-	if trackerRefused && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+	trackerErr := st.countRefusal(issuesChannel)
+	const recordsMessage = "its records in the state file are refused (%w), so nothing is written to it until they are corrected"
+	// Keep the original incident key across both causes until every refused
+	// tracker count is corrected (alerts-and-dashboard.md, "The delivery rules").
+	recordsErr := fmt.Errorf(recordsMessage, errCountOutOfRange)
+	if trackerErr != nil && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
 		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
-		fault := channelFault{channel: issuesChannel, records: true, err: recordsErr}
+		fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf(recordsMessage, trackerErr)}
 		faults = append(faults, fault)
 		setAside = append(setAside, fault)
 		// The run's error names the channel set aside, as every other
@@ -409,7 +412,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// requested Pushover cancel is retried after this firing's pages
 	// (cancelAsideReceipts).
 	asideKeys := recordsAsideKeys(seen, sent, recordsErr)
-	if !trackerRefused && len(asideKeys) > 0 {
+	if trackerErr == nil && len(asideKeys) > 0 {
 		// A firing that loads no refused tracker count ends the records
 		// set-aside incident, so the next refused count pages again (ADR 0019,
 		// "Alerting": once per incident, a page is never withheld). The page
@@ -520,7 +523,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	}
 	alerts = append(alerts, heartbeat...)
 	for _, f := range faults {
-		alerts = append(alerts, f.alert(label, now()))
+		a := f.alert(label, now())
+		if f.records {
+			a.Key = report.ChannelRecordsRefusedAlert(label, f.channel, recordsErr, a.At).Key
+		}
+		alerts = append(alerts, a)
 	}
 	// The adapter's episode record is read whatever became of the journal: a
 	// refused journal must not also silence the adapter's wait (ADR 0019,
@@ -1329,12 +1336,24 @@ func sendBookkeeping(channel string) bool {
 		strings.HasPrefix(channel, heldPrefix) || strings.HasPrefix(channel, "run:") || strings.HasPrefix(channel, "reminded:")
 }
 
+// repeatBookkeeping identifies GitHub close records and unit episode
+// counts that have no delivery key of their own (alerts-and-dashboard.md,
+// "The delivery rules").
+func repeatBookkeeping(key string) bool {
+	channel, alert, _ := strings.Cut(key, "|")
+	if channel == issuesChannel {
+		return strings.HasPrefix(alert, "close-tries:") || strings.HasPrefix(alert, "unclosed:") ||
+			strings.HasPrefix(alert, "closed-cursor:")
+	}
+	return channel == "runs" || channel == "recovered" || strings.HasPrefix(channel, "reminded:")
+}
+
 // decodeDeliveryState checks the delivery layout and indexes its keys in
 // an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
 // the index on error. Every writer includes
 // keys, even when empty. Optional fields may be absent, but a JSON null
-// anywhere would silently decode as a zero value. A repeat count's value is
-// judged after, by splitState (refusedCount).
+// anywhere would silently decode as a zero value. splitState checks repeat
+// counts and their delivery keys separately so a refusal withholds no page.
 func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
 		if dec.PeekKind() == jsontext.KindNull {
@@ -1562,7 +1581,7 @@ func loadState(path string) (seen map[string]bool, sent map[string]time.Time, re
 }
 
 // loadFiringState reads the delivery state as loadState does, except that a
-// repeat count refusedCount refuses is not an unreadable state: it is
+// refused repeat count is not an unreadable state: it is
 // returned apart, in refused, and is absent from repeats, so the firing still
 // delivers every page and never uses it (ADR 0019, "Alerting": a page is
 // never withheld). The caller saves through keepRefused and reports the
@@ -1583,6 +1602,31 @@ type firingState struct {
 	repeats   map[string]int
 	baselines map[string]time.Time
 	refused   map[string]int
+}
+
+var errCountWithoutKey = errors.New("repeat count without a matching delivery key")
+
+// countRefusal reports the reasons for refusing counts on channel, or on
+// all channels when empty, without printing their keys (alerts-and-dashboard.md,
+// "The delivery rules").
+func (st firingState) countRefusal(channel string) error {
+	var outOfRange, missing bool
+	for key, n := range st.refused {
+		if channel != "" && deliveryChannel(key) != channel {
+			continue
+		}
+		outOfRange = outOfRange || refusedCount(n)
+		missing = missing || (!st.seen[key] && !repeatBookkeeping(key))
+	}
+	switch {
+	case outOfRange && missing:
+		return fmt.Errorf("%w, %w", errCountOutOfRange, errCountWithoutKey)
+	case outOfRange:
+		return errCountOutOfRange
+	case missing:
+		return errCountWithoutKey
+	}
+	return nil
 }
 
 // readState is the state file's bytes, or nil when there is no file.
@@ -1606,13 +1650,14 @@ func stateFromRaw(path string, raw []byte) (seen map[string]bool, sent map[strin
 		return nil, nil, nil, nil, err
 	}
 	if len(st.refused) > 0 {
-		return nil, nil, nil, nil, unreadableState(path, errCountOutOfRange)
+		return nil, nil, nil, nil, unreadableState(path, st.countRefusal(""))
 	}
 	return st.seen, st.sent, st.repeats, st.baselines, nil
 }
 
 // splitState decodes a state file's bytes as stateFromRaw does, but returns
-// each repeat count refusedCount refuses in refused instead of in repeats.
+// refused counts separately so the firing can still deliver (ADR 0019,
+// "Alerting"). Only bookkeeping counts can stand alone.
 func splitState(path string, raw []byte) (firingState, error) {
 	st := firingState{seen: map[string]bool{}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}, refused: map[string]int{}}
 	if raw == nil {
@@ -1624,6 +1669,12 @@ func splitState(path string, raw []byte) (firingState, error) {
 	}
 	maps.Copy(st.sent, d.Sent)
 	st.repeats, st.refused = splitRepeats(d.Repeats)
+	for key, n := range st.repeats {
+		if !st.seen[key] && !repeatBookkeeping(key) {
+			st.refused[key] = n
+			delete(st.repeats, key)
+		}
+	}
 	maps.Copy(st.baselines, d.Baselines)
 	return st, nil
 }

@@ -1433,20 +1433,21 @@ The delivery rules:
   or an unknown or repeated field. Each key in `keys`, `sent` and `repeats`
   must have a channel or bookkeeping name before the first `|` and a
   nonempty identifier after it. Each channel send time needs a matching
-  delivery in `keys`.
+  delivery in `keys`. A channel's repeat count also needs that exact key,
+  except for GitHub close records and failed-unit bookkeeping.
   Bookkeeping times such as observations and escalation deadlines can
   stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
   cancellation (`cancel:...`) is kept in `keys` only, never with a send
   time or a repeat count. Repeat counts must be zero or positive and leave room for one
   more repeat. The reporter never writes a count it would refuse: a count one
-  below the largest number it can hold stays there at its next repeat. In the account's state file a count below zero, or exactly
-  the largest number the reporter can hold, is the one damage that does not
-  stop the run (a count too large to read at all is, like a value of the
-  wrong type, an unreadable file, as below), since a page is never withheld: the
-  count is refused and never used, and it is kept in the file as it was. On
-  ntfy and Pushover the alert's next repeat is counted as if it had taken
-  none. A refused count under the GitHub issues channel's records (a
-  repeat's comment, a close retry, an issue left open, the cursor where
+  below the largest number it can hold stays there at its next repeat.
+  In the account's state file, the reporter refuses a count if its
+  required key is missing, the count is negative or it equals the largest
+  number the reporter can hold. It keeps the count unchanged and continues
+  delivery without using it. A count too large to read at all makes the file
+  unreadable. On ntfy and Pushover the alert's next repeat is counted as
+  if it had taken none. A refused count under the GitHub issues channel's
+  records (a repeat's comment, a close retry, an issue left open, the cursor where
   its closed checks resume) sets that channel
   aside for the firing: nothing is written to GitHub or recorded as
   delivered there, the other channels page that the reporter
@@ -1501,7 +1502,11 @@ The delivery rules:
   fails every reporter's firing, and withholds every heartbeat ping, until
   it is corrected. A count member that is null or named twice (the failure
   count, a repeat count, or the Gateway's `quiet`, `restarts` or `baseline`)
-  makes the record unreadable. The Gateway's `quiet` count is never advanced
+  makes the record unreadable. A field is named twice even if the second
+  spelling differs in case (`Quiet` after `quiet`) or matches under Unicode
+  case folding (`reſtarts` after `restarts`). Inside `repeats`, keys still
+  have to match exactly to count as duplicates.
+  The Gateway's `quiet` count is never advanced
   past the largest count accepted, and one that is negative, at the largest
   number, or at two or more while a failing start is open counts from zero,
   so a failing start still needs two quiet firings in a row to close.
