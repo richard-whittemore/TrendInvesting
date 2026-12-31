@@ -707,7 +707,8 @@ class NestingCountMemoryTest(unittest.TestCase):
             with self.subTest(string=name), tempfile.TemporaryDirectory() as d:
                 path = action_window(d, "dividends", [{"id": "D", "ticker": text}])
                 got = []
-                peak = traced(lambda: got.append(record.nested_deeper_than_stream_depth(path)))
+                with open(path, "rb", buffering=0) as f:
+                    peak = traced(lambda: got.append(record.nested_deeper_than_stream_depth(f)))
                 self.assertEqual(got, [False])
                 print("nesting count over a {} string: {:.2f} MB".format(name, peak / 1e6))
                 self.assertLess(peak, DEPTH_CHECK_ALLOWANCE, "nesting count peak {:.1f} MB".format(peak / 1e6))

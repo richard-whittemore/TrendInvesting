@@ -119,6 +119,8 @@ class PagedByteCapTest(unittest.TestCase):
 
     def test_instrument_dividends_exactly_at_the_cap_are_accepted(self):
         pages = chain(massive.DIVIDENDS, [dividend(n) for n in range(3)])
+        # Leave room under the same cap for the combined daily recording (manual, Market data, Recording).
+        pad_to(pages, 1024)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(massive, "MAX_PAGED_BYTES", sum(map(size, pages))):
             self.run_bars(d, daily_chain(False)[2], daily_chain(True)[2], *pages)
             self.assertEqual(len(os.listdir(d)), 1)

@@ -1689,7 +1689,7 @@ class RetryAndInputTest(unittest.TestCase):
             self.assertEqual(status, 0, err)
             self.assertEqual(job.client.calls, [])   # the day and its action window were recorded by the first try
 
-    def test_action_readers_report_invalid_utf8_beyond_the_first_chunk_as_read_does(self):
+    def test_action_readers_refuse_invalid_utf8_beyond_the_first_chunk_before_yielding(self):
         row = dict(id="D", ticker="A", ex_dividend_date=str(BASE), cash_amount=1)
         rec = {"kind": "dividends", "from": str(BASE), "session": str(BASE), "rows": [row]}
         digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()
@@ -1711,7 +1711,8 @@ class RetryAndInputTest(unittest.TestCase):
                 with self.subTest(reader=name):
                     with self.assertRaises(record.Corrupt) as refused:
                         read()
-                    self.assertEqual(str(refused.exception), str(whole.exception))
+                    self.assertIn(path, str(refused.exception))
+                    self.assertIsInstance(refused.exception.__cause__, UnicodeDecodeError)
                     self.assertEqual(rows, [])
 
     def test_actions_reach_refuses_a_repeated_field_at_the_decoder_depth_limit(self):
@@ -1719,7 +1720,7 @@ class RetryAndInputTest(unittest.TestCase):
             write_depth_boundary_dividends(d, BASE)
             with self.assertRaises(record.Corrupt) as refused:
                 tidata._actions_reach(d, BASE)
-            self.assertIsInstance(refused.exception.__cause__, RecursionError)
+            self.assertIn("64", str(refused.exception))
 
     def test_action_windows_with_a_hole_reach_only_to_the_hole(self):
         with tempfile.TemporaryDirectory() as d:

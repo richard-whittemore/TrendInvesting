@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from marketdata import __main__ as cli
 from marketdata import encode, history, massive, record, steps, tidata
+from marketdata.tests.test_history import document
 from marketdata.tests.test_marketdata import NOW, agg, grouped, ticker
 
 DAY = dt.date(2026, 3, 10)
@@ -329,7 +330,8 @@ class VerifyTest(unittest.TestCase):
 
     def test_a_recording_that_is_not_a_bar_recording_is_named_once(self):
         with tempfile.TemporaryDirectory() as d:
-            self.write(d, dict(recording(), bars="none"))
+            with open(os.path.join(d, "grouped_{}.json".format(DAY)), "w") as f:
+                f.write(document(dict(recording(), bars="none"), sort=True))
             checked, failed = encode.verify_recordings(d, DAY, DAY)
             self.assertEqual((checked, len(failed)), (1, 1), failed)
             self.assertIn("list of bars", failed[0])

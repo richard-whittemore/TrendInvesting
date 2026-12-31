@@ -22,7 +22,7 @@ import glob
 import os
 
 from . import massive, nyse_calendar, record
-from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_header, check_bar_recording,
+from .steps import (SETTLE, SOURCE, MissingData, _now, _stamp, check_bar_header,
                     check_listing, fetch_context, grouped_bars, raw_bar_problem, require_settled)
 
 KINDS = ("splits", "dividends")
@@ -110,42 +110,40 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     return {"sessions": have, "fetched": fetched}
 
 
-def read_grouped(path, day):
+def read_grouped(path, day, f=None, *, gap=Gap):
     """Verify a grouped file before reuse (manual, Market data, Recording)."""
-    rec = record.read(path)
-    check_bar_recording(rec, path, "grouped", day, Gap)
+    rec, count, problem = scan_grouped(path, day, f)
+    check_grouped(rec, path, day, count, problem, gap)
     return rec
 
 
 def verify_grouped(path, day):
-    """Checks the grouped recording at ``path`` for ``day``, normally holding one bar and
-    CHUNK characters. It accepts and refuses exactly what read_grouped does, with
-    the same exception and message. Used where a backfill finds a session recorded and does not use its
-    bars (docs/manual/market-data.md, "Memory the data job needs").
+    """Check a session found during backfill (docs/manual/market-data.md, "Memory the data job needs")."""
+    rec, count, problem = scan_grouped(path, day, keep_bars=False)
+    check_grouped(rec, path, day, count, problem, Gap)
 
-    A file that fails its digest is Corrupt whatever else is wrong with it, as read_grouped reads before
-    it checks: record.stream_checked raises Corrupt after the last bar and gives the other fields only then, so the
-    first refused bar is remembered and raised only after the stream completes and the record's own
-    checks have run, in check_bar_recording's order. Any refusal of
-    record.stream_checked (a file not in write's layout that read accepts, a record that is not an object, or one with
-    no list of bars) is decided by read_grouped itself, as record.verify decides it by read. A text
-    nested more than record.STREAM_DEPTH levels anywhere, in a bar, another field or a value a repeated
-    key replaces, is not streamed at all but decided by read_grouped, as record.verify does."""
+
+def scan_grouped(path, day, f=None, *, keep_bars=True):
+    """Check bars as they arrive (manual, Market data, "Memory the data job needs").
+    After a bad bar, drain only for the digest. Call check_grouped before using the recording."""
     header, count, problem = {}, 0, None
-    try:
-        rows = record.stream_checked(path, header, "bars")
-        refused = rows is None
-        if not refused:
-            for row in rows:
-                if problem is None:
-                    problem = raw_bar_problem(row, count, day, path)
-                count += 1
-    except (record.Corrupt, ValueError, RecursionError, AttributeError):
-        refused = True   # read after the except block, so the exception, and what its frames hold, is freed
-    if refused:
-        read_grouped(path, day)
-        return
-    check_bar_header(header, path, "grouped", day, Gap, count > 0)
+    bars = []
+    for count, row in enumerate(record.stream_checked(path, header, "bars", file=f), 1):
+        if problem is not None:
+            continue
+        problem = raw_bar_problem(row, count - 1, day, path)
+        if problem is not None:
+            bars.clear()
+        elif keep_bars:
+            bars.append(row)
+    if keep_bars and problem is None:
+        header["bars"] = bars
+    return header, count, problem
+
+
+def check_grouped(header, path, day, count, problem, gap):
+    """Report header failures before the first bad bar, as check_bar_recording does (manual, Market data, Recording)."""
+    check_bar_header(header, path, "grouped", day, gap, count > 0)
     check_listing(header.get("adjusted"), True, path)
     if problem is not None:
         raise MissingData(problem)
