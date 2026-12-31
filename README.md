@@ -466,8 +466,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
-  reset wait ends early, the delay still counts from the end the reporter
-  saved for that hold (a known limitation).
+  reset wait ends early, the reporter moves the saved end time back to
+  the first check that finds the hold has ended, and a `TI_ESCALATE_AFTER`
+  duration counts afresh from that check. Detection grace, the default
+  `session` restriction and any later window or hold still apply.
   If the reporter cannot save the restart baseline, the check fails.
   [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
   until saves work again. A page can repeat at every eligible check
