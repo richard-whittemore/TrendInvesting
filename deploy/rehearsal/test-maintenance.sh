@@ -73,9 +73,21 @@ boundary_class() {
   engine_class --held "$held" 2026-10-30T05:29:59-0400 2026-10-30T05:30:00-0400
 }
 expect "boundary with a valid hold" retry "$(boundary_class)"
+# The clocks alone give retry even if the reader drops the hold. Check the
+# recorded time on both sides of 05:30 before judging the boundary crossing
+# (docs/manual/alerts-and-dashboard.md, "What backs this").
+check_fractional_hold() {
+  local at=$1
+  printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"%s"}}' "$hk" "$at" >"$reports/unit-failures.json"
+  expect "held_at for $at" "$at" "$(held_at "$hk" 2026-10-30T09:40:00Z)"
+}
 for fraction in 1 12 123 1234 12345 123456 1234567 12345678 123456789; do
-  printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59.%sZ"}}' "$hk" "$fraction" >"$reports/unit-failures.json"
+  check_fractional_hold "2026-10-30T09:29:59.${fraction}Z"
   expect "boundary hold with ${#fraction} fractional digits" retry "$(boundary_class)"
+  capital_at=2026-10-30T09:30:00.${fraction}Z
+  check_fractional_hold "$capital_at"
+  if boundary_class >"$work/out" 2>&1; then fail "boundary retry accepted capital-safety hold at $capital_at"; fi
+  expect "boundary refusal" "capital-safety hold at $capital_at" "$(cat "$work/out")"
 done
 for fields in '"baselines":{}' '"keys":["broken"]' '"keys":[],"baselines":null' '"keys":[],"repeats":{"runs|old":-1}'; do
   printf '{%s,"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$fields" "$hk" >"$reports/unit-failures.json"
