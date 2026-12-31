@@ -765,11 +765,14 @@ with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
-The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**:
-a shard that takes more than 12 minutes prints a warning in its job's log
-(no annotation; the check stays green) and still passes,
-and one that takes more than 14 minutes fails (supervisor decision
-2026-12-31 12:35Z). The 20-minute `go test` timeout is unchanged. The fail
+The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
+(supervisor decision 2026-12-31 12:35Z). If the tests pass but take more
+than 12 minutes, GitHub Actions shows a warning annotation on the run page
+and the check stays green. Over 14 minutes, the annotation is an error and
+the check fails. The runner keeps the plain message on stderr and appends
+it to the step summary when `GITHUB_STEP_SUMMARY` is set. A summary write
+error is logged without changing the result.
+The 20-minute `go test` timeout is unchanged. The fail
 line is to come down to 12 minutes once the rebalance holds for three runs
 on `main`. The budget applies only to a single shard (`--select K`), as run
 on both CI architectures for full runs.

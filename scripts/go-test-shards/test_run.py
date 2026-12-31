@@ -543,7 +543,10 @@ class MainTest(unittest.TestCase):
         self.profile = self.dir / "coverage.out"
 
     def env(self, **extra):
-        return dict(os.environ, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
+        env = os.environ.copy()
+        env.pop("GITHUB_ACTIONS", None)
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        return dict(env, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
     def command(self, shards=2, times=None, select=None, package="./cmd/engine", flags=FLAGS):
@@ -573,7 +576,7 @@ class MainTest(unittest.TestCase):
             clock.monotonic.return_value += 900 if job.listing else seconds
             finish(job)
 
-        with (mock.patch.dict(os.environ, self.env(**extra)), mock.patch.object(signal, "signal"),
+        with (mock.patch.dict(os.environ, self.env(**extra), clear=True), mock.patch.object(signal, "signal"),
               mock.patch.object(run, "time", clock), mock.patch.object(run.Job, "finish", advance_and_finish),
               mock.patch("sys.stdout", new_callable=io.StringIO) as out,
               mock.patch("sys.stderr", new_callable=io.StringIO) as err):
@@ -604,6 +607,43 @@ class MainTest(unittest.TestCase):
 
     def test_shard_between_twelve_and_fourteen_minutes_warns_and_keeps_its_artifacts(self):
         self.assert_warned(self.timed_run(2, 754), 2, "12.6")
+
+    def test_actions_annotates_a_slow_shard_as_a_warning(self):
+        result = self.timed_run(2, 754, GITHUB_ACTIONS="true")
+        self.assert_warned(result, 2, "12.6")
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("::")],
+                         ["::warning::" + result.stderr.removeprefix("warning: ").rstrip()])
+
+    def test_actions_annotates_a_budget_failure_as_an_error(self):
+        result = self.timed_run(2, 840.1, GITHUB_ACTIONS="true")
+        self.assert_failed_budget(result, 2, "14.1")
+        self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("::")],
+                         ["::error::" + result.stderr.removeprefix("FAIL: ").rstrip()])
+
+    def test_no_budget_annotation_off_actions(self):
+        result = self.timed_run(2, 754)
+        self.assert_warned(result, 2, "12.6")
+        self.assertNotIn("::", result.stdout)
+
+    def test_budget_messages_append_to_the_step_summary(self):
+        summary = self.dir / "summary.md"
+        summary.write_text("Earlier step output\n")
+        warning = self.timed_run(2, 754, GITHUB_STEP_SUMMARY=str(summary))
+        self.assertNotIn("::", warning.stdout)
+        failure = self.timed_run(1, 900, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(summary))
+        self.assertEqual(summary.read_text(), f"Earlier step output\n- {warning.stderr}- {failure.stderr}")
+
+    def test_unwritable_step_summary_keeps_the_shard_passing(self):
+        result = self.timed_run(2, 754, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("::warning::shard 2 took 12.6m", result.stdout)
+        self.assertIn("cannot append to GITHUB_STEP_SUMMARY", result.stderr)
+
+    def test_budget_annotation_escapes_workflow_command_data(self):
+        with (mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+              mock.patch("sys.stderr", new_callable=io.StringIO)):
+            run.report_budget("100%\r\n::error::text", failed=False, env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(out.getvalue(), "::warning::100%25%0D%0A::error::text\n")
 
     def test_shard_warning_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
         self.assert_warned(self.timed_run(1, 720.1), 1, "12.1")
