@@ -71,7 +71,9 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 		if err != nil {
 			return event.AccountStatePayload{}, err
 		}
-		previous, last = "account-state:2", standing
+		if r.ApprovalDisposition == "dry" || r.ApprovalDisposition == "accepted" {
+			previous, last = "account-state:2", standing
+		}
 		// The writer sets the same reference on the opening after we return (ADR 0030 §2).
 		if r.ApprovalDisposition == "accepted" {
 			last.AcceptedApprovalID = new(in.ID)
@@ -240,6 +242,11 @@ func (h *Handler) boostLaterInput(r StateResult) (event.StateStanding, error) {
 	if err != nil {
 		return event.StateStanding{}, err
 	}
+	// Failed target construction can discard every emission after the
+	// close has consumed its bar. It cannot certify a quiet session (ADR 0030 §1).
+	if in.Type == event.SessionClosedEventType && r.Err != nil && h.counted {
+		return event.StateStanding{}, errors.New("cannot state a Boost session that failed after advancing")
+	}
 	if len(r.Decisions) != 0 && !event.RecordsRefusal(in.Type) {
 		return event.StateStanding{}, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
@@ -261,8 +268,11 @@ func boostLaterStanding(g risklimit.StandingSnapshot, hasMarginReading bool) (ev
 		g.LastKillSet, g.LastKill, g.LastKillAt = false, "", time.Time{}
 	}
 	standing, err := boostOpeningStanding(g, hasMarginReading)
+	if err != nil {
+		return event.StateStanding{}, errors.New("cannot state Boost switch or reading evidence on a later input")
+	}
 	standing.KillSwitchInputID = switchID
-	return standing, err
+	return standing, nil
 }
 
 // boostChanged replaces this account's entire standing only when its
@@ -287,7 +297,9 @@ func boostPlainReport(r StateResult) (*event.StateReport, error) {
 	// against that same input now, leaving the original decision untouched.
 	mark.CausationID = in.ID
 	reason, err := event.RefusalMarkReason(in, mark)
-	if mark.Type != event.InputRefusedEventType || mark.SchemaVersion != event.InputRefusedSchemaVersion || mark.ID != "input-refused:"+in.ID || err != nil || reason != r.Err.Error() {
+	if mark.Type != event.InputRefusedEventType || mark.SchemaVersion != event.InputRefusedSchemaVersion || mark.ID != "input-refused:"+in.ID ||
+		mark.Source != source || !mark.EventTime.Equal(in.EventTime) || !mark.RecordedAt.Equal(in.RecordedAt) ||
+		mark.ConfigurationHash != in.ConfigurationHash || mark.StrategyVersion != in.StrategyVersion || err != nil || reason != r.Err.Error() {
 		return nil, fmt.Errorf("%s refusal mark does not match the handler result", in.Type)
 	}
 	_, venue := event.VenueReportNames(in, func(string) bool { return false })

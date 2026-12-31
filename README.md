@@ -115,12 +115,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After a usable start, Boost tests link each later state to the last
   one in that run. Quiet session closes, bars, marks and Flex transfers
   leave the replacement lists empty. A switch set to off replaces the
-  account's standing and keeps any approval ID. Before any order release,
-  the builder can also record refused paper order statuses and refused
-  retirements. A second bar before the close keeps its error without a
-  refusal mark. If the builder cannot state the result, the recorder stops
-  without committing that input or delivering any decisions, even a
-  release triggered by a broker snapshot.
+  account's standing and keeps any approval ID. For ordinary refusals
+  before the first release, the builder records a refused order status in
+  paper mode or a refused retirement in dry-run, paper or live mode. It
+  checks the refusal mark's source, times and run identity. A second bar
+  before the close keeps its error without a refusal mark. If a close
+  advances the session and then fails, or the builder cannot state the
+  result, the recorder stops without committing that input or delivering
+  any decisions, even a release triggered by a broker snapshot.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a

@@ -1086,6 +1086,11 @@ the full Boost strategy state and replaces only entries that changed
 a later bar and a mark each leave every replacement list empty. A second
 bar before the close keeps its original error and gets a state with no
 refusal mark or report. The next input links to that state.
+The same holds for a duplicate close refused before the session advances.
+If Boost advances the session and then fails to build the target, the
+recorder stops before committing the close, even if Boost returned no
+decisions. Replay ends at the previous commit, with any bar consumed
+by the failed close still pending.
 
 An operator instruction setting the switch to off, a Flex transfer and
 an adapter mark get three separate commits, in that order. Even if the
@@ -1093,7 +1098,9 @@ switch was already off, its new input ID replaces the prior evidence in
 `standing`. The engagement ID stays null. The accepted approval ID stays
 on the account, or stays null for an unapproved dry run. The transfer
 itself remains in the log for reconciliation. It changes no comparison
-book or pending cash entry in the state.
+book or pending cash entry in the state. A comparison spanning the
+deposit still counts it when the deposit predates approval, including
+after replay.
 
 For example, a mark sent at sequence 3 after those two records were queued
 gets a reply at sequence 5. After a crash, resending the original request
@@ -1106,8 +1113,12 @@ Before any order release, a refused paper cancellation for an unknown
 order or with an unreadable quantity keeps the exact version 1 refusal
 mark. The state follows it and links the refused report to that mark.
 The report could name all earlier releases, which here means an empty
-list. A refused retirement in paper or dry mode names no venue orders.
-Neither refusal credits an acknowledgement, end or retirement.
+list. A refused retirement in dry-run, paper or live mode also gets a
+version 1 mark and a report naming no venue orders. Neither refusal credits an
+acknowledgement, end or retirement. Before building either report, Boost
+checks that the mark comes from `target-weight` and matches the input's
+event time, recording time, configuration hash and full strategy version.
+A mismatch stops the recorder before commit.
 
 The builder still stops before commit for a dry-run venue report, a fill,
 a clearance, a session that emits a target, an engaged switch, a snapshot,

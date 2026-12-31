@@ -23,14 +23,20 @@ type laterRun struct {
 	log    durableLog
 }
 
-func startLater(t *testing.T, paper, deciding bool, resume []byte) *laterRun {
+type laterStart struct {
+	mode       string
+	deciding   bool
+	approvedAt time.Time
+}
+
+func (s laterStart) start(t *testing.T, resume []byte) *laterRun {
 	t.Helper()
-	mode := event.TradingModeDryRun
-	if paper {
-		mode = event.TradingModePaper
+	h, w, config := newBoostOpening(t, s.mode)
+	if h.cfg.Mode != s.mode {
+		t.Fatalf("want mode %s, got %s", s.mode, h.cfg.Mode)
 	}
-	h, w, config := newBoostOpening(t, mode)
-	if !paper && !deciding {
+	approved := s.mode != event.TradingModeDryRun
+	if !approved && !s.deciding {
 		var err error
 		h, err = New(h.strategyVersion, h.cfg, Options{DecideFrom: refusalAt.Add(time.Hour)})
 		if err != nil {
@@ -40,7 +46,7 @@ func startLater(t *testing.T, paper, deciding bool, resume []byte) *laterRun {
 	}
 	r := &laterRun{boostOpeningProbe: &boostOpeningProbe{Handler: h}, writer: w}
 	w.inner = r.boostOpeningProbe
-	if paper {
+	if approved {
 		w.AwaitApproval()
 	}
 	log, err := journal.CreateLog(&r.log, journal.NewLogHeader(h.hash, h.strategyVersion))
@@ -65,8 +71,12 @@ func startLater(t *testing.T, paper, deciding bool, resume []byte) *laterRun {
 		t.Fatalf("configuration: %v, %v", out, err)
 	}
 	in, disposition := boostOpeningBar(t, h, "SPY"), "dry"
-	if paper {
-		in, disposition = boostApprovalInput(t, h, boostApproval(h, "first_holdings")), "accepted"
+	if approved {
+		a := boostApproval(h, "first_holdings")
+		if !s.approvedAt.IsZero() {
+			a.ApprovedAt = s.approvedAt
+		}
+		in, disposition = boostApprovalInput(t, h, a), "accepted"
 	}
 	out, err := r.rec.Apply(t.Context(), in)
 	if err != nil {
@@ -187,22 +197,32 @@ func injectLaterHistory(h *Handler, kind string) {
 
 func TestBoostLaterState(t *testing.T) {
 	for i, name := range []string{"session", "later_bar", "mark"} {
-		t.Run("quiet/"+name, func(t *testing.T) { testLaterStream(t, false, []string{"session", "bar", "mark"}[:i+1]) })
+		t.Run("quiet/"+name, func(t *testing.T) {
+			testLaterStream(t, event.TradingModeDryRun, []string{"session", "bar", "mark"}[:i+1])
+		})
 	}
-	t.Run("unmarked/second_bar", func(t *testing.T) { testLaterStream(t, false, []string{"second_bar"}) })
-	for _, paper := range []bool{false, true} {
+	t.Run("unmarked/second_bar", func(t *testing.T) { testLaterStream(t, event.TradingModeDryRun, []string{"second_bar"}) })
+	for _, tradingMode := range []string{event.TradingModeDryRun, event.TradingModePaper} {
 		mode := "dry"
-		if paper {
+		if tradingMode == event.TradingModePaper {
 			mode = "approved"
 		}
 		for i, name := range []string{"switch_off_" + mode, "cash_movement/" + mode, "mark_after/" + mode, "second_disengage/" + mode} {
 			t.Run("prelude/"+name, func(t *testing.T) {
-				testLaterStream(t, paper, []string{"switch", "cash_movement", "mark", "second_disengage"}[:i+1])
+				testLaterStream(t, tradingMode, []string{"switch", "cash_movement", "mark", "second_disengage"}[:i+1])
 			})
 		}
 	}
 
 	t.Run("boundary", func(t *testing.T) {
+		t.Run("partial_switch", func(t *testing.T) {
+			h, _ := boostOpening(t, false)
+			g := h.gate.StandingSnapshot()
+			g.LastKillSet = true
+			if _, err := boostLaterStanding(g, false); err == nil || err.Error() != "cannot state Boost switch or reading evidence on a later input" {
+				t.Fatalf("partial switch: %v", err)
+			}
+		})
 		for _, kind := range []string{
 			"account_snapshot", "deciding_session", "urgent_release", "broker_clear", "margin", "engaged_switch",
 			"refused_fill", "dry_status", "refused_clearance", "recovered", "engine_state", "calendar",
@@ -223,6 +243,62 @@ func TestBoostLaterState(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A gap must predate the session that consumes it (ADR 0026 point 5).
+// Once the close advances, failed target construction cannot leave a
+// quiet state in the committed log (ADR 0030 §§1, 4).
+func TestBoostFailedSessionStopsBeforeCommit(t *testing.T) {
+	fixture := laterStart{mode: event.TradingModePaper, deciding: true}
+	r := fixture.start(t, nil)
+	at := r.decideFrom.Add(-time.Hour)
+	gap := reportOf(t, r.Handler, "gap", event.SessionClosedEventType, event.SessionClosedSchemaVersion,
+		event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"OTHER"}})
+	gap.Sequence, gap.EventTime = 3, at
+	if out, err := r.rec.Apply(t.Context(), gap); err != nil || len(out) != 1 || out[0].Type != event.AccountStateEventType {
+		t.Fatalf("quiet gap: %d decisions, %v", len(out), err)
+	}
+	bar := boostOpeningBar(t, r.Handler, "SPY")
+	bar.Sequence = 4
+	if out, err := r.rec.Apply(t.Context(), bar); err != nil || len(out) != 1 || out[0].Type != event.AccountStateEventType {
+		t.Fatalf("bar: %d decisions, %v", len(out), err)
+	}
+	before := bytes.Clone(r.log.Bytes())
+	in := laterInput(t, r.Handler, "deciding_session")
+	in.Sequence = 5
+	r.watchBuild(t, r.writer, in)
+	out, err := r.rec.Apply(t.Context(), in)
+	if r.cause == nil || !strings.Contains(r.cause.Error(), "boost gap session "+at.Format(time.DateOnly)+" is not before") ||
+		len(r.prefix) != 0 || !r.lastPeriod.Equal(r.decideFrom) || r.bar != nil || len(r.gap) != 0 {
+		t.Fatalf("expected a failed target after consuming the bar and gap, got %v", r.cause)
+	}
+	var failed *event.ProcessingFailedError
+	if r.builds != 1 || r.construction == nil || !errors.Is(err, r.construction) || !errors.Is(err, r.cause) || errors.As(err, &failed) {
+		t.Fatalf("want construction failure preserving the session error, got %v", err)
+	}
+	if _, ok := r.rec.Committed(in.ID); ok || !r.rec.Failed() || len(out) != 0 || !bytes.Equal(before, r.log.Bytes()) {
+		t.Fatal("failed close committed, delivered or left recorder usable")
+	}
+	r.checkNext(t, r.writer, r.rec, &r.log, in, err, false)
+	resumed := fixture.start(t, r.log.Bytes())
+	if _, ok := resumed.rec.Committed(in.ID); ok || !resumed.lastPeriod.Equal(at) || resumed.bar == nil ||
+		!resumed.bar.PeriodEnd.Equal(r.decideFrom) || !reflect.DeepEqual(resumed.gap, []string{at.Format(time.DateOnly)}) {
+		t.Fatal("resume must end with the gap and unconsumed SPY bar")
+	}
+}
+
+func TestBoostDuplicateSessionKeepsOrdinaryRefusal(t *testing.T) {
+	fixture := laterStart{mode: event.TradingModeDryRun}
+	r := fixture.start(t, nil)
+	r.applyLater(t, "session", 3)
+	in := laterInput(t, r.Handler, "session")
+	in.ID, in.Sequence = "duplicate", 4
+	out, err := r.rec.Apply(t.Context(), in)
+	if err == nil || !strings.Contains(err.Error(), "does not follow the last") || r.rec.Failed() ||
+		len(out) != 1 || out[0].Type != event.AccountStateEventType {
+		t.Fatalf("duplicate close: %d decisions, %v", len(out), err)
+	}
+	fixture.start(t, r.log.Bytes()).applyLater(t, "bar", 5)
 }
 
 func laterFault(t *testing.T, in *event.Envelope, fault string) string {
@@ -249,8 +325,11 @@ func laterFault(t *testing.T, in *event.Envelope, fault string) string {
 // whole prefix out of the durable log and reply (ADR 0030 §§1, 3).
 func checkLaterBoundary(t *testing.T, kind, fault string) {
 	paper := kind == "bar" || kind == "urgent_release" || kind == "engine_state" || strings.HasPrefix(kind, "refused_")
-	deciding := kind == "deciding_session"
-	r := startLater(t, paper, deciding, nil)
+	fixture := laterStart{mode: event.TradingModeDryRun, deciding: kind == "deciding_session"}
+	if paper {
+		fixture.mode = event.TradingModePaper
+	}
+	r := fixture.start(t, nil)
 	input := kind
 	if strings.HasPrefix(kind, "history_") || kind == "rejection_count" {
 		injectLaterHistory(r.Handler, kind)
@@ -258,7 +337,7 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 	}
 	in := laterInput(t, r.Handler, input)
 	in.Sequence = 3
-	want := in.Type
+	want := "unsupported later Boost input " + in.Type
 	switch kind {
 	case "recovered":
 		want = "provenance of a recovered decision"
@@ -271,7 +350,7 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 	case "engaged_switch":
 		want = "engaged"
 	case "margin", "broker_clear":
-		want = "reading"
+		want = "cannot state Boost switch or reading evidence on a later input"
 	case "engine_state":
 		want = "incident"
 	}
@@ -313,7 +392,7 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		t.Fatal("live journal lost input or run-wide stamped prefix")
 	}
 	r.checkNext(t, r.writer, r.rec, &r.log, in, err, false)
-	startLater(t, paper, deciding, r.log.Bytes())
+	fixture.start(t, r.log.Bytes())
 }
 
 func checkLaterEffect(t *testing.T, p *boostOpeningProbe, in event.Envelope, kind string) {
@@ -357,45 +436,96 @@ func checkLaterEffect(t *testing.T, p *boostOpeningProbe, in event.Envelope, kin
 			if len(p.prefix) != 1 {
 				t.Fatal("missing refusal")
 			}
-			checkLaterMark(t, in, replay.Stamp(in, p.prefix[0], 2), p.cause.Error())
+			checkLaterMark(t, p.Handler, in, replay.Stamp(in, p.prefix[0], 2), p.cause.Error())
 		} else if len(p.prefix) != 0 {
 			t.Fatal("unexpected prefix")
 		}
 	}
 }
 
-func checkLaterMark(t *testing.T, in, d event.Envelope, want string) {
+// Even a foreign input refused before commit gets the handler's run
+// identity and the input's times (ADR 0030 §§1–4).
+func checkLaterMark(t *testing.T, h *Handler, in, d event.Envelope, want string) {
 	t.Helper()
 	reason, err := event.RefusalMarkReason(in, d)
+	if d.Source != "target-weight" || !d.EventTime.Equal(in.EventTime) || !d.RecordedAt.Equal(in.RecordedAt) ||
+		d.ConfigurationHash != h.hash || d.StrategyVersion != h.strategyVersion {
+		t.Fatalf("wrong refusal stamp for %s: %s, %s, %s, %s, %s", in.ID, d.Source, d.EventTime, d.RecordedAt, d.ConfigurationHash, d.StrategyVersion)
+	}
 	if err != nil || reason != want || d.ID != "input-refused:"+in.ID || d.Type != event.InputRefusedEventType || d.SchemaVersion != 1 {
 		t.Fatalf("want v1 mark with %q, got %q, %v", want, reason, err)
 	}
 }
 
+// The refusal must carry the stamp the reader checks (ADR 0030 §§2–4).
+// Exercise construction before the recorder can reject a foreign run.
+func TestBoostPlainRefusalStamp(t *testing.T) {
+	for _, field := range []string{"source", "event_time", "recorded_at", "configuration_hash", "strategy_build"} {
+		t.Run(field, func(t *testing.T) {
+			r := laterStart{mode: event.TradingModePaper}.start(t, nil)
+			in := laterInput(t, r.Handler, "refused_lifecycle")
+			in.Sequence = 3
+			in.RecordedAt = in.EventTime.Add(time.Second)
+			before := bytes.Clone(r.log.Bytes())
+			build := r.writer.build
+			r.writer.build = func(result StateResult) (event.AccountStatePayload, error) {
+				if len(result.Decisions) != 1 || result.Err == nil {
+					t.Fatal("expected a plain refusal")
+				}
+				mark := result.Decisions[0]
+				switch field {
+				case "source":
+					mark.Source = "engine"
+				case "event_time":
+					mark.EventTime = in.RecordedAt
+				case "recorded_at":
+					mark.RecordedAt = in.EventTime
+				case "configuration_hash":
+					mark.ConfigurationHash = event.HashPayload([]byte("foreign"))
+				case "strategy_build":
+					mark.StrategyVersion = "boost/" + BoostRulesVersion + "+other"
+				}
+				result.Decisions = []event.Envelope{mark}
+				return build(result)
+			}
+			r.watchBuild(t, r.writer, in)
+			out, err := r.rec.Apply(t.Context(), in)
+			if r.construction == nil || !strings.Contains(r.construction.Error(), "refusal mark") ||
+				!errors.Is(err, r.construction) || !errors.Is(err, r.cause) {
+				t.Fatalf("want a construction refusal for %s, got %v", field, err)
+			}
+			if _, ok := r.rec.Committed(in.ID); ok || !r.rec.Failed() || len(out) != 0 || !bytes.Equal(before, r.log.Bytes()) {
+				t.Fatal("bad refusal stamp committed, delivered or left recorder usable")
+			}
+		})
+	}
+}
+
 func TestBoostPlainState(t *testing.T) {
 	for _, tc := range []struct {
-		name, kind string
-		paper      bool
+		name, kind, mode string
 	}{
-		{"status/unknown_id", "refused_lifecycle", true},
-		{"status/undecodable", "undecodable", true},
-		{"retire/unknown_id", "refused_retirement", true},
-		{"retire/dry", "refused_retirement", false},
+		{"status/unknown_id", "refused_lifecycle", event.TradingModePaper},
+		{"status/undecodable", "undecodable", event.TradingModePaper},
+		{"retire/unknown_id", "refused_retirement", event.TradingModePaper},
+		{"retire/dry", "refused_retirement", event.TradingModeDryRun},
+		{"retire/live", "refused_retirement", event.TradingModeLive},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testLaterStream(t, tc.paper, []string{tc.kind}) })
+		t.Run(tc.name, func(t *testing.T) { testLaterStream(t, tc.mode, []string{tc.kind}) })
 	}
 }
 
 // Restart at every committed boundary with a fresh handler and builder
 // (ADR 0030 §4). A second switch must retain the original approval.
-func testLaterStream(t *testing.T, paper bool, kinds []string) {
+func testLaterStream(t *testing.T, mode string, kinds []string) {
 	t.Helper()
+	fixture := laterStart{mode: mode}
 	for _, path := range []string{"replay", "resume_then_next"} {
 		t.Run(path, func(t *testing.T) {
-			live := startLater(t, paper, false, nil)
+			live := fixture.start(t, nil)
 			for i, kind := range kinds {
 				if kind == "second_disengage" {
-					resumed := startLater(t, paper, false, live.log.Bytes())
+					resumed := fixture.start(t, live.log.Bytes())
 					resumed.applyLater(t, kind, uint64(i+3))
 					live.applyLater(t, kind, uint64(i+3))
 					if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
@@ -405,7 +535,7 @@ func testLaterStream(t *testing.T, paper bool, kinds []string) {
 				}
 				live.applyLater(t, kind, uint64(i+3))
 			}
-			resumed := startLater(t, paper, false, live.log.Bytes())
+			resumed := fixture.start(t, live.log.Bytes())
 			if path == "resume_then_next" {
 				for _, run := range []*laterRun{live, resumed} {
 					run.applyLater(t, "successor", uint64(len(kinds)+3))
@@ -449,6 +579,7 @@ func (r *laterRun) applyLater(t *testing.T, kind string, seq uint64) {
 		}
 	}
 	if event.RecordsRefusal(in.Type) {
+		in.RecordedAt = in.EventTime.Add(time.Second)
 		// A failed construction must not advance the link. Only this input's
 		// original refusal can support the report (ADR 0030 §§2–3).
 		build := r.writer.build
@@ -461,10 +592,16 @@ func (r *laterRun) applyLater(t *testing.T, kind string, seq uint64) {
 			if _, err := build(bad); err == nil || !strings.Contains(err.Error(), "refusal mark") {
 				t.Errorf("missing mark: %v", err)
 			}
-			bad = result
-			bad.Err = errors.New("unrelated refusal")
+			bad.Decisions = []event.Envelope{}
 			if _, err := build(bad); err == nil || !strings.Contains(err.Error(), "refusal mark") {
-				t.Errorf("mismatched reason: %v", err)
+				t.Errorf("empty decisions: %v", err)
+			}
+			bad = result
+			for _, cause := range []error{nil, errors.New("unrelated refusal"), fmt.Errorf("changed reason: %w", result.Err)} {
+				bad.Err = cause
+				if _, err := build(bad); err == nil || !strings.Contains(err.Error(), "refusal mark") {
+					t.Errorf("mismatched reason %v: %v", cause, err)
+				}
 			}
 			return build(result)
 		}
@@ -486,7 +623,7 @@ func (r *laterRun) applyLater(t *testing.T, kind string, seq uint64) {
 			t.Fatal("want mark then state")
 		}
 		mark := group.Decisions[0]
-		checkLaterMark(t, in, mark, reason)
+		checkLaterMark(t, r.Handler, in, mark, reason)
 		report = &event.StateReport{Outcome: "refused", RefusalDecisionID: &mark.ID, ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{},
 			AllEarlierReleases: in.Type == event.OrderLifecycleEventType}
 	}
@@ -501,7 +638,10 @@ func (r *laterRun) applyLater(t *testing.T, kind string, seq uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.released)+len(r.named)+len(r.retired)+len(r.working)+len(r.cleared)+len(r.verdicts.undecided)+len(r.verdicts.inARow) != 0 || r.watch != nil || r.counted {
+	if r.counted != (kind == "session") {
+		t.Fatalf("unexpected counted flag for %s", kind)
+	}
+	if len(r.released)+len(r.named)+len(r.retired)+len(r.working)+len(r.cleared)+len(r.verdicts.undecided)+len(r.verdicts.inARow) != 0 || r.watch != nil {
 		t.Fatal("unexpected order credit")
 	}
 	b := &event.StateBoost{Latched: r.latched, RejectionCount: uint64(r.verdicts.Rejections()), BuyStop: r.verdicts.Stopped(), UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}
@@ -541,6 +681,31 @@ func (r *laterRun) applyLater(t *testing.T, kind string, seq uint64) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: state %+v, want %+v", kind, got, want)
+	}
+}
+
+func TestBoostPreApprovalFlex(t *testing.T) {
+	fixture := laterStart{mode: event.TradingModePaper, approvedAt: laterDepositAt.Add(30 * time.Minute)}
+	live := fixture.start(t, nil)
+	live.applyLater(t, "switch", 3)
+	live.applyLater(t, "cash_movement", 4)
+	live.applyLater(t, "mark", 5)
+	resumed := fixture.start(t, live.log.Bytes())
+	for _, run := range []*laterRun{live, resumed} {
+		approval, ok := run.rec.Committed("approval")
+		if !ok || !run.approved {
+			t.Fatal("missing accepted approval")
+		}
+		a, err := event.DecodeRecordedOperatorRunApproved(approval.Input.Payload, approval.Input.SchemaVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deposit, ok := run.rec.Committed("ibkr-flex:T1")
+		var cash event.CashMovementPayload
+		if !ok || json.Unmarshal(deposit.Input.Payload, &cash) != nil || !cash.AsOf.Before(a.ApprovedAt) {
+			t.Fatalf("want deposit %s before approval %s", cash.AsOf, a.ApprovedAt)
+		}
+		checkLaterCash(t, run.Handler)
 	}
 }
 
