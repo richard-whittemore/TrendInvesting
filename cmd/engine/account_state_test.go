@@ -52,11 +52,12 @@ func startJSON(t *testing.T, p any) []byte {
 }
 
 type startFixture struct {
-	opts     options
-	prior    []byte
-	cfg      event.TargetWeightConfigurationPayload
-	approval event.OperatorRunApprovedPayload
-	group    event.StateGroup
+	realBoost bool
+	opts      options
+	prior     []byte
+	cfg       event.TargetWeightConfigurationPayload
+	approval  event.OperatorRunApprovedPayload
+	group     event.StateGroup
 }
 
 func firstFixture(t *testing.T, strategy, variant string) startFixture {
@@ -148,16 +149,16 @@ func boostStartApproval(t *testing.T, o options, variant string) string {
 	a := event.OperatorRunApprovedPayload{AccountID: "joint", ApprovedBy: "owner",
 		ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
 		Boost:      event.BoostStateInForce{Latched: new(variant == "latched")}}
-	if variant == "latched" {
+	if variant == "latched" || variant == "unlatched" {
 		a.PreviousLog = "earlier.log"
 		a.PreviousLogFinalHash = "sha256:" + event.HashPayload([]byte("synthetic earlier log"))
 		r := recordedApprovalLog(t, o.logPath, o, a, func(*event.Envelope) {})
 		end, err := restart.ReadEndState(r.Entries, a.AccountID, filepath.Base(o.logPath))
 		startCheck(t, err)
-		if !end.Latched {
-			t.Fatal("prior Boost run did not end latched")
+		if end.Latched != *a.Boost.Latched {
+			t.Fatal("prior Boost run ended with the wrong latch")
 		}
-		return writeApproval(t, filepath.Dir(o.logPath), filepath.Base(o.logPath), r.FinalRecordHash, true)
+		return writeApproval(t, filepath.Dir(o.logPath), filepath.Base(o.logPath), r.FinalRecordHash, end.Latched)
 	}
 	comp, err := compose(o.configPath, o.build, mustAsOf(t, o.asOf))
 	startCheck(t, err)
@@ -447,12 +448,16 @@ func (f startFixture) instrument(t *testing.T, comp composition, enabled, reject
 	p := &startProbe{Handler: comp.handler.(*targetweight.Handler), reject: reject}
 	var outer replay.Handler = p
 	if enabled {
+		build := f.build
+		if f.realBoost {
+			build = targetweight.BoostState(p.Handler)
+		}
 		outer = targetweight.WithAccountState(p, func(result targetweight.StateResult) (event.AccountStatePayload, error) {
 			if len(p.applied) != 2 || p.applied[1].ID != result.Input.ID {
-				t.Error("builder called outside the completed approval")
+				t.Error("builder called outside the completed opening input")
 			}
 			p.builds = append(p.builds, result)
-			return f.build(result)
+			return build(result)
 		})
 	}
 	if _, ok := outer.(journal.AccountStateWriter); ok != enabled {

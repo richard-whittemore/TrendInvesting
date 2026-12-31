@@ -1,0 +1,397 @@
+package targetweight
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+)
+
+func boostOpening(t *testing.T, armed bool) (*Handler, *stateWriter) {
+	t.Helper()
+	raw, err := os.ReadFile("../../cmd/engine/testdata/boost-dry-run.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New("boost/"+BoostRulesVersion+"+fixture", cfg, Options{DecideFrom: refusalAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := WithAccountState(h, BoostState(h))
+	if armed {
+		w.AwaitApproval()
+	}
+	opening := reportOf(t, h, "config", event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), cfg)
+	if out, err := w.Apply(t.Context(), opening); err != nil || len(out) != 0 {
+		t.Fatalf("configuration: %d decisions, %v", len(out), err)
+	}
+	return h, w
+}
+
+func checkBoostStart(t *testing.T, h *Handler, in event.Envelope, out []event.Envelope, disposition string) event.AccountStatePayload {
+	t.Helper()
+	if len(out) != 1 || out[0].Type != event.AccountStateEventType || out[0].ID != "account-state:2" {
+		t.Fatalf("want only account-state:2, got %v", out)
+	}
+	s, err := event.DecodeAccountState(out[0].Payload, out[0].SchemaVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := event.StateStart{ConfigurationInputID: "config", ApprovalDisposition: disposition}
+	if disposition == "accepted" {
+		start.AcceptedApprovalID = &in.ID
+	}
+	if !reflect.DeepEqual(s.Start, &start) || s.PreviousStateID != nil || s.AccountID != h.cfg.AccountID ||
+		s.StrategyID != "boost" || s.InputID != in.ID || s.InputType != in.Type || s.InputSequence != 2 {
+		t.Fatalf("wrong start or identity: %+v", s)
+	}
+	g := h.gate.StandingSnapshot()
+	want := event.StateStanding{AccountID: g.AccountID, AcceptedApprovalID: start.AcceptedApprovalID, State: g.State,
+		MarginLevel: g.AlarmLevel, ScopeInstrumentIDs: g.ScopeInstrumentIDs, ScopeCashComponents: g.ScopeCashComponents,
+		ScopeOrderIDs: g.ScopeOrderIDs, ScopeOrderInstruments: g.ScopeOrderInstruments}
+	if g.State != "normal" || g.IncidentID != "" || g.OrdersUnknown ||
+		g.KillEngaged || g.KillID != "" || g.LastKill != "" || g.LastKillSet || !g.LastKillAt.IsZero() ||
+		g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != "clear" || g.AlarmID != "" ||
+		!reflect.DeepEqual(s.Standing, []event.StateStanding{want}) {
+		t.Fatalf("standing %+v, gate %+v", s.Standing, g)
+	}
+	b := s.Strategy.Boost
+	if b == nil || b.Latched != h.latched || b.WatchedOrderID != nil || h.watch != nil ||
+		len(b.UndecidedOrderIDs) != 0 || len(h.verdicts.undecided) != 0 ||
+		b.RejectionCount != uint64(h.verdicts.Rejections()) || len(b.RejectedOrderIDs) != 0 ||
+		len(h.verdicts.inARow) != 0 || b.BuyStop != h.verdicts.Stopped() {
+		t.Fatalf("wrong Boost state: %+v", b)
+	}
+	if s.Strategy.Momentum != nil || s.Releases != nil || s.CashAccount != nil || s.Report != nil ||
+		len(s.Sales)+len(s.Orders)+len(s.WorkingSells)+len(s.Fills)+len(s.PendingCash) != 0 {
+		t.Fatal("unexpected activity or foreign state at opening")
+	}
+	return s
+}
+
+func checkOpeningBooks(t *testing.T, s event.AccountStatePayload, a *event.OperatorRunApprovedPayload) {
+	t.Helper()
+	var want []event.StateBook
+	for _, basis := range []string{"cumulative", "daily", "gate"} {
+		b := event.StateBook{Basis: basis, Positions: []event.StatePosition{},
+			InterveningCashlessSnapshotIDs: []string{},
+			FillsThroughBasis:              []event.StateFillReference{}, WindowFills: []event.StateFillReference{}}
+		if a != nil && basis != "gate" {
+			book := a.StartingBook
+			b.SourceID, b.SourceSequence, b.Cutoff = &s.InputID, new(uint64(2)), &a.ApprovedAt
+			b.TotalCashRead, b.TotalCash, b.Currency = true, &book.TotalCash, &book.Currency
+			for _, p := range book.Positions {
+				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
+			}
+		}
+		want = append(want, b)
+	}
+	if !reflect.DeepEqual(s.Book, want) {
+		t.Fatalf("books = %+v, want %+v", s.Book, want)
+	}
+}
+
+func TestBoostFirstState(t *testing.T) {
+	t.Run("rejected", testBoostRejected)
+	t.Run("opening_book", testBoostOpeningBook)
+	t.Run("refused", testBoostRefused)
+	t.Run("dry/bar", func(t *testing.T) {
+		h, w := boostOpening(t, false)
+		view := func(name string) event.PriceView {
+			return event.PriceView{View: name, Open: 100, High: 100, Low: 100, Close: 100, Volume: 1e6}
+		}
+		bar := event.CompletedBarAdjustedPayload{CompletedBarPayload: event.CompletedBarPayload{InstrumentID: h.cfg.Boost.InstrumentID, PeriodEnd: refusalAt,
+			SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
+			Adjusted: view(event.ViewAdjusted), AdjustedBase: "2024-12-31"}
+		in := reportOf(t, h, "bar", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
+		in.Sequence = 2
+		out, err := w.Apply(t.Context(), in)
+		if err != nil || !h.started || h.approved || h.latched {
+			t.Fatalf("dry start: %v", err)
+		}
+		checkOpeningBooks(t, checkBoostStart(t, h, in, out, "dry"), nil)
+	})
+}
+
+func checkNoBoostStart(t *testing.T, w *stateWriter, in event.Envelope, out []event.Envelope, err error, reason string) {
+	t.Helper()
+	if len(out) != 0 || err == nil || !strings.Contains(err.Error(), "build account state") || !strings.Contains(err.Error(), reason) {
+		t.Errorf("want build refusal %q, got %d decisions and %v", reason, len(out), err)
+	}
+	in.Sequence++
+	if out, err := w.Apply(t.Context(), in); err == nil || !strings.Contains(err.Error(), "no usable starting state") || len(out) != 0 {
+		t.Errorf("writer did not block the next input: %v", err)
+	}
+}
+
+func testBoostRefused(t *testing.T) {
+	t.Run("accepted", testBoostDeferred)
+	for _, kind := range []string{"latch_only", "with_order", "with_fill", "with_sale"} {
+		t.Run("recovered_"+kind, func(t *testing.T) {
+			h, w := boostOpening(t, false)
+			instrument := h.cfg.Boost.InstrumentID
+			b := event.BoostFigures{InstrumentID: instrument, LatchedAfter: true, Close: 100}
+			switch kind {
+			case "with_order":
+				b.VenueRejections = 2
+				b.RejectedInARow = []event.BoostRejectedOrder{{ClientOrderID: "tw-z"}, {ClientOrderID: "tw-a"}}
+				b.UndecidedOrders = []event.BoostUndecidedOrder{
+					{ClientOrderID: "tw-order", Side: "sell", Released: 5, LimitPrice: 100},
+					{ClientOrderID: "tw-next", Side: "sell", Released: 2, LimitPrice: 100},
+				}
+			case "with_fill":
+				b.Watched = event.BoostWatchedOrder{ClientOrderID: "tw-order", Side: "sell", Released: 5, LimitPrice: 100, Filled: 1,
+					Fills: []event.BoostWatchedFill{{FillID: "exec", Quantity: 1, Price: 100, FilledAt: refusalAt}}}
+			case "with_sale":
+				b.RestoredSale = &event.BoostRestoredSale{IncidentID: "incident", Attempted: true}
+			}
+			// Recover the approved latch and target (ADR 0026 point 5, docs/manual/boost.md).
+			p := event.TargetsDecidedPayload{AccountID: h.cfg.AccountID, StrategyID: "boost",
+				DecisionTime: refusalAt, SessionPeriodEnd: refusalAt, Outcome: event.TargetsOutcomeDecided,
+				Targets: []event.TargetWeight{{InstrumentID: instrument, Weight: 1.47}}, Boost: b}
+			in := reportOf(t, h, "recovery", event.TargetsDecidedEventType, p.SchemaVersion(), p)
+			in.Sequence = 2
+			out, err := w.Apply(t.Context(), in)
+			if !h.recovered || !h.latched {
+				t.Fatalf("handler did not restore decision: %v", err)
+			}
+			if kind == "with_order" && !h.verdicts.Holds("tw-order") ||
+				kind == "with_fill" && h.gate.Filled("tw-order") != 1 ||
+				kind == "with_sale" && h.gate.RestoredIncident() != "incident" {
+				t.Fatal("missing recovered effect")
+			}
+			// Inspect the restored strategy alone. The full state still lacks provenance.
+			strategy := h.boostState()
+			if kind == "with_order" && (!reflect.DeepEqual(strategy.UndecidedOrderIDs, []string{"tw-order", "tw-next"}) ||
+				!reflect.DeepEqual(strategy.RejectedOrderIDs, []string{"tw-z", "tw-a"}) || strategy.RejectionCount != 2 || !strategy.BuyStop) {
+				t.Fatalf("lost order history: %+v", strategy)
+			}
+			if kind == "with_fill" && (strategy.WatchedOrderID == nil || *strategy.WatchedOrderID != "tw-order") {
+				t.Fatal("lost watched order")
+			}
+			checkNoBoostStart(t, w, in, out, err, "recovered decision")
+		})
+	}
+}
+
+func boostApproval(h *Handler, kind string) event.OperatorRunApprovedPayload {
+	a := event.OperatorRunApprovedPayload{AccountID: h.cfg.AccountID, PreviousLog: "run.log", PreviousLogFinalHash: "sha256:" + event.HashPayload([]byte("prior")),
+		ApprovedBy: "owner", ApprovedAt: refusalAt.Add(-time.Hour + 123456789*time.Nanosecond), Boost: event.BoostStateInForce{Latched: new(kind == "latched" || kind == "fresh_with_book_latched")}}
+	book := &event.StartingBook{Currency: "USD", TotalCash: 4000.25, Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}}
+	switch kind {
+	case "first_zero_cash", "first_holdings", "unarmed":
+		a.PreviousLog, a.PreviousLogFinalHash = "", ""
+		if kind == "first_zero_cash" {
+			book.TotalCash, book.Positions = 0, []event.AccountPosition{}
+		}
+		a.StartingBook = book
+	case "fresh_with_book_latched", "fresh_with_book_unlatched":
+		a.StartingBook = book
+	case "latched", "plain_no_book":
+	default:
+		i := &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateHalted, SaleAttempted: new(false)}
+		a.IncidentInForce = i
+		instrument := h.cfg.Boost.InstrumentID
+		id := orderplan.SaleClientOrderID(i.IncidentID, instrument)
+		switch kind {
+		case "incident_with_book":
+			a.StartingBook = book
+		case "attempted", "sent_id", "attempted_after_retired":
+			*i.SaleAttempted = true
+			if kind == "sent_id" {
+				i.SaleClientOrderID = id
+			}
+			if kind == "attempted_after_retired" {
+				i.SaleRetiredAttempts = 1
+			}
+		case "retired_settled":
+			a.ApprovedAt = time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC)
+			i.SaleRetiredAttempts = 1
+			i.SaleSettlements = []event.NeverSentSettlement{{Log: a.PreviousLog, Run: "configuration:" + h.hash + "@2024-01-02T21:00:00Z",
+				InputID: "session:1", Evidence: event.NeverSentUnmarked,
+				Retirement: event.OrderRetiredPayload{AccountID: a.AccountID, ClientOrderID: id, InstrumentID: instrument, Side: event.OrderSideSell, Quantity: 1, LimitPrice: 99,
+					Reason: event.OrderRetiredByOwnerReason, Detail: "ended before send", RetiredBy: "owner", RetiredAt: a.ApprovedAt.Add(-time.Hour)}}}
+		case "degraded_scope":
+			i.State = event.EngineStateDegraded
+			i.ScopeInstrumentIDs = []string{"AAA", "XYZ"}
+			i.ScopeCashComponents = []string{"USD"}
+			i.ScopeOrderIDs = []string{"a", "b", "c"}
+			i.ScopeOrderInstruments = []event.OrderInstrument{{OrderID: "a", InstrumentID: "AAA"}, {OrderID: "c", InstrumentID: "XYZ"}}
+			i.OrdersUnknown = true
+		}
+	}
+	return a
+}
+
+func boostApprovalInput(t *testing.T, h *Handler, a event.OperatorRunApprovedPayload) event.Envelope {
+	t.Helper()
+	in := reportOf(t, h, "approval", event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, a)
+	in.Sequence = 2
+	return in
+}
+
+func testBoostRejected(t *testing.T) {
+	for _, kind := range []string{"foreign_hash", "momentum_shape", "unarmed_with_defect", "undecodable", "bad_scope"} {
+		t.Run(kind, func(t *testing.T) {
+			h, w := boostOpening(t, kind != "unarmed_with_defect")
+			a := boostApproval(h, "fresh_with_book_latched")
+			reason := "another configuration"
+			switch kind {
+			case "momentum_shape":
+				a.Boost.Latched = nil
+				a.Momentum = &event.MomentumStateInForce{}
+				reason = "IRA's momentum state"
+			case "bad_scope":
+				a.IncidentInForce = &event.IncidentInForce{IncidentID: "invalid", State: event.EngineStateHalted, ScopeOrderIDs: []string{"order"}, SaleAttempted: new(true)}
+				reason = "names no scope"
+			case "undecodable":
+				reason = "is invalid"
+			}
+			in := boostApprovalInput(t, h, a)
+			switch kind {
+			case "foreign_hash", "unarmed_with_defect":
+				in.ConfigurationHash = event.HashPayload([]byte("foreign"))
+			case "undecodable":
+				in.Payload = []byte("{")
+				in.PayloadHash = event.HashPayload(in.Payload)
+			}
+			out, err := w.Apply(t.Context(), in)
+			if err == nil || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "build account state") ||
+				h.approved || h.latched || !w.noUsableStart || h.gate.RestoredIncident() != "" {
+				t.Fatalf("lost approval refusal or restored state: %v", err)
+			}
+			checkOpeningBooks(t, checkBoostStart(t, h, in, out, "required-approval-not-accepted"), nil)
+		})
+	}
+}
+
+func testBoostOpeningBook(t *testing.T) {
+	for _, kind := range []string{"first_zero_cash", "first_holdings", "fresh_with_book_unlatched", "fresh_with_book_latched", "unarmed"} {
+		t.Run(kind, func(t *testing.T) {
+			h, w := boostOpening(t, kind != "unarmed")
+			a := boostApproval(h, kind)
+			in := boostApprovalInput(t, h, a)
+			out, err := w.Apply(t.Context(), in)
+			if err != nil || !h.approved || h.latched != *a.Boost.Latched || w.noUsableStart {
+				t.Fatalf("approval: %v", err)
+			}
+			if a.ApprovedAt.Nanosecond() == 0 || a.ApprovedAt.Equal(in.EventTime) {
+				t.Fatal("fixture must distinguish cutoff from input time")
+			}
+			checkOpeningBooks(t, checkBoostStart(t, h, in, out, "accepted"), &a)
+		})
+	}
+}
+
+func testBoostDeferred(t *testing.T) {
+	for _, kind := range []string{"plain_no_book", "latched", "halted", "attempted", "sent_id", "retired_settled", "attempted_after_retired", "degraded_scope", "incident_with_book"} {
+		t.Run(kind, func(t *testing.T) {
+			h, w := boostOpening(t, true)
+			a := boostApproval(h, kind)
+			in := boostApprovalInput(t, h, a)
+			out, err := w.Apply(t.Context(), in)
+			if !h.approved || h.latched != *a.Boost.Latched {
+				t.Fatalf("handler did not accept: %v", err)
+			}
+			reason := "earlier group"
+			if a.IncidentInForce != nil {
+				reason = "incident sale"
+			}
+			checkNoBoostStart(t, w, in, out, err, reason)
+			if err != nil && (strings.Contains(err.Error(), "earlier group") != (a.StartingBook == nil) || strings.Contains(err.Error(), "incident sale") != (a.IncidentInForce != nil)) {
+				t.Errorf("wrong refusal reasons: %v", err)
+			}
+		})
+	}
+}
+
+// Inspect the actual gate on two independent applications of the same
+// approval. Settlement is already counted in the approved retirement total
+// (ADR 0026 point 5, ADR 0030 §2).
+func TestBoostStandingPart(t *testing.T) {
+	for _, kind := range []string{"halted", "degraded_scope", "retired_settled", "attempted_after_retired"} {
+		t.Run(kind, func(t *testing.T) {
+			var in event.Envelope
+			for pass := 0; pass < 2; pass++ {
+				h, _ := boostOpening(t, true)
+				a := boostApproval(h, kind)
+				i := a.IncidentInForce
+				if pass == 0 {
+					in = boostApprovalInput(t, h, a)
+				}
+				if _, err := h.Apply(t.Context(), in); err != nil {
+					t.Fatal(err)
+				}
+				g := h.gate.StandingSnapshot()
+				s, err := boostOpeningStanding(g)
+				want := event.StateStanding{AccountID: a.AccountID, State: i.State, IncidentID: &i.IncidentID,
+					ScopeInstrumentIDs:    append([]string{}, i.ScopeInstrumentIDs...),
+					ScopeCashComponents:   append([]string{}, i.ScopeCashComponents...),
+					ScopeOrderIDs:         append([]string{}, i.ScopeOrderIDs...),
+					ScopeOrderInstruments: append([]event.OrderInstrument{}, i.ScopeOrderInstruments...),
+					OrdersUnknown:         i.OrdersUnknown, MarginLevel: "clear"}
+				if err != nil || !reflect.DeepEqual(s, want) || s.State != g.State || g.IncidentID != i.IncidentID {
+					t.Errorf("standing %+v, want %+v, error %v", s, want, err)
+				}
+				instrument := h.cfg.Boost.InstrumentID
+				id, attempted, retired, ok := h.gate.RestoredSaleAttempt(instrument)
+				if !ok || id != i.IncidentID || attempted != *i.SaleAttempted || retired != i.SaleRetiredAttempts {
+					t.Errorf("pass %d restored %q attempted=%t retired=%d", pass, id, attempted, retired)
+				}
+				if kind == "retired_settled" && (attempted || retired != 1 || len(i.SaleSettlements) != 1) {
+					t.Error("settlement counted twice or lost")
+				}
+				if _, released := h.gate.OwnReleasedSale(id, instrument); released {
+					t.Error("inherited attempt became a local release")
+				}
+			}
+		})
+	}
+}
+
+// A decorator must pass the result from the bound handler. An accepted
+// disposition alone cannot authorize a different account's book (ADR 0030 §§1–2).
+func TestBoostOpeningResult(t *testing.T) {
+	for _, fault := range []string{"foreign_book", "different_latch", "broken_payload", "wrong_disposition", "unexpected_decision", "wrong_count", "prior_switch"} {
+		t.Run(fault, func(t *testing.T) {
+			h, w := boostOpening(t, true)
+			a := boostApproval(h, "first_holdings")
+			in := boostApprovalInput(t, h, a)
+			if _, err := h.Apply(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"}
+			switch fault {
+			case "foreign_book":
+				a.AccountID = "other"
+				r.Input = boostApprovalInput(t, h, a)
+			case "different_latch":
+				r.Input = boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
+			case "broken_payload":
+				r.Input.Payload = nil
+			case "wrong_disposition":
+				r.ApprovalDisposition = "dry"
+			case "unexpected_decision":
+				r.Decisions = []event.Envelope{{ID: "unexpected"}}
+			case "wrong_count":
+				h.verdicts.rejections = -1
+			case "prior_switch":
+				if err := h.gate.SetKillSwitch("off", event.KillSwitchPayload{AccountID: a.AccountID, AsOf: refusalAt, Operator: "owner", Detail: "off"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.build(r); err == nil {
+				t.Fatal("built an opening from inconsistent approval evidence")
+			}
+		})
+	}
+}
