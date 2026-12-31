@@ -147,8 +147,10 @@ func loadHostClock(path string) (hostClock, error) {
 // incident on each working channel that took it and can close it, and forgets
 // it for every channel, so the next failure pages anew; the one exception is
 // such a channel set aside this run or whose resolve failed, whose record is
-// kept until a run in which it works (resolveAndForget). It returns the check
-// the summary shows, if any.
+// kept until a run in which it works (resolveAndForget). The resolve comes only
+// after a save that holds the forget of the phone records, and a failed save
+// closes nothing (alerts-and-dashboard.md, "How an issue closes"). It returns
+// the check the summary shows, if any.
 func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (_ *report.ClockCheck, retErr error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -196,6 +198,12 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	for k, n := range repeatsRead {
 		repeats[k] = n
 	}
+	// stateNote is set by the first failed save; every page after it says
+	// the state could not be saved (deliverNoted). A failed save never stops,
+	// skips or postpones a due page: the step goes on and returns the joined
+	// error (ADR 0019, "Alerting": a page is never withheld, and a state that
+	// cannot be saved is said).
+	stateNote := ""
 	record := func() error {
 		d := deliveredOf(seen, sent, keepRefused(repeats, refused), nil)
 		failures := h.Failures
@@ -203,19 +211,28 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			failures = storedFailures
 		}
 		raw, err := json.Marshal(hostClock{delivered: d, Last: h.Last, Failures: failures})
-		if err != nil {
-			return err
+		if err == nil {
+			err = writeAtomic(path, raw)
 		}
-		return writeAtomic(path, raw)
+		if err != nil && stateNote == "" {
+			stateNote = stateNotWritten
+		}
+		return err
 	}
+	var saveErr error
 	// A receipt past its emergency goes whatever the channels now configured,
 	// and with it the bookkeeping of a cleared alert it was the last record
 	// of; the drop is saved even when no check is made this period.
 	if pruneReceipts(seen, sent, repeats, now) {
-		if err := record(); err != nil {
-			return h.Last, err
-		}
+		saveErr = record()
 	}
+	key := report.ClockDriftKey(host)
+	// forgotten says the phone records of a recovered alert were forgotten
+	// before the check save, and checkErr is that save's error: the close
+	// waits on that save alone, not on any earlier one (alerts-and-dashboard.md,
+	// "How an issue closes").
+	forgotten := false
+	var checkErr error
 	age := time.Duration(0)
 	if h.Last != nil {
 		age = now.Sub(h.Last.At)
@@ -234,18 +251,25 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			h.Failures = nextCount(h.Failures)
 		}
 		h.Last = &c
-		if err := record(); err != nil {
-			return h.Last, err
+		// A passing check of a delivered alert rides in one write with the
+		// forget of its phone records, so no save creates a passing check
+		// beside a phone record of the alert.
+		if c.Passed && deliveredAnywhere(seen, key) {
+			forgetBeforeClose(key, senders, seen, sent, repeats)
+			forgotten = true
 		}
+		checkErr = record()
+		saveErr = errors.Join(saveErr, checkErr)
 	}
-	key := report.ClockDriftKey(host)
 	switch {
 	case h.Last.Passed && deliveredAnywhere(seen, key):
-		resolveErr := resolveAndForget(key, senders, setAside, seen, sent, repeats, now)
-		if err := record(); err != nil {
-			return h.Last, errors.Join(resolveErr, err)
+		if forgotten {
+			if checkErr != nil {
+				return h.Last, saveErr
+			}
+			return h.Last, errors.Join(saveErr, closeAfterForget(key, senders, setAside, seen, sent, repeats, now, nil, record))
 		}
-		return h.Last, resolveErr
+		return h.Last, errors.Join(saveErr, closeDurably(key, senders, setAside, seen, sent, repeats, now, nil, record))
 	case !h.Last.Passed && (failuresRefused || h.Failures >= clockPagesAfter):
 		// No paging policy: a clock fault is capital-safety, which the policy
 		// sends to every channel at once (alerts-and-dashboard.md, "Paging
@@ -254,9 +278,9 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		if failuresRefused {
 			failures = 0
 		}
-		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, failures), seen, sent, repeats, now, every, record, nil)
+		return h.Last, errors.Join(saveErr, deliverNoted(senders, report.ClockDriftAlert(host, *h.Last, failures), seen, sent, repeats, now, every, record, nil, func() string { return stateNote }))
 	}
-	return h.Last, nil
+	return h.Last, saveErr
 }
 
 // countsRefused reports a host record whose only fault is a refused count
@@ -331,6 +355,56 @@ func resolveAndForget(key string, senders []sender, setAside []channelFault, see
 	}
 	forgetAlert(key, keep, seen, sent, repeats)
 	return err
+}
+
+// forgetBeforeClose readies a close of the alert keyed key for a save made
+// before it: every record of it is forgotten except those of the channels
+// that can close it (resolver), whose close is still to come, and the
+// cancels of its receipts are queued (queueReceiptCancellations), so a save
+// that follows holds them and a power cut after the close cannot bring a
+// phone record back beside it (alerts-and-dashboard.md, "How an issue
+// closes").
+func forgetBeforeClose(key string, senders []sender, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) {
+	keep := map[string]bool{}
+	for k := range seen {
+		ch, alert, _ := strings.Cut(k, "|")
+		if alert == key && canResolve(ch) {
+			keep[ch] = true
+		}
+	}
+	for _, s := range senders {
+		if _, ok := s.(resolver); ok {
+			keep[s.name()] = true
+		}
+	}
+	forgetAlert(key, keep, seen, sent, repeats)
+	queueReceiptCancellations(seen, key, false)
+}
+
+// closeDurably closes the alert keyed key only after a save that holds its
+// forget (forgetBeforeClose); a failed save closes nothing, so the incident
+// stays open for a later firing. The close then keeps resolveAndForget's
+// records and is saved (alerts-and-dashboard.md, "How an issue closes").
+// Settle, if set, runs just before each of the two saves.
+func closeDurably(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, settle func(), record func() error) error {
+	forgetBeforeClose(key, senders, seen, sent, repeats)
+	if settle != nil {
+		settle()
+	}
+	if err := record(); err != nil {
+		return err
+	}
+	return closeAfterForget(key, senders, setAside, seen, sent, repeats, now, settle, record)
+}
+
+// closeAfterForget is the close of an alert whose forget a save already holds
+// (closeDurably): resolveAndForget, settle if set, then the save.
+func closeAfterForget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, settle func(), record func() error) error {
+	resolveErr := resolveAndForget(key, senders, setAside, seen, sent, repeats, now)
+	if settle != nil {
+		settle()
+	}
+	return errors.Join(resolveErr, record())
 }
 
 // resolveAll closes the incident keyed key on every channel that took it and

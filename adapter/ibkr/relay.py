@@ -907,11 +907,13 @@ class Outbox:
 
         The whole list is checked as load reads it before anything is
         written (OutboxInvalid), so an entry the outbox could not be read
-        with is never recorded.
+        with is never recorded. Each entry already there is copied as the
+        file holds it (_with_added), never written again from what was read.
         """
         with self._locked():
             new = list(entries)
-            merged = self.load() + new
+            texts = self.load_texts()
+            merged = [e for e, _ in texts] + new
             if not all(_is_outbox_entry(e) for e in merged):
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
@@ -923,22 +925,24 @@ class Outbox:
             if len({e["id"] for e in merged}) != len(merged):
                 raise OutboxInvalid("an input for {} names an input the outbox or the same write already names; "
                                     "nothing was recorded".format(self.path))
-            self._write(merged)
+            self._with_added(texts, new)
 
     def append_once(self, entry):
         """Add entry behind every entry recorded, unless one under its ID is already there; True when added.
 
         Checked and written under the lock, as extend is, so a retirement
         recorded before a stop is never recorded twice when it is made again.
+        Each entry already there is copied as the file holds it, as extend
+        copies it.
         """
         with self._locked():
-            entries = self.load()
-            if any(e["id"] == entry["id"] for e in entries):
+            texts = self.load_texts()
+            if any(e["id"] == entry["id"] for e, _ in texts):
                 return False
             if not _is_outbox_entry(entry) or _envelope_fault(entry) is not None:
                 raise OutboxInvalid("an input for {} is not as the adapter records one; nothing was recorded".format(
                     self.path))
-            self._write(entries + [entry])
+            self._with_added(texts, [entry])
             return True
 
     def strike(self, input_id):
@@ -1017,9 +1021,19 @@ class Outbox:
         finally:
             os.close(fd)
 
-    def _write(self, entries):
-        self._write_text(_encoded(entries, self.path, ids=[e.get("id") if isinstance(e, dict) else None
-                                                           for e in entries], separators=(",", ":")), self.path)
+    def _with_added(self, texts, new):
+        """Write each (entry, text) of texts as its own text, then new as the adapter encodes it, behind them.
+
+        Only new is encoded (FileNotEncodable before anything is written): a
+        queued entry is never written again from what was read, so a later
+        append cannot round a figure whose text states more than its float
+        holds before cleanup compares that text with its commit, nor make the
+        append raise over a kept entry's NaN or an exponent past a float's
+        range (fail closed, AGENTS.md; ADR 0019; docs/manual/ibkr-adapter.md,
+        "Never late").
+        """
+        added = _encoded(new, self.path, ids=[e.get("id") for e in new], separators=(",", ":"))[1:-1]
+        self._write_text("[" + ",".join([t for _, t in texts] + ([added] if new else [])) + "]", self.path)
 
     def _write_text(self, text, path):
         tmp = path + ".tmp"

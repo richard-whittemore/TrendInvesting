@@ -839,8 +839,10 @@ def _actions_reach(data, start):
         for path in glob.glob(os.path.join(data, kind + "_*_*.json")):
             # Read a row at a time, for its window and its digest's check: the recordings are the whole
             # market's actions (docs/manual/market-data.md, "Memory the data job needs").
+            # Its kind and window must match its name before it counts toward coverage
+            # (docs/manual/market-data.md, "The daily data job").
             rec = {}
-            for _ in record.iter_rows(path, rec):
+            for _ in history.window_rows(path, kind, rec):
                 pass
             windows.append((dt.date.fromisoformat(rec["from"]), dt.date.fromisoformat(rec["session"])))
         windows.sort()

@@ -4671,7 +4671,7 @@ class LoopTests(unittest.TestCase):
                 entries = outbox.load()
                 [entry] = [e for e in entries if e["id"] == "order-retired:tw-paper-1"]
                 damage(entry)
-                outbox._write(entries)
+                outbox._write_text(json.dumps(entries, separators=(",", ":")), outbox.path)
                 before = [outbox.load(), pending.load(), pending.run_ended(), pending.decisions()]
                 with self.assertRaises(HandoverRecordInvalid) as refused:
                     relay_module.resolve_run_ended(pending, "session:1", "a fresh run after a reboot",
@@ -4724,7 +4724,7 @@ class LoopTests(unittest.TestCase):
         entries = outbox.load()
         [entry] = [e for e in entries if e["id"] == "order-retired:tw-paper-1"]
         damage(entry)
-        outbox._write(entries)
+        outbox._write_text(json.dumps(entries, separators=(",", ":")), outbox.path)
         return second, entry
 
     def test_run_ended_with_set_aside_malformed_moves_each_malformed_retirement_aside_and_settles(self):
@@ -5135,7 +5135,7 @@ class LoopTests(unittest.TestCase):
                 entries = outbox.load()
                 [entry] = [e for e in entries if e["id"] == "order-retired:tw-paper-2"]
                 damage(entry)
-                outbox._write(entries)
+                outbox._write_text(json.dumps(entries, separators=(",", ":")), outbox.path)
                 before = [outbox.load(), pending.load(), pending.run_ended(), pending.decisions()]
                 printed = io.StringIO()
                 with contextlib.redirect_stderr(printed):

@@ -295,9 +295,13 @@ and fails the replay if any of its lines is a verdict line by the same rule, or 
   the `Makefile`, say) and any change in GitHub's runner or the toolchain.
   It reads and builds only. A failed replay, including an invalid report,
   fails only the nightly run.
-- **In every pull request**, `make check` replays the same logs with the
-  build under test (`TestTheCommittedShadowLogsPassOnThisBuild`), so the
-  change that breaks them fails in its own pull request first.
+- **On full CI runs**, the engine test
+  `TestTheCommittedShadowLogsPassOnThisBuild` replays the same logs with the
+  build under test. This includes pushes to main and ready pull requests
+  that change any of the [manual chapters the engine tests read or
+  runbooks they quote](ci.md), including this chapter. Drafts and
+  docs-only runs skip the engine tests. Ready docs-only pull
+  requests still run all seven deploy shards and `deploy-amd64`.
 
 The report is in each run's log and its summary page, followed there by
 the check's own result (`Result of this check: PASS` or `FAIL`, with the
