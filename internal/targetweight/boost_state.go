@@ -89,22 +89,32 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 	if h.approved && approval.StartingBook == nil {
 		missing = append(missing, errors.New("the Boost comparison bases require the earlier group identity"))
 	}
-	if book := approval.StartingBook; book != nil {
-		// Both bases compare like currencies (ADR 0019, docs/manual/ibkr-adapter.md, "The book basis").
-		if book.Currency != "USD" {
-			missing = append(missing, errors.New("the Boost comparison books require starting cash in USD"))
-		}
-		// A finite amount can still be IBKR's unset marker or subnormal.
-		// Keep explicit zero (docs/manual/ibkr-adapter.md, "The book basis",
-		// adapter/ibkr/values.py, is_unset_figure).
-		if cash := math.Abs(book.TotalCash); cash >= 1.7e308 || (cash != 0 && cash < 0x1p-1022) {
-			missing = append(missing, errors.New("cannot build Boost comparison books from unreadable starting cash"))
-		}
-	}
+	missing = append(missing, startingBookRefusals(approval.StartingBook, "Boost")...)
 	if standing.IncidentID != nil || approval.IncidentInForce != nil {
 		missing = append(missing, errors.New("cannot state the Boost incident sale without its trigger evidence"))
 	}
 	return approval, errors.Join(missing...)
+}
+
+// startingBookRefusals lists why the owner's book cannot seed either
+// comparison basis. The approval's own check already keeps positions
+// strictly ascending and nonzero.
+func startingBookRefusals(book *event.StartingBook, strategy string) []error {
+	if book == nil {
+		return nil
+	}
+	var missing []error
+	// Both bases compare like currencies (ADR 0019, docs/manual/ibkr-adapter.md, "The book basis").
+	if book.Currency != "USD" {
+		missing = append(missing, errors.New("the "+strategy+" comparison books require starting cash in USD"))
+	}
+	// A finite amount can still be IBKR's unset marker or subnormal.
+	// Keep explicit zero (docs/manual/ibkr-adapter.md, "The book basis",
+	// adapter/ibkr/values.py, is_unset_figure).
+	if cash := math.Abs(book.TotalCash); cash >= 1.7e308 || (cash != 0 && cash < 0x1p-1022) {
+		missing = append(missing, errors.New("cannot build "+strategy+" comparison books from unreadable starting cash"))
+	}
+	return missing
 }
 
 // boostOpeningBooks preserves raw whole shares and the owner's exact cutoff.
