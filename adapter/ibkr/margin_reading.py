@@ -18,9 +18,9 @@ the log (a failed read, a reading dropped unsent). The guarantee is per
 engine run: a fresh run holds only its own log, and reads nothing until its
 first full snapshot. Two upgrade limits stand (docs/manual/ibkr-adapter.md,
 "The margin reading during the day"): a reading an adapter older than this
-rule left awaiting its reply is asked for again as any input is, and a
-reading such an adapter stamped before its tick is not counted as that
-tick's.
+rule left awaiting its reply can be replayed if no reading or extra
+snapshot input remains queued, and a reading such an adapter stamped
+before its tick is not counted as that tick's.
 
 A tick is used only when nothing waits: the link up and reconciled, no
 reconciliation owed, no delivery part sent, the outbox empty and no input
@@ -61,8 +61,9 @@ late answer must not complete a later read). However old it is, nothing
 tells them apart on that link, and a margin reading never drops the link.
 
 A reading is sent in the turn that takes it. A later turn or start drops
-an unsent reading after the saved-input checks. A late reading would page
-on an old figure, and a later run may hold no full snapshot.
+an unsent reading after the saved-input checks. At startup a pending file
+stops that cleanup (docs/manual/ibkr-adapter.md, "Never late"). A late
+reading would page on an old figure, and a later run may hold no full snapshot.
 """
 import functools
 import logging
@@ -181,25 +182,6 @@ class MarginReadings:
         self._submit = submit
         self._tick = None  # the latest tick judged
         self._said_none = False  # whether the log says why this run reads none
-
-    def drop_unsent(self):
-        """At start, strike the leftover readings before the first read."""
-        left = [e["id"] for e in self.unsent(self._outbox.load())]
-        if left:
-            self._outbox.strike_all(left)
-            self.dropped(left)
-
-    def unsent(self, entries):
-        """Every leftover reading but the one awaiting the engine's reply.
-
-        That one was sent, so it is asked for again byte for byte as any
-        input is (ADR 0027 section 4).
-        """
-        left = [e for e in entries if e["event_type"] == MARGIN_READING_TYPE]
-        if not left:
-            return []
-        waiting = self._pending.load()
-        return [e for e in left if waiting is None or waiting.get("id") != e["id"]]
 
     @staticmethod
     def dropped(ids, committed=()):

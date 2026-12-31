@@ -406,8 +406,11 @@ const maxApplyErrorNodes = 1024
 const resumeWrapperAllowance = 8
 
 // errApplyErrorTooLarge stops recording when inspection exceeds the limit
-// (ADR 0027, docs/manual/engine.md, "Account state in tests").
-var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
+// the walk used: 1024 for Apply, plus the wrapper allowance on resume
+// (ADR 0027 §6, docs/manual/engine.md, "Account state in tests").
+func (walk *errorWalk) errApplyErrorTooLarge() error {
+	return fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes+walk.allowance)
+}
 
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
@@ -418,7 +421,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	}
 	if walk.budget <= 0 {
 		walk.exhausted = true
-		return nil, nil, errApplyErrorTooLarge
+		return nil, nil, walk.errApplyErrorTooLarge()
 	}
 	walk.budget--
 	// The depth bound also stops cycles through non-comparable errors.
@@ -453,7 +456,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 				causes = slices.Clone(next)
 			}
 			if problem == nil || !walk.exhausted {
-				problem = errors.Join(problem, errApplyErrorTooLarge)
+				problem = errors.Join(problem, walk.errApplyErrorTooLarge())
 			}
 			walk.exhausted = true
 			clear(causes[i:])

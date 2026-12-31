@@ -201,14 +201,14 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, order_label, snapshot_agrees, unverified_receipt, _fill_price)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
-from margin_reading import MarginReadings, delivery_part_sent
+from margin_reading import MARGIN_READING_TYPE, MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
                           check_while_running)
-from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
+from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
-                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
+                   OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
@@ -458,10 +458,13 @@ def _content_conflict(ident):
         "(docs/manual/paper-trading.md)".format(_shown_id(ident)))
 
 
+def _matches_commit(kind, version, payload, committed):
+    return _same_json([committed.event_type, committed.schema_version, committed.payload], [kind, version, payload])
+
+
 def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
-    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
-                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
+    if not _matches_commit(entry["event_type"], entry["schema_version"], entry["payload"], committed):
         raise _content_conflict(entry["id"])
 
 
@@ -583,7 +586,7 @@ def _new_id(event_type):
 
 
 def _engine_safe_id(ident):
-    """A nonempty ID the engine reads unchanged on replay or drain (docs/manual/redelivery.md, "What can go wrong").
+    """A nonempty ID the engine reads unchanged on cleanup, replay or drain (docs/manual/redelivery.md, "What can go wrong").
 
     Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
     """
@@ -901,6 +904,11 @@ class AdapterLoop:
             # awaiting a reply is asked for again (_settle_waiting below), so
             # that answer counts toward it (delivery.Deliverer.resume).
             self.delivery.resume()
+        # Before the report journal can release a held report: its outbox
+        # write rewrites every queued entry from what was read, which can
+        # round a difference away before cleanup compares the original texts
+        # (ADR 0019; docs/manual/ibkr-adapter.md, "Never late").
+        self._drop_unsent(at_start=True)
         # The earlier runs' reports too: IBKR replays the day's executions
         # and the session's orders after a fresh run starts, and a report an
         # earlier run's engine recorded is never recorded again.
@@ -920,8 +928,6 @@ class AdapterLoop:
         self.conn.subscribe(self._cross_check_gateway_clock)
         self.conn.subscribe(self.tracker.on_event)
         self.conn.subscribe(self._count_execution)
-        self.margin.drop_unsent()  # one a stop left queued, before the start's reads can wait behind it
-        self.urgent.drop_unsent()
         self.conn.connect_with_backoff()
         self.reconcile()
         # A link that went during that reconcile is made again and
@@ -1659,37 +1665,101 @@ class AdapterLoop:
         if self.urgent.step(self._urgent_held, self._session_reading):
             self._drain()
 
-    def _drop_unsent(self):
-        """Check all leftover readings and extra snapshot inputs before striking any in this turn.
+    def _drop_unsent(self, *, at_start=False):
+        """Check leftover readings and extra snapshot inputs together at start and each turn.
 
-        Index the outbox, which refuses repeated IDs, and walk every commit
-        under each ID. A later match cannot clear an earlier disagreement
-        (docs/manual/ibkr-adapter.md, "Never late").
+        A later match cannot clear an earlier disagreement. Only replay
+        settles the pending ID (ADR 0027 section 4, docs/manual/redelivery.md,
+        "What it does" and docs/manual/ibkr-adapter.md, "Never late").
         """
         saved = self.outbox.load_texts()
-        entries = [entry for entry, _ in saved]
-        readings = self.margin.unsent(entries)
-        snapshots = self.urgent.unsent(entries)
-        ids = {e["id"] for e in readings + snapshots}
+        readings = []
+        for entry, _ in saved:
+            if entry["event_type"] != MARGIN_READING_TYPE:
+                continue
+            ident = entry["id"]
+            # A retirement needs the relay's own check (ADR 0026, note of
+            # 2026-12-26). Only ordinary readings can be dropped outside
+            # delivery accounting (docs/manual/ibkr-adapter.md, "Never late").
+            if ident.startswith(RETIRED_ID):
+                raise self._cleanup_stop("the outbox margin reading {} uses a reserved retirement ID, "
+                                         "kept unsent".format(_shown_id(ident)))
+            if tuple(sorted(entry)) != OUTBOX_FIELDS:
+                extra = "a stream envelope" if "envelope" in entry else "a run tag"
+                raise self._cleanup_stop("the outbox margin reading {} carries {}, a shape the adapter "
+                                         "never saves, kept unsent".format(_shown_id(ident), extra))
+            readings.append(ident)
+        try:
+            snapshots = self.urgent.queued_ids(e for e, _ in saved)
+        except OutboxInvalid as err:
+            raise self._cleanup_stop(str(err)) from None
+        ids = set(readings + snapshots)
         if not ids:
             return
+        # Even an unreadable or null file can represent an unfinished
+        # exchange (docs/manual/redelivery.md, "What it does").
+        if at_start and _pending_there(self.pending):
+            raise self._cleanup_stop("a pending input file may be present alongside queued margin readings "
+                                     "or extra snapshot inputs at startup", pending_seen=True)
+        waiting = None if at_start else self.pending.load()
+        if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
+            raise self._cleanup_stop("the pending input cannot be judged: it has no usable ID, so no reading or "
+                                     "extra full snapshot is struck")
+        pending_id = waiting["id"] if waiting else None
+        ids.discard(pending_id)
+        if not ids:
+            return
+        if not all(_engine_safe_id(i) for i in ids) or (waiting and not _engine_safe_id(pending_id)):
+            raise self._cleanup_stop("an outbox ID or the pending input ID is not valid UTF-8 text, kept unsent")
+
         candidates = {e["id"]: text for e, text in saved if e["id"] in ids}
+
         matched = set()
-        for committed in read_engine_log(self._engine_log_path, verify_chain=True).inputs:
+        try:
+            committed_inputs = read_engine_log(self._engine_log_path, verify_chain=True).inputs
+        except ResolveRefused as err:
+            # Kept a ResolveRefused, with the cleanup stop's last line so the
+            # page keeps the check-IBKR warning (docs/manual/ibkr-adapter.md, "Never late").
+            raise ResolveRefused("{}\n{}".format(err, self._cleanup_line())) from None
+        for committed in committed_inputs:
             if committed.id in candidates:
-                # Apply the log reader's exact-number check to the original
-                # outbox text too. Rounding can hide a cash difference (ADR 0019).
+                # Rounding can hide a cash difference (ADR 0019).
                 try:
                     entry = engine_log.exact_loads(candidates[committed.id])
                 except engine_log.Inexact:
-                    raise _content_conflict(committed.id) from None
-                _check_committed_content(entry, committed)
+                    entry = None
+                if entry is None or not _matches_commit(entry["event_type"], entry["schema_version"],
+                                                        entry["payload"], committed):
+                    raise self._cleanup_stop(str(_content_conflict(committed.id)))
                 matched.add(committed.id)
-        self.outbox.strike_all(list(candidates))
-        if readings:
-            self.margin.dropped([e["id"] for e in readings], matched)
-        if snapshots:
-            self.urgent.dropped([e["id"] for e in snapshots], matched)
+        try:
+            self.outbox.strike_all(list(candidates))
+        except OSError as err:
+            # A failure after the file is replaced leaves the strike made, and
+            # no later turn sees the entries to warn of them, so the stop names
+            # each (docs/manual/ibkr-adapter.md, "The extra full snapshot for an urgent sale").
+            shown = {i: "margin reading " + _shown_id(i) for i in readings}
+            shown.update((i, shown_kind(i)) for i in snapshots)
+            said = [", ".join(shown[i] for i in candidates if (i in matched) is done) or "none" for done in (True, False)]
+            raise self._cleanup_stop("outbox cleanup failed: {}; it may have dropped those committed: {}; "
+                                     "unsent: {}".format(err, *said)) from err
+        self.margin.dropped([i for i in readings if i in ids], matched)
+        self.urgent.dropped([i for i in snapshots if i in ids], matched)
+
+    def _cleanup_stop(self, reason, *, pending_seen=False):
+        """The cleanup stop: its reason, then a last line opening with a fixed summary and the check-IBKR line.
+
+        A private failed-unit page keeps at most 300 characters of the last
+        journal line (internal/report.UnitFailedReason), so a long reason
+        cannot push the warning off it, as for the running guard's stop
+        (docs/manual/ibkr-adapter.md, "The margin ratio").
+        """
+        return OutboxInvalid("{}\n{}".format(reason, self._cleanup_line(pending_seen=pending_seen)))
+
+    def _cleanup_line(self, *, pending_seen=False):
+        """The cleanup stop's last line: a fixed summary, the check-IBKR line when a pending file is there, the do-not-edit list."""
+        check = _CHECK_PENDING + " " if pending_seen or _pending_there(self.pending) else ""
+        return "Outbox cleanup stopped: {}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery))
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""

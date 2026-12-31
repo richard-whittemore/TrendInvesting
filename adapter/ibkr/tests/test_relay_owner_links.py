@@ -7,6 +7,7 @@ import json.scanner
 import os
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import unittest
@@ -498,6 +499,95 @@ class OwnerLinkTests(unittest.TestCase):
                 # Only the owner commands read strictly; the adapter's own
                 # read keeps its start rules (docs/manual/ibkr-adapter.md).
                 self.assertIsInstance(self.pending.load(), dict)
+
+    def entries(self):
+        """The folder as lstat sees it: a regular file by its bytes, a link by its target, anything else by its kind.
+
+        Never follows a link, so a refusal that changed a link, or wrote
+        through one, shows here.
+        """
+        found = {}
+        for p in self.folder.iterdir():
+            mode = p.lstat().st_mode
+            if stat.S_ISREG(mode):
+                found[p.name] = ("file", p.read_bytes())
+            elif stat.S_ISLNK(mode):
+                found[p.name] = ("link", os.readlink(p))
+            else:
+                found[p.name] = (stat.S_IFMT(mode), None)
+        return found
+
+    def check_run_record_refused(self, name, replace):
+        """resolve --run-ended refuses, by name, a .run record replace(path) left not a regular file, changing nothing."""
+        self.pending = relay.PendingInput(str(self.folder / name))
+        _, journal = self.earlier_input_and_fresh_log()
+        Path(self.pending.lock_path).touch()
+        replace(Path(self.pending.run_path))
+        before = self.entries()
+        with self.assertRaisesRegex(relay.ResolveRefused, r"is not a regular file \(a link or a folder\?\)") as caught:
+            relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
+        signal.alarm(0)
+        self.assertIn(self.pending.run_path, str(caught.exception))
+        self.assertEqual(self.entries(), before)
+        self.assertFalse(os.path.lexists(self.pending.run_ended_path))
+
+    def test_run_ended_refuses_a_run_record_that_is_not_a_regular_file(self):
+        # The .run record is read only as the regular file inspected, never
+        # through a link, never by opening a FIFO, and a folder is refused by
+        # name (docs/manual/redelivery.md, "Who runs the commands"; fail
+        # closed, AGENTS.md rule 5).
+        def link_to_a_valid_record(path):
+            path.symlink_to(path.rename(path.with_name(path.name + ".target")))
+
+        def folder(path):
+            path.unlink()
+            path.mkdir()
+
+        for variant, replace in (("link to a valid record", link_to_a_valid_record), ("FIFO", self.replace_with_fifo),
+                                 ("folder", folder)):
+            with self.subTest(variant):
+                self.check_run_record_refused(variant.replace(" ", "-"), replace)
+
+    def test_run_ended_names_a_dangling_run_record_link_as_not_a_regular_file(self):
+        # A dangling link was refused as a missing record; it is named as
+        # what it is (docs/manual/redelivery.md, "Who runs the commands").
+        def dangling(path):
+            path.unlink()
+            path.symlink_to(path.with_name("nowhere"))
+
+        self.check_run_record_refused("dangling", dangling)
+
+    def test_run_ended_refuses_a_run_record_opened_as_a_non_regular_file_with_the_inspected_identity(self):
+        # A .run removed after the lstat and its inode reused by a FIFO keeps
+        # the device and inode the identity check compares, so the opened
+        # file must itself be a regular file before anything is read from it
+        # (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+        # AGENTS.md rule 5).
+        _, journal = self.earlier_input_and_fresh_log()
+        Path(self.pending.lock_path).touch()
+        inspected = os.lstat(self.pending.run_path)
+        fstat = os.fstat
+
+        def reused_by_a_fifo(fd):
+            found = fstat(fd)
+            if os.path.samestat(found, inspected):
+                return os.stat_result((stat.S_IFIFO | 0o600,) + tuple(found)[1:])
+            return found
+
+        before = self.entries()
+        with mock.patch.object(relay.os, "fstat", reused_by_a_fifo), \
+                mock.patch.object(relay.PendingInput, "_read_run", side_effect=AssertionError("read")):
+            with self.assertRaisesRegex(relay.ResolveRefused, r"is not a regular file \(a FIFO or a device\?\)") as caught:
+                relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
+        self.assertIn(self.pending.run_path, str(caught.exception))
+        self.assertEqual(self.entries(), before)
+        self.assertFalse(os.path.lexists(self.pending.run_ended_path))
+
+    def test_run_record_that_is_a_regular_file_reads_for_the_owner_as_the_adapter_reads_it(self):
+        self.earlier_input_and_fresh_log()
+        self.assertEqual(self.pending.run_of_for_owner(),
+                         {"input_id": "session:0", "log": "earlier.log", "run": "earlier"})
+        self.assertEqual(self.pending.run_of_for_owner(), self.pending.run_of())
 
     def queued_retirement(self):
         original, journal = self.earlier_input_and_fresh_log()

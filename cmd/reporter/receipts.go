@@ -70,10 +70,10 @@ func keepReceipt(s sender, a report.Alert, seen map[string]bool, at time.Time, n
 // An unavailable channel retains the same snapshot until it can cancel. Quiet
 // windows select only receipts recorded as operational; legacy unclassified
 // receipts and capital-safety receipts require recovery.
-func queueReceiptCancellations(seen map[string]bool, key, channel string, operationalOnly bool) {
+func queueReceiptCancellations(seen map[string]bool, key string, operationalOnly bool) {
 	for k := range seen {
 		ch, alert, _ := strings.Cut(k, "|")
-		if alert == key && strings.HasPrefix(ch, "receipt:"+channel) && (!operationalOnly || strings.HasSuffix(ch, ":"+string(report.Operational))) {
+		if alert == key && strings.HasPrefix(ch, "receipt:") && (!operationalOnly || strings.HasSuffix(ch, ":"+string(report.Operational))) {
 			seen["cancel:"+k] = true
 		}
 	}
@@ -83,7 +83,7 @@ func queueReceiptCancellations(seen map[string]bool, key, channel string, operat
 // including unavailable channels, then attempts available senders (ADR 0019,
 // "Alerting"). Retry paths use retryReceiptCancellations without a new snapshot.
 func cancelReceipts(senders []sender, key string, seen map[string]bool, now time.Time) ([]string, error) {
-	queueReceiptCancellations(seen, key, "", false)
+	queueReceiptCancellations(seen, key, false)
 	return retryReceiptCancellations(senders, key, seen, now, true)
 }
 
