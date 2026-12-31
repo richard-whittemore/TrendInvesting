@@ -47,11 +47,20 @@ check_ira_data_page() {
   esac
 }
 
+# Both hook queries share the settle deadline. Signal only systemctl
+# (docs/development.md, "Ending processes").
+settle_query() {
+  local remaining=$(($1 - SECONDS))
+  shift
+  (( remaining > 0 )) || return 1
+  timeout --foreground --kill-after=1 "$remaining" systemctl "$@"
+}
+
 # Start twice with the stand-in engine's EnvironmentFile missing
 # (docs/runbooks/lightsail-deployment.md, "What was rehearsed, and what was not").
 # The caller resets the episode only before the first start.
 rehearse_failed_restart() {
-  local engine=$1 hook=$2 reports=$3 first second n jobs state i
+  local engine=$1 hook=$2 reports=$3 first second n jobs state i deadline
   n=$(($(instances) + 1))
   if systemctl start "$engine" 2>/dev/null; then fail "$engine started without its environment file"; fi
   # Each state is read by a checked assignment: a failed query is no reading.
@@ -73,12 +82,15 @@ rehearse_failed_restart() {
   # and systemd may queue one a moment after the refused start returns, so
   # the hook is sampled six times half a second apart (about 3 seconds) and
   # every sample must show no job, an inactive hook and no new instance.
+  # Allow five seconds in all, including the queries and the five sleeps.
+  deadline=$((SECONDS + 5))
   for i in 1 2 3 4 5 6; do
-    jobs=$(systemctl list-jobs --no-legend --no-pager "$hook") || fail "cannot check jobs for $hook"
+    jobs=$(settle_query "$deadline" list-jobs --no-legend --no-pager "$hook") || fail "cannot check jobs for $hook"
     test -z "$jobs" || fail "another hook was queued: $jobs"
-    state=$(systemctl show -p ActiveState --value "$hook") || fail "cannot query $hook state"
+    state=$(settle_query "$deadline" show -p ActiveState --value "$hook") || fail "cannot query $hook state"
     test "$state" = inactive || fail "$hook is not inactive"
     test "$(instances)" -eq "$n" || fail "the already-failed $engine started another hook"
+    (( SECONDS < deadline )) || fail "checking $hook after retry took 5 seconds"
     test "$i" = 6 || sleep 0.5
   done
 }
