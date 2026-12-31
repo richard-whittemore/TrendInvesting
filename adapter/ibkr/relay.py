@@ -1122,8 +1122,16 @@ class PendingInput:
 
         try:
             with open(path, encoding="utf-8", opener=open_record) as f:
-                if inspected is None or not os.path.samestat(inspected, os.fstat(f.fileno())):
+                opened = os.fstat(f.fileno())
+                if inspected is None or not os.path.samestat(inspected, opened):
                     raise ResolveRefused("the {} {} changed; check the adapter's folder".format(what, path))
+                # The same device and inode is not enough: a file removed after
+                # the lstat may have its inode reused by a FIFO, which
+                # O_NONBLOCK would let us read. Only a regular file is read
+                # (fail closed, AGENTS.md rule 5).
+                if not stat.S_ISREG(opened.st_mode):
+                    raise ResolveRefused("{} is not a regular file (a link or a folder?): the adapter's files are "
+                                         "never links; check the adapter's folder".format(path))
                 return read(f)
         except OSError as err:
             if isinstance(err, FileNotFoundError) and inspected is None and path == self.path:
@@ -1358,7 +1366,10 @@ class PendingInput:
             return None
 
     def run_of_for_owner(self):
-        """run_of for an owner command: only the regular file inspected, never a link, a FIFO or a folder.
+        """run_of for the settlement path of resolve --run-ended: only the regular file inspected, never a link, a FIFO or a folder.
+
+        Other owner paths (settle-ended-run, and record_decision as resolve
+        and retire reach it) still read the record by path through run_of.
 
         The .run record is inspected without following a link (_owner_stat)
         and read only from that file (_read_for_owner), so a link, a FIFO or
