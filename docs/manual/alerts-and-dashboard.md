@@ -849,20 +849,27 @@ in the same firing starts "Reporter state not saved." (with the unit's
 instruction kept). This is decided once, before its first channel, so if a
 save fails while it is going out, the copies its later channels get are not
 marked. The hook and the periodic check each wait at most 10 seconds for the lock of
-`unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
-the page's own delivery still fits both units' start timeouts: for a
-periodic firing, no wait for a late line but up to two journal commands of up
-to 15 seconds each (the run's own output, then systemd's lines for a run with
-none), then up to 30 seconds on each channel in turn, and, for a failure
-already in the record, first the retry of a Pushover cancellation it still
-has pending, up to 30 seconds; for the hook, its bounded journal rereads
-while it waits for the run's own late line (four reads of up to 15 seconds and
-about 3 seconds of re-reads), at most one Pushover cancellation of up to 30
-seconds, then up to 30 seconds on each channel in turn ([server](server.md),
-"A failed unit"). An unrecorded page sent when the lock cannot be got has no
-record, so no cancellation, and no wait for a late line: up to the same two
-journal commands of up to 15 seconds each. A
-healthy holder keeps the lock through its own sends and journal reads, so
+`unit-failures.json` (`unit-failures.json.lock`). The short wait leaves time
+for delivery within both units' start timeouts. These estimates assume the
+usual case of at most one outstanding Pushover receipt per failure. A
+periodic firing first tries any pending cancellation for that failure,
+including one just requested by a scheduled IBKR maintenance window, for
+up to 30 seconds. It then runs up to two journal
+commands of up to 15 seconds each (the run's own output, then systemd's lines
+for a run with none), without waiting for a late line, and spends up to 30
+seconds on each channel in turn. The hook allows four journal reads of up to
+15 seconds each and about 3 seconds of re-reads while it waits for the run's
+own late line, up to 30 seconds per channel in turn and up to 30 seconds for
+one Pushover cancellation, either before the reads or after the page
+([server](server.md), "A failed unit"). A restored record can hold several
+receipts for one failure. Both the firing and the hook process each eligible
+receipt in turn while Pushover is available. Each request can take up to
+30 seconds, so cancellation can take longer than the estimate.
+
+If the lock is unavailable, the unrecorded page skips cancellation and the
+wait for a late line. It uses
+up to the same two journal commands of up to 15 seconds each. A healthy
+holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
 the lock cannot be opened, or another holder keeps it past those 10 seconds,
@@ -947,19 +954,25 @@ is near, and that decision routes the unit's page as well as its hold: an
 engine, adapter or Gateway failure classified capital-safety when the session
 becomes near (05:30 ET) reaches Pushover in the same firing, even when the
 firing began before 05:30. A reporter or data-job failure decided at 05:31
-stays operational and is held during maintenance. The failure hook likewise
-classifies the failure once, under the unit-state lock, and counts as near
-when either its first reading or the reading under the lock is near: that
-classification decides the hold, before any journal read, and routes the
-page. When the hook then pages its own run, it waits under the lock for the
-run's own late journal line (a few bounded rereads, [server](server.md), "A
-failed unit") and decides the route once more, with the clock read after
-that wait, under the same classification: a window or a Pushover deadline
-reached during the wait applies to the page and to any reminder the hook
-sends with it. A window reached during the wait also asks for the
-cancellation of the failure's operational Pushover emergency: the request is
-saved before the page and tried once after it, and kept for the next firing
-if it fails; one already tried before the wait is not tried again. A hook
+stays operational and is held during maintenance.
+
+The failure hook decides the explicit maintenance hold under the unit-state
+lock, before any journal read. If a session is near at the hook's first
+reading or at that decision, it counts as near for the rest of the hook.
+When paging its own run, the hook waits under the lock for the run's late
+journal line ([server](server.md), "A failed unit") and routes the page
+again with the clock read after the wait. For a reminder of that same run,
+the hook reads the clock again after the page and any new cancellations.
+Each route can also find the session near at its own reading. For an
+operational failure, each checks the scheduled IBKR window and Pushover
+deadline at that time. If a quiet window closes during page delivery,
+a channel that took the page earlier can get a due reminder in the same hook.
+
+If the page's route after the wait finds a quiet window, the hook requests
+cancellation of the failure's operational Pushover emergencies. It tries to
+save the new requests before the page and attempts each once afterwards.
+If Pushover refuses, the [retry rules](#paging-invariant) apply to the saved request.
+The hook never retries a cancellation it already tried before the wait. A hook
 that cannot get the lock pages unrecorded, as above, with up to two journal
 commands of up to 15 seconds each and no wait. A
 broader rule, no ping while any capital-safety incident is open on any
