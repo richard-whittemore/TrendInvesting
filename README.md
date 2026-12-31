@@ -112,6 +112,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   approval lacks a new book with readable cash in `USD`, or if the
   handler already tracks a watched, undecided or rejected order. Even
   a margin reading that left the alarm clear rules out a fresh gate.
+  This builder covers input 2 only. If it cannot build the state,
+  the recorder stops without committing that input or delivering any
+  decisions, even a release triggered by a broker snapshot. Interleaved
+  runs keep separate logs even when both starts use `account-state:2`.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
