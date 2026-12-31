@@ -859,7 +859,8 @@ detector, as the full refresh below measures.
 After a successful run, the recorder prints raw local seconds. Enter each
 as 3.68 + 0.386 × its seconds, as above, and merge them into
 `engine-times.json` in name order, keeping the other entries and two
-decimal places. That mapping is approximate for a new entry: the fit's
+decimal places. Since the group-factor refit (below) this mapping is off
+by up to the factors' range, 0.53 to 1.33. That mapping is approximate for a new entry: the fit's
 inputs were the base file's weights, already rescaled to CI, and local
 `-race` seconds for a few newer tests, not raw local seconds without the
 race detector. It only ranks a new test until the next refresh refits the
@@ -909,9 +910,10 @@ seconds for `TestAmbiguousPayloadInStateLog`, within the 90.0 seconds left
 for it in run `52950303798`'s shard 1 after the model's estimate of that
 shard's other 61 tests. Each test's new weight is a × its base weight + b,
 and `TestAmbiguousPayloadInStateLog` weighs 72.92, all to two decimal
-places. Before that refit, a maintainer could recover the base weights
-from the file as about (weight − 3.68) ÷ 0.386; now divide the weight by
-its group factor first.
+places. A maintainer could recover the base weights from that file as
+about (weight − 3.68) ÷ 0.386. The later refit (below) scaled every weight
+by a group factor that the repository does not record per test, so take
+base weights from the file as it was before that refit, in git history.
 
 | Run | Shard | Tests | Observed | Fitted | Residual |
 |---|---:|---:|---:|---:|---:|
