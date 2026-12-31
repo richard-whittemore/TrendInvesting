@@ -345,10 +345,11 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # Only shard 1 builds Go. The other shards must not save an empty
-          # cache first. Two files give shard 1 its own key. Under go-amd64's
-          # key, whichever job ended first would save its build cache for both.
-          cache: ${{ matrix.shard == 1 }}
+          # Only shard 3 builds Go (docs/development.md, "Deploy shards"). The
+          # other shards must not save an empty cache first. Two files give
+          # shard 3 its own key. Under go-amd64's key, whichever job ended
+          # first would save its build cache for both.
+          cache: ${{ matrix.shard == 3 }}
           cache-dependency-path: |
             go.mod
             go.sum

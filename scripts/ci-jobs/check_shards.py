@@ -75,8 +75,11 @@ def warn_over_budget(prefix, jobs):
             start, end = (datetime.fromisoformat(job[key].replace("Z", "+00:00"))
                           for key in ("started_at", "completed_at"))
             seconds = (end - start).total_seconds()
+            # An end before the start is not a usable time, so it is reported rather than passed as negative.
+            if seconds < 0:
+                raise ValueError("completed before it started")
         except (KeyError, AttributeError, TypeError, ValueError):
-            print(f"::warning::deploy shard {shard} has no start or end time, so its budget was not checked")
+            print(f"::warning::deploy shard {shard} has no usable start or end time, so its budget was not checked")
             continue
         if seconds > DEPLOY_BUDGET_MINUTES * 60:
             # Tenths of a minute rounded up, so an overrun never reads as within budget.

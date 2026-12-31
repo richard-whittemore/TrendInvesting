@@ -854,14 +854,15 @@ and gives each shard its own runner. Each shard's time limit is warn 12 /
 fail 14: over 12 minutes the shard's log shows a warning that asks for a
 rebalance or a split of the slow test, and the check stays green; over 14
 minutes it fails the check.
-Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
-25-minute timeout, and a shard over 12 minutes gets a warning annotation on
-the run while the check stays green.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.
 On amd64, CI merges the shards' coverage with that of the other packages
-before checking the floor. A draft runs `make check-main-ci`
+before checking the floor.
+Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
+25-minute timeout, and a shard over 12 minutes gets a warning annotation on
+the run while the check stays green.
+A draft runs `make check-main-ci`
 on amd64, workflow and shell lint and the rule-surface check. The engine
 shards and coverage floor wait until the pull request is ready for
 review, along with the rest of the full set (`docs/development.md`, "What CI runs").

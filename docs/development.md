@@ -451,7 +451,7 @@ of setup; the job medians are from the six main runs 52961844652 to
 |---|---|---|---|
 | `deploy-test-1` | release section `engine` | 14.2 min | about 15.5 min |
 | `deploy-test-2` | release section `maintenance` | 9.0 min | about 10 min |
-| `deploy-test-3` | the other shell tests and Python modules (3.5 min), then release section `verification` | about 6 min | about 7.5 min |
+| `deploy-test-3` | the other shell tests and Python modules (3.5 min), including `test-build.sh`, the only deploy test that builds Go, then release section `verification` | about 6 min | about 7.5 min, an estimate that includes `test-build.sh`'s Go build, not yet measured in this shard |
 | `deploy-test-4` | release sections `rollback` and `confirm` (1.6 min) | about 7.5 min | about 8.5 min |
 | `deploy-test-5` | release section `classes` | about 4.5 min | about 6 min |
 | `deploy-test-6` | release section `state` | about 6.5 min | about 8 min |
