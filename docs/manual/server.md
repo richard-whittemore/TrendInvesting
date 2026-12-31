@@ -3208,13 +3208,18 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   by systemd's own line about that run, such as "Failed to load environment
   files: No such file or directory"; it is never a line from an earlier run.
   A run that did execute can have its own line reach the journal a moment
-  after systemd's "Failed with result" line, so for a run that executed the
-  hook reads its own last line again, before it takes the record's lock,
-  until that line has stayed the same for a second (a run that logged earlier
-  lines may still have its final one to come, more than a moment later), for
-  at most about 3 seconds, plus one more read; then it uses the run's latest
-  line, or systemd's line if the run has none. A read that fails ends the
-  wait. The page is sent either way. The reporter's firing, which pages a
+  after systemd's "Failed with result" line, and systemd's own lines can be
+  a moment late too, so unless systemd's lines already show a start it
+  refused, the hook reads the run's own last line again, before it takes the
+  record's lock, until that line has stayed the same for a second (a run
+  that logged earlier lines may still have its final one to come, more than
+  a moment later), for at most about 3 seconds, plus one more read; then it
+  uses the run's latest line, or systemd's line if the run has none. A read
+  that fails ends the wait. If the journal cannot be read again under the
+  lock, the page gives the line the hook saw settle and says the journal
+  could not be read again. A failed run a reporter firing recorded while the
+  hook waited is not replaced or counted again by the hook. The page is sent
+  either way. The reporter's firing, which pages a
   failed run the hook did not, reads the reason once, under the record's
   lock, without this wait; by then the run's line is normally long in the
   journal.

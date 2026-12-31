@@ -83,7 +83,7 @@ func TestPagingInitialJournalOnlyWhenEligible(t *testing.T) {
 	for _, tc := range []struct{ minutes, reads int }{{0, 1}, {5, 1}, {30, 2}, {35, 2}, {60, 2}, {90, 2}} {
 		at := start.Add(time.Duration(tc.minutes) * time.Minute)
 		if err := withUnitState(path, at, func(u *unitState) error {
-			return failedRun(u, "ti-engine@sample.service", firstRun, systemd.journalctl(), nil, []sender{n, p}, nil, at, at, time.Hour, policy)
+			return failedRun(u, "ti-engine@sample.service", firstRun, "", systemd.journalctl(), nil, []sender{n, p}, nil, at, at, time.Hour, policy)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +299,7 @@ func TestPagingQuietWindowCancelsEmergency(t *testing.T) {
 				switch mode {
 				case "unit":
 					return withUnitState(path, at, func(u *unitState) error {
-						return failedRun(u, "ti-data.service", firstRun, systemd.journalctl(), nil, []sender{ps}, nil, at, at, time.Hour, policy)
+						return failedRun(u, "ti-data.service", firstRun, "", systemd.journalctl(), nil, []sender{ps}, nil, at, at, time.Hour, policy)
 					})
 				case "gateway":
 					sched, e := gatewayScheduleFrom(func(string) string { return "" })

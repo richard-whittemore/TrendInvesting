@@ -137,9 +137,9 @@ func (u *unitState) record() error {
 // that the page's own delivery (a journal read and a send to each channel, one
 // after another) fits the hook's and the firing's start timeouts. A holder
 // that is healthy but slow (its sends and journal reads run under the lock)
-// can outlast it (the wait for a run's late journal lines, settleOwnLines, runs
-// before the lock, not under it); the waiting party then sends an unrecorded duplicate page
-// (pageUnrecorded). That is accepted: a repeated page is acceptable, a missed
+// can outlast it (only the wait for a run's late journal lines,
+// settleOwnLines, runs before the lock); the waiting party then sends an
+// unrecorded duplicate page (pageUnrecorded). That is accepted: a repeated page is acceptable, a missed
 // one isn't. Tests shorten it.
 var unitLockWait = gatewayBookkeepingWait
 
@@ -311,8 +311,8 @@ func pushoverUnrecorded(a report.Alert) string {
 // the record (trading units and resolve-only jobs it samples still failed); if
 // it also cannot get the lock, it pages unrecorded only the trading units it
 // samples failed.
-func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy, note string) error {
-	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
+func pageUnrecorded(unit, run, settled, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy, note string) error {
+	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, settled, secrets), at)
 	a.Body += note
 	if a.PublicBody != "" {
 		a.PublicBody += note
@@ -384,8 +384,10 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	run := failedInvocation(getenv, *systemctl, unit, at)
 	// The run's late own lines are waited for here, before the record's lock,
 	// so a hook holding the lock never makes the next one wait out
-	// unitLockWait for it (docs/manual/server.md, "A failed unit").
-	settleOwnLines(*journalctl, unit, run)
+	// unitLockWait for it (docs/manual/server.md, "A failed unit"). The line
+	// seen settle explains the page if the journal cannot be read again
+	// under the lock.
+	settled := settleOwnLines(*journalctl, unit, run)
 	heldOnly := false
 	err := withUnitStateWait(*statePath, at, unitLockWait, func(u *unitState) error {
 		// A run the reporter already saw well (a held failure that recovered, or
@@ -425,13 +427,17 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if !episodeOpen(u, unit) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 		}
-		return errors.Join(dropErr, failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near)))
+		// The hook's own observation, made before its wait, orders its run
+		// against a later run a firing recorded meanwhile, as a firing's
+		// sample does, so the hook never displaces that newer run (ADR 0019,
+		// "Alerting": each incident once).
+		return errors.Join(dropErr, failedRun(u, unit, run, settled, *journalctl, secrets, senders, setAside, routedAt, at, *repeat, policy.classified(near)))
 	})
 	if locked := (lockError{}); errors.As(err, &locked) {
 		// The lock could not be got within unitLockWait, or the record could
 		// not be read under it: the page goes unrecorded and that error fails
 		// the hook after it.
-		err = errors.Join(err, pageUnrecorded(unit, run, *journalctl, secrets, senders, now(), *repeat, policy, locked.note()))
+		err = errors.Join(err, pageUnrecorded(unit, run, settled, *journalctl, secrets, senders, now(), *repeat, policy, locked.note()))
 	}
 	if heldOnly {
 		// A held failure is delivered by a later reporter firing, which
@@ -471,10 +477,12 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // run, or else begins one under a name of its own, so no two episodes share a
 // key. The incidents of episodes that are over, kept for a channel that has
 // yet to close them, are closed last (closeOver). sampledAt is when the
-// firing sampled systemd (zero for a hook, which names its run itself): a run
-// the sample named joins uncounted when a later run was recorded at or after
-// it, since that run is newer than the sample.
-func failedRun(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
+// firing sampled systemd, or when the hook observed its run's failure (zero
+// where no sample orders the run): a run the sample named joins uncounted when
+// a later run was recorded at or after it, since that run is newer than the
+// sample. settled is run's own last line as the hook saw it settle ("" for a
+// firing), which explains the page if the journal cannot be read again.
+func failedRun(u *unitState, unit, run, settled, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	// A run already resolved does not page again, whichever unit and however
 	// old the sample that names it (the Gateway is sampled by every instance,
 	// and one's stale sample can be applied after another resolved the episode).
@@ -496,7 +504,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
 		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
 	}
-	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policy)
+	err := pageEpisode(u, unit, episode, run, settled, journalctl, secrets, senders, at, sampledAt, every, policy)
 	return errors.Join(err, closeOver(u, unit, over, senders, setAside, at))
 }
 
@@ -573,8 +581,15 @@ func closeOver(u *unitState, unit string, over []string, senders []sender, setAs
 // pageEpisode pages run, a failed run of unit, as the first of an episode when
 // episode, the run that began the open one, is empty, and otherwise as a later
 // run of it (failedRun).
-func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
+func pageEpisode(u *unitState, unit, episode, run, settled, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	var errs []error
+	own := run
+	settledFor := func(invocation string) string {
+		if invocation == own {
+			return settled
+		}
+		return ""
+	}
 	if run == unnamedRun {
 		if episode == "" {
 			run = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
@@ -586,20 +601,20 @@ func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []
 		run = ""
 	}
 	if episode == "" {
-		return pageRun(u, unit, run, journalctl, secrets, senders, at, every, policy)
+		return pageRun(u, unit, run, settledFor(run), journalctl, secrets, senders, at, every, policy)
 	}
 	if episode == run {
 		// The unit is failed under the run that opened the episode: still
 		// the same failure, so a reminder falls due even though no later run
 		// was named.
-		errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
+		errs = append(errs, pageRun(u, unit, episode, settledFor(episode), journalctl, secrets, senders, at, every, policy))
 		if !remindsUnit(unit) {
 			return errors.Join(errs...)
 		}
 		return errors.Join(append(errs, remindRun(u, unit, episode, "", senders, at, policy))...)
 	}
 	// A channel that has not yet taken the episode's page is sent it first.
-	errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
+	errs = append(errs, pageRun(u, unit, episode, settledFor(episode), journalctl, secrets, senders, at, every, policy))
 	if !remindsUnit(unit) {
 		noteLaterRun(u, unit, episode, run, at)
 		return errors.Join(append(errs, u.record())...)
@@ -757,7 +772,7 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 }
 
 // pageRun pages the failed run of unit on each channel that has not taken it.
-func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
+func pageRun(u *unitState, unit, invocation, settled, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
 	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
 	base := a
@@ -769,7 +784,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	if allTook(senders, key, u.seen) {
 		return errors.Join(policyErr, u.record())
 	}
-	full := report.UnitFailedAlert(hostName(), unit, invocation, unitReason(journalctl, unit, invocation, secrets), at)
+	full := report.UnitFailedAlert(hostName(), unit, invocation, unitReason(journalctl, unit, invocation, settled, secrets), at)
 	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
 	a = withUnitRecordUnsaved(u, a)
@@ -817,12 +832,16 @@ var (
 // journalctl's own notice that it found nothing ("-- No entries --"): it is
 // run with -q, and a line it prints beginning "-- " is not the run's. It does
 // not wait: the hook waits for late lines first (settleOwnLines), outside the
-// record's lock.
-func unitReason(journalctl, unit, invocation string, secrets []string) string {
+// record's lock, and passes the line it saw settle as settled ("" for none),
+// which explains the page, marked as not read again, when this read fails.
+func unitReason(journalctl, unit, invocation, settled string, secrets []string) string {
 	if !invocationShape.MatchString(invocation) {
 		return "(systemd named no invocation for the failed run, so its journal lines were not read)"
 	}
 	line, err := ownLastLine(journalctl, unit, invocation)
+	if err != nil && settled != "" {
+		return report.UnitFailedReason(settled, secrets) + " (the unit's journal could not be read again)"
+	}
 	if err != nil {
 		return "(the unit's journal could not be read)"
 	}
@@ -842,29 +861,31 @@ func unitReason(journalctl, unit, invocation string, secrets []string) string {
 }
 
 // settleOwnLines waits, for at most about unitReasonWait plus one more read,
-// until the journal has taken in a failed run's own last line. A run that
-// executed may have written its reason through its output stream, which
-// journald can take in after PID 1's own result line and after the hook's
-// first read: the hook cannot force the journal to catch up (journalctl
-// --sync needs root). So for a run that executed, its own last line is read
-// again, unitReasonPause apart, until a read finds a line that has stayed the
-// same for unitReasonQuiet (a run that had logged earlier lines may still have
-// its final line to come, more than one pause later), or the time is up. A start systemd refused wrote
-// nothing to wait for and is not waited on. A read that fails ends the wait.
-// The hook runs it before it takes the record's lock, so the lock covers only
-// the record and the sends; the page is sent either way
+// until the journal has taken in a failed run's own last line, and returns the
+// last one it read ("" for none). A run that executed may have written its
+// reason through its output stream, which journald can take in after PID 1's
+// own result line and after the hook's first read, and PID 1's lines can be
+// late too: the hook cannot force the journal to catch up (journalctl --sync
+// needs root). So unless PID 1's lines already show a start it refused, the
+// run's own last line is read again, unitReasonPause apart, until a read
+// finds a line that has stayed the same for unitReasonQuiet (a run that had
+// logged earlier lines may still have its final line to come, more than one
+// pause later), or the time is up. A refused start wrote nothing to wait for.
+// A read that fails ends the wait. The hook runs it before it takes the
+// record's lock; only this wait runs outside the lock, and the reason's final
+// reads and the sends stay under it. The page is sent either way
 // (docs/manual/server.md, "A failed unit").
-func settleOwnLines(journalctl, unit, invocation string) {
+func settleOwnLines(journalctl, unit, invocation string) string {
 	if !invocationShape.MatchString(invocation) {
-		return
+		return ""
 	}
 	last, err := ownLastLine(journalctl, unit, invocation)
 	if err != nil {
-		return
+		return ""
 	}
 	pid1, err := pid1Lines(journalctl, unit, invocation)
-	if err != nil || !runExecuted(pid1) {
-		return
+	if err != nil || refusedStart(pid1) {
+		return last
 	}
 	start := unitReasonNow()
 	changed := start
@@ -872,16 +893,17 @@ func settleOwnLines(journalctl, unit, invocation string) {
 		unitReasonSleep(unitReasonPause)
 		line, err := ownLastLine(journalctl, unit, invocation)
 		if err != nil {
-			return
+			return last
 		}
 		if line != last {
 			last, changed = line, unitReasonNow()
 			continue
 		}
 		if line != "" && unitReasonNow().Sub(changed) >= unitReasonQuiet {
-			return
+			return last
 		}
 	}
+	return last
 }
 
 // ownLastLine is the run's own last journal line, or "" when the journal has
@@ -904,6 +926,21 @@ func pid1Lines(journalctl, unit, invocation string) ([]string, error) {
 		return nil, err
 	}
 	return journalLines(systemd), nil
+}
+
+// refusedStart reports whether PID 1's lines about a run show a start systemd
+// refused: a "Failed" line with no sign that the main process ran. No lines,
+// or none that says either, show nothing yet.
+func refusedStart(pid1 []string) bool {
+	if runExecuted(pid1) {
+		return false
+	}
+	for _, line := range pid1 {
+		if strings.Contains(line, "Failed") {
+			return true
+		}
+	}
+	return false
 }
 
 // runExecuted reports whether PID 1's lines about a run show that its main
@@ -1250,7 +1287,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					// episode must not drop a newer one as older than the
 					// sample (ADR 0019, "Alerting": each incident once).
 					for _, run := range runs {
-						fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy.classified(decided())))
+						fail("page", failedRun(u, unit, run, "", journalctl, secrets, senders, setAside, at, time.Time{}, every, policy.classified(decided())))
 					}
 				}
 				var over []string
@@ -1292,7 +1329,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				default:
-					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
+					fail("page", failedRun(u, unit, sample.invocation, "", journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
 				}
 				continue
 			}
@@ -1348,7 +1385,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			if sample.invocation == "" {
 				sample.invocation = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
 			}
-			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, journalctl, secrets, senders, at, every, policy, locked.note()))
+			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, "", journalctl, secrets, senders, at, every, policy, locked.note()))
 		}
 	}
 	return errors.Join(softErrs...), errors.Join(append(hardErrs, err)...)

@@ -264,7 +264,7 @@ func TestPagingFailedUnitEscalatesAndResolves(t *testing.T) {
 			for _, minutes := range []int{0, 5, 29, 30, 31, 60} {
 				at := start.Add(time.Duration(minutes) * time.Minute)
 				err := withUnitState(path, at, func(u *unitState) error {
-					return failedRun(u, unit, firstRun, systemd.journalctl(), nil, senders, nil, at, at, time.Hour, policy)
+					return failedRun(u, unit, firstRun, "", systemd.journalctl(), nil, senders, nil, at, at, time.Hour, policy)
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -304,7 +304,7 @@ func TestPagingRecoveryBeforeDelayNeverReachesPushover(t *testing.T) {
 	start := time.Date(2026, 10, 31, 18, 0, 0, 0, time.UTC)
 	policy := &pagingPolicy{after: 30 * time.Minute}
 	if err := withUnitState(path, start, func(u *unitState) error {
-		return failedRun(u, unit, firstRun, systemd.journalctl(), nil, senders, nil, start, start, time.Hour, policy)
+		return failedRun(u, unit, firstRun, "", systemd.journalctl(), nil, senders, nil, start, start, time.Hour, policy)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestPagingRecoveryBeforeDelayNeverReachesPushover(t *testing.T) {
 		t.Fatal("recovery paged")
 	}
 	if err := withUnitState(path, start.Add(time.Hour), func(u *unitState) error {
-		return failedRun(u, unit, firstRun, systemd.journalctl(), nil, senders, nil, start.Add(time.Hour), start.Add(time.Hour), time.Hour, policy)
+		return failedRun(u, unit, firstRun, "", systemd.journalctl(), nil, senders, nil, start.Add(time.Hour), start.Add(time.Hour), time.Hour, policy)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestPagingUndeliveredWindowIncidentCanResolve(t *testing.T) {
 	}
 	policy := &pagingPolicy{after: 30 * time.Minute, schedule: windows}
 	if err := withUnitState(path, start, func(u *unitState) error {
-		return failedRun(u, unit, firstRun, systemd.journalctl(), nil, []sender{p}, nil, start, start, time.Hour, policy)
+		return failedRun(u, unit, firstRun, "", systemd.journalctl(), nil, []sender{p}, nil, start, start, time.Hour, policy)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestPagingUndeliveredWindowIncidentCanResolve(t *testing.T) {
 		t.Fatal(soft, hard)
 	}
 	if err := withUnitState(path, start.Add(4*time.Hour), func(u *unitState) error {
-		return failedRun(u, unit, firstRun, systemd.journalctl(), nil, []sender{p}, nil, start.Add(4*time.Hour), start.Add(4*time.Hour), time.Hour, policy)
+		return failedRun(u, unit, firstRun, "", systemd.journalctl(), nil, []sender{p}, nil, start.Add(4*time.Hour), start.Add(4*time.Hour), time.Hour, policy)
 	}); err != nil {
 		t.Fatal(err)
 	}

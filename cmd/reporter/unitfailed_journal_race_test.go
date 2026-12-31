@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 // A run's own stderr can reach the journal after systemd's "Failed with
@@ -37,8 +39,7 @@ func lateJournal(t *testing.T, systemd standInSystemd, line string, after int) *
 // hookReason is the reason as the hook reads it: the run's own lines are
 // settled first, outside the record's lock, then read once under it.
 func hookReason(journalctl, unit, invocation string) string {
-	settleOwnLines(journalctl, unit, invocation)
-	return unitReason(journalctl, unit, invocation, nil)
+	return unitReason(journalctl, unit, invocation, settleOwnLines(journalctl, unit, invocation), nil)
 }
 
 func ownReads(systemd standInSystemd) int {
@@ -186,20 +187,21 @@ func TestUnitReasonFailedReReadEndsTheWait(t *testing.T) {
 		sleep(d)
 		_ = os.Chmod(stub, 0o600)
 	}
-	settleOwnLines(stub, unit, secondRun)
+	settled := settleOwnLines(stub, unit, secondRun)
 	_ = os.Chmod(stub, 0o700)
 	if *pauses != 1 {
 		t.Errorf("a failed re-read did not end the wait: %d pauses", *pauses)
 	}
-	if got := unitReason(stub, unit, secondRun, nil); !strings.Contains(got, "Failed with result 'exit-code'") {
+	if got := unitReason(stub, unit, secondRun, settled, nil); !strings.Contains(got, "Failed with result 'exit-code'") {
 		t.Errorf("the page lost systemd's line: %q", got)
 	}
 }
 
 // The wait for the run's own lines happens before the hook takes the
-// record's lock, so the lock covers only the record and the sends, and
-// several units failing together do not push later hooks past
-// unitLockWait (docs/manual/server.md, "A failed unit").
+// record's lock: only that wait runs outside the lock (the reason's final
+// reads and the sends stay under it), so several units failing together do
+// not push later hooks past unitLockWait (docs/manual/server.md, "A failed
+// unit").
 func TestTheHookWaitsForOwnLinesBeforeTheLock(t *testing.T) {
 	systemd := newStandInSystemd(t)
 	systemd.invoke(firstRun)
@@ -238,5 +240,110 @@ func TestTheHookWaitsForOwnLinesBeforeTheLock(t *testing.T) {
 	}
 	if !locked {
 		t.Errorf("the hook never took the record's lock")
+	}
+}
+
+// A run whose own lines and systemd's lines about it both reach the journal
+// after the hook's first reads is still waited for: only systemd's line
+// showing a start it refused skips the wait (docs/manual/server.md, "A failed
+// unit").
+func TestUnitReasonWaitsWhenSystemdsLinesAreLateToo(t *testing.T) {
+	const unit = "ti-data@roth-ira.service"
+	systemd := newStandInSystemd(t)
+	systemd.invoke(secondRun)
+	lateJournal(t, systemd, "marker-P", 2)
+	if got := hookReason(systemd.journalctl(), unit, secondRun); !strings.Contains(got, "marker-P") {
+		t.Errorf("the reason is not the run's own late line: %q\njournalctl %s", got, systemd.calls())
+	}
+}
+
+// A line the hook saw settle before the lock still explains the page when the
+// journal cannot be read again under it, and the page says that read failed.
+func TestTheHookKeepsTheSettledLineWhenTheFinalReadFails(t *testing.T) {
+	systemd := newStandInSystemd(t)
+	systemd.invoke(firstRun)
+	systemd.say("marker-K")
+	systemd.systemdSays(
+		lockUnit+": Main process exited, code=exited, status=1/FAILURE",
+		lockUnit+": Failed with result 'exit-code'.",
+	)
+	lateJournal(t, systemd, "", 0)
+	prevNow := unitLockNow
+	t.Cleanup(func() { unitLockNow = prevNow })
+	unitLockNow = func() time.Time { _ = os.Remove(systemd.journalctl()); return prevNow() }
+	dir := t.TempDir()
+	settings := map[string]string{"TI_ESCALATE_AFTER": "session", "TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
+	get := func(k string) string {
+		if v := settings[k]; v != "" {
+			return v
+		}
+		if v := monitored(lockUnit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	}
+	r := &relay{sent: map[string][]string{}}
+	_ = notifyUnitFailed([]string{"-state", filepath.Join(dir, "unit-failures.json"), "-channel", "ntfy,pushover", "-maintenance", filepath.Join(dir, "maintenance.json"), "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), lockUnit}, get, func() time.Time { return lockSaturday }, io.Discard, &http.Client{Transport: r})
+	pages := strings.Join(r.to(ntfyHost), "\n")
+	if !strings.Contains(pages, "marker-K") || !strings.Contains(pages, "could not be read again") {
+		t.Errorf("the page lost the settled line or the failed read: %q", pages)
+	}
+}
+
+// A hook that waits for its run's own lines while a firing records a newer
+// failed run of the same episode does not displace that run, so it is not
+// counted twice (ADR 0019, "Alerting": each incident once).
+func TestAWaitingHookDoesNotDisplaceANewerRecordedRun(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	thirdRun := strings.Repeat("3", 32)
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	base := t0.Add(time.Hour)
+	lateJournal(t, systemd, "", 0)
+	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), base, unit); err != nil {
+		t.Fatal(err)
+	}
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firing := func(at time.Time) {
+		sampled := map[string]unitSample{unit: {failed: true, invocation: thirdRun}}
+		if _, err := unitStep(path, []string{unit}, nil, sampled, at, systemd.journalctl(), nil, senders, setAside, at, nil, sessionNear(at), time.Hour, nil, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	systemd.invoke(secondRun)
+	systemd.systemdSays(
+		unit+": Main process exited, code=exited, status=1/FAILURE",
+		unit+": Failed with result 'exit-code'.",
+	)
+	sleep, fired := unitReasonSleep, false
+	unitReasonSleep = func(d time.Duration) {
+		sleep(d)
+		if !fired {
+			fired = true
+			firing(base.Add(10*time.Minute + time.Second))
+		}
+	}
+	if err := notifyAt(t, r, dir, systemd, monitored(unit, secondRun), base.Add(10*time.Minute), unit); err != nil {
+		t.Fatal(err)
+	}
+	if !fired {
+		t.Fatal("the hook did not wait for its run's own lines")
+	}
+	firing(base.Add(20 * time.Minute))
+	_, sent, repeats, _, err := loadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := report.UnitFailedKey(unit, firstRun)
+	if sent[failedRunKey(thirdRun, key)].IsZero() {
+		t.Errorf("the waiting hook displaced the newer recorded run")
+	}
+	if got := repeats[runsKey(key)]; got > 2 {
+		t.Errorf("the episode counted %d later failed runs, more than its two", got)
 	}
 }

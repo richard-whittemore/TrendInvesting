@@ -35,7 +35,7 @@ func TestPagingEmergencySurvivesSessionEnd(t *testing.T) {
 				for _, minutes := range []int{0, 5, 10} {
 					at := start.Add(time.Duration(minutes) * time.Minute)
 					if err := withUnitState(path, at, func(u *unitState) error {
-						return failedRun(u, unit, firstRun, systemd.journalctl(), nil, []sender{ps}, nil, at, at, time.Hour, policy)
+						return failedRun(u, unit, firstRun, "", systemd.journalctl(), nil, []sender{ps}, nil, at, at, time.Hour, policy)
 					}); err != nil {
 						t.Fatal(err)
 					}

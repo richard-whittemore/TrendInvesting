@@ -25,9 +25,24 @@ var durableSync = syncFile
 // firings into minutes of waiting. The write's order (temp file, flush,
 // rename, directory flush) is unchanged; the tests of the flush itself
 // restore it (withDurableSync) or replace it with a failure.
+//
+// The hook's wait for a run's late journal lines (settleOwnLines) runs on a
+// clock that only its own pauses move, so a hook test spends no real seconds
+// in it; the tests of the wait replace that clock with their own
+// (lateJournal).
 func TestMain(m *testing.M) {
 	channelBaseline = func(time.Time) time.Time { return time.Unix(0, 0).UTC() }
 	syncFile = func(*os.File) error { return nil }
+	var reasonClock struct {
+		sync.Mutex
+		at time.Time
+	}
+	unitReasonNow = func() time.Time { reasonClock.Lock(); defer reasonClock.Unlock(); return reasonClock.at }
+	unitReasonSleep = func(d time.Duration) {
+		reasonClock.Lock()
+		defer reasonClock.Unlock()
+		reasonClock.at = reasonClock.at.Add(d)
+	}
 	code := m.Run()
 	if standIns.dir != "" {
 		_ = os.RemoveAll(standIns.dir)

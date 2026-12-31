@@ -54,7 +54,7 @@ func newUnsavedBench(t *testing.T, failSave bool) *unsavedBench {
 func (b *unsavedBench) page(t *testing.T) {
 	t.Helper()
 	journalctl := newStandInSystemd(t).journalctl()
-	if err := pageRun(b.u, unsavedUnit, firstRun, journalctl, nil, b.senders, t0, time.Hour, nil); err != nil && !b.u.unsaved {
+	if err := pageRun(b.u, unsavedUnit, firstRun, "", journalctl, nil, b.senders, t0, time.Hour, nil); err != nil && !b.u.unsaved {
 		t.Fatal(err)
 	}
 }
