@@ -1933,7 +1933,8 @@ const recordsNotAtFault = "The secrets are not at fault: keep the state file as 
 
 // recordsRefusedDo is the phone's line for ChannelRecordsRefusedAlert. The
 // phone shows no body, and the key keeps the incident's first cause, so the
-// line names neither the secrets nor a cause (alerts-and-dashboard.md,
+// line rules out a secrets fix and sends the owner to the journal for the
+// current cause (alerts-and-dashboard.md,
 // "Pushover details" and "The delivery rules").
 const recordsRefusedDo = recordsNotAtFault + ", without moving or editing it, and have its refused repeat count corrected; journalctl -u ti-reporter@<instance> gives the cause, which the alert's key may not."
 

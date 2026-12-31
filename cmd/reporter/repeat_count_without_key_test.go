@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -187,5 +188,48 @@ func TestRecordsSetAsidePhoneCopyNamesNoSecretsFix(t *testing.T) {
 	}
 	if got := count(pushoverMessages(t, r), "cannot deliver to "+issuesChannel); got != 1 {
 		t.Errorf("got %d records set-aside pages on Pushover, want one for the continuing incident", got)
+	}
+}
+
+// Repeat entries colliding with an operational alert's observation and
+// escalation clocks are refused and kept, but the clocks themselves stand
+// alone and are saved: the alert's delayed page still comes due on time
+// (ADR 0019, "Alerting": a page is never withheld or postponed;
+// alerts-and-dashboard.md, "The delivery rules").
+func TestRefusedClockCountsKeepThePageOnTime(t *testing.T) {
+	const alert = "history-unavailable:joint:7"
+	clocks := []string{channelKey("observed", alert), channelKey("escalation", alert)}
+	st := firingState{seen: map[string]bool{}, refused: map[string]int{clocks[0]: 1, clocks[1]: 1, channelKey("ntfy", alert): 4}}
+	sent := map[string]time.Time{clocks[0]: t0, clocks[1]: t0}
+	if got := withoutKeys(sent, st.keyless()); !got[clocks[0]].Equal(t0) || !got[clocks[1]].Equal(t0) {
+		t.Errorf("want both clocks saved beside their refused counts, got %v", got)
+	}
+	if !errors.Is(st.countRefusal(""), errCountWithoutKey) {
+		t.Errorf("want the colliding counts still refused, got %v", st.countRefusal(""))
+	}
+	if got := st.keyless(); len(got) != 1 || got[0] != channelKey("ntfy", alert) {
+		t.Errorf("want only the phone delivery's keyless count withheld from saves, got %v", got)
+	}
+}
+
+// Ending an alert whose phone count is out of range takes the refused count
+// with its key, so the next incident is recorded once instead of sent
+// unrecorded at every firing (alerts-and-dashboard.md, "The delivery rules").
+func TestForgetTakesARefusedPhoneCountWithItsKey(t *testing.T) {
+	seen := map[string]bool{"ntfy|a:1": true, "pushover|a:1": true, "github-issues|a:1": true, "ntfy|b": true}
+	loaded := maps.Clone(seen)
+	sent := map[string]time.Time{"ntfy|a:1": t0}
+	repeats := map[string]int{}
+	refused := map[string]int{"ntfy|a:1": -1, "pushover|a:1": -1, "github-issues|a:1": -1, "ntfy|b": -1}
+	forget("a:", seen, sent, repeats)
+	saved := keepRefused(repeats, withoutForgotten(refused, loaded, seen))
+	if _, kept := saved["ntfy|a:1"]; kept {
+		t.Errorf("the ended alert's refused ntfy count was written back without its key: %v", saved)
+	}
+	if _, kept := saved["pushover|a:1"]; kept {
+		t.Errorf("the ended alert's refused Pushover count was written back without its key: %v", saved)
+	}
+	if saved["github-issues|a:1"] != -1 || saved["ntfy|b"] != -1 {
+		t.Errorf("want the tracker's and other alerts' refused counts kept, got %v", saved)
 	}
 }

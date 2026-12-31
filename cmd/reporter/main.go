@@ -231,6 +231,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		return errors.Join(append(failures, err)...)
 	}
 	seen, sent, repeats, baselines, refusedCounts := st.seen, st.sent, st.repeats, st.baselines, st.refused
+	loadedKeys := maps.Clone(seen)
 	// A refused count fails the firing but holds back no page: it is kept in
 	// every save and never used (ADR 0019, "Alerting": a page is never
 	// withheld; alerts-and-dashboard.md, "The delivery rules").
@@ -282,7 +283,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// delivery rules").
 	keyless := st.keyless()
 	record := func() error {
-		err := saveState(*statePath, withoutKeys(seen, keyless), withoutKeys(sent, keyless), keepRefused(repeats, refusedCounts), baselines)
+		err := saveState(*statePath, withoutKeys(seen, keyless), withoutKeys(sent, keyless), keepRefused(repeats, withoutForgotten(refusedCounts, loadedKeys, seen)), baselines)
 		if err != nil {
 			setNote(stateNotWritten)
 		} else {
@@ -1641,18 +1642,23 @@ func (st firingState) countRefusal(channel string) error {
 }
 
 // keyless are the refused counts whose delivery key the file lacked, other
-// than bookkeeping counts (alerts-and-dashboard.md, "The delivery rules").
+// than bookkeeping counts and counts colliding with a paging or maintenance
+// clock: a clock stands alone, so it is still saved and a delayed page comes
+// due on time (ADR 0019, "Alerting": a page is never withheld;
+// alerts-and-dashboard.md, "The delivery rules").
 func (st firingState) keyless() []string {
 	var out []string
 	for key := range st.refused {
-		if !st.seen[key] && !repeatBookkeeping(key) {
+		if !st.seen[key] && !repeatBookkeeping(key) && !sendBookkeeping(deliveryChannel(key)) {
 			out = append(out, key)
 		}
 	}
 	return out
 }
 
-// withoutKeys is m without keys, cloned only when there is one to drop.
+// withoutKeys is m without keys, cloned only when there is one to drop, so
+// the result may be m itself and is only read, by saveState
+// (alerts-and-dashboard.md, "The delivery rules").
 func withoutKeys[V any](m map[string]V, keys []string) map[string]V {
 	if len(keys) == 0 {
 		return m
@@ -1660,6 +1666,28 @@ func withoutKeys[V any](m map[string]V, keys []string) map[string]V {
 	out := maps.Clone(m)
 	for _, k := range keys {
 		delete(out, k)
+	}
+	return out
+}
+
+// withoutForgotten is refused without the ntfy and Pushover counts whose
+// delivery key the file held and this firing forgot: written back alone, a
+// count the incident's end took the key from would read as keyless and send
+// the next incident unrecorded at every firing (ADR 0019, "Alerting": once
+// per incident; alerts-and-dashboard.md, "The delivery rules"). The result
+// may be refused itself and is only read.
+func withoutForgotten(refused map[string]int, loaded, seen map[string]bool) map[string]int {
+	var out map[string]int
+	for k := range refused {
+		if ch := deliveryChannel(k); (ch == "ntfy" || ch == "pushover") && loaded[k] && !seen[k] {
+			if out == nil {
+				out = maps.Clone(refused)
+			}
+			delete(out, k)
+		}
+	}
+	if out == nil {
+		return refused
 	}
 	return out
 }
