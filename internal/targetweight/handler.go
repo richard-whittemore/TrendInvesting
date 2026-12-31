@@ -1153,18 +1153,31 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 		}
 	}
 	h.approved = true
-	h.accepted = approvalIdentity{id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload)}
+	h.accepted = acceptedIdentity(in)
 	h.latched = *p.Boost.Latched
 	return nil
 }
 
-// approvalIdentity names an approval by its input ID, schema version and
-// the hash of the exact bytes decoded, never the envelope's PayloadHash
-// field, which the handler does not validate (ADR 0030 §§1–2).
+// approvalIdentity names an approval by its input ID, schema version, the
+// hash of the exact bytes decoded, never the envelope's PayloadHash field,
+// which the handler does not validate, and the envelope's source, strategy
+// version and configuration hash, so a start belongs to this run down to
+// the build (ADR 0030 §§1–2, 4).
 type approvalIdentity struct {
-	id            string
-	schemaVersion uint32
-	payloadHash   string
+	id                string
+	schemaVersion     uint32
+	payloadHash       string
+	source            string
+	strategyVersion   string
+	configurationHash string
+}
+
+// acceptedIdentity is the identity of the approval input in.
+func acceptedIdentity(in event.Envelope) approvalIdentity {
+	return approvalIdentity{
+		id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload),
+		source: in.Source, strategyVersion: in.StrategyVersion, configurationHash: in.ConfigurationHash,
+	}
 }
 
 // decodeApproval reads the owner's approval, refusing one that does not

@@ -1043,17 +1043,22 @@ on the approval input. Neither comparison needs to follow that link
 when the owner supplies the book. Tests replay these starts byte for byte.
 
 The handler keeps, in memory only, the identity of the approval it
-accepted: the input ID, the schema version and the SHA-256 of the exact
-payload bytes it decoded, never the envelope's own hash field. A refused
+accepted: the input ID, the schema version, the SHA-256 of the exact
+payload bytes it decoded (never the envelope's own hash field), and the
+envelope's source, strategy version and configuration hash. A refused
 approval sets nothing. The opening builder states the books only when
-the accepted input it is given has that same identity. Otherwise it
-stops before commit with "the accepted approval is not the one this
-Boost handler accepted", alongside any missing-book or incident reason.
-Tests check a changed cash amount, holding, cutoff, owner name, book
-added or removed, reordered keys, schema version and input ID, and a
-second approval given to the builder directly. A restart that recovers
-only the configuration starts with no identity, and replaying a
-committed opening rebuilds it from the recorded approval bytes.
+the accepted input it is given has that same identity. The builder first
+runs its other checks: the source, decoding, run, account and latch. If
+those pass and the identity differs, it stops before commit with "the
+accepted approval is not the one this Boost handler accepted", alongside
+any missing-book or incident reason. Tests check a changed cash amount,
+holding, cutoff, owner name, book added or removed, reordered keys,
+schema version, input ID, source and strategy version, and a second
+approval given to the builder directly. A restart that recovers only the
+configuration starts with no identity and refuses the opening. A handler
+marked approved with no identity refuses it too. Replaying a committed
+opening rebuilds the identity from the recorded approval bytes, including
+an approval whose keys arrived in another order.
 
 A refused approval leaves both comparisons empty.
 
