@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +23,7 @@ import (
 // cases are spread over several top-level tests so the engine shards can
 // balance them (docs/development.md, "Sharded Go tests").
 func TestStateCrashReplayBoost(t *testing.T) {
-	crashReplies(t, "Boost")
+	crashReplies(t)
 	// Each fill case runs here for Boost and in its own test for Momentum.
 	for _, fill := range crashFills {
 		crashFill(t, "boost", fill)
@@ -45,27 +48,27 @@ var crashFillTests = map[string][]string{
 }
 
 func TestStateCrashReplayMomentumPaper(t *testing.T) {
-	crashReplies(t, "MomentumPaper")
+	crashReplies(t)
 }
 
 func TestStateCrashReplayMomentumCalendar(t *testing.T) {
-	crashReplies(t, "MomentumCalendar")
+	crashReplies(t)
 }
 
 func TestStateCrashReplayMomentumFillAccepted(t *testing.T) {
-	crashMomentumFills(t, "MomentumFillAccepted")
+	crashMomentumFills(t)
 }
 
 func TestStateCrashReplayMomentumFillRefused(t *testing.T) {
-	crashMomentumFills(t, "MomentumFillRefused")
+	crashMomentumFills(t)
 }
 
 func TestStateCrashReplayMomentumFillBuyRest(t *testing.T) {
-	crashMomentumFills(t, "MomentumFillBuyRest")
+	crashMomentumFills(t)
 }
 
 func TestStateCrashReplayMomentumFillSellRest(t *testing.T) {
-	crashMomentumFills(t, "MomentumFillSellRest")
+	crashMomentumFills(t)
 }
 
 type crashReply struct {
@@ -97,10 +100,12 @@ var crashFills = []crashFillCase{
 }
 
 // crashReplies runs, in table order, the reply cases that crashReplyTests
-// selects for test, checking re-delivery on request (ADR 0027, amendment
-// "re-delivery on request"; ADR 0030 §4). The selection must cover the reply
-// table exactly once and give test at least one reply case.
-func crashReplies(t *testing.T, test string) {
+// selects for the calling top-level test, checking re-delivery on request
+// (ADR 0027, amendment "re-delivery on request"; ADR 0030 §4). The selection
+// must cover the reply table exactly once and give the test at least one
+// reply case.
+func crashReplies(t *testing.T) {
+	test := crashTestKey(t)
 	selected := crashSelected(t, crashReplyNames(), crashReplyTests, "Boost", test)
 	for _, tc := range crashReplyCases {
 		if !slices.Contains(selected, tc.name) {
@@ -131,14 +136,29 @@ func crashReplies(t *testing.T, test string) {
 }
 
 // crashMomentumFills runs, for Momentum, the fill cases that crashFillTests
-// selects for test.
-func crashMomentumFills(t *testing.T, test string) {
-	selected := crashSelected(t, crashFillNames(), crashFillTests, "", test)
+// selects for the calling top-level test.
+func crashMomentumFills(t *testing.T) {
+	selected := crashSelected(t, crashFillNames(), crashFillTests, "", crashTestKey(t))
 	for _, fill := range crashFills {
 		if slices.Contains(selected, fill.name) {
 			crashFill(t, "momentum", fill)
 		}
 	}
+}
+
+// crashTestPrefix starts the name of every top-level crash replay test; the
+// rest of the name is the test's key in crashReplyTests or crashFillTests.
+const crashTestPrefix = "TestStateCrashReplay"
+
+// crashTestKey returns the selection key of the top-level test t, so a test
+// can only run the cases listed under its own name.
+func crashTestKey(t *testing.T) string {
+	t.Helper()
+	key, ok := strings.CutPrefix(t.Name(), crashTestPrefix)
+	if !ok || key == "" || strings.Contains(key, "/") {
+		t.Fatalf("%s is not a top-level %s<key> test", t.Name(), crashTestPrefix)
+	}
+	return key
 }
 
 func crashReplyNames() []string {
@@ -497,14 +517,37 @@ func crashSelect(names []string, listed map[string][]string, rest string) (map[s
 }
 
 // TestStateCrashReplaySelections checks that the selections the tests above
-// run cover the reply and fill tables exactly once, and that crashSelect
-// rejects a bad selection.
+// run cover the reply and fill tables exactly once, that every selection key
+// has its own top-level test to run it, and that crashSelect rejects a bad
+// selection.
 func TestStateCrashReplaySelections(t *testing.T) {
 	if _, err := crashSelect(crashReplyNames(), crashReplyTests, "Boost"); err != nil {
 		t.Error(err)
 	}
 	if _, err := crashSelect(crashFillNames(), crashFillTests, ""); err != nil {
 		t.Error(err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "state_crash_replay_test.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var funcs []string
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+			funcs = append(funcs, fn.Name.Name)
+		}
+	}
+	keys := []string{"Boost"}
+	for key := range crashReplyTests {
+		keys = append(keys, key)
+	}
+	for key := range crashFillTests {
+		keys = append(keys, key)
+	}
+	for _, key := range keys {
+		if !slices.Contains(funcs, crashTestPrefix+key) {
+			t.Errorf("crash case selection %s has no test %s%s to run it", key, crashTestPrefix, key)
+		}
 	}
 	names := []string{"a", "b", "c"}
 	for _, tc := range []struct {
