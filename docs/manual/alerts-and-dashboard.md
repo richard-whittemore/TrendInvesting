@@ -1361,6 +1361,10 @@ The delivery rules:
   such a log too: its page and `/api/summary.json` show no figure or alert
   from it, only "journal unavailable" (on that account's own card for an
   `-engine-dir`, or for the whole page for a `-journal` file).
+  An earlier run's log that records one adds no equity or costs either: the
+  equity card names it as the broken link of the chain of runs ("The history
+  across restarts"), on every request, including those that reuse the kept
+  copy of that log.
   `/api/journal-slice` also refuses the log, showing only
   "journal unavailable" for it. Otherwise each open alert
   (a Degraded, Halted or reconciliation alert you have not acknowledged)
@@ -2762,7 +2766,8 @@ and modification time are unchanged. The triage job's extract of the
 log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
-another account's, or the approvals loop back on themselves) the history
+another account's, records a reconciliation result as an input, which the
+page refuses in a current log too, or the approvals loop back on themselves) the history
 never costs you an alert or a figure of the current run. The page still shows
 the current run's holdings, engine state, alerts and day's figures; only the
 equity card says "history unavailable: the chain of runs is broken between

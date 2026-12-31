@@ -650,12 +650,15 @@ func newLogCache(readFile func(string) ([]byte, error), open func(string) (io.Re
 }
 
 // cachedLog is what is kept of one log, or the reason it does not recover,
-// as of its size and modification time.
+// as of its size and modification time. refused is why the page refuses an
+// earlier run's log that recovers (logCache.earlier): its first records
+// still find the chain's head, but it is never history.
 type cachedLog struct {
 	size     int64
 	modified time.Time
 	recovery journal.Recovery
 	err      error
+	refused  error
 }
 
 func (c cachedLog) current(info fs.FileInfo) bool {
@@ -701,7 +704,11 @@ func (c *logCache) start(path string) (journal.Recovery, error) {
 }
 
 // earlier returns what the chain and the history read of the earlier run's
-// log at path (report.ForHistory). A file that cannot be read is not kept.
+// log at path (report.ForHistory). A file that cannot be read is not kept. A
+// log the page refuses for a reconciliation result recorded as an input
+// (report.RefuseEntryReconciliation, ADR 0019) is kept with that refusal and
+// never given as history, so the chain shows it as a broken link on every
+// read (docs/manual/alerts-and-dashboard.md, "The history across restarts").
 func (c *logCache) earlier(path string) (journal.Recovery, error) {
 	info, err := c.stat(path)
 	if err != nil {
@@ -712,18 +719,30 @@ func (c *logCache) earlier(path string) (journal.Recovery, error) {
 	hit, ok := c.histories[path]
 	c.mu.Unlock()
 	if ok && hit.current(info) {
-		return hit.recovery, hit.err
+		return hit.history()
 	}
 	recovery, err := c.whole(path)
 	if errors.Is(err, errUnreadable) {
 		return journal.Recovery{}, err
 	}
 	kept := cachedLog{size: info.Size(), modified: info.ModTime(), recovery: report.ForHistory(recovery, c.benchmark), err: err}
+	if err == nil {
+		kept.refused = report.RefuseEntryReconciliation(recovery.Entries)
+	}
 	c.mu.Lock()
 	c.histories[path] = kept
 	delete(c.starts, path)
 	c.mu.Unlock()
-	return kept.recovery, kept.err
+	return kept.history()
+}
+
+// history is what an earlier run's kept log gives the chain: its refusal
+// when the page refuses it, so the chain shows it as a broken link.
+func (c cachedLog) history() (journal.Recovery, error) {
+	if c.refused != nil {
+		return journal.Recovery{}, c.refused
+	}
+	return c.recovery, c.err
 }
 
 // errUnreadable is a log file that cannot be read; the reason is not shown,

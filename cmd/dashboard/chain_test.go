@@ -210,6 +210,44 @@ func TestDashboardKeepsBothLogNamesForADamagedEarlierLog(t *testing.T) {
 	}
 }
 
+// TestDashboardRefusesAnEarlierLogHoldingAReconciliationResultAsAnInput:
+// the page refuses a log that records a reconciliation result as an input
+// (ADR 0019, "Reconciliation evidence is an input; its consequence is a
+// decision"), so such a log adds no equity or costs as an earlier run
+// either: it is the broken link, on the first read and on a read served
+// from the kept earlier logs alike (docs/manual/alerts-and-dashboard.md,
+// "Reading the page").
+func TestDashboardRefusesAnEarlierLogHoldingAReconciliationResultAsAnInput(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	result := event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched",
+	}
+	h1 := writeRun(t, dir, "run1.log", approval("", ""), 0, base,
+		input(t, 0, at(1), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "result:run1", result))
+	writeRun(t, dir, "run2.log", approval("run1.log", h1), 2, base.Add(time.Hour))
+	wholeReads := 0
+	readFile := func(path string) ([]byte, error) {
+		if filepath.Base(path) == "run1.log" {
+			wholeReads++
+		}
+		return os.ReadFile(path)
+	}
+	open := func(path string) (io.ReadCloser, error) { return os.Open(path) }
+	h := newHandlerCached(source{dirs: []string{dir}}, "SPY", newLogCache(readFile, open))
+	const message = "history unavailable: the chain of runs is broken between run2.log and run1.log"
+	for _, read := range []string{"first read", "kept read"} {
+		e := summaryOf(t, h).Summary.Equity
+		if e.HistoryUnavailable != message || e.HistoryStartsAt != "run2.log" || len(e.Points) != 2 {
+			t.Fatalf("%s: equity = %+v, want the refused earlier log as the broken link and only the current run's two points", read, e)
+		}
+	}
+	if wholeReads != 1 {
+		t.Fatalf("run1.log read whole %d times, want once: the second request must be served from the kept log", wholeReads)
+	}
+}
+
 // TestDashboardRereadsOnlyTheCurrentLog: each earlier log's recovery is kept
 // by its path, size and modification time, so a second request reads only
 // the current log, and a log that changed is read again.

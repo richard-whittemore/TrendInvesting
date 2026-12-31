@@ -75,6 +75,19 @@ func RefuseInputReconciliation(records []journal.Record) error {
 	return nil
 }
 
+// RefuseEntryReconciliation is RefuseInputReconciliation over a log's
+// entries, as JournalAlerts refuses the current log and the dashboard
+// refuses an earlier run's log before its history is read (ADR 0019,
+// "Reconciliation evidence is an input; its consequence is a decision").
+func RefuseEntryReconciliation(entries []journal.Entry) error {
+	for i := range entries {
+		if err := refuseInputReconciliation(entries[i].Kind, &entries[i].Envelope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // refuseInputReconciliation is RefuseInputReconciliation's rule for one
 // record or entry, by its journal kind and envelope.
 func refuseInputReconciliation(kind string, envelope *event.Envelope) error {
@@ -92,10 +105,8 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if err != nil {
 		return nil, nil, err
 	}
-	for i := range entries {
-		if err := refuseInputReconciliation(entries[i].Kind, &entries[i].Envelope); err != nil {
-			return nil, nil, err
-		}
+	if err := RefuseEntryReconciliation(entries); err != nil {
+		return nil, nil, err
 	}
 	// Both refuse an approval acceptance the engine cannot read back by its
 	// place in the log, which only entries show (acceptancePlaced).
