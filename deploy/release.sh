@@ -3063,11 +3063,34 @@ fi
 write_state previous "$cur" || exit 1
 # Before $prev is the current build: keep_uncarried never replaces a copy kept
 # with that one, so a later failed install would put these old ones back.
+prev_had=0
+if left_kept "$prev" >/dev/null; then prev_had=1; fi
 prev_left=0
 drop_kept "$prev" || prev_left=1
 # The copies are gone from the disk before current names the build, as in
-# put_back and the settle step, or a power cut could bring them back.
-flush "$releases/$prev" || die "ALERT: the folder $releases/$prev could not be forced to disk after the copies kept with it were removed, so the records still name $cur and $releases/installing is kept: the rollback counts as unfinished. Check the disk, then run ti-release again (docs/manual/server.md, After an install or rollback that died)"
+# put_back and the settle step, or a power cut could bring them back. The
+# message words the state as it is: previous already names $cur, so --status
+# reads the build rolled back to as current through the mark (docs/manual/
+# server.md, "After an install or rollback that died"); an engine is installed
+# only at an approved fresh run (ADR 0027 section 6).
+if ! flush "$releases/$prev"; then
+  after=
+  if test "$prev_left" = 1; then
+    after=" after a copy kept with it could not be removed (see the WARNING or ALERT above; remove it by hand once the programs installed now are known good)"
+  elif test "$prev_had" = 1; then
+    after=" after the copies kept with it were removed"
+  fi
+  at_fresh_run=
+  engine_note=
+  if test "$engine" = 1; then
+    at_fresh_run=" at the approved fresh run"
+    engine_note=", and the engine install stays unfinished too"
+  fi
+  # The hand-installed build has no tag to install again.
+  how="finish it: sudo ti-release$(finish_flag) $prev$at_fresh_run, which records it and finishes the rollback"
+  if test "$prev" = initial; then how="there is no tag to finish it with: stop and ask the owner"; fi
+  die "ALERT: the folder $releases/$prev could not be forced to disk$after, so previous names $cur, current is still $cur on disk, and $releases/installing is kept: sudo ti-release --status shows $prev as current: and the rollback counts as unfinished$engine_note. Check the disk, then $how (docs/manual/server.md, After an install or rollback that died)"
+fi
 write_state current "$prev" || exit 1
 finish=$prev
 if test "$prev" = initial; then finish='<tag>'; fi

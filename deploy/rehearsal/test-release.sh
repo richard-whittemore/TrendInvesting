@@ -4103,7 +4103,8 @@ fi
 # the installed reporter's build, whether the mark is there, and the current
 # build at that moment. A flush of .engine-before adds "pending" when the
 # engine mark is present. It fails for a line matching FAKE_SYNC_FAIL, and, when
-# FAKE_SYNC_GONE names a file, only once that file is gone.
+# FAKE_SYNC_GONE names a file, only once that file is gone, and, when
+# FAKE_SYNC_PREVIOUS names a build, only while releases/previous names it.
 mkdir -p "$work/shim3"
 cat >"$work/shim3/sync" <<'SHIM'
 #!/bin/bash
@@ -4133,7 +4134,8 @@ for a in "$@"; do
     esac
   fi
   # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
-  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]] && { test -z "${FAKE_SYNC_GONE:-}" || test ! -e "$FAKE_SYNC_GONE"; }; then echo "sync: error syncing $a" >&2; s=1; fi
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]] && { test -z "${FAKE_SYNC_GONE:-}" || test ! -e "$FAKE_SYNC_GONE"; } &&
+    { test -z "${FAKE_SYNC_PREVIOUS:-}" || test "$(cat "$TI_PREFIX/releases/previous" 2>/dev/null)" = "$FAKE_SYNC_PREVIOUS"; }; then echo "sync: error syncing $a" >&2; s=1; fi
 done
 exit "$s"
 SHIM
@@ -6017,12 +6019,71 @@ run --auto-only v1.1.0 >/dev/null
 run v1.3.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
 says "$what" "the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
+# previous already names the build being left, so the message says what
+# --status shows: the build rolled back to as current, through the mark.
+says "$what" "so previous names v1.3.0, current is still v1.3.0 on disk, and $TI_PREFIX/releases/installing is kept: sudo ti-release --status shows v1.1.0 as current: and the rollback counts as unfinished"
+says "$what" "finish it: sudo ti-release v1.1.0"
+if grep -qF "the records still name v1.3.0" "$work/out"; then fail "$what says the records still name v1.3.0: $(cat "$work/out")"; fi
 expect "$what: current" v1.3.0 "$(state current)"
+expect "$what: previous" v1.3.0 "$(state previous)"
 expect "$what: the mark" marked "$(marked)"
+expect "$what: --status" 0 "$(run --status)"
+says "$what: --status" "current: v1.1.0"
 test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: a used copy was left"
 expect "$what: the next run" 1 "$(run --rollback)"
 says "$what: the next run" "now recorded as the current build"
 expect "$what: current after the next run" v1.1.0 "$(state current)"
+# With no copy kept with the build rolled back to, none was removed, and the
+# message does not say so.
+what="a rollback with no kept copies whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_PREVIOUS=v1.1.0 FAKE_SYNC_FAIL="releases/v1.0.0 v1.0.0 marked v1.1.0" synced --rollback)"
+says "$what" "ALERT: the folder $TI_PREFIX/releases/v1.0.0 could not be forced to disk, so previous names v1.1.0"
+says "$what" "finish it: sudo ti-release v1.0.0"
+if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
+expect "$what: finished" 0 "$(run v1.0.0)"
+expect "$what: current after it" v1.0.0 "$(state current)"
+expect "$what: previous after it" v1.1.0 "$(state previous)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# A copy that could not be removed is named as left, not as removed.
+what="a rollback whose kept copy is left and whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_PREVIOUS=v1.3.0 FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
+says "$what" "could not be forced to disk after a copy kept with it could not be removed (see the WARNING or ALERT above"
+if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
+expect "$what: the mark" marked "$(marked)"
+# Under --engine --rollback the engine mark stays too, and the finishing
+# command is the --engine install, run at the approved fresh run (ADR 0027
+# section 6).
+what="an --engine rollback whose folder cannot be flushed after its kept copies are dropped"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --engine --rollback)"
+says "$what" "the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
+says "$what" "finish it: sudo ti-release --engine v1.1.0 at the approved fresh run"
+says "$what" "engine install stays unfinished"
+expect "$what: the mark" marked "$(marked)"
+expect "$what: the engine mark" pending "$(pending)"
+expect "$what: finished" 0 "$(run --engine v1.1.0)"
+expect "$what: current after it" v1.1.0 "$(state current)"
+expect "$what: previous after it" v1.3.0 "$(state previous)"
+expect "$what: the engine mark after it" "done" "$(pending)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# Rolled back to the hand-installed build, there is no tag to finish with.
+what="a rollback to the hand-installed build whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_PREVIOUS=v1.0.0 FAKE_SYNC_FAIL="releases/initial * marked v1.0.0" synced --rollback)"
+says "$what" "sudo ti-release --status shows initial as current:"
+says "$what" "there is no tag to finish it with: stop and ask the owner"
+expect "$what: the mark" marked "$(marked)"
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose
