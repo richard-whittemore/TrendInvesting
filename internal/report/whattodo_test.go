@@ -1,11 +1,13 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestEveryTitleTakesItsOwnWhatToDo: a title rendered from each format of
@@ -889,6 +891,7 @@ var noActLines = map[string]string{
 	"%s: state at reporter start: %s":                                                       "it defers to each listed alert's own line, which this test holds, and each re-sent alert keeps its own line, opener included, so it is not a deferral to a row the phone cannot see",
 	"WhatToDoAbout: reconciliation for information":                                         "nothing now, or a look at IBKR's activity",
 	"WhatToDoAbout: Flex token expired":                                                     "a new Flex token, never an order",
+	"WhatToDoAbout: channel records refused":                                                "a state file kept for correction, never an order",
 }
 
 // TestPhoneActWordsFindAStartABuyAndAnOrder: a line reworded to start a
@@ -931,6 +934,10 @@ func TestEveryPhoneLineNamingAnActOpensWithAnOpenerOrIsClassified(t *testing.T) 
 	lines["WhatToDoAbout: reconciliation for information"] = WhatToDoAbout(Alert{Kind: KindReconciliation, NoAction: true, Title: "joint: reconciliation pending-cash-read (close:reconciliation:1)"})
 	lines["WhatToDoAbout: Flex token expired"] = WhatToDoAbout(Alert{Kind: KindUnitFailed, Key: "unit-failed:ti-flex@joint.service:run", Title: "host: ti-flex@joint.service failed",
 		Body: "ti-flex@joint.service failed." + unitFailedReasonLabel + "flex: error 1012: token expired: generate a new one with that account's paper login\n"})
+	lines["WhatToDoAbout: channel records refused"] = WhatToDoAbout(ChannelRecordsRefusedAlert("joint", "github-issues", errors.New("synthetic"), time.Time{}))
+	if lines["WhatToDoAbout: channel records refused"] != recordsRefusedDo {
+		t.Fatalf("the records set-aside line was not rendered: %q", lines["WhatToDoAbout: channel records refused"])
+	}
 	if strings.HasPrefix(lines["WhatToDoAbout: reconciliation for information"], "Follow") || !strings.HasPrefix(lines["WhatToDoAbout: Flex token expired"], "Flex error 1012") {
 		t.Fatalf("the WhatToDoAbout lines were not rendered: %q", lines)
 	}
