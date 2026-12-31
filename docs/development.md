@@ -680,7 +680,12 @@ on both CI architectures for ready pull requests and pushes to `main`.
 Local `make test` and `make check` use `--select all`, where the shards
 share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
-test listing and the other packages (`--select rest`). It checks the budget
+test listing and the other packages (`--select rest`). That process also
+links the race and coverage test binary and writes the profile, so its wall
+time is longer than the `cmd/engine` package time Go reports. A selected
+shard always gets `-count=1` unless the caller passes a `-count`, because CI
+restores Go's build cache, test results included, and a cached result would
+pass the shard and its budget without running its tests. It checks the budget
 after Go exits and reports Go's output and exit status for failed tests.
 With or without `--times`, and with a timing file of `{}`, the same lines
 apply. If a passing shard took more than 12 minutes, the runner prints a
@@ -753,8 +758,10 @@ detector, as the full refresh below measures.
 )
 ```
 
-After a successful run, merge the printed entries into `engine-times.json`
-in name order, keeping the other entries and two decimal places.
+After a successful run, the recorder prints raw local seconds. Enter each
+as 3.68 + 0.386 × its seconds, as above, and merge them into
+`engine-times.json` in name order, keeping the other entries and two
+decimal places.
 
 The current file's weights are fitted CI seconds. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
@@ -818,10 +825,16 @@ places. A maintainer can recover the base weights from the file as about
 The model explains both failures, the 192-test and the 200-test shard.
 Run `52950303798`'s shard 2 ran far faster than any model of these weights
 predicts; it is kept in the fit. The new partition has 101 to 103 tests per
-shard and predicts 506 to 510 seconds (8.5 minutes) for each, under the
-12-minute warning line. Refitting with any one of the ten shards left out moves
-no shard's prediction above 544 seconds. CI times vary between runs, so
-check the shard times of later runs. When a shard goes over, add that run
+shard and predicts 506 to 510 seconds (8.5 minutes) for each. These are
+point estimates, not bounds: the fit's residuals run from −291.5 to +155.4
+seconds, and a shard 155.4 seconds over its prediction would take about
+665 seconds, about 55 seconds under the 12-minute warning line. They are
+also Go's `cmd/engine` package times, as are the fit's inputs, while the
+budget times the whole `go test -run` process (above), so leave headroom
+below the line. Refitting with any one of the ten shards left out keeps
+every shard's prediction well under that line. CI times vary between runs,
+so check the shard times of later runs. Much more growth needs another
+shard or faster tests. When a shard goes over, add that run
 to the fit and refit every weight as below; do not rescale single shards.
 
 To refresh the entire file, run the package without the race detector
@@ -844,8 +857,8 @@ and verify the new partition.
    from a successful shard's `engine-K.json` and record the date and each
    shard's `cmd/engine` package time on both architectures. A second run
    with a different partition (for example one with the first fit) makes
-   the fit firmer. Fit every run against the same base weights, the
-   refreshed file, whatever weights that run itself was partitioned with.
+   the fit firmer. Whatever weights a run was itself partitioned with,
+   fit every run against the same base weights: the refreshed file's.
 2. For each shard of each run, take the larger of its two CI times, the sum
    of its tests' base weights (the local seconds) and its number of tests.
    A test that alone holds a large part of a shard gets a term of its own.
@@ -865,8 +878,10 @@ package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
 whether that ranking holds under `-race`. The runner never splits a test, so
 one that dominates its shard is split into separate top-level tests. Until
-the next full refresh, the new entries share the old weight, less b for
-each new entry, in proportion to their measured times, and each adds b.
+the next full refresh, the new entries share the old weight less one b
+(a × the old base weight) in proportion to their measured times, and each
+adds b, so a test split k ways weighs (k − 1) × b more in total and no
+entry is negative.
 
 Each shard runs in its own `go test -run '^(...)$'` process. Local runs
 start one `go test` of every other package alongside the shards.

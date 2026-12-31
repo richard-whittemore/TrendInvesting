@@ -833,7 +833,8 @@ the Go and adapter suites on arm64. On both architectures, CI splits
 and gives each shard its own runner. Each shard's time limit is warn 12 /
 fail 14: over 12 minutes the shard's log shows a warning that asks for a
 rebalance or a split of the slow test, and the check stays green; over 14
-minutes it fails the check.
+minutes it fails the check. Only a passing shard gets that message; a
+shard whose tests fail gets the ordinary failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

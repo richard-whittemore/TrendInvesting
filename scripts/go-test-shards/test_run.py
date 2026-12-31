@@ -499,7 +499,8 @@ if args[0] == "list":
     if os.environ.get("STANDIN_LIST_FAIL"):
         sys.stderr.write("go: cannot list: exploded\\n")
         sys.exit(1)
-    print("example.com/m/cmd/engine" if args[1] == "./cmd/engine" else "example.com/m/a\\nexample.com/m/cmd/engine")
+    packages = {{"./cmd/engine": "example.com/m/cmd/engine", "./a": "example.com/m/a"}}
+    print(packages.get(args[1], "example.com/m/a\\nexample.com/m/cmd/engine"))
     sys.exit(0)
 if "-list" in args:
     print("TestA\\nTestB\\nTestC\\nBenchmarkD\\nok  \\texample.com/m/cmd/engine\\t0.01s")
@@ -545,25 +546,25 @@ class MainTest(unittest.TestCase):
         return dict(os.environ, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
-    def command(self, shards=2, times=None, select=None):
+    def command(self, shards=2, times=None, select=None, package="./cmd/engine", flags=FLAGS):
         options = [] if times is None else ["--times", str(times)]
         if select is not None:
             options.extend(["--select", str(select)])
-        return [sys.executable, str(RUN), "--shards", str(shards), "--shard-package", "./cmd/engine",
-                "--profile", str(self.profile), *options, "--", *FLAGS]
+        return [sys.executable, str(RUN), "--shards", str(shards), "--shard-package", package,
+                "--profile", str(self.profile), *options, "--", *flags]
 
-    def run_main(self, shards=2, times=None, select=None, **extra):
-        return subprocess.run(self.command(shards, times, select), cwd=self.dir, env=self.env(**extra), text=True,
-                              capture_output=True, timeout=60)
+    def run_main(self, shards=2, times=None, select=None, flags=FLAGS, **extra):
+        return subprocess.run(self.command(shards, times, select, flags=flags), cwd=self.dir, env=self.env(**extra),
+                              text=True, capture_output=True, timeout=60)
 
     def invocations(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def timed_run(self, select, seconds, times=None, **extra):
+    def timed_run(self, select, seconds, times=None, package="./cmd/engine", **extra):
         # Each run starts without an earlier run's profile or manifests.
         for old in (self.profile, *self.dir.glob("engine-*.json")):
             old.unlink(missing_ok=True)
-        args = self.command(select=select, times=times)[2:]
+        args = self.command(select=select, times=times, package=package)[2:]
         finish = run.Job.finish
         clock = mock.Mock(wraps=time)
         clock.monotonic.return_value = 0
@@ -626,6 +627,29 @@ class MainTest(unittest.TestCase):
         result = self.timed_run("rest", 900)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
+
+    def test_budget_applies_only_to_a_cmd_engine_shard(self):
+        result = self.timed_run(2, 900, package="./a")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertTrue((self.dir / "engine-2.json").exists())
+
+    def test_a_selected_shard_runs_its_tests_even_with_a_cached_result(self):
+        for flags, count in ((FLAGS, ["-count=1"]), ([*FLAGS, "-count=3"], ["-count=3"]),
+                             ([*FLAGS, "-count", "2"], ["-count"])):
+            with self.subTest(flags=flags):
+                self.log.unlink(missing_ok=True)
+                result = self.run_main(select=1, flags=flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                shard = [args for args in self.invocations() if "-run" in args]
+                self.assertEqual(len(shard), 1)
+                self.assertEqual([arg for arg in shard[0] if arg.startswith("-count")], count)
+
+    def test_all_leaves_the_count_to_the_caller(self):
+        result = self.run_main()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for args in self.invocations():
+            self.assertFalse(any(arg.startswith("-count") for arg in args), args)
 
     def test_slow_failing_shard_keeps_go_test_exit_status(self):
         result = self.timed_run(2, 900, STANDIN_FAIL="TestB")
