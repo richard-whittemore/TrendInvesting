@@ -111,9 +111,10 @@ var wireCoverage = map[string]wireEntry{
 	"execution.fill":            {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.TargetWeightFillPayload) }},
 	"execution.order.lifecycle": {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.LimitOrderLifecyclePayload) }},
 	"execution.order.retired":   {fixture: adapterFixtures + "paper_retired.json", test: adapterRetiredTest, payload: func() any { return new(event.OrderRetiredPayload) }},
+	// The engine's own dividend input (ADR 0019): no program sends one yet.
+	"account.dividend": {noBoundary: "no program sends one yet, the Flex reader writes ibkr-flex.dividend records only"},
 	// The Flex reader's dividends file to the engine (ADR 0019): the reader's
 	// test writes exactly this file. Nothing calls the engine's decoder yet.
-	"account.dividend":   {noBoundary: "no program sends one yet, the Flex reader writes ibkr-flex.dividend records only"},
 	"ibkr-flex.dividend": {fixture: adapterFixtures + "flex/dividends.jsonl", test: "internal/event/flex_dividends_test.go:TestTheFileTheReaderWritesIsRead", decode: func(raw []byte) error { _, err := event.DecodeFlexDividends(raw); return err }},
 	// The Flex reader's status file to the engine, which makes the event of it.
 	"account.flex-status": {fixture: adapterFixtures + "flex/status.json", test: "cmd/engine/flex_test.go:TestTheEngineReadsTheStatusFileTheFlexReaderWrites", payload: func() any { return new(flexStatusFile) }, version: event.FlexStatusSchemaVersion},

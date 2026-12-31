@@ -1620,12 +1620,12 @@ func (h *Handler) applyCashMovement(in event.Envelope) error {
 func refuseDividend(in event.Envelope) error {
 	p, _, err := event.DecodeDividendInput(in)
 	if err != nil {
-		return err
+		return fmt.Errorf("targetweight: account.dividend %s refused: %w", in.ID, err)
 	}
 	if _, err := reconcile.Cents(p.Amount); err != nil {
-		return fmt.Errorf("targetweight: dividend amount: %w", err)
+		return fmt.Errorf("targetweight: account.dividend %s amount: %w", in.ID, err)
 	}
-	return errors.New("targetweight: account.dividend strictly decoded but not counted until slice 2")
+	return fmt.Errorf("targetweight: account.dividend %s strictly decoded but not counted: no rules version counts a dividend yet (ADRs 0019, 0016)", in.ID)
 }
 
 // applyCost records a commission, fee or broker-interest posting the Flex
