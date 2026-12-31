@@ -162,7 +162,10 @@ each still has a sector column and its usual sector names. The market-data
 step already refuses a session whose sector file has no sector column, or in
 which either source's sectors map to no Morningstar sector at all
 ([market data](market-data.md)), so a whole-source outage stops there; this
-check catches a partial one.
+check catches a partial one. The same per-source check runs on each download
+and on each sector recording already on disk: a download whose sectors all
+fail to map is never written, and it, like such a recording found on disk,
+stops the data job rather than letting an earlier session's labels stand in.
 
 Tests: `TestSelectBookPicksNamesWithNoSectorAsTheBacktestDoes`
 (`internal/targetweight/momentum/book_test.go`),
@@ -176,7 +179,9 @@ and `TestAMomentumRunWithholdsALabelOutage`
 `test_an_iwv_file_with_its_sector_column_renamed_is_refused`,
 `test_a_screener_response_with_its_sector_field_renamed_is_refused` and
 `test_a_session_whose_labels_all_fail_to_map_is_refused`
-(`adapter/marketdata/tests/test_sectors.py`).
+(`adapter/marketdata/tests/test_sectors.py`), and
+`test_a_recording_whose_every_sector_is_unknown_is_refused_on_verification`
+(`adapter/marketdata/tests/test_sector_verify_window.py`).
 
 ## A session the exchange cancels
 

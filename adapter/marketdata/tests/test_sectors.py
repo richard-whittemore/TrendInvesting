@@ -82,6 +82,14 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(as_of, "Mar 26, 2026")
         self.assertEqual(rows, {"AAPL": "Information Technology", "BRKB": "Financials"})
 
+    def test_an_iwv_equity_whose_ticker_has_no_letter_or_digit_is_skipped(self):
+        # It labels no stock, so its sector cannot pass the vocabulary check for the stocks that do.
+        _, rows = sectors.parse_iwv(iwv_csv(("-", "Financials", "Equity"),
+                                            ("AAPL", "Renamed Technology", "Equity")))
+        self.assertEqual(rows, {"AAPL": "Renamed Technology"})
+        with self.assertRaises(sectors.Unusable):
+            sectors._vocabulary("sectors-iwv", rows)
+
     def test_a_page_that_is_not_a_holdings_file_is_refused(self):
         for text in ("<!DOCTYPE html><html>blocked</html>", iwv_csv(("USD", "Cash", "Cash"))):
             with self.subTest(text[:20]), self.assertRaises(sectors.Unusable):
@@ -201,7 +209,7 @@ class RecordTest(unittest.TestCase):
     def test_a_screener_download_with_a_duplicate_field_is_refused_and_nothing_is_written(self):
         # The earlier value is the bad one, so a decoder keeping the last
         # value would pass the rows' checks (docs/manual/market-data.md,
-        # "Sector labels").
+        # "Encoding").
         good = screener(("A", "Energy"))
         cases = {"symbol": good.replace('"symbol": "A"', '"symbol": " ", "symbol": "A"', 1),
                  "rows": good.replace('"rows": [', '"rows": [{"symbol": " "}], "rows": [', 1)}

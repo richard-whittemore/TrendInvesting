@@ -59,9 +59,261 @@ reports=$work/reports
 mkdir -p "$reports"
 hk='unit-failed:ti-engine@boost.service/abc'
 printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
-if held_at "$hk" >/dev/null 2>&1; then fail "held_at accepted a duplicate hold member"; fi
+if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accepted a duplicate hold member"; fi
 printf '{"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
-if held_at "$hk" >/dev/null 2>&1; then fail "held_at accepted a malformed window end"; fi
+if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accepted a malformed window end"; fi
+printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+if held_at "$hk" 2026-10-30T09:20:00Z >/dev/null 2>&1; then fail "held_at accepted another window's end"; fi
+
+# Only the resolve-only query made by the second firing counts
+# (cmd/reporter/unitfailed.go, showUnit). A sample from the first is stale.
+# The answer is judged whole, as report.ParseSystemdShow judges it (a repeated
+# property or a line with no '=' voids it), and a sampling error the firing
+# logged for the data job means it decided nothing (unitStep: soft).
+sample_case() (
+  local fault=$1 run=0123456789abcdef0123456789abcdef
+  local reporter_run=fedcba9876543210fedcba9876543210
+  local sample=$reports/data-sample
+  # "id-bad": the firing records something that is no invocation ID, and the
+  # journal would answer for it, so only the drill's own check can refuse it.
+  if test "$fault" = id-bad; then reporter_run=not-an-invocation; fi
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  rm -f "$reports/reporter-firing"
+  printf 'ActiveState=failed\nInvocationID=%s\n' "$run" >"$sample"
+  # A finished oneshot is unloaded, so systemctl show reads its InvocationID
+  # back empty; the firing's own ExecStopPost= records it instead
+  # ("no-firing": it recorded nothing).
+  systemctl() {
+    case "$*" in
+      "show -p InvocationID --value ti-reporter@boost.service") echo; return ;;
+      "start ti-reporter@boost.service")
+        case $fault in
+          no-firing|id-late) ;;
+          *) echo "$reporter_run" >"$reports/reporter-firing" ;;
+        esac ;;
+      *) fail "unexpected systemctl $*" ;;
+    esac
+    case $fault in
+      skipped) return 0 ;;
+      inactive) echo ActiveState=inactive >"$sample" ;;
+      *) echo ActiveState=failed >"$sample" ;;
+    esac
+    case $fault in
+      duplicate) printf 'SubState=failed\nSubState=dead\n' >>"$sample" ;;
+      malformed) echo 'SubState failed' >>"$sample" ;;
+      bad-name) echo 'Sub-State=failed' >>"$sample" ;;
+      *) echo '  SubState=failed  ' >>"$sample" ;;
+    esac
+    if test "$fault" = other; then echo InvocationID=other; else echo "InvocationID=$run"; fi >>"$sample"
+  }
+  # The journal is read again, a bounded number of times, until the firing's
+  # end line is there: "late" shows it only at the third read.
+  # Each read runs in a command substitution, so the count is kept in a file.
+  local naps=0 reads=$reports/journal-reads
+  : >"$reads"
+  # "id-late": the recorded ID appears only during the second wait.
+  # "overrun": the first wait outlasts the 5 seconds.
+  sleep() {
+    naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"
+    if test "$fault" = overrun; then SECONDS=$((SECONDS + 6)); fi
+    if test "$fault" = id-late && test "$naps" -eq 2; then echo "$reporter_run" >"$reports/reporter-firing"; fi
+  }
+  # "unsynced": the reporter's error is stored only once journald is synced,
+  # after the end line was read. "sync-fails": the sync itself fails;
+  # "reread-fails": the read after the sync fails.
+  local synced=$reports/journal-synced
+  rm -f "$synced"
+  # Every journal command runs under timeout(1); a "stall-" fault is one
+  # that does not return, which timeout(1) reports as status 124.
+  timeout() {
+    [[ $1 =~ ^[1-9][0-9]*$ && $1 -le 10 ]] || fail "timeout without a bound: $*"
+    shift
+    case $fault in
+      stall-read) if test "$2" = -q && ! test -e "$synced"; then return 124; fi ;;
+      stall-sync) if test "$2" = --sync; then return 124; fi ;;
+      stall-reread) if test "$2" = -q && test -e "$synced"; then return 124; fi ;;
+    esac
+    "$@"
+  }
+  # Called through the timeout stand-in above.
+  # shellcheck disable=SC2329
+  journalctl() {
+    if test "$*" = --sync; then
+      if test "$fault" = sync-fails; then return 1; fi
+      : >"$synced"; return 0
+    fi
+    test "$*" = "-q _SYSTEMD_INVOCATION_ID=$reporter_run -o cat --no-pager" || fail "unexpected journalctl $*"
+    echo >>"$reads"
+    if test "$fault" = reread-fails && test -e "$synced"; then return 1; fi
+    if test "$fault" = unsynced && test -e "$synced"; then
+      echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
+    fi
+    if test "$fault" = empty; then return 0; fi
+    # "emptied": the journal holds nothing after the sync. "soft-then-gone":
+    # the error is read while waiting and is gone from the read after the sync.
+    if test "$fault" = emptied && test -e "$synced"; then return 0; fi
+    if test "$fault" = soft-then-gone && ! test -e "$synced"; then
+      echo "reporter: a resolve-only unit's page or resolve could not be completed: reporter: systemctl show ti-data.service failed"
+    fi
+    if test "$fault" = overrun && test "$(wc -l <"$reads")" -lt 3; then return 0; fi
+    if test "$fault" = late && test "$(wc -l <"$reads")" -lt 3; then echo "reporter: heartbeat withheld"; return 0; fi
+    if test "$fault" = soft; then
+      echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
+    fi
+    if test "$fault" = journal; then return 1; fi
+    echo "$reporter_firing_end"
+  }
+  second_data_firing "$run"
+)
+sample_case ok || fail "refused a fresh failed sample"
+sample_case late || fail "refused a firing whose end line reached the journal late"
+sample_case id-late || fail "refused a firing whose invocation was recorded late"
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails id-bad emptied soft-then-gone overrun stall-read stall-sync stall-reread; do
+  if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
+done
+
+# The reporter's PATH leads with the probe and then the real systemctl.
+mkdir "$work/probe" "$work/real"
+cat >"$work/real/systemctl" <<'STUB'
+#!/bin/bash
+printf 'ActiveState=failed\nSubState=failed\nInvocationID=abc\n'
+exit "$result"
+STUB
+chmod +x "$work/real/systemctl"
+sample_probe() {
+  PATH="$work/probe:$work/real:$PATH" TI_REPORTS_DIR="$reports" result=$1 bash "$here/data-sample.sh" show -p ActiveState -p SubState -p InvocationID "$2" >"$work/answer"
+}
+rm -f "$reports/data-sample"
+sample_probe 0 ti-data@trad-ira.service || fail "probe did not forward the IRA query"
+if sample_probe 1 ti-data.service; then fail "probe masked a systemctl failure"; fi
+test ! -e "$reports/data-sample" || fail "probe recorded a different unit or a failed query"
+sample_probe 0 ti-data.service || fail "probe refused a good answer"
+grep -qx 'InvocationID=abc' "$work/answer" || fail "probe omitted the invocation"
+cmp -s "$work/answer" "$reports/data-sample" || fail "probe changed the answer"
+
+# Advance a fixed clock past a held failure, without ending the window
+# (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
+expiry_case() (
+  local fault=$1 clock=$t0 fired=0 silent_hook=no delivered=no
+  local invocation=0123456789abcdef0123456789abcdef
+  local marker=$TI_MAINTENANCE_FILE
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  rm -f "$marker" "$reports/unit-failures.json"
+  ti-maintenance() {
+    test "$1" != end || fail "expiry closed by hand"
+    run "$clock" "$@"
+  }
+  window_baseline() { :; }
+  instances() { echo 0; }
+  systemctl() {
+    case "$*" in
+      # "slow": the start takes the stand-in unit's whole TimeoutStartSec= (20 s).
+      "start ti-data.service")
+        ti-maintenance is-open || fail "failure outside window"
+        if test "$fault" = slow; then clock=$((clock + 20)); fi
+        return 1 ;;
+      "show -p Result --value ti-data.service")
+        if test "$fault" = timed-out; then echo timeout; else echo exit-code; fi ;;
+      "show -p InvocationID --value ti-data.service") echo "$invocation" ;;
+      "start ti-reporter@boost.service")
+        if ti-maintenance is-open; then fail "reporter fired before expiry"; fi
+        fired=$((fired + 1))
+        if test "$fault" = removed; then rm -f "$marker"; fi
+        # A trailing newline is a changed marker; a $(cat) snapshot hides it.
+        if test "$fault" = trailing; then printf '\n' >>"$marker"; fi ;;
+      *) fail "unexpected systemctl $*" ;;
+    esac
+  }
+  wait_hook() {
+    test "$*" = "1 ti-unit-failed@ti-data.service.service" || fail "wrong hook"
+    # The hook may take its whole 15-second deadline, and must hold inside the window.
+    if test "$fault" = slow; then clock=$((clock + 15)); fi
+    ti-maintenance is-open || fail "the window expired before the hook's deadline"
+    if test "$fault" = missing; then echo '{}' >"$reports/unit-failures.json"; return; fi
+    printf '{"sent":{"held:%s|unit-failed:ti-data.service/%s":"2026-10-28T15:06:41Z"}}' \
+      "$(window_until "$marker")" "$invocation" >"$reports/unit-failures.json"
+  }
+  check_window_pages() {
+    if test "$1" = 0; then
+      test "$fault" != paged || fail "hook paged before expiry"
+      silent_hook=yes
+    fi
+  }
+  sleep() {
+    test "$silent_hook" = yes || fail "no silent hook before expiry"
+    if test "$fault" != early; then clock=$((clock + $1)); fi
+    if test "$fault" = touched; then printf '\n' >>"$marker"; fi
+  }
+  # The data job's start is bounded twice: the unit's TimeoutStartSec= and
+  # timeout(1) on systemctl. A stalled systemctl is status 124.
+  timeout() {
+    [[ $1 =~ ^[1-9][0-9]*$ ]] || fail "timeout without a bound: $*"
+    shift
+    if test "$fault" = hung && test "$*" = "systemctl start ti-data.service"; then return 124; fi
+    "$@"
+  }
+  # The delivery record is checked after the release and again after the
+  # second firing; "discarded" is a second firing that empties it and posts
+  # nothing (cmd/reporter/unitfailed.go relies on it to send no second page).
+  check_window_delivery() {
+    test "$fired $*" = "1 ti-data.service unit-failed:ti-data.service/$invocation operational" || fail "wrong release"
+    test -s "$reports/unit-failures.json" || fail "the delivery record is gone"
+    delivered=$((delivered + 1))
+  }
+  second_data_firing() {
+    test "$1" = "$invocation" || fail "wrong invocation"
+    if test "$fault" = discarded; then : >"$reports/unit-failures.json"; fi
+  }
+  delivered=0
+  data_window expiry "$marker" || exit 1
+  test "$delivered" = 2
+)
+expiry_case ok || fail "refused a held data failure released at expiry"
+expiry_case slow || fail "refused a slow data job start and hook inside the expiry window"
+for fault in missing paged early removed trailing touched hung timed-out discarded; do
+  if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
+done
+# The engine drill's second firing after the window must leave the delivery
+# record as the release firing wrote it.
+engine_case() (
+  local fault=$1 delivered=0 firings=0 record=$reports/engine-record
+  local engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  note() { :; }
+  pass() { :; }
+  instances() { echo 0; }
+  window_baseline() { :; }
+  ti-maintenance() { if test "$1" = status; then echo 'maintenance window open until then'; fi; }
+  window_until() { echo 2026-10-28T15:21:40Z; }
+  runuser() { :; }
+  ny_clock() { echo 2026-10-31T08:00:00-04:00; }
+  fail_engine() { :; }
+  wait_hook() { :; }
+  run_of() { echo 0123456789abcdef0123456789abcdef; }
+  engine_class() { echo operational; }
+  # Held until the release firing, the second start, has run.
+  held_at() { if test "$firings" -lt 2; then echo "2026-10-28T15:06:4${firings}Z"; fi; }
+  systemctl() {
+    test "$*" = "start ti-reporter@boost.service" || fail "unexpected systemctl $*"
+    firings=$((firings + 1))
+    case $firings in
+      2) echo delivered >"$record" ;;
+      3) if test "$fault" = discarded; then : >"$record"; fi ;;
+    esac
+  }
+  check_window_pages() { :; }
+  check_window_delivery() {
+    test -s "$record" || fail "the delivery record is gone"
+    delivered=$((delivered + 1))
+  }
+  rm -f "$record"
+  rehearse_engine_window || exit 1
+  test "$delivered" = 2
+)
+engine_case ok || fail "refused an engine failure held and released once"
+if engine_case discarded 2>/dev/null; then fail "accepted a second firing that discards the delivery record"; fi
+
+rm -f "$TI_MAINTENANCE_FILE"
 rm -rf "$reports"
 unset reports
 
@@ -87,6 +339,7 @@ run $t0 start --replace >"$work/out" 2>&1 || fail "start with no duration failed
 expect "default expiry" $((t0 + 900)) "$(field until_unix)"
 expect "opened" "$t0" "$(field opened_unix)"
 grep -q '"until":"' "$TI_MAINTENANCE_FILE" || fail "the marker has no until time"
+expect "window end for the hold" 2026-10-28T15:21:40Z "$(window_until "$TI_MAINTENANCE_FILE")"
 # The marker is read by the reporter user, which is not the writer.
 perm=$(stat -c %a "$TI_MAINTENANCE_FILE" 2>/dev/null || stat -f %Lp "$TI_MAINTENANCE_FILE")
 expect "marker mode" 644 "$perm"
