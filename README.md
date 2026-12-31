@@ -112,10 +112,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   approval lacks a new book with readable cash in `USD`, or if the
   handler already tracks a watched, undecided or rejected order. Even
   a margin reading that left the alarm clear rules out a fresh gate.
-  This builder covers input 2 only. If it cannot build the state,
-  the recorder stops without committing that input or delivering any
-  decisions, even a release triggered by a broker snapshot. Interleaved
-  runs keep separate logs even when both starts use `account-state:2`.
+  After a usable start, Boost tests link each later state to the last
+  one in that run. Quiet session closes, bars, marks and Flex transfers
+  leave the replacement lists empty. A switch set to off replaces the
+  account's standing and keeps any approval ID. For ordinary refusals
+  before the first release, the builder records a refused order status in
+  paper mode or a refused retirement in dry-run, paper or live mode. It
+  checks the refusal mark's source, times and run identity. A second bar
+  before the close keeps its error without a refusal mark. If a close
+  advances the session and then fails, or the builder cannot state the
+  result, the recorder stops without committing that input or delivering
+  any decisions, even a release triggered by a broker snapshot.
+  Interleaved runs keep separate logs even when both starts use
+  `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
   configured cash rule after a dry session calendar or a refused start.
   The Momentum handler keeps the accepted approval's input ID, schema

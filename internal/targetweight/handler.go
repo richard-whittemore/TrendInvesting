@@ -645,9 +645,10 @@ type Handler struct {
 	// (BoostVerdicts; BoostFigures.VenueRejections, RejectedInARow,
 	// UndecidedOrders, UndecidedBeforeRejection and RejectionsWhileStopped).
 	verdicts BoostVerdicts
-	// counted is set by the report handlers once the report being applied has
-	// changed the run's books, so an error after it is a processing failure,
-	// never a refusal (Handler.Apply, which clears it before each input).
+	// Apply clears counted before each input. Report handlers set it when
+	// they change the books, so a later error is a processing failure.
+	// Boost also sets it when a close advances the session. A later error
+	// then blocks state construction without a report mark (ADR 0030 §§1, 3).
 	counted bool
 	// retireVerdict, when set, stands in for verdicts' Retire, whose refusal
 	// after the gate has read a retirement no input can reach (RetirementVerdict
@@ -1350,6 +1351,7 @@ func (h *Handler) applySession(in event.Envelope) ([]event.Envelope, error) {
 		return nil, fmt.Errorf("targetweight: session %s and the bars received disagree about %s", p.PeriodEnd, h.cfg.Boost.InstrumentID)
 	}
 	h.started = true
+	h.counted = true
 	h.lastPeriod = p.PeriodEnd
 	h.bar = nil
 	h.settleWatch()

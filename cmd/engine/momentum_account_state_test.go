@@ -148,13 +148,16 @@ func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string)
 
 // Input three must leave the committed group through input two byte-identical,
 // ending in account-state:2. Record and input sequences differ (ADR 0030 §1).
+// Boost states a later bar, but not a snapshot Apply accepts (ADR 0030 §2).
 func (s *openingStream) refuseThird(t *testing.T) {
 	t.Helper()
 	var in event.Envelope
 	reason := "cannot state this input"
 	if s.cfg.StrategyID == "boost" {
-		s.bar(t)
-		in, reason = s.last(), "unsupported Boost opening state"
+		at := s.last().EventTime
+		p := event.AccountPositionsSnapshotPayload{AccountID: s.cfg.AccountID, AsOf: at, Currency: "USD", NetLiquidation: 10000, Positions: []event.AccountPosition{}}
+		in = s.envelope(t, "snapshot", event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, at, startJSON(t, p))
+		reason = "unsupported later Boost input " + event.AccountSnapshotEventType
 	} else {
 		in = s.calendar(t, 3)
 		in.ID = "next-calendar"
