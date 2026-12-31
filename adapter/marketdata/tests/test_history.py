@@ -1,5 +1,6 @@
 """Tests for the bar history, corporate-action recording and adjustment.
 Synthetic data only."""
+import builtins
 import datetime as dt
 import hashlib
 import io
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import weakref
+from decimal import Decimal
 from unittest import mock
 
 from marketdata import adjust, encode, history, massive, record, steps
@@ -963,16 +965,6 @@ def spool_pages(path, *pages):
     return out
 
 
-def deep_values():
-    # The test runner and the interpreter both affect how many levels fit.
-    value = 1
-    for _ in range(sys.getrecursionlimit()):
-        value = [value]
-    while isinstance(value, list):
-        yield value
-        value = value[0]
-
-
 # Rows with what can change the text between encodings: unicode and escapes,
 # floats, negative zero, a large integer, nesting, booleans and null.
 SPOOL_SPLITS = [[dict(id="S1", ticker="A", execution_date="2026-03-10", split_from=1, split_to=2)],
@@ -1032,26 +1024,17 @@ class SpooledActionsTest(unittest.TestCase):
                 self.assertEqual(len(opened), 2)
                 self.assertTrue(all(f.closed for f in opened))
 
-    def test_a_deep_split_preserves_the_order_of_encoding_and_fetch_failures(self):
-        def fetch(pieces, value):
-            row = dict(SPOOL_SPLITS[0][0], extra=value)
-            client, opener, _ = make_client({"status": "OK", "results": [row]}, 500)
-            with tempfile.TemporaryDirectory() as d, mock.patch.object(record, "_canonical_pieces", pieces):
-                with self.assertRaises((RecursionError, massive.MarketDataError)) as caught:
-                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
-                self.assertEqual(os.listdir(d), [])
-                return type(caught.exception), str(caught.exception), len(opener.requests)
-
-        # Find the deepest answer the standard encoder can spool under this test runner.
-        for value in deep_values():
-            expected = fetch(record._CANONICAL.iterencode, value)
-            if expected[0] is massive.MarketDataError:
-                break
-        self.assertEqual(expected, (massive.MarketDataError, "HTTP 500 from dividends", 2))
-        self.assertEqual(fetch(record._canonical_pieces, value), expected)
-        refused = fetch(record._CANONICAL.iterencode, [value])
-        self.assertEqual(refused[0], RecursionError)
-        self.assertEqual(fetch(record._canonical_pieces, [value]), refused)
+    def test_a_split_over_the_spool_depth_limit_stops_before_fetching_dividends(self):
+        value = 1
+        for _ in range(64):
+            value = [value]
+        row = dict(SPOOL_SPLITS[0][0], extra=value)
+        client, opener, _ = make_client({"status": "OK", "results": [row]}, 500)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "64"):
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(len(opener.requests), 1)
+            self.assertEqual(os.listdir(d), [])
 
     def test_a_failed_install_closes_its_spools(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1291,19 +1274,52 @@ class SpooledOversizedRowTest(unittest.TestCase):
                 "".join(record._canonical_pieces(row))
             self.assertEqual(str(got.exception), str(want.exception))
 
-    def test_a_deep_row_has_the_standard_encoders_bytes_and_recursion_limit(self):
-        # Compare at the same call depth, independent of the HTTP decoder's own limit.
-        for value in deep_values():
-            row = {"extra": value}
-            try:
-                expected = "".join(record._CANONICAL.iterencode(row)).encode()
-            except RecursionError:
-                continue
-            self.assertEqual("".join(record._canonical_pieces(row)).encode(), expected)
-            with self.assertRaises(RecursionError):
-                "".join(record._canonical_pieces({"extra": [value]}))
-            return
-        self.fail("no encodable nested row")
+    def test_spooling_refuses_non_builtin_values_before_encoding_them(self):
+        class SubstitutingDict(dict):
+            def __getitem__(self, key):
+                return 7
+
+            def items(self):
+                return [("cash_amount", 8)]
+
+        class Text(str):
+            pass
+
+        class Amount(float):
+            def __eq__(self, other):
+                raise AssertionError("compared a float subclass")
+
+        values = [SubstitutingDict(cash_amount=1), Text("A"), Amount(2), object(), Decimal("1.25")]
+        if hasattr(builtins, "frozendict"):
+            values.append(builtins.frozendict(notes="x" * (record.CHUNK + 1)))
+        for value in values:
+            name = type(value).__name__
+            for row in (value, {"extra": value}):
+                with self.subTest(kind=name, nested=row is not value), \
+                        mock.patch.object(record._CANONICAL, "encode", side_effect=AssertionError("whole value")), \
+                        self.assertRaisesRegex(TypeError, name):
+                    "".join(record._canonical_pieces(row))
+
+    def test_spooling_refuses_an_integer_subclass_key_before_sorting(self):
+        class Key(int):
+            def __lt__(self, other):
+                raise AssertionError("compared an integer subclass")
+
+        with self.assertRaisesRegex(TypeError, "Key"):
+            "".join(record._canonical_pieces({Key(2): "b", Key(1): "a"}))
+
+    def test_spooling_counts_up_to_64_containers_including_the_row(self):
+        long = "x" * (record.CHUNK + 1)
+        for name, leaf in (("short", "x"), ("long", long), ("list", [long]), ("empty", []), ("number", 1)):
+            with self.subTest(leaf=name):
+                value = leaf
+                # The row and any list at the leaf each count as one container.
+                for _ in range(63 - isinstance(leaf, list)):
+                    value = [value]
+                row = {"extra": value}
+                self.assertEqual("".join(record._canonical_pieces(row)).encode(), record.canonical(row).encode())
+                with self.assertRaisesRegex(ValueError, "64"):
+                    "".join(record._canonical_pieces({"extra": [value]}))
 
     def spool_and_replay(self, row):
         """Adds ``row`` to a spool and installs it; returns the peaks of each, the refusal asserted."""

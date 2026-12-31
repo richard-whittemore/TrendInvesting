@@ -249,34 +249,23 @@ class RowSpool:
         return False
 
 
-def _encoder_wraps_values():
-    # Some Python versions delegate even a scalar through a second generator.
-    # Match that one outer frame so the row reaches the same recursion limit.
-    with contextlib.closing(_CANONICAL.iterencode(0)) as chunks:
-        next(chunks)
-        return chunks.gi_yieldfrom is not None
-
-
-_ENCODER_WRAPS_VALUES = _encoder_wraps_values()
+MAX_DEPTH = 64
 
 
 def _canonical_pieces(o):
-    """Yield text whose ASCII bytes must match canonical(``o``) byte for byte
-    (docs/manual/market-data.md, "Memory the data job needs"). ASCII escaping
-    is per character, so even long keys and values can be escaped CHUNK
-    characters at a time. Sorting retains key references proportional to the
-    field count of each open object. Traversal, key conversion and circular
-    reference checks follow json's pure encoder to preserve refusal order."""
-    pieces = _pieces(o, {})
-    return _wrapped_pieces(pieces) if _ENCODER_WRAPS_VALUES else pieces
-
-
-def _wrapped_pieces(pieces):
-    yield from pieces
+    """Yield canonical(``o``) byte for byte for accepted rows (docs/manual/market-data.md,
+    "Memory the data job needs"). Refuse types outside the exact built-in
+    scalars and containers below (TypeError) and nesting beyond MAX_DEPTH
+    containers including the row (ValueError). ASCII escaping is per character,
+    so even long keys and values can be escaped CHUNK characters at a time.
+    Sorting retains key references proportional to the field count of each
+    open object."""
+    return _pieces(o, {})
 
 
 def _pieces(o, markers):
-    if isinstance(o, str):
+    kind = type(o)
+    if kind is str:
         if len(o) <= CHUNK:
             yield _ESCAPE(o)
             return
@@ -285,61 +274,54 @@ def _pieces(o, markers):
             yield _ESCAPE(o[at:at + CHUNK])[1:-1]
         yield '"'
         return
-    if not isinstance(o, (list, tuple, dict)):
-        yield _CANONICAL.encode(o)
+    if o is None:
+        yield "null"
         return
+    if kind is bool:
+        yield "true" if o else "false"
+        return
+    if kind is int:
+        yield int.__repr__(o)
+        return
+    if kind is float:
+        yield _float_text(o)
+        return
+    if kind is not list and kind is not tuple and kind is not dict:
+        raise TypeError("Object of type {} is not JSON serializable".format(kind.__name__))
+    # Each open container has one marker, including the row itself.
+    if len(markers) >= MAX_DEPTH:
+        raise ValueError("row nesting exceeds {} containers".format(MAX_DEPTH))
     if not o:
-        yield "[]" if isinstance(o, (list, tuple)) else "{}"
+        yield "{}" if kind is dict else "[]"
         return
     if id(o) in markers:
         raise ValueError("Circular reference detected")
     markers[id(o)] = o
-    if isinstance(o, dict):
+    if kind is dict:
+        # Check before sorting so a subclass cannot supply its own comparisons.
+        for key in o:
+            k = type(key)
+            if k is not str and k is not int and k is not float and k is not bool and key is not None:
+                raise TypeError("keys must be str, int, float, bool or None, not {}".format(k.__name__))
         yield "{"
         for n, key in enumerate(sorted(o)):
             value = o[key]
-            if isinstance(key, str):
-                pass
-            elif isinstance(key, (float, int)) or key is None:   # bool is an int
+            if type(key) is not str:
                 key = _CANONICAL.encode(key)
-            else:
-                raise TypeError("keys must be str, int, float, bool or None, not {}".format(key.__class__.__name__))
             if n:
                 yield ","
             yield from _pieces(key, markers)
             yield ":"
-            yield from _value_pieces(value, markers)
+            yield from _pieces(value, markers)
         yield "}"
     else:
         yield "["
         for n, value in enumerate(o):
             if n:
                 yield ","
-            yield from _value_pieces(value, markers)
+            yield from _pieces(value, markers)
         yield "]"
     del markers[id(o)]
-
-
-def _value_pieces(value, markers):
-    """_canonical_pieces of one value in a container, a short string or a
-    scalar given whole, as one piece."""
-    if isinstance(value, str) and len(value) <= CHUNK:
-        return (_ESCAPE(value),)
-    # Like json's pure encoder, emit literals and integers without another
-    # encoder call at the innermost level of a deeply nested row.
-    if value is None:
-        return ("null",)
-    if value is True:
-        return ("true",)
-    if value is False:
-        return ("false",)
-    if isinstance(value, int):
-        return (int.__repr__(value),)
-    if isinstance(value, float):
-        return (_float_text(value),)
-    if not isinstance(value, (str, list, tuple, dict)):
-        return (_CANONICAL.encode(value),)
-    return _pieces(value, markers)
 
 
 def _float_text(value):

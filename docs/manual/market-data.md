@@ -1037,6 +1037,10 @@ window's splits recording installed and unchanged. A retry for the same
 window verifies and keeps that recording and fetches only the missing
 dividends. A different window can require both requests.
 
+When writing the temporary file, the job refuses a row if any key or value
+has a non-built-in type, including a subclass of a built-in type. It also
+refuses more than 64 nested containers, counting the row itself as the first.
+
 A single row larger than the 1 MiB value limit (below) is refused with the
 same message as without the temporary file. The job writes and copies its
 text a piece at a time, even when one string is that long or only the spaces
