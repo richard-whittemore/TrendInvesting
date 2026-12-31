@@ -2106,8 +2106,32 @@ func TestAStaleHandledSampleRefusesAnAmbiguousRelease(t *testing.T) {
 			holdAlert(u.sent, heldAt.Add(-time.Minute), heldAt.Add(-2*time.Minute), key)
 		}},
 		{"bare unnamed", unnamedRun, nil},
-		{"held run already handled", secondRun, func(u *unitState) {
+		{"invalid invocation", "garbage", nil},
+		{"invalid synthetic date", "unnamed-20260231T123456.000000000Z", nil},
+		{"wrong synthetic precision", "unnamed-20261031T155500Z", nil},
+		{"zero hold time", secondRun, func(u *unitState) {
+			u.sent[heldKey(heldAt.Add(time.Minute), key)] = time.Time{}
+		}},
+		{"invalid window end", secondRun, func(u *unitState) {
+			delete(u.sent, heldKey(heldAt.Add(time.Minute), key))
+			u.sent[channelKey("held:not-a-time", key)] = heldAt
+		}},
+		{"invalid window offset", secondRun, func(u *unitState) {
+			delete(u.sent, heldKey(heldAt.Add(time.Minute), key))
+			u.sent[channelKey("held:2026-10-31T15:56:00-24:00", key)] = heldAt
+		}},
+		{"hold after window", secondRun, func(u *unitState) {
+			u.sent[heldKey(heldAt.Add(time.Minute), key)] = at
+		}},
+		{"held again at recovery", secondRun, func(u *unitState) {
+			markHandled(u, unit, heldAt, secondRun)
+		}},
+		{"held again after recovery", secondRun, func(u *unitState) {
+			markHandled(u, unit, heldAt.Add(-time.Minute), secondRun)
+		}},
+		{"handled with pending recovery", secondRun, func(u *unitState) {
 			markHandled(u, unit, at, secondRun)
+			u.repeats[recoveredKey(key)] = 1
 		}},
 		{"open episode", secondRun, func(u *unitState) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, other))] = heldAt
@@ -2138,7 +2162,7 @@ func TestAStaleHandledSampleRefusesAnAmbiguousRelease(t *testing.T) {
 					t.Errorf("want a hard refusal naming the unit, got soft %v, hard %v", soft, hard)
 				}
 				for _, s := range []*policyRecorder{ntfy, phone} {
-					if len(s.alerts) != 1 || s.alerts[0].Key != report.UnitFailedKey(unit, firstRun) {
+					if len(s.alerts) != 1 || !strings.HasPrefix(s.alerts[0].Key, report.UnitFailedKeyPrefix(unit)+"unrecorded-") {
 						t.Errorf("%s: want one page of the sampled unit, got %v", s.name(), s.alerts)
 						continue
 					}
@@ -2180,5 +2204,302 @@ func TestAStaleHandledSampleWithNoDeliveringChannelKeepsTheHolds(t *testing.T) {
 				t.Error("consumed the hold with no delivery channel")
 			}
 		})
+	}
+}
+
+// A refusal needs its own delivery even when the sampled run's issue
+// remains open or was closed by hand (alerts-and-dashboard.md, "Maintenance windows").
+func TestStaleRefusalReachesGitHubDespiteEarlierIssue(t *testing.T) {
+	const unit = "ti-gateway.service"
+	key := report.UnitFailedKey(unit, firstRun)
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open=%t", open), func(t *testing.T) {
+			at := lockSaturday
+			path := staleUnitRecord(t, unit, secondRun, at.Add(-5*time.Minute), func(u *unitState) {
+				u.repeats[recoveredKey(key)] = 1
+				u.seen[channelKey(issuesChannel, key)] = true
+			})
+			tr := &fakeTracker{}
+			if err := newIssues(tr).send(report.UnitFailedAlert(hostName(), unit, firstRun, "", at), 0); err != nil {
+				t.Fatal(err)
+			}
+			tr.issues[0].open = open
+			systemd := newStandInSystemd(t)
+			systemd.say("sampled invocation failed")
+			for i := 1; i <= 2; i++ {
+				local := &policyRecorder{channel: "ntfy"}
+				soft, hard := staleGatewayStep(path, systemd.journalctl(), at, newIssues(tr), local)
+				if soft != nil || hard == nil {
+					t.Fatalf("want hard refusal, got %v %v", soft, hard)
+				}
+				if len(local.alerts) != 1 || !strings.Contains(local.alerts[0].Body, "sampled invocation failed") {
+					t.Fatalf("missing sampled journal line: %v", local.alerts)
+				}
+				if len(tr.issues) != i+1 || !strings.Contains(tr.issues[i].body, heldReleaseNote) || strings.Contains(tr.issues[i].body, issueMarker(key)) {
+					t.Fatalf("refusal %d: want a fresh issue, got %d total", i, len(tr.issues))
+				}
+			}
+		})
+	}
+}
+
+// Later failures join an episode without replacing its first page
+// (alerts-and-dashboard.md, "Maintenance windows", ADR 0019, "Alerting").
+func TestStaleSampleRetriesJoinedEpisode(t *testing.T) {
+	const unit = "ti-gateway.service"
+	const later = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	at := lockSaturday
+	path := staleUnitRecord(t, unit, secondRun, at.Add(-5*time.Minute), nil)
+	journalctl := newStandInSystemd(t).journalctl()
+	fault := errors.New("offline")
+	s := &refusingSender{policyRecorder: policyRecorder{channel: "ntfy"}, err: fault}
+	if soft, hard := staleGatewayStep(path, journalctl, at, s); soft != nil || !errors.Is(hard, fault) {
+		t.Fatalf("release: %v %v", soft, hard)
+	}
+	joined := at.Add(time.Minute)
+	samples := map[string]unitSample{unit: {failed: true, invocation: later}}
+	if soft, hard := unitStep(path, []string{unit}, nil, samples, joined, journalctl, nil, []sender{s}, nil, joined, nil, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true}); soft != nil || !errors.Is(hard, fault) {
+		t.Fatalf("join: %v %v", soft, hard)
+	}
+	s.alerts, s.err = nil, nil
+	if soft, hard := staleGatewayStep(path, journalctl, at.Add(5*time.Minute), s); soft != nil || hard != nil {
+		t.Fatal(errors.Join(soft, hard))
+	}
+	key := report.UnitFailedKey(unit, secondRun)
+	if len(s.alerts) != 1 || s.alerts[0].Key != key {
+		t.Errorf("missing retry of the opener: %v", s.alerts)
+	}
+	_, sent, repeats, _, err := loadUnitRecord(path)
+	if err != nil || !sent[failedRunKey(later, key)].Equal(joined) || repeats[runsKey(key)] != 1 {
+		t.Errorf("later failure changed: %v %v %v", sent, repeats, err)
+	}
+}
+
+func TestStaleSampleRefusesUnsafeOpenEpisodes(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	key := report.UnitFailedKey(unit, secondRun)
+	for _, tc := range []struct {
+		name  string
+		setup func(*unitState)
+	}{
+		{"multiple open", func(u *unitState) {
+			u.sent[channelKey("observed", report.UnitFailedKey(unit, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))] = at
+		}},
+		{"missing observation", func(u *unitState) {
+			delete(u.sent, channelKey("observed", key))
+			u.seen[channelKey("ntfy", key)] = true
+		}},
+		{"handled opener", func(u *unitState) { markHandled(u, unit, at, secondRun) }},
+		{"invalid opener", func(u *unitState) {
+			delete(u.sent, channelKey("observed", key))
+			u.sent[channelKey("observed", report.UnitFailedKey(unit, "garbage"))] = at
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := staleUnitRecord(t, unit, secondRun, at, func(u *unitState) {
+				takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})
+				u.sent[channelKey("observed", key)] = at
+				tc.setup(u)
+			})
+			before := readRecord(t, path)
+			phone := &policyRecorder{channel: "pushover"}
+			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, phone)
+			if soft != nil || hard == nil || len(phone.alerts) != 1 || pushoverUnrecorded(phone.alerts[0]) == "" || !bytes.Equal(before, readRecord(t, path)) {
+				t.Fatalf("want refusal with unchanged record: %v %v %v", soft, hard, phone.alerts)
+			}
+		})
+	}
+}
+
+// A later hold belongs to the window, even when the last receipt of
+// the same invocation expires (alerts-and-dashboard.md, "Maintenance windows").
+func TestStaleSampleKeepsReheldRunAcrossReceiptExpiry(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	heldAt := at.Add(-5 * time.Minute)
+	key := report.UnitFailedKey(unit, firstRun)
+	for _, extra := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another=%t", extra), func(t *testing.T) {
+			receipt := receiptKey("prior", at.Add(-pushoverExpire-receiptMargin-time.Minute), key)
+			path := staleUnitRecord(t, unit, firstRun, heldAt, func(u *unitState) {
+				u.seen[receipt] = true
+				queueReceiptCancellations(u.seen, key, false)
+				u.repeats[recoveredKey(key)] = 1
+				if extra {
+					holdAlert(u.sent, heldAt.Add(time.Minute), heldAt, report.UnitFailedKey(unit, secondRun))
+				}
+			})
+			phone := &policyRecorder{channel: "pushover"}
+			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, phone)
+			if soft != nil || hard == nil || len(phone.alerts) != 1 || pushoverUnrecorded(phone.alerts[0]) == "" {
+				t.Errorf("want unrecorded refusal: %v %v %v", soft, hard, phone.alerts)
+			}
+			seen, sent, repeats, _, err := loadUnitRecord(path)
+			if err != nil || seen[receipt] || seen["cancel:"+receipt] || repeats[recoveredKey(key)] != 0 {
+				t.Fatalf("expired incident not pruned: %v %v %v", seen, repeats, err)
+			}
+			if !sent[heldKey(heldAt.Add(time.Minute), key)].Equal(heldAt) || extra && !sent[heldKey(heldAt.Add(time.Minute), report.UnitFailedKey(unit, secondRun))].Equal(heldAt) {
+				t.Errorf("lost a hold on reload: %v", sent)
+			}
+		})
+	}
+}
+
+func TestStaleSampleReleasesTimestampedHookRun(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	heldAt := at.Add(-5*time.Minute + 123*time.Nanosecond)
+	systemd := newStandInSystemd(t)
+	systemd.invoke("")
+	run := failedInvocation(env(nil), systemd.systemctl(), unit, heldAt)
+	path := staleUnitRecord(t, unit, run, heldAt, nil)
+	for _, channel := range []string{"ntfy", "incidents"} {
+		s := &policyRecorder{channel: channel}
+		soft, hard := staleGatewayStep(path, systemd.journalctl(), at, s)
+		if soft != nil || hard != nil || len(s.alerts) != 1 || s.alerts[0].Key != report.UnitFailedKey(unit, run) {
+			t.Fatalf("missing timestamped run: %v %v %v", soft, hard, s.alerts)
+		}
+	}
+}
+
+// A failed save affects later pages under the same lock, including
+// refusals (alerts-and-dashboard.md, "Pushover details").
+func TestStaleRefusalReportsEarlierSaveFailure(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	path := staleUnitRecord(t, unit, unnamedRun, at.Add(-5*time.Minute), nil)
+	fault := errors.New("first save failed")
+	flushes := failingFlushes{dir: filepath.Dir(path), files: true, only: 1}
+	flushes.install(t, fault)
+	samples := map[string]unitSample{unsavedUnit: {failed: true, invocation: firstRun}, unit: {failed: true, invocation: firstRun}}
+	phone := &policyRecorder{channel: "pushover"}
+	soft, hard := unitStep(path, []string{unsavedUnit, unit}, nil, samples, at, newStandInSystemd(t).journalctl(), nil, []sender{phone}, nil, at, nil, true, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil || !errors.Is(hard, fault) || len(phone.alerts) != 2 {
+		t.Fatalf("want failed save and two pages: %v %v %v", soft, hard, phone.alerts)
+	}
+	a := phone.alerts[1]
+	if !strings.HasPrefix(a.Title, report.StateNotSavedTitle) || pushoverUnrecorded(a) == "" {
+		t.Errorf("missing Pushover warning: %q %q", a.Title, pushoverUnrecorded(a))
+	}
+	for _, body := range []string{a.Body, a.PublicBody} {
+		if !strings.HasSuffix(body, unitRecordUnsavedNote+heldReleaseNote) {
+			t.Error("missing save or refusal warning")
+		}
+	}
+}
+
+func TestStaleRefusalVisitsEachFailedUnitOnce(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	path := staleUnitRecord(t, unit, unnamedRun, at.Add(-5*time.Minute), nil)
+	systemd := newStandInSystemd(t)
+	systemd.say("sampled run failed")
+	samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}, unsavedUnit: {failed: true, invocation: secondRun}}
+	s := &policyRecorder{channel: "ntfy"}
+	soft, hard := unitStep(path, []string{unit, unit, unsavedUnit, unit}, nil, samples, at, systemd.journalctl(), nil, []sender{s}, nil, at, nil, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil || hard == nil || len(s.alerts) != 2 || pushoverUnrecorded(s.alerts[0]) == "" || s.alerts[1].Key != report.UnitFailedKey(unsavedUnit, secondRun) {
+		t.Errorf("want one refusal then the next failure, got %d pages, soft %v hard %v", len(s.alerts), soft, hard)
+	}
+	if got := strings.Count(systemd.calls(), "_SYSTEMD_INVOCATION_ID="+firstRun); got != 1 {
+		t.Errorf("got %d journal reads of the refused run, want 1", got)
+	}
+}
+
+// An old, full handled history cannot prevent release of a newer
+// failure (alerts-and-dashboard.md, "Maintenance windows").
+func TestStaleSampleReleasesHoldNewerThanFullHistory(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	heldAt := at.Add(-5 * time.Minute)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, func(u *unitState) {
+		for i := 1; i < maxHandledRuns; i++ {
+			markHandled(u, unit, heldAt.Add(-time.Duration(i)*time.Hour), fmt.Sprintf("%032x", i))
+		}
+	})
+	s := &policyRecorder{channel: "ntfy"}
+	soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, s)
+	key := report.UnitFailedKey(unit, secondRun)
+	if soft != nil || hard != nil || len(s.alerts) != 1 || s.alerts[0].Key != key {
+		t.Errorf("expected recorded release, got soft %v hard %v, %d pages", soft, hard, len(s.alerts))
+	}
+	seen, sent, _, _, err := loadUnitRecord(path)
+	if err != nil || !seen[channelKey(s.name(), key)] || !sent[channelKey("observed", key)].Equal(at) || len(heldOf(sent, report.UnitFailedKeyPrefix(unit))) != 0 {
+		t.Errorf("release not saved: %v", err)
+	}
+}
+
+// A sibling observed recovery after the hold. A stale failure leaves
+// the recovered line to the healthy close (alerts-and-dashboard.md, "Maintenance windows").
+func TestStaleSampleLeavesRecoveredHoldForHealthyClose(t *testing.T) {
+	const unit = "ti-gateway.service"
+	heldAt := lockSaturday.Add(-time.Minute)
+	until := heldAt.Add(time.Minute)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, nil)
+	phone := &policyRecorder{channel: "pushover"}
+	journalctl := newStandInSystemd(t).journalctl()
+	var lines []string
+	healthy := func(at time.Time, window func() time.Time) {
+		t.Helper()
+		soft, hard := unitStep(path, []string{unit}, nil, map[string]unitSample{unit: {state: "active"}}, at, journalctl, nil, []sender{phone}, nil, at, nil, false, time.Hour, window, nil, func(line string) { lines = append(lines, line) }, &pagingPolicy{session: true})
+		if soft != nil || hard != nil {
+			t.Fatal(errors.Join(soft, hard))
+		}
+	}
+	healthy(heldAt.Add(30*time.Second), func() time.Time { return until })
+	before := readRecord(t, path)
+	soft, hard := staleGatewayStep(path, journalctl, until, phone)
+	if soft != nil || hard != nil || len(phone.alerts) != 0 || !bytes.Equal(before, readRecord(t, path)) {
+		t.Errorf("already recovered hold: soft %v hard %v, %d pages", soft, hard, len(phone.alerts))
+	}
+	healthy(until.Add(time.Minute), nil)
+	_, sent, _, _, err := loadUnitRecord(path)
+	if err != nil || len(heldOf(sent, report.UnitFailedKeyPrefix(unit))) != 0 || len(lines) != 1 || lines[0] != recoveredLine(unit, until) {
+		t.Errorf("healthy close: %v %v %v", sent, lines, err)
+	}
+}
+
+// Restart from the very first rename, before a sender or a later save
+// can repair a missing observation (alerts-and-dashboard.md, "Maintenance windows").
+func TestStaleReleaseRestartsFromFirstSave(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	heldAt := at.Add(2 * time.Second)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, nil)
+	key := report.UnitFailedKey(unit, secondRun)
+	journalctl := newStandInSystemd(t).journalctl()
+	a, b := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "incidents"}
+	var first []byte
+	saved := syncFile
+	t.Cleanup(func() { syncFile = saved })
+	syncFile = func(f *os.File) error {
+		if f.Name() == filepath.Dir(path) && first == nil {
+			if len(a.alerts)+len(b.alerts) != 0 {
+				t.Fatal("first save followed delivery")
+			}
+			first = readRecord(t, path)
+		}
+		return saved(f)
+	}
+	if soft, hard := staleGatewayStep(path, journalctl, at, a, b); soft != nil || hard != nil {
+		t.Fatal(errors.Join(soft, hard))
+	}
+	syncFile = saved
+	restart := filepath.Join(t.TempDir(), "unit-failures.json")
+	if err := os.WriteFile(restart, first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen, sent, _, _, err := loadUnitRecord(restart)
+	if err != nil || len(seen) != 0 || len(heldOf(sent, report.UnitFailedKeyPrefix(unit))) != 0 || !sent[channelKey("observed", key)].Equal(heldAt) {
+		t.Errorf("first save must replace the hold with the later observation before delivery: %v %v %v", seen, sent, err)
+	}
+	a.alerts, b.alerts = nil, nil
+	if soft, hard := staleGatewayStep(restart, journalctl, at.Add(5*time.Minute), a, b); soft != nil || hard != nil {
+		t.Fatal(errors.Join(soft, hard))
+	}
+	for _, s := range []*policyRecorder{a, b} {
+		if len(s.alerts) != 1 || s.alerts[0].Key != key {
+			t.Errorf("missing retry on %s: %v", s.name(), s.alerts)
+		}
 	}
 }

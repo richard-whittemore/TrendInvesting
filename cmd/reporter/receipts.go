@@ -195,9 +195,20 @@ func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[
 			delete(seen, k)
 		}
 	}
+	// A window can hold the same run again after recovery. Only the
+	// window checks release those holds, never the old receipt's expiry
+	// (alerts-and-dashboard.md, "Maintenance windows").
+	keep := map[string]bool{}
+	if len(alerts) > 0 {
+		for key := range sent {
+			if ch, _, _ := strings.Cut(key, "|"); strings.HasPrefix(ch, heldPrefix) {
+				keep[ch] = true
+			}
+		}
+	}
 	for alert := range alerts {
 		if !deliveredAnywhere(seen, alert) {
-			forgetAlert(alert, nil, seen, sent, repeats)
+			forgetAlert(alert, keep, seen, sent, repeats)
 		}
 	}
 	return changed || len(alerts) > 0

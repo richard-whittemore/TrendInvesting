@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -103,14 +104,15 @@ type unitState struct {
 	settleNow func() time.Time
 }
 
-// unitRecordUnsavedNote ends the text of a unit-failure page or reminder sent
-// after a save of the unit-failure record failed.
+// unitRecordUnsavedNote warns of a failed save earlier in the firing.
+// An unrecorded refusal adds its own warning last so Pushover recognizes
+// it (alerts-and-dashboard.md, "Pushover details").
 const unitRecordUnsavedNote = "\nThe unit-failure record could not be saved, so this page may repeat and no all-clear may follow; acknowledge it by hand."
 
 // withUnitRecordUnsaved returns a, the page or reminder to send once a save of the
 // unit-failure record failed in this firing: its title starts with
 // report.StateNotSavedTitle (once), since Pushover sends no body, and its body
-// and public body end with unitRecordUnsavedNote. Its instruction is kept,
+// and public body gain unitRecordUnsavedNote. Its instruction is kept,
 // since report.WhatToDo trims the prefix. A record that saved is no change;
 // the page is never withheld (ADR 0019, "Alerting": a page is never withheld,
 // and a state that cannot be saved is said).
@@ -275,7 +277,7 @@ const unreadableNote = "\nThe unit-failure record could not be read, so this pag
 
 // heldReleaseNote explains why the sampled unit pages without changing
 // its holds (alerts-and-dashboard.md, "Maintenance windows").
-const heldReleaseNote = "\nThe sample names a resolved run. The held failure could not be released safely, so this page could not be recorded. It may repeat and no all-clear may follow. Check the unit and acknowledge it by hand."
+const heldReleaseNote = "\nThe sample names a resolved run. The reporter could not safely release or retry the failure, so any held runs were kept and this page could not be recorded. It may repeat and no all-clear may follow. Check the unit and acknowledge it by hand."
 
 // These are the short warnings that Pushover carries in what to do,
 // since it sends no body and what to do is never cut
@@ -297,7 +299,7 @@ func pushoverUnrecorded(a report.Alert) string {
 	}
 	switch {
 	case strings.HasSuffix(a.Body, heldReleaseNote):
-		return " Not recorded (held failure kept for another check). It may repeat and no all-clear may follow. Check the unit and acknowledge it by hand."
+		return " Not recorded (failure kept for another check). It may repeat and no all-clear may follow. Check the unit and acknowledge it by hand."
 	case strings.HasSuffix(a.Body, unreadableNote):
 		return " " + pushoverUnreadableWarning
 	case strings.HasSuffix(a.Body, unrecordedNote):
@@ -307,12 +309,19 @@ func pushoverUnrecorded(a report.Alert) string {
 }
 
 // pageUnrecorded pages the sampled run when the record cannot be locked
-// or read, or a stale sample cannot safely release held failures. The note
-// says why. Route as near to reach every channel and keep deliveries in
-// memory only. The caller also reports the cause, even if all sends succeed
+// or read (u is nil), or a stale sample cannot safely release or retry
+// a failure. The note says why. Route as near to reach every channel and
+// keep deliveries in memory only. The caller reports the cause even on success
 // (alerts-and-dashboard.md, "Maintenance windows").
-func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy, note string) error {
+func pageUnrecorded(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy, note string) error {
 	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
+	if u != nil {
+		a = withUnitRecordUnsaved(u, a)
+		// The sampled run identifies the journal, not this refusal. Even
+		// simultaneous refusals need distinct keys so an earlier issue
+		// cannot silence this page (alerts-and-dashboard.md, "Maintenance windows").
+		a.Key = report.UnitFailedKey(unit, "unrecorded-"+rand.Text())
+	}
 	a.Body += note
 	if a.PublicBody != "" {
 		a.PublicBody += note
@@ -432,7 +441,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		// The lock could not be got within unitLockWait, or the record could
 		// not be read under it: the page goes unrecorded and that error fails
 		// the hook after it.
-		err = errors.Join(err, pageUnrecorded(unit, run, *journalctl, secrets, senders, now(), *repeat, policy, locked.note()))
+		err = errors.Join(err, pageUnrecorded(nil, unit, run, *journalctl, secrets, senders, now(), *repeat, policy, locked.note()))
 	}
 	if heldOnly {
 		// A held failure is delivered by a later reporter firing, which
@@ -455,7 +464,19 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 	if id := unitInvocation(systemctl, unit); invocationShape.MatchString(id) {
 		return id
 	}
-	return "unnamed-" + at.UTC().Format("20060102T150405.000000000Z")
+	return at.UTC().Format(unnamedRunLayout)
+}
+
+const unnamedRunLayout = unnamedRun + "-20060102T150405.000000000Z"
+
+// namedUnitRun accepts only systemd IDs and the exact timestamped names
+// produced by failedInvocation (alerts-and-dashboard.md, "Maintenance windows").
+func namedUnitRun(run string) bool {
+	if invocationShape.MatchString(run) {
+		return true
+	}
+	stamp, err := time.Parse(unnamedRunLayout, run)
+	return err == nil && !stamp.IsZero() && stamp.Format(unnamedRunLayout) == run
 }
 
 // failedRun pages run, a failed run of unit, unless it belongs to a failure
@@ -590,7 +611,7 @@ func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []
 	var errs []error
 	if run == unnamedRun {
 		if episode == "" {
-			run = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
+			run = at.UTC().Format(unnamedRunLayout)
 		} else {
 			run = ""
 		}
@@ -1267,7 +1288,12 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 		// or of a unit this instance does not sample, is left exactly as it is
 		// (maintenance.go).
 		changed := false
-		for _, unit := range append(append([]string{}, units...), resolveOnly...) {
+		visited := map[string]bool{}
+		for _, unit := range slices.Concat(units, resolveOnly) {
+			if visited[unit] {
+				continue
+			}
+			visited[unit] = true
 			sample := samples[unit]
 			resolves := slices.Contains(resolveOnly, unit)
 			// A resolve-only unit's soft error names the unit and what could
@@ -1359,7 +1385,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 						changed = true
 						run := strings.TrimPrefix(h.alertKey, prefix)
 						if run == unnamedRun && !episodeOpen(u, unit) && len(runs) == 0 {
-							run = unnamedRun + "-" + h.at.UTC().Format("20060102T150405.000000000Z")
+							run = h.at.UTC().Format(unnamedRunLayout)
 						}
 						if handledRun(u, unit, run) {
 							// Seen recovered inside the window: over, as at
@@ -1429,7 +1455,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					}
 					released, err := staleSampleRun(u, unit, at)
 					if err != nil {
-						pageErr := pageUnrecorded(unit, run, journalctl, secrets, senders, at, every, routed, heldReleaseNote)
+						pageErr := pageUnrecorded(u, unit, run, journalctl, secrets, senders, at, every, routed, heldReleaseNote)
 						fail("page", errors.Join(err, pageErr))
 						continue
 					}
@@ -1529,9 +1555,9 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			}
 			paged[unit] = true
 			if sample.invocation == "" {
-				sample.invocation = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
+				sample.invocation = at.UTC().Format(unnamedRunLayout)
 			}
-			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, journalctl, secrets, senders, at, every, policy, locked.note()))
+			hardErrs = append(hardErrs, pageUnrecorded(nil, unit, sample.invocation, journalctl, secrets, senders, at, every, policy, locked.note()))
 		}
 	}
 	return errors.Join(softErrs...), errors.Join(append(hardErrs, err)...)
@@ -1546,30 +1572,34 @@ func staleSampleRun(u *unitState, unit string, at time.Time) (string, error) {
 	prefix := report.UnitFailedKeyPrefix(unit)
 	holds := heldOf(u.sent, prefix)
 	records := unitRecords(u, unit)
+	refused := fmt.Errorf("reporter: %s: sample names a handled run, cannot safely release or retry failure", unit)
 	if len(holds) == 0 {
-		// Retry only the single observed opener a release leaves behind.
-		// The record carries no origin flag. Never add the stale run to
-		// the episode or reopen a recovery (server.md, "A failed unit";
-		// ADR 0019, "Alerting": failed deliveries are retried).
-		if len(records) != 1 {
-			return "", nil
-		}
+		// Retry the observed opener even after another run joins it.
+		// Passing the opener to failedRun leaves the later run intact
+		// (ADR 0019, "Alerting": failed deliveries are retried).
 		for run := range records {
-			key := report.UnitFailedKey(unit, run)
-			if run != unnamedRun && !handledRun(u, unit, run) && !episodeOver(u, unit, run) &&
-				!u.sent[channelKey("observed", key)].IsZero() && latestRun(u, key).IsZero() {
-				return run, nil
+			if episodeOver(u, unit, run) {
+				continue
 			}
+			key := report.UnitFailedKey(unit, run)
+			if len(records) != 1 || !namedUnitRun(run) || handledRun(u, unit, run) || u.sent[channelKey("observed", key)].IsZero() {
+				return "", refused
+			}
+			return run, nil
 		}
 		return "", nil
 	}
-	refused := fmt.Errorf("reporter: %s: sample names a handled run, cannot safely release held failures", unit)
 	if len(holds) != 1 || len(records) != 0 {
 		return "", refused
 	}
 	h := holds[0]
 	run := strings.TrimPrefix(h.alertKey, prefix)
-	if run == "" || run == unnamedRun || handledRun(u, unit, run) {
+	if h.at.IsZero() || h.until.IsZero() || !h.at.Before(h.until) || !namedUnitRun(run) {
+		return "", refused
+	}
+	// Parsing alone accepts invalid zone offsets. Require the exact UTC
+	// key written by holdAlert (alerts-and-dashboard.md, "Maintenance windows").
+	if _, ok := u.sent[heldKey(h.until, h.alertKey)]; !ok {
 		return "", refused
 	}
 	for key, n := range u.repeats {
@@ -1577,14 +1607,24 @@ func staleSampleRun(u *unitState, unit string, at time.Time) (string, error) {
 			return "", refused
 		}
 	}
-	// A full history cannot distinguish an evicted ID from a new one.
-	handled := 0
-	for key := range u.sent {
-		if strings.HasPrefix(key, handledKey(unit, "")) {
-			handled++
+	if handled := u.sent[handledKey(unit, run)]; !handled.IsZero() {
+		// Leave a confirmed recovery for the healthy close and its
+		// journal line. A hold recorded again since then is ambiguous.
+		if handled.After(h.at) {
+			return "", nil
+		}
+		return "", refused
+	}
+	// Only resolutions at or after the hold could have crowded its
+	// recovery out of the bounded history. Count ties conservatively
+	// (alerts-and-dashboard.md, "Maintenance windows").
+	sinceHold := 0
+	for key, stamp := range u.sent {
+		if strings.HasPrefix(key, handledKey(unit, "")) && !stamp.Before(h.at) {
+			sinceHold++
 		}
 	}
-	if handled >= maxHandledRuns {
+	if sinceHold >= maxHandledRuns {
 		return "", refused
 	}
 	u.sent[channelKey("observed", h.alertKey)] = latestHeld(holds, h.alertKey, at)

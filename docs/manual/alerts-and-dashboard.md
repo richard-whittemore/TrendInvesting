@@ -1182,31 +1182,49 @@ The timer normally fires within 5 minutes of the close.
 
 **When the failed sample names a run already handled.** The reporters
 share the unit record. One can resolve a run while another still has its
-old sample. Suppose the unit has just one hold for a named, unhandled
-run, no open incident or pending recovery, and room in its handled
-history. With a delivery channel available, the check replaces the hold
-with an observation of the held run in one update. It uses the later of
-the unit check's start and the hold time. The held run opens the episode
-and the reporter tries its page on every eligible channel in that firing.
-A later healthy check resolves it.
+old sample. Suppose the unit has just one valid hold and no open incident
+or pending recovery. If the reporter marked that run handled **after**
+the hold, the stale check leaves it for the next healthy check after the
+window to clear and log as recovered. It sends no page for that recovery.
+Expiry of an earlier Pushover receipt never clears a maintenance hold.
 
-While that single run remains open with no holds, another stale failed
-check retries the first page only on channels still missing it, when
-eligible. A channel that took it gets only a due reminder. Resolve-only
+For a named run still unhandled, the reporter checks the times of the
+last 16 handled IDs it remembers. If all 16 were marked at or after the
+hold, they could have displaced that run's recovery, so the reporter
+refuses the release as described below. Older entries leave room to
+recognize a recovery since the hold. A late repeat of an ID forgotten
+before the hold can page again.
+
+With a delivery channel available, a safe release replaces the hold
+with an observation of the held run in the first save, before delivery.
+It uses the later of the unit check's start and the hold time. The held
+run opens the episode and the reporter tries its page on every eligible
+channel in that firing. A later healthy check resolves it.
+
+While the episode remains open with no holds, another stale failed check
+retries the first page on eligible channels still missing it. This works
+even if a later failed run joined the episode. The stale run never joins
+it. A channel that took the page gets only a due reminder. Resolve-only
 jobs such as `ti-data.service` get no reminders. A delivery error fails
 the firing for a monitored unit and is logged for a resolve-only job.
 A save error fails either firing.
 
-If the check cannot safely release a hold, it keeps **all** the unit's
-holds and pages the sampled unit **unrecorded on every channel**,
-including Pushover at any hour. This applies to multiple holds (even for
-one run), an unnamed or already handled run, an existing episode, a
-recovery marker, or a full history of 16 handled IDs where an older ID
-may have been evicted. For a monitored unit the firing fails even if
-delivery works.
-The page can repeat at each such check and may have no all-clear. Check
-the unit's journal and acknowledge the page by hand. If no delivery
-channel remains, even if stdout is available, the stale check keeps the
+If a release or retry is unsafe, the check keeps **all** the unit's holds
+and pages the sampled unit **unrecorded on every channel**, including
+Pushover at any hour. This happens for multiple holds (even for one run),
+a hold alongside an episode or recovery marker, possible eviction as
+above, or a hold at or after the run's recorded recovery. A hold needs
+a nonzero time before a valid window end and either a systemd invocation
+ID or the hook's timestamped name. A bare `unnamed` fails that check.
+With no holds, the same refusal applies if an open episode lacks a single
+clearly identified, observed opener to retry.
+
+Each such firing pages once per unit, even if listed twice. The page uses
+the sampled run for its journal line and a fresh incident key so an old
+GitHub issue cannot silence it. Each refusal can open a separate issue.
+For a monitored unit the firing fails even if delivery works. Check the
+unit's journal, acknowledge the page and close its issue by hand.
+If no delivery channel remains, even if stdout is available, the stale check keeps the
 holds and consumes nothing. The channel configuration error already
 fails the firing.
 
@@ -1794,9 +1812,10 @@ cannot cancel it when the unit recovers:
   not even on the channels it reaches after the failure; only the pages and
   reminders started after that failed save in the same firing do (if none
   follows, nothing on the phone is marked, though the hook or the check still
-  fails with `reporter: write state`). Their Pushover title starts "Reporter state not saved." (the instruction carries
-  no extra ending) and their full notice ends "acknowledge it by hand." Such a
-  later page may itself still be recorded, and is then cancelled as usual.
+  fails with `reporter: write state`). Their Pushover title starts "Reporter state not saved."
+  and their full notice ends "acknowledge it by hand." If a later page
+  is recorded, it is cancelled as usual. An unrecorded refusal carries
+  both the title prefix and the instruction above and needs manual acknowledgement.
 
 **Acknowledge each page marked either way in the Pushover app**, and after a
 "Reporter state not saved." page also any failed-unit emergency from the same
@@ -2003,6 +2022,9 @@ journal part first, then the alert's text, ending "[cut to fit GitHub's
 limit; the rest is in the journal on the server]".
 
 **One issue per alert.** An alert is one issue however many times it is sent.
+Each [unrecorded refusal of a stale sample](#maintenance-windows) is a
+separate alert. Close those issues by hand and remove their `alert` label
+so they leave the reporter's list of up to 1,000 issues.
 An alert that repeats until you acknowledge it ("Repeated until you
 acknowledge it") adds one comment per repeat to the same open issue, never a
 second issue, so your phone buzzes at each repeat as it does for the other
