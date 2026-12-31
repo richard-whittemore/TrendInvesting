@@ -385,9 +385,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string or whose run record names
   an empty run, and a settlement too deeply nested to write or read
-  back; only a missing pending file
-  counts as an input already settled. The line it appends is the one it
-  encoded before setting anything aside.
+  back. Only a missing pending file counts as a completed settlement
+  when reprinting set-aside entries. The line the command appends is the
+  one it encoded before setting anything aside.
+  After an interruption, rerun `resolve --run-ended` before starting the
+  adapter. A retry never adds a line for a lifecycle report or fill already
+  settled. It refuses new outbox entries or set-aside texts without changing
+  anything, except when the only additions are cancellations of orders
+  already terminal in that settlement. It strikes those cancellations
+  unsent and finishes clearing the input.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

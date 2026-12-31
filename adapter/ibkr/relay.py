@@ -3050,7 +3050,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     and an input with no record of the run it was sent to (the settlement
     would name no run, which run_ended refuses). A retry must match the
     recorded input and any of its recorded outbox entries still queued,
-    type for type as JSON (AGENTS.md rule 5). If the pending file has
+    type for type as JSON (AGENTS.md rule 5). A settled lifecycle or fill
+    input is never recorded again. Refuse new entries or set-aside texts
+    unless the only additions are cancellations of orders already terminal
+    in that settlement. Strike those without adding a line
+    (docs/manual/redelivery.md, "Who runs the commands"). If the pending file has
     changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
@@ -3229,7 +3233,34 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
         settlement = text = None
-        if input_id not in recorded or behind or unnamed:
+        if previous and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE) and (behind or unnamed):
+            # The journal seeds each line's input before its outbox. Repeating
+            # the input could put a working status after a cancellation.
+            # Only this input's settlement can vouch for the last status
+            # (docs/manual/redelivery.md, "Who runs the commands").
+            last_status = {}
+
+            def note_status(payload):
+                cid = payload.get("client_order_id")
+                if _is_text(cid):
+                    last_status[cid] = payload.get("status")
+
+            for line in previous:
+                if line["input"]["type"] == LIFECYCLE_TYPE:
+                    note_status(line["input"]["payload"])
+                for entry in line["outbox"]:
+                    if entry["event_type"] == LIFECYCLE_TYPE:
+                        note_status(entry["payload"])
+            only_repeat_cancels = all(
+                e["event_type"] == LIFECYCLE_TYPE and e["payload"].get("status") == "canceled"
+                and last_status.get(e["payload"]["client_order_id"]) in LIFECYCLE_TERMINAL
+                for e in behind)
+            if unnamed or not only_repeat_cancels:
+                raise ResolveRefused(
+                    "this command changed nothing: input {} is already settled in .run-ended and this retry "
+                    "would list new entries. Leave the adapter stopped, keep the files intact, check IBKR's "
+                    "orders and executions and give this message to the developer".format(_shown_id(input_id)))
+        elif input_id not in recorded or behind or unnamed:
             settlement = {
                 "input": waiting, "refused": RUN_ENDED, "reason": reason, "run": ended.run,
                 "unsent": [cid for cid, _ in ended.unsent], "outbox": behind,
