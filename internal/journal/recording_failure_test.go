@@ -703,9 +703,15 @@ func TestResumeRejectionReportsRecorderDivergenceFirst(t *testing.T) {
 	}
 }
 
+// The replay engine wraps the recorder's failure on the production
+// path, so the limit diagnostic is pinned once through a wrapper too
+// (ADR 0027 §6).
 func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
-	for _, field := range []string{"type", "version"} {
-		t.Run(field, func(t *testing.T) {
+	for _, tc := range []struct{ field, through string }{
+		{"type", "recorder"}, {"version", "recorder"}, {"type", "wrapped"}, {"version", "wrapped"},
+	} {
+		field := tc.field
+		t.Run(field+"/"+tc.through, func(t *testing.T) {
 			out := invalidGroup(1)
 			want := "event type is required"
 			if field == "type" {
@@ -717,7 +723,14 @@ func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
 			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 				return out, leaves(1023)
 			}), &disk{}, true)
-			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var through replay.Handler = r
+			if tc.through == "wrapped" {
+				through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					out, err := r.Apply(ctx, in)
+					return out, fmt.Errorf("apply: %w", err)
+				})
+			}
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
 			var first *journal.ResumeDivergenceError
 			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
 				!strings.Contains(err.Error(), "emission 1 of event evt-1 cannot be journalled") ||

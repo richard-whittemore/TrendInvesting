@@ -355,35 +355,33 @@ type errorWalk struct {
 	target error // recorder failure to match by identity
 	found  bool
 	stop   bool // divergence or durability failure
-	// unsafe holds each error that panicked or failed to unwrap, so a
-	// second walk drops its other occurrences. keepNone is set when that
-	// cannot be done: an unsafe error that has no identity, or one found
-	// only by the second walk (ADR 0027 §6).
+	// unsafe holds each error that panicked or failed to unwrap, with
+	// every wrapper on the path to it, so a second walk drops their other
+	// occurrences even where a wrapper unwraps differently. keepNone is
+	// set when an unsafe error cannot be identified, or when the second
+	// walk does not reproduce the first walk's failure or finds a new
+	// unsafe error (ADR 0027 §6).
 	unsafe   []error
 	keepNone bool
-	// reached holds the unsafe errors the current walk met, so a second
-	// walk that misses one leaves no error kept (ADR 0027 §6).
-	reached []error
+	met      bool // the current inspection met an unsafe error
 }
 
-func (walk *errorWalk) markUnsafe(node error) {
-	walk.reach(node)
-	switch {
-	case !sameError(node, node):
-		walk.keepNone = true
-	case !walk.isUnsafe(node):
-		walk.unsafe = append(walk.unsafe, node)
+// markUnsafe marks the error at the end of path and every wrapper
+// leading to it.
+func (walk *errorWalk) markUnsafe(path []error) {
+	walk.met = true
+	for _, node := range path {
+		switch {
+		case !sameError(node, node):
+			walk.keepNone = true
+		case !walk.isUnsafe(node):
+			walk.unsafe = append(walk.unsafe, node)
+		}
 	}
 }
 
 func (walk *errorWalk) isUnsafe(node error) bool {
 	return slices.ContainsFunc(walk.unsafe, func(bad error) bool { return sameError(bad, node) })
-}
-
-func (walk *errorWalk) reach(node error) {
-	if sameError(node, node) && !slices.ContainsFunc(walk.reached, func(seen error) bool { return sameError(seen, node) }) {
-		walk.reached = append(walk.reached, node)
-	}
 }
 
 // inspectApplyError checks every recorder's failure chain before exemptions
@@ -396,23 +394,19 @@ func inspectApplyError(in event.Envelope, err error) (safe error, failures []*ev
 
 // An error can pass at one occurrence and panic at the next, leaving the
 // first kept. After a panic, walk once more dropping every occurrence of
-// each unsafe error. That walk only sanitises the retained causes: the
-// first walk's failure always stands. If the second walk finds another
-// unsafe error, misses one the first found, or one cannot be identified,
-// keep no error at all (ADR 0027 §6, ADR 0030 §3).
+// each unsafe error and its wrappers. That walk only sanitises the
+// retained causes: the first walk's failure always stands. If the second
+// walk finds another unsafe error or reports no failure, or one cannot be
+// identified, keep no error at all (ADR 0027 §6, ADR 0030 §3).
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	walk.reached = nil
+	walk.met = false
 	safe, failures, invalid = walk.inspectOnce(in, err)
-	if met := walk.reached; len(met) > 0 {
+	if walk.met {
 		first, known := invalid, len(walk.unsafe)
-		walk.reached = nil
 		var again error
 		safe, failures, again = walk.inspectOnce(in, err)
 		invalid = first
-		missed := slices.ContainsFunc(met, func(bad error) bool {
-			return !slices.ContainsFunc(walk.reached, func(seen error) bool { return sameError(seen, bad) })
-		})
-		if first == nil || again == nil || len(walk.unsafe) > known || missed {
+		if first == nil || again == nil || len(walk.unsafe) > known {
 			walk.keepNone = true
 			invalid = errors.Join(first, again)
 		}
@@ -498,7 +492,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	}
 	next, err := unwrapNode(node)
 	if err != nil {
-		walk.markUnsafe(node)
+		walk.markUnsafe(path)
 		return nil, nil, err
 	}
 	if failed, ok := any(node).(*event.ProcessingFailedError); ok {
@@ -546,12 +540,12 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		return errors.Join(next...), nil, fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 	}
 	if walk.isUnsafe(node) {
-		walk.reach(node)
+		walk.met = true
 		return unsafe()
 	}
 	defer func() {
 		if recover() != nil {
-			walk.markUnsafe(node)
+			walk.markUnsafe(path)
 			safe, failures, problem = unsafe()
 		}
 	}()
@@ -592,9 +586,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	return node, failures, nil
 }
 
-// sameError reports whether a and b are the same error value. An error
-// == cannot compare, such as a zero-length array of slices that reflect
-// still calls comparable, is never the same: every identity check on an
+// sameError reports whether a and b are the same error value. Values that
+// == cannot compare, such as a zero-length array of slices, which reflect
+// reports as comparable, are never the same: every identity check on an
 // arbitrary error fails closed instead of panicking (ADR 0027 §6).
 func sameError(a, b error) (same bool) {
 	defer func() {

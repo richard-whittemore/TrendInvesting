@@ -634,3 +634,108 @@ func TestResumeDropsErrorThatPanickedInAnEarlierWalk(t *testing.T) {
 		})
 	}
 }
+
+// laterPanic is comparable and passes its first Is calls, then panics
+// from call at onwards.
+type laterPanic struct {
+	error
+	at, calls int
+	panicked  *bool
+}
+
+func (e *laterPanic) Is(error) bool {
+	e.calls++
+	if e.calls >= e.at {
+		*e.panicked = true
+		panic("Is")
+	}
+	return false
+}
+
+// evenPanic cannot be compared with == and panics on every second Is call.
+type evenPanic struct {
+	calls    *int
+	panicked *bool
+	_        []byte
+}
+
+func (evenPanic) Error() string { return "even panic" }
+func (e evenPanic) Is(error) bool {
+	*e.calls++
+	if *e.calls%2 == 0 {
+		*e.panicked = true
+		panic("Is")
+	}
+	return false
+}
+
+// inspectSafely fails the test if errors.Is or errors.As on err panics.
+func inspectSafely(t *testing.T, err error) {
+	t.Helper()
+	defer func() {
+		if recover() != nil {
+			t.Fatalf("inspecting the returned error panicked: %.300v", err)
+		}
+	}()
+	errors.Is(err, journal.ErrProcessingFailed)
+	errors.As(err, new(*journal.ResumeDivergenceError))
+}
+
+// Once inspection meets an error that panics, resume keeps neither the
+// recorder's failure nor the handler's error that held it, whatever the
+// handler path wraps or adds: only diagnostics are returned, so a
+// caller's errors.Is or errors.As cannot reach it (ADR 0027 §6). An
+// error that never panicked during inspection is outside this check.
+func TestResumeReturnsNoErrorThatPanicked(t *testing.T) {
+	for _, shape := range []string{"recorder", "wrapped", "joined", "separate"} {
+		for _, kind := range []string{"comparable", "uncomparable"} {
+			for at := 1; at <= 6; at++ {
+				t.Run(fmt.Sprintf("%s/%s/%d", shape, kind, at), func(t *testing.T) {
+					var panicked bool
+					var bad error = &laterPanic{error: errors.New("handler"), at: at, panicked: &panicked}
+					if kind == "uncomparable" {
+						if at > 2 {
+							t.Skip("the even-call matcher has no threshold")
+						}
+						calls := at - 1
+						bad = evenPanic{calls: &calls, panicked: &panicked}
+					}
+					r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+						return invalidGroup(1), bad
+					}), &disk{})
+					var through replay.Handler = r
+					switch shape {
+					case "wrapped":
+						through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+							out, err := r.Apply(ctx, in)
+							if err != nil {
+								err = fmt.Errorf("apply: %w", err)
+							}
+							return out, err
+						})
+					case "joined":
+						through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+							out, err := r.Apply(ctx, in)
+							return out, errors.Join(err, bad)
+						})
+					case "separate":
+						through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+							out, _ := r.Apply(ctx, in)
+							return out, bad
+						})
+					}
+					err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+					if !r.Failed() || err == nil {
+						t.Fatalf("failed=%t err=%v, want resume to stop", r.Failed(), err)
+					}
+					if !panicked {
+						t.Skip("the error never panicked during inspection")
+					}
+					inspectSafely(t, err)
+					_, again := r.Apply(t.Context(), testEnvelope(2))
+					inspectSafely(t, again)
+				})
+			}
+		}
+	}
+}

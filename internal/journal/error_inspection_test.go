@@ -323,3 +323,53 @@ func TestInspectApplyErrorStopsAfterTheSecondWalk(t *testing.T) {
 		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
 	}
 }
+
+// alternatingUnwrap unwraps to its child on odd calls and to nothing on
+// even ones.
+type alternatingUnwrap struct {
+	child error
+	calls int
+}
+
+func (e *alternatingUnwrap) Error() string { return "alternating" }
+func (e *alternatingUnwrap) Unwrap() error {
+	e.calls++
+	if e.calls%2 == 1 {
+		return e.child
+	}
+	return nil
+}
+
+// A wrapper that once led to a panicking error is not kept anywhere,
+// even when it unwraps to nothing at its other occurrence, so a later
+// errors.Is cannot reach the panic; safe siblings stay (ADR 0027 §6).
+func TestInspectApplyErrorKeepsNoWrapperOfAPanickingError(t *testing.T) {
+	w := &alternatingUnwrap{child: panicMatcher{errors.New("matcher")}}
+	sibling := errors.New("sibling")
+	safe, _, problem := inspectApplyError(event.Envelope{}, errors.Join(w, w, sibling))
+	if problem == nil || !strings.Contains(problem.Error(), "cannot be inspected") {
+		t.Fatalf("problem=%v, want an inspection diagnostic", problem)
+	}
+	defer func() {
+		if recover() != nil {
+			t.Fatalf("errors.Is panicked on the kept error %v", safe)
+		}
+	}()
+	for range 4 {
+		if !errors.Is(safe, sibling) {
+			t.Fatalf("safe=%v, want the sibling kept", safe)
+		}
+	}
+}
+
+// An unidentifiable error that panics only in the recorder's own failure
+// could also sit in the handler's error, so resume keeps only the
+// recorder's report (ADR 0027 §6).
+func TestResumeErrorDropsHandlerErrorBesideAnUnidentifiableUnsafeFailure(t *testing.T) {
+	other := errors.New("handler")
+	r := Recorder{failed: errors.Join(panicZeroArr{}, errors.New("recording stopped"))}
+	got := r.resumeError(event.Envelope{ID: "evt-1"}, other)
+	if got == nil || errors.Is(got, other) || !strings.Contains(got.Error(), "panicZeroArr in the Apply error cannot be inspected") {
+		t.Errorf("got %v, want only the recorder's inspection diagnostic", got)
+	}
+}

@@ -1634,8 +1634,12 @@ occurrence toward that limit. Every slot in a list of causes counts,
 an empty one included. It reports a diagnostic in place of a
 typed nil or an unsafe branch and keeps other causes it can inspect safely.
 An error that fails once is dropped everywhere it appears, with every
-wrapper around it. If the recorder cannot tell such an error apart from
-others, it keeps only the diagnostics.
+wrapper around it, even one that unwraps to something else next time.
+If the recorder cannot tell such an error apart from others, it keeps
+only the diagnostics. On resume the same holds across the handler's
+error and the recorder's own failure: if either holds an error that
+failed, the other does not bring it back, and the diagnostic is
+reported once.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -141,9 +142,6 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // missing group or a separate handler failure (ADR 0027 §6). Its
 // diagnostics name the recovered input in.
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
-	// The handler can return the recorder's own failure unchanged; its
-	// inspection problem is then the one reinspection reports.
-	own := r.failed != nil && sameError(applyErr, r.failed)
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
 	_, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem != nil {
@@ -181,8 +179,15 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	if r.divergence != nil {
 		divergence = r.divergence
 	}
+	if walk.keepNone {
+		// An unsafe error in the handler's tree cannot be identified, so
+		// the recorder's failure may hold it: neither is kept, only the
+		// first difference and the diagnostics (ADR 0027 §6).
+		r.failed = errors.Join(divergence, applyErr)
+		return r.failed
+	}
 	// Errors that panicked in the walk above stay unsafe here (ADR 0027 §6).
-	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance, unsafe: walk.unsafe, keepNone: walk.keepNone}
+	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance, unsafe: slices.Clone(walk.unsafe)}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
 		if recorder.found && safe != nil {
@@ -193,10 +198,29 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	if applyErr == nil {
 		return r.failed
 	}
-	if own && issue != nil {
+	if walk.found && issue != nil || problem == nil && holdsUnsafe(in, applyErr, walk, recorder) {
+		// The handler's error carries the recorder's failure, whose
+		// diagnostic is already reported, or holds an error found unsafe
+		// only in that failure, so only the recorder's report is
+		// returned (ADR 0027 §6).
 		return errors.Join(r.failed, missing)
 	}
 	return errors.Join(r.failed, applyErr)
+}
+
+// holdsUnsafe reports whether the handler's error can hold an error that
+// first proved unsafe while reinspecting the recorder's failure. One that
+// cannot be identified may sit anywhere, so it always can (ADR 0027 §6).
+func holdsUnsafe(in event.Envelope, applyErr error, walk, recorder errorWalk) bool {
+	if recorder.keepNone {
+		return true
+	}
+	if len(recorder.unsafe) == len(walk.unsafe) {
+		return false
+	}
+	again := errorWalk{allowance: resumeWrapperAllowance, unsafe: slices.Clone(recorder.unsafe)}
+	_, _, _ = again.inspectApplyError(in, applyErr)
+	return again.met || again.keepNone
 }
 
 // groupsOf splits recovered entries into the groups the log committed them
