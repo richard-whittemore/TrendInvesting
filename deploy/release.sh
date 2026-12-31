@@ -2196,12 +2196,15 @@ drop_kept() {
 }
 
 # left_kept NAME: prints the first copy kept with NAME, or its checksum, that
-# is still there, and fails if there is none. Run only at the start of a run
-# with no unfinished-run mark: every run that finishes, puts a build back or
-# settles one removes the copies kept with the build it leaves current
-# (drop_kept), so one still there is one it could not remove, and a later
-# failed install would put that old copy back over a program installed since
-# (fail closed, docs/manual/server.md, "If a release fails part way").
+# is still there, and fails if there is none; it only says whether one is
+# there, and may be run at any point. Only at the start of a run with no
+# unfinished-run mark does one still there mean a cleanup failed: every run
+# that finishes, puts a build back or settles one removes the copies kept with
+# the build it leaves current (drop_kept), so one still there then is one it
+# could not remove, and a later failed install would put that old copy back
+# over a program installed since (fail closed, docs/manual/server.md, "If a
+# release fails part way"). A rollback also runs it before drop_kept, only to
+# word its message.
 # Engine-class copies, which an older ti-release could keep, are never put
 # back, so are not looked for.
 left_kept() {
@@ -3076,7 +3079,7 @@ drop_kept "$prev" || prev_left=1
 if ! flush "$releases/$prev"; then
   after=
   if test "$prev_left" = 1; then
-    after=" after a copy kept with it could not be removed (see the WARNING or ALERT above)"
+    after=" after a kept copy or its checksum could not be removed (see the WARNING or ALERT above)"
   elif test "$prev_had" = 1; then
     after=" after the copies kept with it were removed"
   fi
@@ -3086,14 +3089,26 @@ if ! flush "$releases/$prev"; then
     at_fresh_run=" at the approved fresh run"
     engine_note=", and the engine install stays unfinished too"
   fi
-  # The hand-installed build has no tag to install again. A copy or checksum
-  # left behind can stop the finishing run (restored_kept, drop_kept) until it
-  # is removed, so its removal comes first.
-  how="finish it: sudo ti-release$(finish_flag) $prev$at_fresh_run, which records it and finishes the rollback"
-  if test "$prev" = initial; then how="there is no tag to finish it with: stop and ask the owner"; fi
+  # A copy or checksum left behind can stop the finishing run (restored_kept,
+  # drop_kept) until it is removed, so its removal comes first. The finishing
+  # command, unless it carries --auto-only, replaces the weekend programs put
+  # back from the copies kept with $prev, so it runs at a weekend.
   first=
   if test "$prev_left" = 1; then first="remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, "; fi
-  die "ALERT: the folder $releases/$prev could not be forced to disk$after, so previous names $cur, current is still $cur on disk, and $releases/installing is kept: sudo ti-release --status shows $prev as current: and the rollback counts as unfinished$engine_note. Check the disk, ${first}then $how (docs/manual/server.md, After an install or rollback that died)"
+  weekend_note=
+  if test "$(finish_flag)" != " --auto-only"; then
+    for p in $moving; do
+      if test "$(class_of "$p")" = weekend && held_back "$releases/$prev" "$p"; then
+        weekend_note="; it also replaces the weekend programs put back from the copies kept with $prev with that tag's own, so run it at a weekend"
+        break
+      fi
+    done
+  fi
+  next="Check the disk, ${first}then finish it: sudo ti-release$(finish_flag) $prev$at_fresh_run, which records it and finishes the rollback$weekend_note"
+  # The hand-installed build has no tag to install again, and what is left
+  # with it may be the only record of a program, so nothing is removed.
+  if test "$prev" = initial; then next="Check the disk, keep any copies and checksums left in $releases/initial, and stop and ask the owner: there is no tag to finish it with"; fi
+  die "ALERT: the folder $releases/$prev could not be forced to disk$after, so previous names $cur, current is still $cur on disk, and $releases/installing is kept: sudo ti-release --status shows $prev as current: and the rollback counts as unfinished$engine_note. $next (docs/manual/server.md, After an install or rollback that died)"
 fi
 write_state current "$prev" || exit 1
 finish=$prev

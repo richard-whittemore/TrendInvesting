@@ -6043,6 +6043,7 @@ expect "$what" 1 "$(FAKE_SYNC_PREVIOUS=v1.1.0 FAKE_SYNC_FAIL="releases/v1.0.0 v1
 says "$what" "ALERT: the folder $TI_PREFIX/releases/v1.0.0 could not be forced to disk, so previous names v1.1.0"
 says "$what" "finish it: sudo ti-release v1.0.0"
 if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
+if grep -qF "at a weekend" "$work/out"; then fail "$what says to run at a weekend: $(cat "$work/out")"; fi
 expect "$what: finished" 0 "$(run v1.0.0)"
 expect "$what: current after it" v1.0.0 "$(state current)"
 expect "$what: previous after it" v1.1.0 "$(state previous)"
@@ -6054,13 +6055,17 @@ run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 run v1.3.0 >/dev/null
 expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_PREVIOUS=v1.3.0 FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
-says "$what" "could not be forced to disk after a copy kept with it could not be removed (see the WARNING or ALERT above"
+says "$what" "could not be forced to disk after a kept copy or its checksum could not be removed (see the WARNING or ALERT above"
 if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
 expect "$what: the mark" marked "$(marked)"
 # The copy is left without its checksum, so the finishing command stops for
 # the owner until that copy is gone: the message puts the removal first
 # (docs/manual/server.md, "After an install or rollback that died").
 says "$what" "Check the disk, remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
+# The finishing command replaces the weekend programs put back from the copies
+# kept with v1.1.0, so the message says to run it at a weekend
+# (docs/manual/server.md, "After an install or rollback that died").
+says "$what" "it also replaces the weekend programs put back from the copies kept with v1.1.0 with that tag's own, so run it at a weekend"
 expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
 says "$what: the finishing command before the removal" "no checksum was recorded for that copy"
 expect "$what: the mark before the removal" marked "$(marked)"
@@ -6068,6 +6073,21 @@ rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed"
 expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
 expect "$what: current after it" v1.1.0 "$(state current)"
 expect "$what: previous after it" v1.3.0 "$(state previous)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# A copy removed whose checksum is left is named as left too, and the
+# finishing command stops on that checksum until it is gone.
+what="a rollback whose kept checksum is left and whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256 FAKE_SYNC_PREVIOUS=v1.3.0 FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
+says "$what" "removed the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed but not its checksum"
+says "$what" "could not be forced to disk after a kept copy or its checksum could not be removed"
+expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
+says "$what: the finishing command before the removal" "its copy is missing, though its checksum was recorded"
+rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256"
+expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
 expect "$what: the mark after it" unmarked "$(marked)"
 # Under --engine --rollback the engine mark stays too, and the finishing
 # command is the --engine install, run at the approved fresh run (ADR 0027
@@ -6081,6 +6101,7 @@ expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed
 says "$what" "the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
 says "$what" "finish it: sudo ti-release --engine v1.1.0 at the approved fresh run"
 says "$what" "engine install stays unfinished"
+says "$what" "it also replaces the weekend programs put back from the copies kept with v1.1.0 with that tag's own, so run it at a weekend"
 expect "$what: the mark" marked "$(marked)"
 expect "$what: the engine mark" pending "$(pending)"
 expect "$what: finished" 0 "$(run --engine v1.1.0)"
@@ -6094,7 +6115,8 @@ fresh_server
 run v1.0.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_PREVIOUS=v1.0.0 FAKE_SYNC_FAIL="releases/initial * marked v1.0.0" synced --rollback)"
 says "$what" "sudo ti-release --status shows initial as current:"
-says "$what" "there is no tag to finish it with: stop and ask the owner"
+says "$what" "Check the disk, keep any copies and checksums left in $TI_PREFIX/releases/initial, and stop and ask the owner: there is no tag to finish it with"
+if grep -qF "remove what" "$work/out"; then fail "$what says to remove what is left: $(cat "$work/out")"; fi
 expect "$what: the mark" marked "$(marked)"
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
