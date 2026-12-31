@@ -3123,9 +3123,11 @@ The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
 minutes). Its worst case, counted from its own bounds, is about 3.5 minutes:
 up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
 record's lock, then under it up to 30 seconds for cancelling one Pushover
-emergency of this failure that the route asks to cancel (an emergency lasts
-35 minutes at most and reminders are an hour apart, so there is never more
-than one), the reason with the wait for the run's own late
+emergency of this failure that the route asks to cancel (an emergency's
+receipt is kept 35 minutes at most, its 30 minutes and a 5-minute margin,
+and reminders are an hour apart, so there is never more than one; it is
+tried before the page, or after it when a maintenance window begins during
+the wait, and never both), the reason with the wait for the run's own late
 line (the run's own line and systemd's, read first, about 3 seconds of
 re-reads and one more read, then systemd's again for a run with no line of
 its own: four journal reads of up to 15 seconds each), then
@@ -3229,13 +3231,20 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   episode during the wait, so Pushover's deadline still counts from the
   hook's first sight of the failure, and the page's route (and, for a
   failure already paged on some channel, its reminder's) is decided again
-  after the wait. That second decision only routes: it asks Pushover to
-  cancel nothing, so a maintenance window begun during the wait has its
-  cancellations made by the next reporter firing. The page still counts as
-  taken when the hook first saw the failure, not when the wait ended, so a
-  firing that saw the unit well during the wait ends the failure, and the
-  next one pages afresh. The page is sent either way. A reporter firing that pages
-  a run the hook did not reads the reason once, without this wait.
+  after the wait. When a maintenance window began during the wait, that
+  second decision asks for the cancellation of the failure's operational
+  Pushover emergency, saves the request before the page and tries it once
+  after the page; one Pushover refuses then stays saved and is tried again
+  by the next reporter firing, even after the window has ended. A
+  cancellation already tried before the wait is not tried again. The page
+  counts as taken when the hook read the failure under the record's lock,
+  before the wait, not when the wait ended, so a firing that saw the unit
+  well during the wait ends the failure, and the next one pages afresh. Its
+  first reminder still falls due an hour after the page was sent, not an
+  hour after that reading. The page is sent either way. A reporter firing
+  that pages a run the hook did not reads the reason without this wait: up
+  to two journal commands of up to 15 seconds each (the run's own output,
+  then systemd's lines for a run with none).
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
   whole answer as unreadable if any nonblank line lacks `=`, has an empty

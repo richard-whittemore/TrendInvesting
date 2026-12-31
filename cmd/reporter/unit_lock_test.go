@@ -259,9 +259,10 @@ func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
 // the wait for the run's own late line (the run's own line and systemd's
 // read first, about unitReasonWait of re-reads and one more read, then
 // systemd's again for a run with no line of its own), each command's second
-// to end after its timeout, the cancellation of a Pushover emergency the
-// route before the wait retries (one at most: a receipt's life is shorter
-// than the reminders' spacing, and the route after the wait retries none),
+// to end after its timeout, the cancellation of a Pushover emergency, tried
+// before the page or, for a window begun during the wait, after it (one at
+// most: a receipt's life is shorter than the reminders' spacing, and the
+// route after the wait tries none already tried),
 // and a full send attempt on each of the three channels, one after another.
 // So a held lock or a slow journal never costs a channel its attempt. Closing
 // the incidents of earlier episodes comes after the page is sent and saved
@@ -277,7 +278,7 @@ func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 		t.Fatalf("%s: TimeoutStartSec=%s: %v", hookUnitPath, values[0], err)
 	}
 	const commands = 5 // systemctl show, the run's own line, systemd's, one more read of the run's own and systemd's again
-	const cancels = 1  // a Pushover emergency of this page's key, cancelled before the page
+	const cancels = 1  // a Pushover emergency of this page's key, cancelled once
 	if pushoverExpire+receiptMargin >= unitReminderInterval {
 		t.Errorf("a Pushover receipt lives %s, not less than the reminders' spacing %s: more than one can be cancelled before a page", pushoverExpire+receiptMargin, unitReminderInterval)
 	}

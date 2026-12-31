@@ -425,10 +425,10 @@ func (c *cancelRefusing) RoundTrip(req *http.Request) (*http.Response, error) {
 	return c.relay.RoundTrip(req)
 }
 
-// The hook asks Pushover to cancel an emergency at most once before its
-// page: the route decided again after the wait retries no cancellation, so
-// it makes no cancellation state of its own and stays inside the delivery
-// budget counted for it (docs/manual/server.md, "A failed unit").
+// The hook asks Pushover to cancel an emergency at most once: the route
+// decided again after the wait does not retry the cancellation the route
+// before the wait tried, so the hook stays inside the delivery budget
+// counted for it (docs/manual/server.md, "A failed unit").
 func TestTheHooksRouteAfterItsWaitRetriesNoCancellation(t *testing.T) {
 	const unit = "ti-engine@boost.service"
 	dir := t.TempDir()
@@ -484,11 +484,120 @@ func TestTheHooksWaitRestartsItsQuietSecondOnEachChange(t *testing.T) {
 	elapsed := unitReasonNow().Sub(began)
 	// B is first read on the fourth read, three pauses in; the wait ends a
 	// full quiet second after that.
+	// The quiet interval is the documented second, asserted on its own so a
+	// shorter unitReasonQuiet cannot pass with the sequence it shortens.
 	changed := 3 * unitReasonPause
-	if want := changed + unitReasonQuiet; elapsed != want || got != report.UnitFailedReason("line B", nil) {
+	if want := changed + time.Second; elapsed != want || got != report.UnitFailedReason("line B", nil) {
 		t.Errorf("the wait took %s and gave %q, want %s and line B", elapsed, got, want)
 	}
-	if n, want := reads(), 4+int(unitReasonQuiet/unitReasonPause); n != want {
+	if n, want := reads(), 4+int(time.Second/unitReasonPause); n != want {
 		t.Errorf("%d reads of the run's own line, want %d", n, want)
+	}
+}
+
+// cancelCounting is a relay that counts Pushover's cancellations and
+// acknowledges each.
+type cancelCounting struct {
+	*relay
+	cancels int
+}
+
+func (c *cancelCounting) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/cancel.json") {
+		c.cancels++
+	}
+	return c.relay.RoundTrip(req)
+}
+
+// A hook whose wait crosses into a quiet window requests the cancellation of
+// the episode's operational Pushover emergency, saves the request before its
+// page, and tries it once after the page. A request that fails then is kept,
+// so a firing after the window has ended still cancels the emergency
+// (alerts-and-dashboard.md, "Paging invariant"; ADR 0019, "Alerting":
+// delivery state is durable).
+func TestTheHooksWaitIntoAQuietWindowKeepsTheCancellationForAfterIt(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	dir := t.TempDir()
+	start := time.Date(2026, 10, 31, 23, 39, 59, 500_000_000, newYork)
+	key := report.UnitFailedKey(unit, firstRun)
+	took := start.Add(-10 * time.Minute)
+	receipt := channelKey(receiptChannel("pushover", "R1", took)+":"+string(report.Operational), key)
+	state := filepath.Join(dir, "unit-failures.json")
+	if err := saveState(state, map[string]bool{channelKey("pushover", key): true, receipt: true}, map[string]time.Time{channelKey("pushover", key): took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A five-minute window, so the emergency is still live after it ends.
+	settings := map[string]string{"TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
+	if err := os.WriteFile(settings["TI_IBKR_MAINTENANCE_FILE"], []byte(`{"windows":[{"days":["daily"],"start":"23:40","end":"23:45","zone":"America/New_York"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	getenv := withSettings(settings, func(k string) string {
+		if v := monitored(unit, firstRun)(k); v != "" {
+			return v
+		}
+		return withPushover(k)
+	})
+	systemd := newStandInSystemd(t)
+	systemd.invoke(firstRun)
+	systemd.systemdSays(unit + ": Failed with result 'exit-code'.")
+	systemd.sayLate("marker-W")
+	refusing := &cancelRefusing{relay: &relay{sent: map[string][]string{}}}
+	clock := start
+	_ = hookOnClock(t, refusing, dir, systemd, getenv, &clock, unit, "-channel", "ntfy,pushover")
+	if !clock.After(time.Date(2026, 10, 31, 23, 40, 0, 0, newYork)) {
+		t.Fatalf("the hook's wait ended at %v, before the window", clock)
+	}
+	if page := strings.Join(refusing.to(ntfyHost), "\n"); !strings.Contains(page, "marker-W") {
+		t.Errorf("ntfy did not take the page: %q", page)
+	}
+	if refusing.cancels != 1 {
+		t.Errorf("the hook whose wait entered the window asked Pushover to cancel %d times, want once", refusing.cancels)
+	}
+	seen, _, _, _, err := loadState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !seen["cancel:"+receipt] {
+		t.Errorf("the refused cancellation was not kept for a later firing: %v", seen)
+	}
+	after := &cancelCounting{relay: &relay{sent: map[string][]string{}}}
+	_ = notifyAt(t, after, dir, systemd, getenv, time.Date(2026, 10, 31, 23, 50, 0, 0, newYork), unit, "-channel", "ntfy,pushover")
+	if after.cancels != 1 {
+		t.Errorf("a firing after the window asked Pushover to cancel %d times, want once", after.cancels)
+	}
+}
+
+// A page the hook delivers after its wait is first reminded a full
+// unitReminderInterval after that delivery, not after the earlier reading the
+// page is ordered by, and the record read back by the next firings keeps it
+// so (docs/manual/server.md, "A failed unit"; ADR 0019, "Alerting").
+func TestTheHooksPageAfterItsWaitIsRemindedAnIntervalAfterItsDelivery(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	r := &relay{sent: map[string][]string{}}
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	systemd.invoke(firstRun)
+	systemd.systemdSays(unit + ": Failed with result 'exit-code'.")
+	systemd.sayLate("marker-D")
+	observed := t0.Add(time.Hour)
+	clock := observed
+	if err := hookOnClock(t, r, dir, systemd, monitored(unit, firstRun), &clock, unit); err != nil {
+		t.Fatal(err)
+	}
+	delivered := clock
+	if !delivered.After(observed) {
+		t.Fatalf("the hook's wait moved its clock only to %v", delivered)
+	}
+	for _, c := range []struct {
+		at   time.Time
+		want int
+	}{{observed.Add(unitReminderInterval), 0}, {delivered.Add(unitReminderInterval), 1}} {
+		before := count(r.to(ntfyHost), "still failing")
+		if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), c.at, unit); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(r.to(ntfyHost), "still failing") - before; got != c.want {
+			t.Errorf("at %v (%s after the delivery) ntfy was reminded %d times, want %d", c.at, c.at.Sub(delivered), got, c.want)
+		}
 	}
 }

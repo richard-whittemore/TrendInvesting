@@ -851,13 +851,17 @@ save fails while it is going out, the copies its later channels get are not
 marked. The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
 the page's own delivery still fits both units' start timeouts: for a
-periodic firing, a journal read of up to 15 seconds, then up to 30 seconds on
-each channel in turn; for the hook, its bounded journal rereads while it waits
-for the run's own late line (four reads of up to 15 seconds and about 3
-seconds of re-reads), at most one Pushover cancellation of up to 30 seconds,
-then up to 30 seconds on each channel in turn ([server](server.md), "A failed
-unit"). An unrecorded page sent when the lock cannot be got reads the journal
-once, without that wait. A
+periodic firing, no wait for a late line but up to two journal commands of up
+to 15 seconds each (the run's own output, then systemd's lines for a run with
+none), then up to 30 seconds on each channel in turn, and, for a failure
+already in the record, first the retry of a Pushover cancellation it still
+has pending, up to 30 seconds; for the hook, its bounded journal rereads
+while it waits for the run's own late line (four reads of up to 15 seconds and
+about 3 seconds of re-reads), at most one Pushover cancellation of up to 30
+seconds, then up to 30 seconds on each channel in turn ([server](server.md),
+"A failed unit"). An unrecorded page sent when the lock cannot be got has no
+record, so no cancellation, and no wait for a late line: up to the same two
+journal commands of up to 15 seconds each. A
 healthy holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
@@ -952,9 +956,12 @@ run's own late journal line (a few bounded rereads, [server](server.md), "A
 failed unit") and decides the route once more, with the clock read after
 that wait, under the same classification: a window or a Pushover deadline
 reached during the wait applies to the page and to any reminder the hook
-sends with it. That second decision only routes and cancels nothing. A hook
-that cannot get the lock pages unrecorded, as above, with one journal read
-and no wait. A
+sends with it. A window reached during the wait also asks for the
+cancellation of the failure's operational Pushover emergency: the request is
+saved before the page and tried once after it, and kept for the next firing
+if it fails; one already tried before the wait is not tried again. A hook
+that cannot get the lock pages unrecorded, as above, with up to two journal
+commands of up to 15 seconds each and no wait. A
 broader rule, no ping while any capital-safety incident is open on any
 account, is not built yet: today another open capital-safety alert (a Halted
 account, say) does not by itself stop the ping. After the look at the unit

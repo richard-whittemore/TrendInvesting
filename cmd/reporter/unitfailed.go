@@ -672,7 +672,9 @@ func latestRun(u *unitState, key string) time.Time {
 	return latest
 }
 
-// remindedKey is when channel was last reminded of the episode keyed key.
+// remindedKey is when channel was last reminded of the episode keyed key, or,
+// before its first reminder, when the hook delivered its page after the wait
+// for the run's late line (pageRun): the next reminder's baseline.
 func remindedKey(channel, key string) string { return channelKey("reminded:"+channel, key) }
 
 // noteLaterRun records run, a later failed run of the episode begun by
@@ -772,9 +774,11 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 }
 
 // pageRun pages the failed run of unit on each channel that has not taken it.
-// at is when the failure was observed: it orders the page against a firing's
-// sample of systemd. The hook's own run is routed and delivered at the clock
-// after its wait for the run's late line.
+// at is when the failure was read (for the hook, under the record's lock,
+// before its wait): it orders the page against a firing's sample of systemd.
+// The hook's own run is routed and delivered at the clock after its wait for
+// the run's late line, and that delivery is each channel's first reminder
+// baseline.
 func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
 	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
@@ -789,25 +793,33 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		return errors.Join(policyErr, u.record())
 	}
 	var reason string
+	var cancelAfter map[string]bool
 	if u.settleRun != "" && u.settleRun == invocation && u.settleNow != nil {
 		// The hook's own run, about to be paged: with its observation and
 		// route saved first, so a hook stopped during the wait leaves the
 		// failure known to the next firing, the run's own late line is
 		// waited for under the lock, so no firing begins the episode
 		// meanwhile, and the route is decided again after the wait, so a
-		// deadline passed during it is kept. That second decision only
-		// routes: it retries no cancellation, so it makes no cancellation
-		// state to save and adds no request to the page's budget; one a
-		// quiet window begun during the wait calls for is made by the next
-		// firing (docs/manual/server.md, "A failed unit";
-		// alerts-and-dashboard.md, "Paging invariant"; ADR 0019, "Alerting":
-		// delivery state is durable).
+		// deadline passed during it is kept. A quiet window that decision
+		// finds requests the cancellation of the episode's operational
+		// emergencies, saved before the page, so one this hook cannot make
+		// is retried by the next firing even after the window ends; the
+		// requests new since the route before the wait are tried once after
+		// the page, and one already tried there is not tried again, so the
+		// page's budget holds one cancellation at most (docs/manual/server.md,
+		// "A failed unit"; alerts-and-dashboard.md, "Paging invariant"; ADR
+		// 0019, "Alerting": delivery state is durable).
 		policyErr = errors.Join(policyErr, u.record())
 		reason = settledReason(journalctl, unit, invocation, secrets)
 		if deliverAt = u.settleNow(); policy != nil {
 			var routeErr error
-			senders, a, every, _, routeErr = policy.route(all, base, u.sent, deliverAt, every)
+			var quiet bool
+			senders, a, every, quiet, routeErr = policy.route(all, base, u.sent, deliverAt, every)
 			policyErr = errors.Join(policyErr, routeErr)
+			if quiet {
+				cancelAfter = newCancellations(u.seen, key)
+				policyErr = errors.Join(policyErr, u.record())
+			}
 		}
 	} else {
 		reason = unitReason(journalctl, unit, invocation, secrets)
@@ -816,10 +828,13 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
 	a = withUnitRecordUnsaved(u, a)
-	// Each channel's taking is stamped with the failure's observation (at),
+	// Each channel's taking is stamped with the failure's reading (at),
 	// never the delivery's time after a wait, which deliver keeps only for a
 	// repeating alert: a firing resolves no page stamped at or after its own
 	// sample of systemd, so a sample taken during the wait still resolves it.
+	// A page delivered after the wait also records that delivery as the
+	// channel's reminder baseline (remindedKey), so its first reminder is
+	// a full unitReminderInterval after it was sent, not after the reading.
 	// A channel that had taken it before is sent nothing here and gets no
 	// time: one without a time keeps an earlier episode's incident and is
 	// still to be reminded (remindRun).
@@ -828,13 +843,62 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		for _, s := range senders {
 			if ck := channelKey(s.name(), key); u.seen[ck] && !before[ck] && u.sent[ck].IsZero() {
 				u.sent[ck] = at
+				if deliverAt.After(at) {
+					u.sent[remindedKey(s.name(), key)] = deliverAt
+				}
 			}
 		}
 		return u.record()
 	}
 	// No paging policy here: it has already routed this page above, and its
 	// senders, text and interval are the ones passed on.
-	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, deliverAt, every, record, nil, policy.nearAt(deliverAt), nil), u.record())
+	err := deliverClassified(senders, a, u.seen, u.sent, u.repeats, deliverAt, every, record, nil, policy.nearAt(deliverAt), nil)
+	if len(cancelAfter) > 0 {
+		policyErr = errors.Join(policyErr, retryOnly(all, key, u.seen, cancelAfter, deliverAt))
+	}
+	return errors.Join(policyErr, err, u.record())
+}
+
+// newCancellations requests the cancellation of the operational receipts of
+// the alert keyed key (queueReceiptCancellations) and returns the requests
+// that were not already pending: a pending one was tried by the route that
+// found it, and is left for the next firing.
+func newCancellations(seen map[string]bool, key string) map[string]bool {
+	pending := map[string]bool{}
+	for k := range seen {
+		if strings.HasPrefix(k, "cancel:") {
+			pending[k] = true
+		}
+	}
+	queueReceiptCancellations(seen, key, true)
+	fresh := map[string]bool{}
+	for k := range seen {
+		if strings.HasPrefix(k, "cancel:") && !pending[k] {
+			fresh[strings.TrimPrefix(k, "cancel:")] = true
+		}
+	}
+	return fresh
+}
+
+// retryOnly tries the requested cancellations of the receipts named in only
+// (retryReceiptCancellations) and none other, and clears from seen each one
+// made or no longer needed; one that fails stays requested in seen for the
+// next firing.
+func retryOnly(senders []sender, key string, seen, only map[string]bool, now time.Time) error {
+	view := map[string]bool{}
+	for k := range only {
+		if seen[k] && seen["cancel:"+k] {
+			view[k], view["cancel:"+k] = true, true
+		}
+	}
+	_, err := retryReceiptCancellations(senders, key, view, now, false)
+	for k := range only {
+		if !view["cancel:"+k] {
+			delete(seen, k)
+			delete(seen, "cancel:"+k)
+		}
+	}
+	return err
 }
 
 // unitReason is the failed run's own last journal line
