@@ -178,6 +178,25 @@ class SectorRefusalTest(unittest.TestCase):
         self.assertTrue(job.path(DAY).exists())
         self.assertNotIn("were not recorded", err)
 
+    def test_a_download_whose_sectors_all_fail_to_map_refuses_the_firing_despite_older_labels(self):
+        # ADR 0026 point 8, amendment of 2026-10-18: a session in which either source that parsed maps none of
+        # its labels is refused, even when an earlier session's labels within the look-back could be used.
+        earlier = D(2026, 11, 25)
+        sectors.record_sectors(str(self.data), earlier, get=sector_pages, now=lambda: after_settle(earlier))
+
+        def renamed(url):
+            if url == sectors.IWV_URL:
+                return sector_pages(url)
+            return screener(("CCC", "Oil"), ("AAA", "Banks")), url
+        job = self.job(sectors_get=renamed)
+        status, out, err = job.main(after_settle(DAY), "--backfill-from", "2026-11-23")
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("ti-data refused: Refused: the sector recording of 2026-11-27 is refused:", err)
+        self.assertIn("none of the screener source's sectors map onto a Morningstar sector", err)
+        self.assertNotIn("were not recorded", err)
+        self.assertEqual(sorted(p.name for p in self.data.glob("sectors-*_2026-11-27.json")), [])
+        self.assertFalse(job.stream_dir().exists() and any(job.stream_dir().glob("*.jsonl")))
+
     def test_a_source_down_while_fetching_still_only_warns(self):
         def down(url):
             raise massive.MarketDataError("HTTP 503 from a sector source")

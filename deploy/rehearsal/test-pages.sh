@@ -25,7 +25,7 @@ page() {
     pushover-first) pushover; ntfy "$2" ;;
   esac
 }
-reset() { : >"$probe/posts"; : >"$probe/posts.bodies"; }
+reset() { : >"$probe/posts.pages"; : >"$probe/posts"; : >"$probe/posts.bodies"; }
 
 first='engine stopping: marker-A from the first run'
 silent="ti-engine@boost.service: Failed with result 'exit-code'."
@@ -81,6 +81,27 @@ key="unit-failed:ti-data.service/0123456789abcdef0123456789abcdef"
 issues='POST /gh/repos/owner/repo/issues'
 comment="$issues/12/comments"
 reset
+# UnitFailedAlert supplies the ntfy and GitHub bodies, and pushoverPage
+# leads with the title (internal/report/unit_failed.go, cmd/reporter/notify.go).
+# page_records ntfy-body pushover-title pushover-message github-title github-body:
+# the unit each part of the three pages names. Pushover's page ends with the
+# alert key (cmd/reporter/notify.go, pushoverPage) and the issue's body holds
+# the key's marker (cmd/reporter/issues.go, issueMarker): pkey and markers
+# say which failed run each of them is keyed to.
+marker_of() { python3 -I -c 'import hashlib, sys; print("<!-- ti-alert-key:" + hashlib.sha256(sys.argv[1].encode()).hexdigest() + " -->")' "$1"; }
+older="unit-failed:ti-data.service/ffffffffffffffffffffffffffffffff"
+right_marker=$(marker_of "$key")
+older_marker=$(marker_of "$older")
+pkey=$key
+markers=$right_marker
+page_records() {
+  printf '["/rehearsal","The unit %s is failed as of now."]\n' "$1"
+  printf '["/1/messages.json","title=host:+%s+failed&message=host:+%s+failed%%0A%%0AAlert%%3A+%s+%%28host%%29"]\n' "$2" "$3" "$pkey"
+  printf '["/gh/repos/owner/repo/issues","{\\"title\\":\\"host: %s failed\\",\\"body\\":\\"The unit %s is failed as of now.\\\\n\\\\n%s\\"}"]\n' "$4" "$5" "$markers"
+}
+data=ti-data.service
+right() { page_records "$data" "$data" "$data" "$data" "$data"; }
+right >"$probe/posts.pages"
 printf '%s\n' "$issues" "$comment" >"$probe/posts.github"
 window_baseline
 echo "$issues/12/labels" >>"$probe/posts.github"
@@ -106,6 +127,30 @@ delivery() {
 }
 valid="{\"keys\":[$channels,\"$receipt\"]}"
 held_entry="\"held:2026-10-30T10:00:00Z|$key\":\"2026-10-30T09:55:00Z\""
+for target in ntfy pushover-title pushover github-title github; do
+  right >"$probe/posts.pages"
+  case $target in
+    ntfy) page_records wrong.service "$data" "$data" "$data" "$data" ;;
+    pushover-title) page_records "$data" wrong.service "$data" "$data" "$data" ;;
+    pushover) page_records "$data" "$data" wrong.service "$data" "$data" ;;
+    github-title) page_records "$data" "$data" "$data" wrong.service "$data" ;;
+    github) page_records "$data" "$data" "$data" "$data" wrong.service ;;
+  esac >>"$probe/posts.pages"
+  if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted a misdirected $target page"; fi
+done
+# A page that names the right unit but an earlier failed run is that run's.
+for target in pushover-key github-marker github-two-markers; do
+  right >"$probe/posts.pages"
+  case $target in
+    pushover-key) pkey=$older right ;;
+    github-marker) markers=$older_marker right ;;
+    github-two-markers) markers="$older_marker\\\\n$right_marker" right ;;
+  esac >>"$probe/posts.pages"
+  if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted an earlier run's $target"; fi
+done
+right >"$probe/posts.pages"
+if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted only earlier bodies"; fi
+right >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
@@ -143,15 +188,70 @@ hold() {
   printf '{"keys":[],"sent":{"held:2026-10-30T10:00:00Z|%s":"%s"}}\n' "$1" "$2" >"$record"
 }
 hold "$key" "$hook_at"
-expect "hook timestamp" "$hook_at" "$(held_at "$key")"
+expect "hook timestamp" "$hook_at" "$(held_at "$key" 2026-10-30T10:00:00Z)"
 for at in "$hook_at" 2026-10-30T09:55:00Z invalid; do
   hold "$key" "$at"
-  if held_at "$key" "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
+  if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
 done
 hold "$key-other" 2026-10-30T09:55:01Z
-if held_at "$key" "$hook_at" >/dev/null 2>&1; then wrong "accepted a different invocation's refresh"; fi
+if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a different invocation's refresh"; fi
 hold "$key" 2026-10-30T09:55:01Z
-expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" "$hook_at")"
+if held_at "$key" 2026-10-30T10:01:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a refresh in another window"; fi
+expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" 2026-10-30T10:00:00Z "$hook_at")"
+
+# A missing EnvironmentFile refuses both starts (lightsail-deployment.md,
+# "What was rehearsed, and what was not"). Only the transition to failed
+# starts a hook, and that hook must finish before the retry.
+restart_case() (
+  local fault=$1 engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
+  local starts=0 waited=no naps=0
+  : >"$reports/hook-instances"
+  : >"$reports/engine-shows"
+  : >"$reports/hook-samples"
+  # After the refused retry the hook is sampled over a settle period; a
+  # "late-" fault shows a second hook only at the third sample.
+  late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
+  sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the settle period is not bounded"; }
+  instances() { awk "END {print NR}" "$reports/hook-instances"; }
+  run_of() {
+    if test "$fault" = stale; then printf '%032d\n' 1; else printf '%032d\n' "$starts"; fi
+  }
+  wait_hook() {
+    test "$1 $2 $starts" = "1 $hook 1" || fail "wrong hook wait"
+    waited=yes
+  }
+  systemctl() {
+    case "$*" in
+      "start $engine")
+        starts=$((starts + 1))
+        if test "$starts" = 1 || test "$fault" = repeat; then
+          echo "$engine $(run_of)" >>"$reports/hook-instances"
+        fi
+        if test "$starts" = 2 && test "$fault" = accepted; then return 0; fi
+        return 1 ;;
+      "show -p ActiveState --value $engine")
+        # A query that fails is no reading, whatever it printed.
+        echo >>"$reports/engine-shows"
+        if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi
+        test "$fault" != "query-$(awk "END {print NR}" "$reports/engine-shows")" ;;
+      "show -p ActiveState --value $hook")
+        if late active; then echo activating; else echo inactive; fi
+        test "$fault" != hook-query ;;
+      "list-jobs --no-legend --no-pager $hook")
+        echo >>"$reports/hook-samples"
+        if late instance; then echo "$engine $(run_of)" >>"$reports/hook-instances"; fi
+        if test "$fault" = queued || late job; then echo "17 $hook start waiting"; fi ;;
+      *) fail "unexpected systemctl $*" ;;
+    esac
+  }
+  rehearse_failed_restart "$engine" "$hook" "$reports" || exit 1
+  test "$starts $waited" = "2 yes" || exit 1
+  test "$fault" != ok || test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 6 || fail "the hook was not sampled over the settle period"
+)
+restart_case ok || wrong "refused a second failed start without a new hook"
+for fault in inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
+  if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
+done
 
 # The oneshot can fail after writing its record (ti-unit-failed@.service).
 instances() { echo 1; }

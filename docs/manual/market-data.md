@@ -668,10 +668,24 @@ cap, as the backtest did ([momentum-universe](momentum-universe.md)).
 `encode` refuses a session whose iShares file has no `Sector` column, whose
 screener response has no `sector` field, or in which either
 source's stocks map to no Morningstar sector at all: a renamed column or vocabulary is an
-outage to fix, not a month of unlabelled stocks.
+outage to fix, not a month of unlabelled stocks. A download whose own
+sectors all fail to map is not written and stops the data job for a person,
+as such a recording found on disk does, rather than being reported as a
+source that is down: while the data timers stay stopped, the session is not
+encoded with an earlier session's labels. Only a firing for the latest
+settled session downloads labels, so once the next session settles a
+catch-up of the refused session downloads nothing and encodes it with the
+week's earlier labels; the owner decides that before the timers start again
+(see "the sectors-... download of ... is refused and nothing was written"
+in the stops below).
+
+An iShares equity row whose `Ticker` has no letter or digit (iShares writes
+`-` for some holdings) labels no stock and is skipped, so its sector cannot
+pass the vocabulary check for the stocks that do have tickers.
 
 At download, verification and replay, every Nasdaq row must have a
-nonblank text `symbol`. At least one row must have a `sector` field.
+nonblank text `symbol` with at least one letter or digit (a symbol of
+punctuation only would label no stock). At least one row must have a `sector` field.
 An individual row can omit it or supply `null` or empty text for no label.
 Any other value must be text. A bad row stops the download before either
 new file is installed. So does a screener download that repeats a JSON
@@ -697,7 +711,8 @@ saved under an earlier date would let a backtest use labels it could not
 have had. Each recording's fetch time is the moment its download finished;
 if any download finishes at or after the next session's close, `sectors`
 records nothing and refuses the session the same way ("... is no longer the
-latest session"). A rerun checks existing recordings and fetches only missing
+latest session"), also when that download fails at or after the next close
+(a body that cannot be decoded, or a redirect followed at the deadline). A rerun checks existing recordings and fetches only missing
 sources. If both recordings pass, the check succeeds even after the window closes.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
@@ -1739,6 +1754,19 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   show the owner the file and the reason for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
+- "the sector recording of ... is refused: the sectors-iwv download of ...
+  is refused and nothing was written: none of the ... source's sectors map
+  onto a Morningstar sector" (or `sectors-nasdaq`): the source answered, but
+  none of its sectors maps onto a Morningstar name, so it has likely
+  renamed its vocabulary. There is no file to keep or restore: the message's
+  "keep the sector recording as it is" means only that nothing should be
+  written by hand. Stop every data timer and show the owner the message. It
+  clears only when a firing for that session, still before the next
+  session's close, downloads a vocabulary that maps again (or the mapping in
+  the code is updated for the new names). If the window closes first, the
+  owner decides before any timer starts again: accept that a catch-up
+  encodes the session with the week's earlier labels, or keep the session
+  unpublished.
 - `cannot list sector recordings in ...` or `invalid sector recording name ...`
   means the job could not read the whole directory or found a filename
   outside the exact date format. Follow the sector recording stop above.
@@ -3214,8 +3242,9 @@ including a file whose directory sync failed after the hard link.
   every hop, not only the first; each recording names the URL its body was
   actually read from.
 - **Sector labels for a past session**: `sectors` refuses a fetch for a session
-  that is no longer the latest one, before fetching and again once every download
-  has finished, and the encoder refuses a sector recording
+  that is no longer the latest one, before each source is asked and as soon as a
+  download finishes or fails late (so a late first file is never reported as a
+  source that is down), and the encoder refuses a sector recording
   fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit
