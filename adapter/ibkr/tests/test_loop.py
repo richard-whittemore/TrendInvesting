@@ -8,11 +8,13 @@ out once and IBKR's reports on it come back as inputs. Synthetic figures
 only; nothing here reaches IBKR.
 """
 import contextlib
+import errno
 import fcntl
 import hashlib
 import io
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -5478,36 +5480,236 @@ class LoopTests(unittest.TestCase):
                 self.assertIn("order tw-paper-1 not settled: its last decision records run {!r}".format(run),
                               printed.getvalue())
 
+    def engine_lock_fixture(self):
+        self.setUp()
+        self.left_waiting_by_the_first_run("session:1", commits=True)
+        pending = PendingInput(self.pending)
+        other = json.loads((TESTDATA / "never_sent.jsonl").read_text())
+        other["log"] = "other.log"
+        pending.write_never_sent([other])
+        self.engine_lock = Path(self.dir.name) / "engine.lock"
+        self.real_open, self.real_flock, self.real_fstat = os.open, fcntl.flock, os.fstat
+        return pending
+
+    def change_engine_lock(self, change):
+        lock = self.engine_lock
+        displaced = lock.with_suffix(".lock.displaced")
+        if change == "unlink":
+            lock.unlink()
+        elif change == "hardlink":
+            os.link(lock, displaced)
+        else:
+            lock.rename(displaced)
+            if change == "symlink":
+                lock.symlink_to(displaced)
+                return
+            # A resumed engine holds a different inode. Both still have
+            # one link, so only the identity check can tell (ADR 0019).
+            fd = self.real_open(lock, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+            self.addCleanup(os.close, fd)
+            self.real_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            old, new = displaced.stat(), lock.stat()
+            self.assertEqual((old.st_nlink, new.st_nlink), (1, 1))
+            self.assertFalse(os.path.samestat(old, new))
+
+    @contextlib.contextmanager
+    def watch_engine_lock(self, pending, *, refused, after_lock=None, fail_at=None, expect_flock=True):
+        """Check lock release and the settlement evidence even when the CLI handles the refusal (ADR 0019)."""
+        def evidence():
+            files = (pending.never_sent_path, pending.handover_path, pending.decisions_path,
+                     pending.run_path, pending.path + OUTBOX_SUFFIX, pending.path)
+            return {p: (p.lstat().st_ino, p.read_bytes()) for p in map(Path, files) if os.path.lexists(p)}
+
+        attempts, fds, flocks = [], [], []
+        inspections = 0
+        io_error = OSError(errno.EIO, "inspection failed")
+
+        def inspecting(fd):
+            nonlocal inspections
+            if fd in fds:
+                inspections += 1
+                if inspections == fail_at:
+                    raise io_error
+            return self.real_fstat(fd)
+
+        def opening(path, flags, *args, **kwargs):
+            if path != str(self.engine_lock):
+                return self.real_open(path, flags, *args, **kwargs)
+            try:
+                fd = self.real_open(path, flags, *args, **kwargs)
+            except OSError:
+                attempts.append((flags, True))
+                raise
+            attempts.append((flags, False))
+            fds.append(fd)
+            return fd
+
+        def locking(fd, operation):
+            if fd not in fds:
+                return self.real_flock(fd, operation)
+            flocks.append(operation)
+            if fail_at == "flock":
+                raise OSError(errno.ENOLCK, "lock failed")
+            self.real_flock(fd, operation)
+            if after_lock and operation & fcntl.LOCK_SH:
+                self.change_engine_lock(after_lock)
+
+        before = evidence()
+        with (mock.patch.object(relay_module.os, "open", opening),
+              mock.patch.object(relay_module.os, "fstat", inspecting),
+              mock.patch.object(relay_module.fcntl, "flock", locking),
+              mock.patch.object(Outbox, "strike_all", autospec=True, side_effect=Outbox.strike_all) as strike):
+            yield attempts, io_error
+
+        for fd in fds:
+            with self.assertRaises(OSError) as closed:
+                os.fstat(fd)
+            self.assertEqual(closed.exception.errno, errno.EBADF)
+        held = relay_module._lock(pending.lock_path)
+        self.assertIsNotNone(held)
+        os.close(held)
+        self.assertEqual(len(attempts), 1)
+        _, raised = attempts[0]
+        self.assertEqual(len(fds), 0 if raised else 1)
+        if refused:
+            strike.assert_not_called()
+            self.assertEqual(evidence(), before)
+        else:
+            strike.assert_called_once()
+            self.assertEqual(inspections, 3)
+        if isinstance(fail_at, int):
+            self.assertEqual(inspections, fail_at)
+        self.assertEqual(flocks, [fcntl.LOCK_SH | fcntl.LOCK_NB] if expect_flock else [])
+
+    def check_engine_lock(self, pending, diagnostic, *, after_lock=None, withdrawal=False, fail_at=None,
+                          expect_flock=True):
+        prior = pending.never_sent()[0]
+        with self.watch_engine_lock(pending, refused=bool(diagnostic), after_lock=after_lock,
+                                    fail_at=fail_at, expect_flock=expect_flock) as (attempts, io_error):
+            if diagnostic:
+                with self.assertRaises(ResolveRefused) as refused:
+                    settle_ended_run(pending, self.engine_log, "owner", "the run ended")
+                self.assertIn(str(self.engine_lock), str(refused.exception))
+                self.assertIn(diagnostic, str(refused.exception))
+                self.assertIn("nothing is settled", str(refused.exception))
+                self.assertNotIn("the adapter's", str(refused.exception))
+                if isinstance(fail_at, int):
+                    self.assertIs(refused.exception.__cause__, io_error)
+            else:
+                settle_ended_run(pending, self.engine_log, "owner", "the run ended")
+        if not diagnostic and withdrawal:
+            self.assertEqual(pending.never_sent(), [prior])
+        elif not diagnostic:
+            other, settled = pending.never_sent()
+            self.assertEqual(other, prior)
+            self.assertEqual((settled["log"], settled["retirement"]["client_order_id"]), ("engine.log", "tw-paper-1"))
+            [decision] = pending.decisions()
+            self.assertEqual((decision["client_order_id"], decision["decision"]),
+                             ("tw-paper-1", relay_module.DECIDE_NEVER_SENT))
+        return attempts[0]
+
+    def test_settle_ended_run_refuses_an_engine_lock_replaced_while_it_is_locked(self):
+        for change in ("replace", "symlink", "unlink", "hardlink", None):
+            with self.subTest(change=change):
+                pending = self.engine_lock_fixture()
+                diagnostic = "not a regular file" if change == "symlink" else "changed"
+                with mock.patch.object(relay_module, "_settle_ended_run", wraps=relay_module._settle_ended_run) as read:
+                    self.check_engine_lock(pending, diagnostic if change else None, after_lock=change)
+                self.assertEqual(read.call_count, 0 if change else 1)
+
+    def test_settle_ended_run_refuses_a_non_regular_engine_lock_without_blocking(self):
+        def timed_out(signum, frame):
+            self.fail("blocked on FIFO {}".format(self.engine_lock))
+
+        for kind in ("fifo", "symlink", "dangling-symlink", "directory", None):
+            with self.subTest(kind=kind), contextlib.ExitStack() as cleanup:
+                pending = self.engine_lock_fixture()
+                lock = self.engine_lock
+                if kind:
+                    lock.unlink()
+                if kind == "fifo":
+                    os.mkfifo(lock)
+                    previous = signal.signal(signal.SIGALRM, timed_out)
+                    cleanup.callback(signal.signal, signal.SIGALRM, previous)
+                    signal.alarm(5)
+                    cleanup.callback(signal.alarm, 0)
+                elif kind == "directory":
+                    lock.mkdir()
+                elif kind:
+                    target = lock.with_suffix(".target")
+                    if kind == "symlink":
+                        target.touch()
+                    lock.symlink_to(target)
+                flags, raised = self.check_engine_lock(pending, "not a regular file" if kind else None,
+                                                       expect_flock=kind is None)
+                self.assertEqual(raised, kind in ("symlink", "dangling-symlink"))
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                self.assertTrue(flags & os.O_NONBLOCK)
+
+    def test_settle_ended_run_refuses_an_engine_lock_replaced_before_it_writes(self):
+        for withdrawal, change in ((False, "replace"), (False, "unlink"), (False, None),
+                                   (True, "replace"), (True, None)):
+            with self.subTest(withdrawal=withdrawal, change=change):
+                pending = self.engine_lock_fixture()
+                if withdrawal:
+                    # An owner correction leaves no decisions to record. The
+                    # first write withdraws the settlement (ADR 0019).
+                    settle_ended_run(pending, self.engine_log, "owner", "the run ended")
+                    self.assertEqual(len(pending.never_sent()), 2)
+                    self.assertEqual(relay_main(["resolve", self.pending, "tw-paper-1", "--sent", "--reason",
+                                                 "IBKR shows it filled"]), 0)
+                hook = "_never_sent_evidence" if withdrawal else "_retirements_of"
+                original = getattr(relay_module, hook)
+
+                def classified(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if change:
+                        self.change_engine_lock(change)
+                    return result
+
+                with mock.patch.object(relay_module, hook, side_effect=classified) as classify:
+                    self.check_engine_lock(pending, "changed" if change else None, withdrawal=withdrawal)
+                classify.assert_called_once()
+
+    def test_settle_ended_run_refuses_and_closes_the_engine_lock_on_every_error(self):
+        for fail_at in (1, 2, 3, "flock", None):
+            with self.subTest(fail_at=fail_at):
+                pending = self.engine_lock_fixture()
+                diagnostic = "cannot be locked" if fail_at == "flock" else "cannot be inspected"
+                self.check_engine_lock(pending, diagnostic if fail_at else None, fail_at=fail_at,
+                                       expect_flock=fail_at != 1)
+
     def test_settle_ended_run_is_refused_while_the_ended_runs_engine_still_holds_its_instance_lock(self):
         # The engine holds an exclusive lock on one file in its state folder
         # for as long as it runs, whatever log it writes (cmd/engine
         # lockInstance): here it has resumed the run into another log, so
         # the ended log itself is not held, and the run has still not ended.
         # Nothing is settled for it (fail closed, AGENTS.md).
-        self.left_waiting_by_the_first_run("session:1", commits=True)
-        lock = str(Path(self.dir.name) / "engine.lock")
+        pending = self.engine_lock_fixture()
+        lock = str(self.engine_lock)
         held = os.open(lock, os.O_RDWR)
         fcntl.flock(held, fcntl.LOCK_EX)
         try:
             printed = io.StringIO()
-            with contextlib.redirect_stderr(printed):
+            with self.watch_engine_lock(pending, refused=True), contextlib.redirect_stderr(printed):
                 self.assertEqual(self.settle_ended_run(), 1)
             self.assertIn("still runs", printed.getvalue())
             self.assertIn(lock, printed.getvalue())
         finally:
             os.close(held)
-        self.assertEqual(PendingInput(self.pending).never_sent(), [])
-        # With no instance lock at all, no engine of this build wrote the
-        # folder, so whether its run ended cannot be proved: refused too.
+        # Without the instance lock the run's end cannot be proved (ADR 0019).
         os.remove(lock)
         printed = io.StringIO()
-        with contextlib.redirect_stderr(printed):
+        with self.watch_engine_lock(pending, refused=True, expect_flock=False), contextlib.redirect_stderr(printed):
             self.assertEqual(self.settle_ended_run(), 1)
-        self.assertIn(lock, printed.getvalue())
-        self.assertEqual(PendingInput(self.pending).never_sent(), [])
+        self.assertIn(lock + " does not exist", printed.getvalue())
+        self.assertIn("This command neither creates nor withdraws a settlement", printed.getvalue())
+        self.assertIn("any prior evidence that applies still stands", printed.getvalue())
+        self.assertNotIn("stays attempted", printed.getvalue())
         Path(lock).touch()
-        self.assertEqual(self.settle_ended_run(), 0)
-        self.assertEqual(len(PendingInput(self.pending).never_sent()), 1)
+        with self.watch_engine_lock(pending, refused=False):
+            self.assertEqual(self.settle_ended_run(), 0)
+        self.assertEqual(len(pending.never_sent()), 2)
 
     def test_settle_ended_run_repairs_a_torn_last_line(self):
         # A write cut short (a power loss under an appending writer) leaves a
