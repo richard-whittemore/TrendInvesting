@@ -674,20 +674,37 @@ class MainTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertTrue((self.dir / "engine-2.json").exists())
 
+    def test_unsafe_or_incomplete_flags_fail_before_any_go_command(self):
+        for flag in ("-args", "--args", "-c", "--c", "-c=true", "--c=1", "-skip", "--test.run", "-test.count",
+                     "--timeout", "-tags", "-covermode", "-p", "-exec", "-blockprofilerate"):
+            with self.subTest(flag=flag), mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal"):
+                args = self.command(select=1, flags=[*FLAGS, flag])[2:]
+                with self.assertRaises(run.ShardError) as error:
+                    run.main(args)
+                go.assert_not_called()
+                self.assertIn(flag, str(error.exception))
+
+    def test_listing_keeps_flag_values_that_look_like_output_flags(self):
+        result = self.run_main(select=1, flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listing, = [args for args in self.invocations() if "-list" in args]
+        self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v"])
+
     def test_a_selected_shard_runs_its_tests_even_with_a_cached_result(self):
         # -count=1 comes first, where no caller flag can take it as a value; a
         # caller's own count comes later and wins.
         for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-tags", "count"],
-                      ["-skip", "-count=2"], ["-buildvcs", "-skip", "-count=2"], ["-c", "-count=3"],
-                      ["-args", "-test.skip", "-count=2"]):
+                      ["-skip", "-count=2"], ["-buildvcs", "-skip", "-count=2"], ["-skip", "--"],
+                      ["--skip", "-c"], ["-test.skip", "--args"], ["--test.skip", "-args"]):
             with self.subTest(extra=extra):
                 self.log.unlink(missing_ok=True)
                 result = self.run_main(select=1, flags=[*FLAGS, *extra])
                 self.assertEqual(result.returncode, 0, result.stderr)
                 shard = [args for args in self.invocations() if "-run" in args]
                 self.assertEqual(len(shard), 1)
-                self.assertEqual(shard[0][:2], ["test", "-count=1"])
-                self.assertEqual(shard[0][2:2 + len(FLAGS) + len(extra)], [*FLAGS, *extra])
+                profile, = [arg for arg in shard[0] if arg.startswith("-coverprofile=")]
+                self.assertEqual(shard[0], ["test", "-count=1", *FLAGS, *extra, profile,
+                                            "-run", "^(TestA|TestC)$", "./cmd/engine"])
 
     def test_all_leaves_the_count_to_the_caller(self):
         result = self.run_main()

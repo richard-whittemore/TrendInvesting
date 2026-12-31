@@ -765,6 +765,14 @@ with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
+Pass `go test` flags after the runner's `--` separator. Before starting
+even `go list`, the runner rejects `-args` and `--args`, which would send
+the runner's own arguments to the test binary, and `-c` and `--c`, which
+would compile the tests without running them. It also rejects a flag
+that requires a value if none follows. Without `=`, such a flag takes
+the next argument as its value even if it looks like a flag. For example,
+`-skip --` and `-skip -c` keep their literal skip patterns.
+
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
 (supervisor decision 2026-12-31 12:35Z). If the tests pass but take more
 than 12 minutes, GitHub Actions shows a warning annotation on the run page

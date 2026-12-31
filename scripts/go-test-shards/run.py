@@ -51,9 +51,49 @@ ENGINE_FAIL_MINUTES = 14
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
 
+# Only flags forwarded to the test binary also accept the `test.` prefix
+# (Go's cmd/go/internal/test/flagdefs.go and docs/development.md, "Sharded Go tests").
+TEST_VALUE_FLAGS = {
+    "bench", "benchtime", "blockprofile", "blockprofilerate", "count", "coverprofile", "cpu",
+    "cpuprofile", "fuzz", "fuzzminimizetime", "fuzztime", "list", "memprofile", "memprofilerate",
+    "mutexprofile", "mutexprofilefraction", "outputdir", "parallel", "run", "shuffle", "skip",
+    "timeout", "trace",
+}
+VALUE_FLAGS = TEST_VALUE_FLAGS | {"test." + name for name in TEST_VALUE_FLAGS} | {
+    "C", "asmflags", "buildmode", "compiler", "covermode", "coverpkg", "debug-actiongraph",
+    "debug-runtime-trace", "debug-trace", "exec", "gccgoflags", "gcflags", "installsuffix",
+    "ldflags", "mod", "modfile", "o", "overlay", "p", "pgo", "pkgdir", "tags", "toolexec", "vet",
+}
+
 
 class ShardError(Exception):
     pass
+
+
+def validate_flags(flags):
+    """Check caller flags before go list and return the flags for test discovery
+    (docs/development.md, "Sharded Go tests"). A separate value belongs to its
+    flag even when it looks like another flag or the separator."""
+    listing = []
+    tokens = iter(flags)
+    for token in tokens:
+        if token in ("-json", "-v"):
+            continue  # These wrap or bury the listed names.
+        listing.append(token)
+        if not token.startswith("-"):
+            continue
+        flag = token[2:] if token.startswith("--") else token[1:]
+        name, equals, value = flag.partition("=")
+        if flag == "args":
+            raise ShardError(f"{token} would send the runner's flags to the test binary")
+        if name == "c" and (not equals or value.lower() in ("1", "t", "true")):
+            raise ShardError(f"{token} would compile the tests without running them")
+        if not equals and name in VALUE_FLAGS:
+            argument = next(tokens, None)
+            if argument is None:
+                raise ShardError(f"{token} requires a value")
+            listing.append(argument)
+    return listing
 
 
 def parse_list(output):
@@ -345,11 +385,9 @@ def go(args):
         raise ShardError(f"go {' '.join(args)} failed (exit status {e.returncode})")
 
 
-def list_shards(a, flags, times, tmp):
+def list_shards(a, list_flags, times, tmp):
     # -list builds the test binary with the same flags, so the shards
     # reuse its compiled packages.
-    # -json and -v would wrap or bury the listed names.
-    list_flags = [f for f in flags if f not in ("-json", "-v")]
     lister = Job(f"go test -list {a.shard_package}", None,
                  ["go", "test", *list_flags, "-coverprofile=" + os.path.join(tmp, "list.out"), "-list", ".",
                   a.shard_package], listing=True)
@@ -395,7 +433,7 @@ def main(argv):
     p.add_argument("--times", type=Path, metavar="FILE")
     p.add_argument("flags", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
-    flags = [f for f in a.flags if f != "--"]
+    flags = a.flags[1:] if a.flags[:1] == ["--"] else a.flags
     if a.shards < 1:
         raise ShardError("--shards must be at least 1")
     if a.check_manifests is not None:
@@ -424,6 +462,7 @@ def main(argv):
         if not a.select.isdecimal() or not 1 <= int(a.select) <= a.shards:
             raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
         selected = int(a.select)
+    list_flags = validate_flags(flags)
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action
@@ -443,7 +482,7 @@ def main(argv):
         jobs = []
         shards = []
         if a.select != "rest":
-            names, shards = list_shards(a, flags, times, tmp)
+            names, shards = list_shards(a, list_flags, times, tmp)
             if selected is not None and len(shards) != a.shards:
                 raise ShardError(f"expected {a.shards} shards, got {len(shards)}")
 
