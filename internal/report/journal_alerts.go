@@ -92,10 +92,21 @@ func RefuseEntryReconciliation(entries []journal.Entry) error {
 // record or entry, by its journal kind and envelope.
 func refuseInputReconciliation(kind string, envelope *event.Envelope) error {
 	if kind == journal.KindInput && envelope.Type == event.ReconciliationResultEventType {
-		return fmt.Errorf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)
+		return reconciliationInputError{fmt.Sprintf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)}
 	}
 	return nil
 }
+
+// reconciliationInputError is refuseInputReconciliation's refusal. It wraps
+// restart.ErrReconciliationAsInput, so the chain of runs tells an earlier log
+// refused for it from one that cannot be read and never advises restoring
+// over it (AGENTS.md rule 6; docs/manual/alerts-and-dashboard.md, "The
+// history across restarts").
+type reconciliationInputError struct{ message string }
+
+func (e reconciliationInputError) Error() string { return e.message }
+
+func (e reconciliationInputError) Unwrap() error { return restart.ErrReconciliationAsInput }
 
 // journalAlerts builds the shared list in delivery order (ADR 0019,
 // "Alerting"). The reporter refuses unreadable orders. The dashboard

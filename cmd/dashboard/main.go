@@ -699,6 +699,7 @@ func (c *logCache) start(path string) (journal.Recovery, error) {
 	if errors.As(err, &readErr) {
 		return journal.Recovery{}, errUnreadable
 	}
+	err = unverified(err)
 	c.mu.Lock()
 	c.starts[path] = cachedLog{size: info.Size(), modified: info.ModTime(), recovery: recovery, err: err}
 	c.mu.Unlock()
@@ -758,8 +759,33 @@ func (c *logCache) whole(path string) (journal.Recovery, error) {
 	if err != nil {
 		return journal.Recovery{}, errUnreadable
 	}
-	return journal.RecoverLog(bytes.NewReader(raw))
+	recovery, err := journal.RecoverLog(bytes.NewReader(raw))
+	return recovery, unverified(err)
 }
+
+// unverified names err, a refusal of a log the page could read, as a log
+// that does not verify (journalquery.ErrDoesNotVerify), as the reader names
+// damage further into the head log, so damage met while finding the current
+// run is named so too. A read fault is errUnreadable before it gets here, and
+// a log that repeats a key is left as it is: its own refusal, never named
+// damage (docs/runbooks/durable-log.md, "A log that repeats a key").
+func unverified(err error) error {
+	var repeated *journal.RepeatedKeyError
+	if err == nil || errors.As(err, &repeated) {
+		return err
+	}
+	return unverifiedLog{err}
+}
+
+// unverifiedLog is unverified's refusal: it prints and unwraps to the
+// recovery's own error and matches journalquery.ErrDoesNotVerify.
+type unverifiedLog struct{ err error }
+
+func (u unverifiedLog) Error() string { return u.err.Error() }
+
+func (u unverifiedLog) Unwrap() error { return u.err }
+
+func (unverifiedLog) Is(target error) bool { return target == journalquery.ErrDoesNotVerify }
 
 // tiedWhole is whole for a log that ties for the chain's head, kept by its
 // size and modification time. A file that cannot be read is not kept.

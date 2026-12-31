@@ -410,6 +410,39 @@ func TestADirectoryWhoseHeadLogDoesNotVerifyIsItsOwnCard(t *testing.T) {
 	}
 }
 
+// TestADirectoryWhoseFirstCommitDoesNotVerifyIsNamedSo: damage the page
+// meets while it finds the directory's current run, in a log's first
+// committed groups, is named a journal that does not verify, as damage
+// further into the head log is, never "journal unavailable"
+// (journalquery.ErrDoesNotVerify; docs/manual/alerts-and-dashboard.md,
+// "The history across restarts").
+func TestADirectoryWhoseFirstCommitDoesNotVerifyIsNamedSo(t *testing.T) {
+	boost, trad := twoEngineDirs(t)
+	path := filepath.Join(boost, "run1.log")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := bytes.Index(raw, []byte(`{"commit":{"sequence":1,"record_hash":"sha256:`))
+	if at < 0 {
+		t.Fatal("the log has no first commit")
+	}
+	at += len(`{"commit":{"sequence":1,"record_hash":"sha256:`)
+	if raw[at] == '0' {
+		raw[at] = '1'
+	} else {
+		raw[at] = '0'
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := get(newHandlerFor(nil, []string{boost, trad}), http.MethodGet, "/")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "boost: journal does not verify") || !strings.Contains(body, "halted") {
+		t.Fatalf("status %d body %q, want boost's card naming a journal that does not verify, and trad-ira's figures", rec.Code, body)
+	}
+}
+
 func TestADirectoryWhoseHeadLogCannotBeReadIsItsOwnCard(t *testing.T) {
 	boost, trad := twoEngineDirs(t)
 	fail := filepath.Join(boost, "run1.log")

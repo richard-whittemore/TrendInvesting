@@ -1988,7 +1988,9 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // repeats a key (restart.RepeatsKey) gets only the advice to leave it
 // exactly as it is, a stop for a person, and no restore advice at all
 // (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log that repeats a
-// key"). Any other break at an earlier log gets the remedy that first says
+// key"). So does an earlier log that records a reconciliation result as an
+// input (restart.RecordsReconciliationAsInput), which the engine wrote that
+// way, so no backup mends it. Any other break at an earlier log gets the remedy that first says
 // to read the reason for a repeated key, then the restore advice for any
 // other earlier log. A break at a log itself
 // (Previous empty) names no earlier log, so it gets no restore advice: keep
@@ -2002,6 +2004,8 @@ func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	switch {
 	case restart.RepeatsKey(broken):
 		remedy = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\")."
+	case restart.RecordsReconciliationAsInput(broken):
+		remedy = "The engine wrote the earlier log that way, so no backup mends it: leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (AGENTS.md rule 6; docs/manual/alerts-and-dashboard.md, \"The history across restarts\")."
 	case broken.Previous != "":
 		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
 	}

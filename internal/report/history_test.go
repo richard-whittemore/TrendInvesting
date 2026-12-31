@@ -484,4 +484,22 @@ func TestEarlierRunsOfRecoveryRefuseAnEarlierLogHoldingAReconciliationResultAsAn
 	if h.Broken == nil || h.Broken.Run != "run2.log" || h.Broken.Previous != "run1.log" || len(h.Earlier) != 0 {
 		t.Fatalf("broken = %+v, earlier = %d; want broken between run2.log and run1.log with no earlier envelopes", h.Broken, len(h.Earlier))
 	}
+	// The engine wrote that log that way, so no backup mends it: the break
+	// and its alert leave it exactly as it is, a stop for a person, and
+	// never advise restoring over it (AGENTS.md rule 6;
+	// docs/manual/alerts-and-dashboard.md, "The history across restarts").
+	if !restart.RecordsReconciliationAsInput(h.Broken) || !strings.Contains(h.Broken.Reason, "result:run1") {
+		t.Fatalf("the break is not told as an earlier log holding a reconciliation input: %+v", h.Broken)
+	}
+	a := report.HistoryUnavailableAlert("joint", h, day(1))
+	for _, w := range []string{"records a reconciliation result as an input", "leave it exactly as it is and stop for a person", "never restore over it"} {
+		if !strings.Contains(a.Body, w) {
+			t.Errorf("the body lacks %q: %s", w, a.Body)
+		}
+	}
+	for _, never := range []string{"from a backup", "rsync", "cp -p", "chown", "otherwise restore", "cannot be read"} {
+		if strings.Contains(a.Body, never) {
+			t.Errorf("the body says %q: %s", never, a.Body)
+		}
+	}
 }
