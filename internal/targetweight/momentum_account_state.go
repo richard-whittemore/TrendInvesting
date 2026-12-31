@@ -12,6 +12,10 @@ import (
 var (
 	errEarlierGroupUndecided = errors.New("earlier group undecided")
 	errUnsupportedOpening    = errors.New("the Momentum opening builder cannot state this input")
+	// The handler keeps no copy of the book it accepted, so nothing the
+	// opening is given can show that the book it reads is that one
+	// (ADR 0030 §§1–2).
+	errStartingBookUnestablished = errors.New("the Momentum opening cannot establish the accepted approval's starting book")
 )
 
 // MomentumState builds the complete opening after Apply (ADR 0030 §§1–2).
@@ -19,8 +23,7 @@ var (
 func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, error) {
 	return func(r StateResult) (event.AccountStatePayload, error) {
 		in := r.Input
-		approval, err := h.momentumOpeningApproval(r)
-		if err != nil {
+		if err := h.momentumOpeningApproval(r); err != nil {
 			return event.AccountStatePayload{}, err
 		}
 		standing, err := h.momentumOpeningStanding()
@@ -36,18 +39,19 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 			Strategy: event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}},
 			Orders:   []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
 			Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{}, Releases: []event.StateRelease{},
-			CashAccount: []event.StateCashAccount{h.momentum.openingCash()}, Book: momentumOpeningBooks(in, approval),
+			CashAccount: []event.StateCashAccount{h.momentum.openingCash()}, Book: momentumOpeningBooks(),
 		}, nil
 	}
 }
 
-// momentumOpeningStanding projects the gate before any switch, reading or
-// incident. Even a cleared setting would need its evidence, and an opening
-// names no earlier group (ADR 0030 §§2, 4).
+// momentumOpeningStanding projects the gate before any switch, reading,
+// adopted account snapshot or incident. Even a cleared setting would need
+// its evidence, and an opening names no earlier group (ADR 0030 §§2, 4).
 func (h *Handler) momentumOpeningStanding() (event.StateStanding, error) {
 	g := h.gate.StandingSnapshot()
 	if g.KillEngaged || g.KillID != "" || g.LastKillSet || g.LastKill != "" || !g.LastKillAt.IsZero() ||
-		h.gate.HasMarginReading() || g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != event.MarginAlarmClear || g.AlarmID != "" {
+		h.gate.HasMarginReading() || g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != event.MarginAlarmClear || g.AlarmID != "" ||
+		h.momentum.snapshot != nil {
 		return event.StateStanding{}, errors.New("a Momentum opening cannot state switch or reading evidence")
 	}
 	if g.IncidentID != "" || g.State != event.EngineStateNormal || g.OrdersUnknown || len(g.ScopeInstrumentIDs) != 0 ||
@@ -71,9 +75,9 @@ func (r *momentumRun) openingCash() event.StateCashAccount {
 	return c
 }
 
-// The owner's book supports both comparisons at its stated cutoff. Keep
-// whole shares even on D7-F. The gate has no snapshot (ADR 0030 §2).
-func momentumOpeningBooks(in event.Envelope, approval event.OperatorRunApprovedPayload) []event.StateBook {
+// A dry or refused start has no book: every basis is unstated and the gate
+// has no snapshot (ADR 0030 §2).
+func momentumOpeningBooks() []event.StateBook {
 	books := []event.StateBook{{Basis: "cumulative"}, {Basis: "daily"}, {Basis: "gate"}}
 	for i := range books {
 		b := &books[i]
@@ -81,25 +85,18 @@ func momentumOpeningBooks(in event.Envelope, approval event.OperatorRunApprovedP
 		b.InterveningCashlessSnapshotIDs = []string{}
 		b.FillsThroughBasis = []event.StateFillReference{}
 		b.WindowFills = []event.StateFillReference{}
-		if book := approval.StartingBook; book != nil && b.Basis != "gate" {
-			b.SourceID, b.SourceSequence, b.Cutoff = new(in.ID), new(in.Sequence), new(approval.ApprovedAt)
-			b.Currency, b.TotalCashRead, b.TotalCash = new(book.Currency), true, new(book.TotalCash)
-			for _, p := range book.Positions {
-				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
-			}
-		}
 	}
 	return books
 }
 
-// Only an accepted approval can supply a book. The independent acceptance
-// decision stays in the prefix before the state (ADR 0030 §§2–3).
-func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunApprovedPayload, error) {
+// Only a dry calendar or a refused start can open. An accepted approval is
+// checked against the handler and then refused, because its book cannot be
+// established. The acceptance decision stays in the prefix (ADR 0030 §§1–3).
+func (h *Handler) momentumOpeningApproval(r StateResult) error {
 	in := r.Input
-	var a event.OperatorRunApprovedPayload
 	unsupported := fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
 	if h.momentum == nil || in.Sequence != 2 {
-		return a, unsupported
+		return unsupported
 	}
 	// A usable start must belong to this run, down to the build (ADR 0030 §§1, 4).
 	matchesRun := in.ConfigurationHash == h.hash && in.StrategyVersion == h.strategyVersion
@@ -108,52 +105,57 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 		(in.Type == event.OperatorRunApprovedEventType || (in.Type == event.SessionCalendarEventType && h.awaiting)):
 		// The handler restored nothing. Never decode refused facts, but
 		// recovery checks their keys at every depth (ADR 0030 §§2, 4).
-		return a, event.RefuseAmbiguousPayload(in.Type, in.Payload)
+		return event.RefuseAmbiguousPayload(in.Type, in.Payload)
 	case in.Type == event.SessionCalendarEventType && r.ApprovalDisposition == "dry" && h.cfg.Mode == event.TradingModeDryRun && r.Err == nil &&
 		len(r.Decisions) == 0:
 		if !matchesRun {
-			return a, errors.New("dry calendar does not match this Momentum handler")
+			return errors.New("dry calendar does not match this Momentum handler")
 		}
-		return a, event.RefuseAmbiguousPayload(in.Type, in.Payload)
+		return event.RefuseAmbiguousPayload(in.Type, in.Payload)
 	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "accepted" && r.Err == nil && h.approved:
 		if len(r.Decisions) != 1 || r.Decisions[0].Type != event.RunApprovalAcceptedEventType {
-			return a, unsupported
+			return unsupported
 		}
 		// Only the engine records approvals (docs/manual/restart.md, "Resuming after a crash").
 		if in.Source != "engine" {
-			return a, errors.New("accepted approval must come from the engine")
+			return errors.New("accepted approval must come from the engine")
 		}
 		if !matchesRun {
-			return a, errors.New("accepted approval does not match this Momentum handler")
+			return errors.New("accepted approval does not match this Momentum handler")
 		}
 		approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
 		if err != nil {
-			return a, err
+			return err
 		}
 		if err := h.momentumAcceptanceMatches(r.Decisions[0], in); err != nil {
-			return a, err
+			return err
 		}
-		// The book must be the approval the handler accepted (ADR 0030 §§1–3).
+		// The approval must be the one the handler accepted (ADR 0030 §§1–3).
 		if approval.AccountID != h.cfg.AccountID || approval.Momentum == nil ||
 			!reflect.DeepEqual(approval.Momentum.RebalanceInProgress, h.momentum.carried) {
-			return a, errors.New("accepted approval does not match this Momentum handler")
+			return errors.New("accepted approval does not match this Momentum handler")
 		}
 		// The approval link alone cannot identify the committed group
 		// that supplied each fact (ADR 0030 §2).
 		if h.momentum.carried != nil {
-			return a, fmt.Errorf("%s cannot state a Momentum opening: %w for carried rebalance", in.Type, errEarlierGroupUndecided)
+			return fmt.Errorf("%s cannot state a Momentum opening: %w for carried rebalance", in.Type, errEarlierGroupUndecided)
 		}
 		// Its ID and order scope are an earlier run's, which a reference
 		// across runs must name with the earlier group (ADR 0030 §§2, 4).
 		if g := h.gate.StandingSnapshot(); g.IncidentID != "" || approval.IncidentInForce != nil {
-			return a, fmt.Errorf("%s cannot state a Momentum opening: %w for restored incident", in.Type, errEarlierGroupUndecided)
+			return fmt.Errorf("%s cannot state a Momentum opening: %w for restored incident", in.Type, errEarlierGroupUndecided)
 		}
 		if approval.StartingBook == nil {
-			return a, fmt.Errorf("%s cannot state a Momentum opening: %w for comparison basis", in.Type, errEarlierGroupUndecided)
+			return fmt.Errorf("%s cannot state a Momentum opening: %w for comparison basis", in.Type, errEarlierGroupUndecided)
 		}
-		return approval, errors.Join(startingBookRefusals(approval.StartingBook, "Momentum")...)
+		if errs := startingBookRefusals(approval.StartingBook, "Momentum"); len(errs) != 0 {
+			return errors.Join(errs...)
+		}
+		// Even a readable book cannot be shown to be the one the handler
+		// accepted, so the opening stops for a person (ADR 0030 §§1–2).
+		return fmt.Errorf("%s: %w", in.Type, errStartingBookUnestablished)
 	default:
-		return a, unsupported
+		return unsupported
 	}
 }
 
@@ -161,7 +163,9 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 // own decision naming this approval, its account and its carried
 // rebalance (ADR 0030 §§1, 3).
 func (h *Handler) momentumAcceptanceMatches(d, in event.Envelope) error {
-	if d.Source != source || d.ConfigurationHash != h.hash || d.StrategyVersion != h.strategyVersion {
+	// Replay compares the ID and both instants the handler stamps (ADR 0030 §3).
+	if d.ID != "run-approval-accepted:"+in.ID || !d.EventTime.Equal(in.EventTime) || !d.RecordedAt.Equal(in.RecordedAt) ||
+		d.Source != source || d.ConfigurationHash != h.hash || d.StrategyVersion != h.strategyVersion {
 		return errors.New("the run approval acceptance is not this handler's")
 	}
 	p, err := event.DecodeRunApprovalAccepted(d.Payload, d.SchemaVersion)

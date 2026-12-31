@@ -1093,26 +1093,30 @@ seven-day settlement window and an empty fill list. Unsettled proceeds and
 their snapshot time stay null until a reading exists. Every run starts
 with an empty release set.
 
-When Momentum accepts an approval with a starting book and no carried
-rebalance, the daily and cumulative comparisons both start at the approval
-time. They keep the owner's whole shares, even on D7-F, and total cash,
-including zero. The book must be in `USD`, and its cash cannot be IBKR's
-unset marker of either sign or a nonzero subnormal. The gate has no
-snapshot and the holdings earn no fill credit. Tests replay these starts
-and dry calendars byte for byte.
+When Momentum accepts an approval, the recorder always stops before
+committing it or its acceptance, and only the configuration remains. The
+handler keeps no copy of the starting book it accepted, so the builder
+cannot show that the book it is given is that one (ADR 0030 §§1–2).
+Tests replay dry calendars byte for byte.
 
-As for Boost, the dry calendar or accepted approval must match the run's
-configuration hash and full strategy version, including the build, and an
-accepted approval must come from the engine. Its acceptance must name the
-approval's ID, input number and account and the same carried rebalance,
-and it must carry this run's configuration hash, strategy version and the
-target-weight source. The approval itself must name this account, state
-Momentum's facts and carry the same rebalance as its acceptance.
+The builder still checks an accepted approval in full first, so each of
+these stops gives its own reason. As for Boost, the dry calendar or
+accepted approval must match the run's configuration hash and full
+strategy version, including the build, and an accepted approval must come
+from the engine. Its acceptance must name the approval's ID, input number
+and account and the same carried rebalance. It must carry this run's
+configuration hash, strategy version and the target-weight source, the ID
+`run-approval-accepted:` followed by the approval's ID, and the approval's
+event and recording times. The approval itself must name this account,
+state Momentum's facts and carry the same rebalance as its acceptance. Its
+book must be in `USD`, and its cash cannot be IBKR's unset marker of
+either sign or a nonzero subnormal.
 Any opening input, accepted or refused, stops before commit if it repeats a
 key or uses a non-ASCII key at any depth, because recovery would refuse that
 log. So does any opening whose risk gate already holds a kill-switch
-setting, a margin or broker reading, a raised alarm or an incident, since
-the opening cannot name the records behind them (ADR 0030 §§2, 4).
+setting, a margin or broker reading, a raised alarm or an incident, or
+whose handler already adopted an account snapshot, since the opening
+cannot name the records behind them (ADR 0030 §§2, 4).
 
 If Momentum refuses the approval, or refuses a calendar while waiting for
 approval, the writer records an unusable start with no inherited facts.

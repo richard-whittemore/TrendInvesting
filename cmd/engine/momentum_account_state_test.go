@@ -102,13 +102,6 @@ func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
 		want.Start.AcceptedApprovalID = &input.ID
 		want.Standing[0].AcceptedApprovalID = &input.ID
 		compareStartEnvelope(t, input, s.inputs[1])
-		if s.cfg.StrategyID == "momentum" {
-			n++
-			if len(s.probe.prefix) != 1 || s.probe.prefix[0].Type != event.RunApprovalAcceptedEventType {
-				t.Fatal("missing Momentum acceptance")
-			}
-			compareStartEnvelope(t, r.Entries[2].Envelope, replay.Stamp(input, s.probe.prefix[0], 1))
-		}
 	}
 	if len(r.Entries) != n {
 		t.Fatalf("got %d records, want %d", len(r.Entries), n)
@@ -136,17 +129,6 @@ func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
 		cash.Settlement = &event.StateSettlement{WindowDays: 7, FillIDs: []string{}}
 	}
 	want.CashAccount = []event.StateCashAccount{cash}
-	if accepted {
-		book := s.approval.StartingBook
-		for i := range 2 {
-			b := &want.Book[i]
-			b.SourceID, b.SourceSequence, b.Cutoff = &input.ID, new(uint64(2)), &s.approval.ApprovedAt
-			b.Currency, b.TotalCash, b.TotalCashRead = &book.Currency, &book.TotalCash, true
-			for _, p := range book.Positions {
-				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
-			}
-		}
-	}
 	if !reflect.DeepEqual(state, want) {
 		t.Fatalf("opening differs from stated facts: got %s, want %s", d.Payload, startJSON(t, want))
 	}
@@ -169,7 +151,7 @@ func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string)
 func (s *openingStream) refuseThird(t *testing.T) {
 	t.Helper()
 	var in event.Envelope
-	reason := "cannot state"
+	reason := "cannot state this input"
 	if s.cfg.StrategyID == "boost" {
 		s.bar(t)
 		in, reason = s.last(), "unsupported Boost opening state"
@@ -184,12 +166,9 @@ func (s *openingStream) refuseThird(t *testing.T) {
 }
 
 func TestMomentumStatePerRun(t *testing.T) {
-	other := firstFixture(t, "momentum", "empty")
-	other.cfg.AccountID, other.approval.AccountID = "DUOTHER", "DUOTHER"
-	other.cfg.Execution.CashRule, other.cfg.Execution.AccountType = event.CashRuleCashAccount, event.AccountTypeCash
+	other := dryMomentumOpening(t, true)
+	other.cfg.AccountID = "DUOTHER"
 	other.opts.configPath = writeJSON(t, "other.json", other.cfg)
-	other.approval.StartingBook.TotalCash = 0
-	other.opts.approvalPath = writeJSON(t, "other-approval.json", other.approval)
 	checkOpeningStreams(t, other)
 }
 
@@ -197,26 +176,39 @@ func TestStatePerRun(t *testing.T) {
 	t.Run("cross_strategy", func(t *testing.T) { checkOpeningStreams(t, firstFixture(t, "boost", "empty")) })
 }
 
+// A Momentum stream opens dry with a calendar: an accepted Momentum
+// opening always stops (ADR 0030 §§1–2). Boost opens accepted.
+func (s *openingStream) openingInputs(t *testing.T) string {
+	t.Helper()
+	if s.cfg.StrategyID == "boost" {
+		return "accepted"
+	}
+	s.inputs = append(s.inputs, s.calendar(t, 2))
+	return "dry"
+}
+
 func checkOpeningStreams(t *testing.T, other startFixture) {
 	t.Helper()
-	fixtures := []startFixture{firstFixture(t, "momentum", "empty"), other}
+	fixtures := []startFixture{dryMomentumOpening(t, false), other}
 	var isolated [2][]byte
 	for i, f := range fixtures {
 		s := newOpeningStream(t, f, false)
+		disposition := s.openingInputs(t)
 		for _, in := range s.inputs {
 			s.apply(t, in)
 		}
-		isolated[i] = s.checkOpening(t, "accepted")
+		isolated[i] = s.checkOpening(t, disposition)
 		s.refuseThird(t)
 	}
 	streams := []*openingStream{newOpeningStream(t, fixtures[0], false), newOpeningStream(t, fixtures[1], false)}
+	dispositions := []string{streams[0].openingInputs(t), streams[1].openingInputs(t)}
 	for i := range 2 {
 		for _, s := range streams {
 			s.apply(t, s.inputs[i])
 		}
 	}
 	for i, s := range streams {
-		if !bytes.Equal(isolated[i], s.checkOpening(t, "accepted")) {
+		if !bytes.Equal(isolated[i], s.checkOpening(t, dispositions[i])) {
 			t.Fatalf("interleaving changed %s", s.cfg.AccountID)
 		}
 		s.refuseThird(t)
@@ -305,27 +297,27 @@ func replayMomentumOpening(t *testing.T, f startFixture) {
 	t.Helper()
 	s := newOpeningStream(t, f, false)
 	s.apply(t, s.inputs[0])
-	disposition := "accepted"
-	if len(s.inputs) == 1 {
-		s.apply(t, s.calendar(t, 2))
-		disposition = "dry"
-	} else {
-		s.apply(t, s.inputs[1])
-	}
-	crash := bytes.Clone(s.checkOpening(t, disposition))
+	s.apply(t, s.calendar(t, 2))
+	crash := bytes.Clone(s.checkOpening(t, "dry"))
 	resumed := newOpeningStream(t, f, true)
 	startCheck(t, resumeRun(t.Context(), resumed.engine, resumed.rec, readStart(t, crash, false, false)))
-	if !bytes.Equal(crash, resumed.checkOpening(t, disposition)) {
+	if !bytes.Equal(crash, resumed.checkOpening(t, "dry")) {
 		t.Fatal("opening changed on crash replay")
 	}
 }
 
 func checkMissingGroup(t *testing.T, kind, missing string) {
 	t.Helper()
-	f := priorMomentumOpening(t, kind)
+	checkAcceptedStops(t, priorMomentumOpening(t, kind), "earlier group undecided for "+missing)
+}
+
+// The engine accepts the approval but the opening cannot be stated, so only
+// the configuration is committed and the writer stops (ADR 0030 §§1–3).
+func checkAcceptedStops(t *testing.T, f startFixture, reason string) {
+	t.Helper()
 	s := newOpeningStream(t, f, false)
 	s.apply(t, s.inputs[0])
-	s.noCommit(t, s.inputs[1], "earlier group undecided for "+missing)
+	s.noCommit(t, s.inputs[1], reason)
 	if s.probe.cause != nil || len(s.probe.prefix) != 1 || s.probe.prefix[0].Type != event.RunApprovalAcceptedEventType || len(s.probe.builds) != 1 {
 		t.Fatal("approval never accepted at Apply")
 	}
@@ -352,7 +344,7 @@ func TestMomentumFirstState(t *testing.T) {
 	for _, kind := range []string{"dry", "dry_cash_account"} {
 		t.Run(kind, func(t *testing.T) { replayMomentumOpening(t, dryMomentumOpening(t, kind == "dry_cash_account")) })
 	}
-	t.Run("accepted_first", func(t *testing.T) { replayMomentumOpening(t, firstFixture(t, "momentum", "empty")) })
+	t.Run("accepted_first", func(t *testing.T) { checkAcceptedStops(t, firstFixture(t, "momentum", "empty"), unestablishedBook) })
 	for _, kind := range []string{"halted_unscoped", "degraded_scoped"} {
 		t.Run("incident_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "restored incident") })
 	}
@@ -415,7 +407,7 @@ func TestMomentumBookState(t *testing.T) {
 				f.approval.StartingBook.Positions = []event.AccountPosition{{InstrumentID: "AAA", Quantity: 2}, {InstrumentID: "CCC", Quantity: 5}}
 			}
 			f.opts.approvalPath = writeJSON(t, "book.json", f.approval)
-			replayMomentumOpening(t, f)
+			checkAcceptedStops(t, f, unestablishedBook)
 		})
 	}
 	t.Run("refused/prior_basis", func(t *testing.T) { checkMissingGroup(t, "prior_basis", "comparison basis") })
@@ -447,7 +439,7 @@ func TestMomentumBookState(t *testing.T) {
 					TotalCash: 10000, SettledCash: new(10000.0)})
 			}
 			in.PayloadHash = event.HashPayload(in.Payload)
-			s.noCommit(t, in, "cannot state")
+			s.noCommit(t, in, "cannot state this input")
 			if len(s.probe.builds) != 1 || s.probe.cause != nil {
 				t.Fatalf("input did not apply successfully: %v", s.probe.cause)
 			}
@@ -456,22 +448,52 @@ func TestMomentumBookState(t *testing.T) {
 	}
 }
 
+// unestablishedBook is the refusal of every accepted Momentum opening: the
+// handler keeps no copy of the book it accepted (ADR 0030 §§1–2).
+const unestablishedBook = "cannot establish the accepted approval's starting book"
+
 // A validly stamped opening input with an ambiguous key commits nothing past
 // the configuration and delivers nothing, because recovery would refuse the
-// log (ADR 0030 §4).
+// log (ADR 0030 §4). That holds for a dry calendar, a calendar refused while
+// awaiting approval and a refused approval. Only the builder's key check
+// refuses: the handler's own outcome is unchanged.
 func TestMomentumOpeningRefusesAmbiguousKeys(t *testing.T) {
 	for _, c := range []struct{ name, old, replacement, reason string }{
-		{"dry/repeated_key", `{`, `{"source":"x",`, "source"},
+		{"dry/repeated_key", `{`, `{"source":"x",`, `key "source" is stated more than once`},
 		{"dry/nested_repeated_key", `{`, `{"x":{"k":1,"k":2},`, "x.k"},
 		{"dry/non_ascii_key", `{`, `{"ſource":"x",`, "outside ASCII"},
+		{"armed_calendar/repeated_key", `{`, `{"source":"x",`, `key "source" is stated more than once`},
+		{"armed_calendar/nested_repeated_key", `{`, `{"x":{"k":1,"k":2},`, "x.k"},
+		{"armed_calendar/non_ascii_key", `{`, `{"ſource":"x",`, "outside ASCII"},
+		{"refused_approval/repeated_key", `{`, `{"account_id":"DUIRA",`, `key "account_id" is stated more than once`},
+		{"refused_approval/nested_repeated_key", `"currency":"USD"`, `"currency":"USD","currency":"USD"`, "currency"},
+		{"refused_approval/non_ascii_key", `{`, `{"ſtarting_book":null,`, "outside ASCII"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := newOpeningStream(t, dryMomentumOpening(t, false), false)
+			kind, _, _ := strings.Cut(c.name, "/")
+			f := dryMomentumOpening(t, false)
+			if kind != "dry" {
+				f = firstFixture(t, "momentum", "empty")
+			}
+			s := newOpeningStream(t, f, false)
 			s.apply(t, s.inputs[0])
 			in := s.calendar(t, 2)
-			in.Payload = []byte(strings.Replace(string(in.Payload), c.old, c.replacement, 1))
+			if kind == "refused_approval" {
+				in, s.probe.reject = s.inputs[1], true
+			}
+			raw := strings.Replace(string(in.Payload), c.old, c.replacement, 1)
+			if raw == string(in.Payload) {
+				t.Fatalf("payload lacks %s", c.old)
+			}
+			in.Payload = []byte(raw)
 			in.PayloadHash = event.HashPayload(in.Payload)
 			s.noCommit(t, in, c.reason)
+			if len(s.probe.builds) != 1 || (kind == "dry") != (s.probe.cause == nil) {
+				t.Fatalf("input did not reach the builder with the handler's outcome: %v", s.probe.cause)
+			}
+			if kind == "armed_calendar" {
+				requireText(t, s.probe.cause, "before the owner's approval")
+			}
 			s.configOnly(t)
 		})
 	}
