@@ -669,11 +669,13 @@ with four `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
-Each `cmd/engine` shard has a 12-minute wall-time budget, enforced locally
-and on both CI architectures for ready pull requests and pushes to `main`.
-The runner times each shard's `go test -run` process separately, excluding
+The 12-minute wall-time budget applies only to a single `cmd/engine` shard
+(`--select K`), as run on both CI architectures for ready pull requests and
+pushes to `main`. Local `make test` and `make check` use `--select all`, where
+the shards share processors and the budget does not apply.
+The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). It checks the budget
-after Go exits. It reports Go's output and exit status for failed tests. If a passing
+after Go exits and reports Go's output and exit status for failed tests. If a passing
 shard took more than 12 minutes, the runner fails before writing the
 profile or manifest and reports a message like this one.
 
@@ -742,13 +744,18 @@ in name order, keeping the other entries and two decimal places.
 The current file uses relative weights. The local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
-To account for differences between local and CI costs, the weights use
-the partition from CI run `52866168997`. Each group's total is proportional
-to its slower amd64 or arm64 package time, with shard 3's local seconds
-as the reference. Within each group, measured tests retain their relative
-costs. Three Git fixture tests keep their previous weights. Tests added
-since that CI run use their local seconds. Check actual wall time on both
-architectures after a refresh.
+The weights use the partition from CI run `52866168997`, which started
+on 2026-12-30 UTC. These are the `cmd/engine` package times in seconds
+from that run, before rebalancing.
+
+| Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
+|---|---:|---:|---:|---:|
+| amd64 | 339.238 | 426.694 | 1132.448 | 413.491 |
+| arm64 | 318.365 | 692.403 | 1010.480 | 505.314 |
+
+Shard 3 supplied the reference scale of 574.00 local seconds per 1132.448
+CI seconds. Three unmeasured Git fixture tests kept their previous weights.
+Tests added since that CI run use their local seconds.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
@@ -762,6 +769,22 @@ so it fits in one invocation. Replace the file only if both commands succeed.
   mv "$dir/engine-times.json.new" "$dir/engine-times.json"
 )
 ```
+
+The refreshed file contains raw local seconds. Before merging, rescale it
+and verify the new partition.
+
+1. Run CI on both architectures with the refreshed file. Save the partition
+   from a successful shard's `engine-K.json` and record the date and each
+   shard's `cmd/engine` package time on both architectures.
+2. For each group in that partition, take the larger of its two CI times.
+   Multiply it by the ratio of shard 3's local total to shard 3's larger CI
+   time **from this run** to get the group's target weight.
+3. Subtract any fixed weights for unmeasured tests from the target. Divide
+   the remainder by the sum of the group's measured local seconds. Multiply
+   each measured time in the group by that factor and round to two decimal
+   places in `engine-times.json`.
+4. Rerun CI with the scaled weights and check each shard's wall time on
+   both architectures against the 12-minute budget.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already

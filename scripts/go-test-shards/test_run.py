@@ -606,12 +606,17 @@ class MainTest(unittest.TestCase):
         self.assertIn("FAIL: ./cmd/engine shard 2/2", result.stderr)
         self.assertFalse(self.profile.exists())
 
-    def test_slow_shard_is_reported_alongside_a_failing_sibling(self):
+    def test_all_merges_coverage_even_when_shards_exceed_the_ci_budget(self):
+        result = self.timed_run("all", 800)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("engine.go:1.1,2.2 1 2", self.profile.read_text())
+
+    def test_all_reports_a_failing_shard_without_a_rebalance_message(self):
         result = self.timed_run("all", 800, STANDIN_FAIL="TestB")
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL: ./cmd/engine shard 2/2", result.stderr)
-        self.assertIn("shard 1 took ", result.stderr)
-        self.assertEqual(result.stderr.count("rebalance engine-times.json"), 1)
+        self.assertNotIn("rebalance engine-times.json", result.stderr)
         self.assertFalse(self.profile.exists())
 
     def test_rest_skips_even_the_engine_listing(self):

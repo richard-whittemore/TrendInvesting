@@ -44,7 +44,7 @@ OTHER = re.compile(r"^(Benchmark\w*|ok\s+\S+(\s.*)?|\?\s+\S+\s+\[no test files\]
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 # Seconds from the ending's TERM to the KILL of any go test still running.
 GRACE = 10.0
-# Wall time per engine shard, excluding the listing (docs/development.md, "Sharded Go tests").
+# Wall time for a single selected engine shard, excluding the listing (docs/development.md, "Sharded Go tests").
 ENGINE_BUDGET_MINUTES = 12
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
@@ -441,7 +441,7 @@ def main(argv):
             profile = os.path.join(tmp, f"shard{i}.out")
             jobs.append(Job(f"{a.shard_package} shard {i + 1}/{len(shards)} ({len(shard)} tests)", profile,
                             ["go", "test", *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
-                             a.shard_package], engine_shard=i + 1 if sharded.endswith("/cmd/engine") else None))
+                             a.shard_package], engine_shard=selected if sharded.endswith("/cmd/engine") else None))
         run_jobs(jobs, tmp)
         failed = [job.label for job in jobs if job.problem]
         if failed:
