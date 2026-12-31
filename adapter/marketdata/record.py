@@ -170,11 +170,12 @@ class RowSpool:
 
     def add(self, row):
         """Spools one row, its canonical text encoded and written a piece at a
-        time so a large row is never held whole as text. A row JSON cannot
+        time (_canonical_pieces) so a large row, or one long string in it, is
+        never held whole as text. A row JSON cannot
         encode fails here, before anything is installed; the count and digest
         cover only rows added whole, so its partial text fails the replay."""
         digest = self._digest.copy()
-        for chunk in _CANONICAL.iterencode(row):
+        for chunk in _canonical_pieces(row):
             data = chunk.encode()
             digest.update(data)
             self._file.write(data)
@@ -185,10 +186,11 @@ class RowSpool:
     def replay(self, digest, f):
         """Writes the spooled rows, in the order added, to ``f`` in the
         recording file's form, separated as write separates them, feeding
-        their canonical text to ``digest``. A row whose canonical text is
-        within MAX_VALUE_BYTES is decoded once; a longer one, which the
-        recording's check refuses whatever else it holds, is copied a piece
-        at a time and never held whole. Raises Corrupt, before anything is
+        their canonical text to ``digest``. A row whose text in the file is
+        surely within MAX_VALUE_BYTES is decoded once; one that may be longer
+        (the file's text adds a space after each comma and colon) is copied a
+        piece at a time, never decoded or held whole, and the recording's
+        check refuses it if it is longer. Raises Corrupt, before anything is
         installed, unless the file holds exactly the rows added: the same
         count and SHA-256, every row ending in its newline."""
         self._file.flush()
@@ -200,25 +202,29 @@ class RowSpool:
                 if count:
                     digest.update(b",")
                     f.write(", ")
-                if line.endswith(b"\n"):
+                # The file's text adds at most one space per comma and colon.
+                ends = line.endswith(b"\n")
+                if ends and len(line) - 1 + line.count(b",") + line.count(b":") <= MAX_VALUE_BYTES:
                     digest.update(line[:-1])
                     f.write(_FILE.encode(json.loads(line[:-1])))
-                elif len(line) <= MAX_VALUE_BYTES:
+                elif not ends and len(line) <= MAX_VALUE_BYTES:
                     raise Corrupt("the row spool does not hold the rows added to it: its last row has no "
                                   "newline; nothing installed")
                 else:
                     spaced = _Spaced()
-                    while not line.endswith(b"\n"):
-                        digest.update(line)
-                        for at in range(0, len(line), CHUNK):
-                            f.write(spaced.feed(line[at:at + CHUNK]))
+                    while True:
+                        body = line[:-1] if ends else line
+                        digest.update(body)
+                        for at in range(0, len(body), CHUNK):
+                            f.write(spaced.feed(body[at:at + CHUNK]))
+                        if ends:
+                            break
                         line = self._file.readline(CHUNK)
                         if not line:
                             raise Corrupt("the row spool does not hold the rows added to it: its last row has "
                                           "no newline; nothing installed")
                         check.update(line)
-                    digest.update(line[:-1])
-                    f.write(spaced.feed(line[:-1]))
+                        ends = line.endswith(b"\n")
                 count += 1
         except (ValueError, RecursionError) as e:   # altered text; the digest check would refuse it too
             raise Corrupt("the row spool does not hold the rows added to it: row {} is not canonical JSON ({}); "
@@ -241,6 +247,72 @@ class RowSpool:
                 raise
             failure.add_note("the row spool could not be closed: {}".format(e.strerror or e))
         return False
+
+
+def _canonical_pieces(o, markers=None):
+    """canonical's text of ``o`` in pieces, as _CANONICAL.iterencode gives
+    it, except that a string, key or value, is escaped CHUNK characters at a
+    time and so never held whole. ASCII escaping is per character, so the
+    pieces join to the same text. Containers, key conversion, sorting and the
+    circular-reference check follow json's pure encoder, so a row it refuses
+    is refused here with the same error at the same point; any other value
+    is left to _CANONICAL.encode, which encodes a number, true, false and
+    null as the pure encoder does and refuses the rest with its error."""
+    if isinstance(o, str):
+        if len(o) <= CHUNK:
+            yield _ESCAPE(o)
+            return
+        yield '"'
+        for at in range(0, len(o), CHUNK):
+            yield _ESCAPE(o[at:at + CHUNK])[1:-1]
+        yield '"'
+        return
+    if not isinstance(o, (list, tuple, dict)):
+        yield _CANONICAL.encode(o)
+        return
+    if not o:
+        yield "[]" if isinstance(o, (list, tuple)) else "{}"
+        return
+    markers = {} if markers is None else markers
+    if id(o) in markers:
+        raise ValueError("Circular reference detected")
+    markers[id(o)] = o
+    if isinstance(o, dict):
+        yield "{"
+        for n, (key, value) in enumerate(sorted(o.items())):
+            if isinstance(key, str):
+                pass
+            elif isinstance(key, (float, int)) or key is None:   # bool is an int
+                key = _CANONICAL.encode(key)
+            else:
+                raise TypeError("keys must be str, int, float, bool or None, not {}".format(key.__class__.__name__))
+            if n:
+                yield ","
+            yield from _canonical_pieces(key)
+            yield ":"
+            yield from _value_pieces(value, markers)
+        yield "}"
+    else:
+        yield "["
+        for n, value in enumerate(o):
+            if n:
+                yield ","
+            yield from _value_pieces(value, markers)
+        yield "]"
+    del markers[id(o)]
+
+
+def _value_pieces(value, markers):
+    """_canonical_pieces of one value in a container, a short string or a
+    scalar given whole, as one piece."""
+    if isinstance(value, str) and len(value) <= CHUNK:
+        return (_ESCAPE(value),)
+    if not isinstance(value, (str, list, tuple, dict)):
+        return (_CANONICAL.encode(value),)
+    return _canonical_pieces(value, markers)
+
+
+_ESCAPE = json.encoder.encode_basestring_ascii
 
 
 # Outside a string, canonical's text and the file's differ only in the

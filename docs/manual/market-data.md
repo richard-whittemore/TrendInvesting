@@ -1031,10 +1031,15 @@ The job keeps its own count and SHA-256 of what it wrote to the temporary
 file, and checks the file against them as it writes the recording. A file
 that has lost a row, gained one, had a value changed or ends partway through
 a row is refused as corrupt ("the row spool does not hold the rows added to
-it") and nothing is installed; the next run fetches the window again. A
-single row larger than the 1 MiB value limit (below) is refused exactly as
-it would be without the temporary file, with the same message, and is
-copied a piece at a time on the way, never held whole.
+it") and that recording is never installed. The two kinds are installed one
+after the other, splits first, so a refused dividend file leaves the
+window's splits recording installed and unchanged; the next run checks it,
+keeps it and fetches only the kind still missing. A single row larger than
+the 1 MiB value limit (below) is refused exactly as it would be without the
+temporary file, with the same message. It is written to and copied from the
+temporary file a piece at a time, never held whole, even when one string in
+it is that long, and so is a row that only the recording's spaces after
+each comma and colon take over the limit.
 
 **Time spent reading actions.** Each stream encoding makes two passes over
 each action recording, one to find the ids it needs and one to read their
