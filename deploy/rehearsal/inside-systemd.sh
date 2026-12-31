@@ -308,6 +308,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with open(posts + ".pages", "a") as f:
+            github_standin.record_page(f, self.path, body)
         if github_standin.handle(self, "POST", body, github_log):
             return
         with open(posts, "a") as f:
@@ -327,6 +329,7 @@ http.server.HTTPServer(("127.0.0.1", 8099), Handler).serve_forever()
 PY
 : >"$probe/posts"
 : >"$probe/posts.bodies"
+: >"$probe/posts.pages"
 systemd-run --quiet --unit=ti-probe-channels python3 "$probe/channels.py" "$probe/posts"
 for _ in $(seq 50); do
   python3 -c 'import socket; socket.create_connection(("127.0.0.1", 8099), 1)' 2>/dev/null && break
@@ -390,6 +393,7 @@ test "$(sed -n 1p "$reports/hook-instances")" = "$engine $run1" ||
   fail "the hook was given '$(sed -n 1p "$reports/hook-instances")', want '$engine $run1' (%i and MONITOR_INVOCATION_ID)"
 { test "$(ntfy_pages)" = 1 && test "$(pushover_pages)" = 1; } || fail "the first failed run did not page each channel once"
 { test "$(github_issues)" = 1 && test "$(github_comments)" = 0; } || fail "the first failed run did not open one GitHub issue without reminders"
+python3 -I /deploy/rehearsal/github_standin.py 1 "unit-failed:$engine/$run1" || fail "the first run's GitHub incident is not open"
 decoded_bodies | grep -q "$engine failed" || fail "the page does not name $engine"
 decoded_bodies | grep -q 'marker-A' || fail "the page's reason is not the failed run's own line"
 grep -q "unit-failed:$engine/$run1" "$reports/unit-failures.json" || fail "the record is not keyed by the failed run"
@@ -411,6 +415,7 @@ test "$(sed -n 2p "$reports/hook-instances")" = "$engine $run2" || fail "the sec
 { test "$(github_issues)" = 1 && test "$(github_comments)" = 0; } || fail "a second failed run of one episode notified GitHub again"
 { test "$(ntfy_pages)" = 1 && test "$(pushover_pages)" = 1; } ||
   fail "a second failed run of one episode paged again (ntfy $(ntfy_pages), Pushover $(pushover_pages))"
+python3 -I /deploy/rehearsal/github_standin.py 1 "unit-failed:$engine/$run1" || fail "the first run's GitHub incident is not open"
 pass "a unit that fails again before any firing saw it well is one episode: no second page"
 
 # A reporter firing that samples the engine not failed ends the episode
@@ -535,18 +540,13 @@ rehearse_maintenance_window
 . /deploy/rehearsal/network-watchdog.sh
 rehearse_network_watchdog
 
-# A start refused while the unit is already failed: systemd 255 does not
-# start OnFailure= for it, so only the reporter's firing, which keys by the
-# new invocation, can page it.
-before=$(instances)
-run3=$(run_of)
-fail_engine
-sleep 2
-if test "$(instances)" = "$before" && test "$(run_of)" != "$run3"; then
-  note "a start refused while $engine was already failed did not start the hook (new invocation $(run_of)); the reporter's next firing pages it"
-else
-  note "systemd started the hook for a start refused while $engine was already failed"
-fi
+# docs/manual/server.md, "A failed unit": the reporter also checks failures
+# because a refused start from failed need not fire OnFailure=.
+new_episode
+test ! -e "$probe/engine.env" || fail "the refused-start drill needs a missing EnvironmentFile"
+rehearse_failed_restart "$engine" "$hook" "$reports"
+pass "a second refused start of the already-failed $engine has a new invocation and starts no hook"
+
 # After the unlock the reporter's own unit is no longer refused (a start that
 # exits 0 is not an assertion failure; a finished oneshot is unloaded, so its
 # journal is what is read). The server is

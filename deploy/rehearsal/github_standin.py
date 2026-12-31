@@ -8,8 +8,11 @@ data only (ADR 0019, "Alerting"; docs/manual/alerts-and-dashboard.md,
 "Alerts as GitHub Issues").
 """
 
+import hashlib
+import http.client
 import json
 import re
+import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
 PREFIX = "/gh"
@@ -72,8 +75,25 @@ def handle(handler, method, body, log):
         elif issue is not None and sub is None and method == "GET":
             status, out = 200, _issue_json(issue)
         elif issue is not None and sub is None and method == "PATCH":
-            issue["state"] = json.loads(body or b"{}").get("state", issue["state"])
-            status, out = 200, _issue_json(issue)
+            # Only the close the reporter makes (cmd/reporter/issues.go,
+            # CloseIssue) is applied: a JSON object whose state, if given, is
+            # "open" or "closed". state_reason is accepted and not kept (the
+            # stand-in records no reason). A body that is not such an object,
+            # another state or any other field is refused with 422, never
+            # dropped and never left unanswered.
+            try:
+                change = json.loads(body)
+            except ValueError:
+                change = None
+            if (
+                isinstance(change, dict)
+                and set(change) <= {"state", "state_reason"}
+                and change.get("state", issue["state"]) in ("open", "closed")
+            ):
+                issue["state"] = change.get("state", issue["state"])
+                status, out = 200, _issue_json(issue)
+            else:
+                status, out = 422, {"message": "Validation Failed: the stand-in applies only a state of open or closed"}
         elif issue is not None and sub == "comments" and method == "GET":
             status, out = 200, [{"body": c, "user": {"id": SELF_ID}} for c in issue["comments"]]
         elif issue is not None and sub == "comments" and method == "POST":
@@ -95,3 +115,37 @@ def handle(handler, method, body, log):
     handler.end_headers()
     handler.wfile.write(payload)
     return True
+
+
+def record_page(stream, endpoint, body):
+    """Keep each POST with its body on one line (ADR 0019, "Alerting")."""
+    stream.write(json.dumps([endpoint, body.decode()]) + "\n")
+
+
+MARKER_PREFIX = "<!-- ti-alert-key:"
+
+
+def open_alert(issue, number, key):
+    """Check the original incident by number and key (cmd/reporter/issues.go, issueMarker).
+
+    The reporter reads an issue's first marker (markerIn), so the body must
+    carry exactly one, on a line of its own, and it must be this key's.
+    """
+    marker = MARKER_PREFIX + hashlib.sha256(key.encode()).hexdigest() + " -->"
+    labels = {label["name"] for label in issue["labels"]}
+    body = issue["body"]
+    return (
+        issue["number"] == number and issue["state"] == "open"
+        and "alert" in labels and "alert-resolved" not in labels
+        and body.count(MARKER_PREFIX) == 1
+        and marker in body.splitlines()
+    )
+
+
+if __name__ == "__main__":
+    number = int(sys.argv[1])
+    conn = http.client.HTTPConnection("127.0.0.1", 8099, timeout=5)
+    conn.request("GET", f"{REPO}/issues/{number}")
+    response = conn.getresponse()
+    if response.status != 200 or not open_alert(json.load(response), number, sys.argv[2]):
+        sys.exit("original GitHub alert missing, resolved or closed")
