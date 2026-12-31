@@ -617,6 +617,57 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 	return due
 }
 
+// closesDue reports whether closeForgotten has anything to close at this
+// firing: a GitHub channel, and a close on closeWork's list. The reporter's
+// log names held-back closes only when there are some
+// (alerts-and-dashboard.md, "How an issue closes").
+func closesDue(senders []sender, prefixes, exact []string, seen map[string]bool, repeats map[string]int) bool {
+	if !slices.ContainsFunc(senders, func(s sender) bool { _, ok := s.(*issuesSender); return ok }) {
+		return false
+	}
+	due, _ := closeWork(prefixes, exact, seen, repeats)
+	return len(due) > 0
+}
+
+// closeWork lists the issues closeForgotten closes at this firing: each
+// forgotten GitHub delivery (forgottenIssues) and each pending close
+// (closeTriesKey), less every refused close-retry record, with the reason
+// each refused record closes nothing. Only a forgotten family's close is
+// ever retried: a record of any other family (a damaged state naming an
+// engine-state halt, say) would close that unacknowledged incident's issue,
+// so it is refused, kept and closes nothing, and the alerts are still
+// delivered (ADR 0019, "Alerting"; docs/manual/alerts-and-dashboard.md,
+// "Alerts as GitHub Issues"). A firing drops the record at maxCloseTries and
+// never writes a negative count, so a count out of that range is damage: the
+// key is taken off the list, even when this firing forgot it. Known limit: a
+// damaged record of one of the four retried families is acted on like a
+// real retry. It closes that family's issue even if this channel never
+// delivered it or its fault is back, and the next firing opens a new issue,
+// so nothing goes silent.
+func closeWork(prefixes, exact []string, seen map[string]bool, repeats map[string]int) (due map[string]bool, refusals []string) {
+	due, refused := forgottenIssues(prefixes, exact, seen), map[string]bool{}
+	for _, k := range slices.Sorted(maps.Keys(repeats)) {
+		key, ok := strings.CutPrefix(k, closeTriesKey(""))
+		if !ok {
+			continue
+		}
+		if !closeRetried(key) {
+			refusals = append(refusals, fmt.Sprintf("the close-retry record %s is refused: it names no alert of a family whose close is retried, so it closes nothing", refusedCloseRetry(key)))
+			continue
+		}
+		if n := repeats[k]; n < 0 || n >= maxCloseTries {
+			refusals = append(refusals, fmt.Sprintf("the close-retry record %s is refused: its count %d is out of range, so it closes nothing", refusedCloseRetry(key), n))
+			refused[key] = true
+			continue
+		}
+		due[key] = true
+	}
+	for key := range refused {
+		delete(due, key)
+	}
+	return due, refusals
+}
+
 // keepClosesPending records, with no try spent, the close of each GitHub
 // delivery whose key begins with one of prefixes or is one of exact, before
 // any save of the forget that makes it due. A firing that cannot close it
@@ -663,40 +714,9 @@ func closeForgotten(senders []sender, prefixes, exact []string, line func(string
 		if !ok {
 			continue
 		}
-		due, refused := forgottenIssues(prefixes, exact, seen), map[string]bool{}
-		for _, k := range slices.Sorted(maps.Keys(repeats)) {
-			key, ok := strings.CutPrefix(k, closeTriesKey(""))
-			if !ok {
-				continue
-			}
-			// Only a forgotten family's close is ever retried: a record of
-			// any other family (a damaged state naming an engine-state
-			// halt, say) would close that unacknowledged incident's issue,
-			// so it is refused, kept and closes nothing, and the alerts are
-			// still delivered (ADR 0019, "Alerting";
-			// docs/manual/alerts-and-dashboard.md, "Alerts as GitHub
-			// Issues"). Known limit: a damaged record of one of the four
-			// retried families is acted on like a real retry. It closes that
-			// family's issue even if this channel never delivered it or its
-			// fault is back, and the next firing opens a new issue, so
-			// nothing goes silent.
-			if !closeRetried(key) {
-				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: it names no alert of a family whose close is retried, so it closes nothing", s.name(), refusedCloseRetry(key)))
-				continue
-			}
-			// A firing drops the record at maxCloseTries and never writes a
-			// negative count, so a count out of that range is damage: the
-			// key is taken off the work list, even when this firing forgot
-			// it, and its records are kept and close nothing.
-			if n := repeats[k]; n < 0 || n >= maxCloseTries {
-				failures = append(failures, fmt.Errorf("%s: the close-retry record %s is refused: its count %d is out of range, so it closes nothing", s.name(), refusedCloseRetry(key), n))
-				refused[key] = true
-				continue
-			}
-			due[key] = true
-		}
-		for key := range refused {
-			delete(due, key)
+		due, refusals := closeWork(prefixes, exact, seen, repeats)
+		for _, refusal := range refusals {
+			failures = append(failures, fmt.Errorf("%s: %s", s.name(), refusal))
 		}
 		for _, key := range slices.Sorted(maps.Keys(due)) {
 			drop := func() {

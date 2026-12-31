@@ -274,17 +274,26 @@ restart_case() (
   : >"$reports/hook-instances"
   : >"$reports/engine-shows"
   : >"$reports/hook-samples"
+  : >"$reports/last-queries"
   # After the refused retry the hook is sampled over a settle period; a
   # "late-" fault shows a second hook only at the third sample.
   late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
   # Start three quarters of a second into a tick. Five 950 ms intervals
-  # cross five whole seconds but leave 250 ms for the last two queries
-  # (lightsail-deployment.md, "What was rehearsed, and what was not").
+  # cross five whole seconds but leave 250 ms for the last two queries.
+  # The final list-jobs takes no time, 100 ms, all 250 ms or 300 ms, which
+  # ends past the limit. Each query gets only the time left (lightsail-deployment.md, "What was rehearsed, and what was not").
   settle_now() {
     if test "$fault" = clock-error && test "$naps" = 1; then return 1; fi
     if test "$fault" = overrun && test "$naps" = 1; then echo 6750000000; return; fi
     if test "$fault" = short-sleep && test "$naps" = 4; then echo 5650000000; return; fi
     if test "$fault" = at-limit && test -e "$reports/last-state"; then echo 5750000000; return; fi
+    if test -s "$reports/last-queries"; then
+      case $fault in
+        budget) echo 5600000000; return ;;
+        budget-spent) echo 5750000000; return ;;
+        budget-overrun) echo 5800000000; return ;;
+      esac
+    fi
     echo $((750000000 + naps * 950000000))
   }
   rm -f "$reports/last-state"
@@ -294,12 +303,9 @@ restart_case() (
     test "$naps" -le 10 || fail "the settle period is not bounded"
   }
   timeout() {
+    if test "$naps" = 5; then echo "$5 $3" >>"$reports/last-queries"; fi
     [[ $1 = --foreground && $2 = --kill-after=1 ]] || exit 2
     [[ $3 =~ ^([0-4]\.[0-9]+|5\.0+)$ && ! $3 =~ ^0\.0+$ ]] || exit 2
-    if [[ $fault = budget && $naps = 5 && ! $3 =~ ^0\.250*$ ]]; then
-      echo "expected 0.25 seconds remaining, got $3" >&2
-      exit 2
-    fi
     shift 3
     if [[ $fault = stall-jobs && $2 = list-jobs || $fault = stall-state && $2 = show ]]; then return 124; fi
     "$@"
@@ -342,7 +348,17 @@ restart_case() (
   test "$fault" != ok || test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 6 || fail "the hook was not sampled over the settle period"
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
+expect "final query budgets with no time taken" $'list-jobs 0.25\nshow 0.25' "$(sed 's/0*$//' "$reports/last-queries")"
 restart_case budget || wrong "settle queries did not share the remaining budget"
+expect "final query budgets" $'list-jobs 0.25\nshow 0.15' "$(sed 's/0*$//' "$reports/last-queries")"
+# At or past the limit no show runs, with timeout or without it: the
+# stand-in systemctl leaves last-state when the hook is shown.
+for fault in budget-spent budget-overrun; do
+  if said=$(restart_case "$fault"); then wrong "$fault: accepted a sample after list-jobs exhausted the budget"; fi
+  expect "$fault: no bounded show" "list-jobs 0.25" "$(sed 's/0*$//' "$reports/last-queries")"
+  test ! -e "$reports/last-state" || wrong "$fault: the hook was shown after list-jobs exhausted the budget"
+  expect "$fault: refusal" "REHEARSAL FAIL: cannot query ti-unit-failed@ti-engine@boost.service.service state" "$said"
+done
 if said=$(restart_case short-sleep); then wrong "accepted a fifth sample with only 100 ms left"; fi
 expect "insufficient time for the fifth sleep" "REHEARSAL FAIL: cannot confirm ti-unit-failed@ti-engine@boost.service.service within 5 seconds after retry" "$said"
 for fault in overrun at-limit clock-error stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do

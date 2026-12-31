@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 var sessions = time.Date(2024, time.January, 2, 21, 0, 0, 0, time.UTC)
@@ -210,6 +212,83 @@ func TestDashboardKeepsBothLogNamesForADamagedEarlierLog(t *testing.T) {
 	}
 }
 
+// TestDashboardRefusesAnEarlierLogHoldingAReconciliationResultAsAnInput:
+// the page refuses a log that records a reconciliation result as an input
+// (ADR 0019, "Reconciliation evidence is an input; its consequence is a
+// decision"), so such a log adds no equity or costs as an earlier run
+// either: it is the broken link, on the first read and on a read served
+// from the kept earlier logs alike (docs/manual/alerts-and-dashboard.md,
+// "The history across restarts").
+func TestDashboardRefusesAnEarlierLogHoldingAReconciliationResultAsAnInput(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	result := event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched",
+	}
+	h1 := writeRun(t, dir, "run1.log", approval("", ""), 0, base,
+		input(t, 0, at(1), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "result:run1", result))
+	writeRun(t, dir, "run2.log", approval("run1.log", h1), 2, base.Add(time.Hour))
+	wholeReads := 0
+	readFile := func(path string) ([]byte, error) {
+		if filepath.Base(path) == "run1.log" {
+			wholeReads++
+		}
+		return os.ReadFile(path)
+	}
+	open := func(path string) (io.ReadCloser, error) { return os.Open(path) }
+	h := newHandlerCached(source{dirs: []string{dir}}, "SPY", newLogCache(readFile, open))
+	const message = "history unavailable: the chain of runs is broken between run2.log and run1.log"
+	for _, read := range []string{"first read", "kept read"} {
+		e := summaryOf(t, h).Summary.Equity
+		if e.HistoryUnavailable != message || e.HistoryStartsAt != "run2.log" || len(e.Points) != 2 {
+			t.Fatalf("%s: equity = %+v, want the refused earlier log as the broken link and only the current run's two points", read, e)
+		}
+	}
+	if wholeReads != 1 {
+		t.Fatalf("run1.log read whole %d times, want once: the second request must be served from the kept log", wholeReads)
+	}
+}
+
+// TestDashboardRefusesAReconciliationInputBeforeAnOversizedFinalFragment: an
+// earlier log's damage after its committed groups (a final fragment longer
+// than any line the writer writes) comes back beside them, so a
+// reconciliation result recorded as an input among them is still the
+// refusal the chain is told, with the damage beside it, on the first read
+// and the kept read alike (AGENTS.md rule 6;
+// docs/manual/alerts-and-dashboard.md, "The history across restarts").
+func TestDashboardRefusesAReconciliationInputBeforeAnOversizedFinalFragment(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	result := event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched",
+	}
+	writeRun(t, dir, "run1.log", approval("", ""), 0, base,
+		input(t, 0, at(1), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "result:run1", result))
+	path := filepath.Join(dir, "run1.log")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, base, base); err != nil {
+		t.Fatal(err)
+	}
+	c := newLogCache(os.ReadFile, func(path string) (io.ReadCloser, error) { return os.Open(path) })
+	for _, read := range []string{"first read", "kept read"} {
+		_, err := c.earlier(path)
+		if !errors.Is(err, restart.ErrReconciliationAsInput) || !errors.As(err, new(*journal.LogDamageError)) {
+			t.Fatalf("%s: %v, want the reconciliation-input refusal with the damage beside it", read, err)
+		}
+	}
+}
+
 // TestDashboardRereadsOnlyTheCurrentLog: each earlier log's recovery is kept
 // by its path, size and modification time, so a second request reads only
 // the current log, and a log that changed is read again.
@@ -369,6 +448,39 @@ func TestADirectoryWhoseHeadLogDoesNotVerifyIsItsOwnCard(t *testing.T) {
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || !strings.Contains(body, "boost: journal does not verify") || !strings.Contains(body, "halted") {
 		t.Fatalf("status %d body %q, want boost's card and trad-ira's figures", rec.Code, body)
+	}
+}
+
+// TestADirectoryWhoseFirstCommitDoesNotVerifyIsNamedSo: damage the page
+// meets while it finds the directory's current run, in a log's first
+// committed groups, is named a journal that does not verify, as damage
+// further into the head log is, never "journal unavailable"
+// (journalquery.ErrDoesNotVerify; docs/manual/alerts-and-dashboard.md,
+// "The history across restarts").
+func TestADirectoryWhoseFirstCommitDoesNotVerifyIsNamedSo(t *testing.T) {
+	boost, trad := twoEngineDirs(t)
+	path := filepath.Join(boost, "run1.log")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := bytes.Index(raw, []byte(`{"commit":{"sequence":1,"record_hash":"sha256:`))
+	if at < 0 {
+		t.Fatal("the log has no first commit")
+	}
+	at += len(`{"commit":{"sequence":1,"record_hash":"sha256:`)
+	if raw[at] == '0' {
+		raw[at] = '1'
+	} else {
+		raw[at] = '0'
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := get(newHandlerFor(nil, []string{boost, trad}), http.MethodGet, "/")
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "boost: journal does not verify") || !strings.Contains(body, "halted") {
+		t.Fatalf("status %d body %q, want boost's card naming a journal that does not verify, and trad-ira's figures", rec.Code, body)
 	}
 }
 

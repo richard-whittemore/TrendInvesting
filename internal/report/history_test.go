@@ -464,3 +464,99 @@ func TestAHistoryAfterTheModeReturnsSaysTheEarlierRunsOfThatModeAreLeftOut(t *te
 		t.Fatalf("broken = %v, since = %q, want %q", h.Broken, report.HistorySince(h), want)
 	}
 }
+
+// TestEarlierRunsOfRecoveryRefuseAnEarlierLogHoldingAReconciliationResultAsAnInput:
+// a log that records a reconciliation result as an input is refused (ADR
+// 0019, "Reconciliation evidence is an input; its consequence is a
+// decision"), so as an earlier run it adds nothing to the history: it is
+// the broken link, as an unreadable log is, for the reporter's summary and
+// the page alike (docs/manual/alerts-and-dashboard.md, "The history across
+// restarts").
+func TestEarlierRunsOfRecoveryRefuseAnEarlierLogHoldingAReconciliationResultAsAnInput(t *testing.T) {
+	run1 := firstRun(t)
+	run1.Entries = append(run1.Entries, journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "result:run1", Type: event.ReconciliationResultEventType}})
+	current := inputs("sha256:2", newStream(t).out[0], approvalEnvelope(t, "run2.log", approvalOf("run1.log", run1Hash)))
+	h := report.EarlierRunsOfRecovery("/logs/run2.log", current, func(path string) (journal.Recovery, error) {
+		if path != "/logs/run1.log" {
+			t.Fatalf("%s was read", path)
+		}
+		return run1, nil
+	})
+	if h.Broken == nil || h.Broken.Run != "run2.log" || h.Broken.Previous != "run1.log" || len(h.Earlier) != 0 {
+		t.Fatalf("broken = %+v, earlier = %d; want broken between run2.log and run1.log with no earlier envelopes", h.Broken, len(h.Earlier))
+	}
+	// The engine wrote that log that way, so no backup mends it: the break
+	// and its alert leave it exactly as it is, a stop for a person, and
+	// never advise restoring over it (AGENTS.md rule 6;
+	// docs/manual/alerts-and-dashboard.md, "The history across restarts").
+	if !restart.RecordsReconciliationAsInput(h.Broken) || !strings.Contains(h.Broken.Reason, "result:run1") {
+		t.Fatalf("the break is not told as an earlier log holding a reconciliation input: %+v", h.Broken)
+	}
+	a := report.HistoryUnavailableAlert("joint", h, day(1))
+	for _, w := range []string{"records a reconciliation result as an input", "leave it exactly as it is and stop for a person", "never restore over it"} {
+		if !strings.Contains(a.Body, w) {
+			t.Errorf("the body lacks %q: %s", w, a.Body)
+		}
+	}
+	for _, never := range []string{"from a backup", "rsync", "cp -p", "chown", "otherwise restore", "cannot be read"} {
+		if strings.Contains(a.Body, never) {
+			t.Errorf("the body says %q: %s", never, a.Body)
+		}
+	}
+}
+
+// TestEarlierRunsRefuseAReconciliationInputBeforeAnOversizedFinalFragment: a
+// durable log whose final fragment is longer than any line the writer writes
+// is damage, returned beside the committed recovery before it, so a
+// reconciliation result recorded as an input among those committed entries
+// is still the refusal the break is told by: the evidence-preservation stop,
+// never the restore advice, with the damage named beside it (AGENTS.md rule
+// 6; docs/manual/alerts-and-dashboard.md, "The history across restarts").
+func TestEarlierRunsRefuseAReconciliationInputBeforeAnOversizedFinalFragment(t *testing.T) {
+	dir := t.TempDir()
+	raw, err := json.Marshal(event.ReconciliationResultPayload{AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run1 := append(runStream(t, 0), event.Envelope{ID: "result:run1", Type: event.ReconciliationResultEventType, EnvelopeVersion: event.CurrentEnvelopeVersion,
+		SchemaVersion: event.ReconciliationResultSchemaVersion, EventTime: day(0), RecordedAt: day(0), Sequence: 99, Source: testSource(event.ReconciliationResultEventType),
+		StrategyVersion: "v", ConfigurationHash: "h", PayloadHash: event.HashPayload(raw), Payload: raw})
+	h1 := writeRun(t, dir, "run1.log", approvalOf("", ""), run1)
+	file, err := os.OpenFile(filepath.Join(dir, "run1.log"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecoverLog(bytes.NewReader(mustRead(t, filepath.Join(dir, "run1.log")))); !errors.As(err, new(*journal.LogDamageError)) {
+		t.Fatalf("the fixture's recovery error is %v, want the oversized fragment's damage", err)
+	}
+	writeRun(t, dir, "run2.log", approvalOf("run1.log", h1), runStream(t, 1))
+	h := report.EarlierRuns(filepath.Join(dir, "run2.log"), os.ReadFile)
+	if !restart.RecordsReconciliationAsInput(h.Broken) || len(h.Earlier) != 0 {
+		t.Fatalf("broken = %+v, earlier = %d; want the reconciliation-input refusal at run1.log with no earlier envelopes", h.Broken, len(h.Earlier))
+	}
+	for _, w := range []string{"result:run1", "final fragment of"} {
+		if !strings.Contains(h.Broken.Reason, w) {
+			t.Errorf("the reason lacks %q: %s", w, h.Broken.Reason)
+		}
+	}
+	a := report.HistoryUnavailableAlert("joint", h, day(1))
+	if strings.Contains(a.Body, "otherwise restore") || strings.Contains(a.Body, "from a backup") || !strings.Contains(a.Body, "leave it exactly as it is and stop for a person") {
+		t.Errorf("the body does not give the evidence-preservation stop alone: %s", a.Body)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}

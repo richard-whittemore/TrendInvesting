@@ -1974,7 +1974,10 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // shares its cause with one that cannot be read but takes the opposite
 // remedy, so its key also carries historyRepeatsKeyMarker: a break whose
 // reason becomes a repeated key is a new alert, carrying only the leave-it
-// advice (AGENTS.md rule 6; restart.RepeatsKey). It withdraws an earlier
+// advice (AGENTS.md rule 6; restart.RepeatsKey). So does an earlier log
+// refused for a reconciliation result recorded as an input, whose key
+// carries historyReconciliationInputMarker
+// (restart.RecordsReconciliationAsInput). It withdraws an earlier
 // alert of another kind for the same link (HistoryEarlierKindWithdrawn):
 // the reporter forgets that alert's keys (HistorySupersededKeys) and closes
 // its issue after this alert is sent (ADR 0019, "Alerting";
@@ -1988,7 +1991,9 @@ func Fresh(alerts []Alert, seen map[string]bool) []Alert {
 // repeats a key (restart.RepeatsKey) gets only the advice to leave it
 // exactly as it is, a stop for a person, and no restore advice at all
 // (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log that repeats a
-// key"). Any other break at an earlier log gets the remedy that first says
+// key"). So does an earlier log that records a reconciliation result as an
+// input (restart.RecordsReconciliationAsInput), which the engine wrote that
+// way, so no backup mends it. Any other break at an earlier log gets the remedy that first says
 // to read the reason for a repeated key, then the restore advice for any
 // other earlier log. A break at a log itself
 // (Previous empty) names no earlier log, so it gets no restore advice: keep
@@ -2002,14 +2007,16 @@ func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 	switch {
 	case restart.RepeatsKey(broken):
 		remedy = "The earlier log repeats a key, so leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\")."
+	case restart.RecordsReconciliationAsInput(broken):
+		remedy = "The engine wrote the earlier log that way, so no backup mends it: leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (AGENTS.md rule 6; docs/manual/alerts-and-dashboard.md, \"The history across restarts\")."
 	case broken.Previous != "":
 		remedy = "If the reason says the earlier log repeats a key, leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (docs/runbooks/durable-log.md, \"A log that repeats a key\"); otherwise restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), before any restart, and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader; if it cannot be recovered, the history starts at the first intact run from now on. Never put back a log moved into quarantine."
 	}
 	withdrawn := HistoryEarlierKindWithdrawn
-	if restart.RepeatsKey(broken) {
+	if historyMarker(broken) != "" {
 		withdrawn = historyRestoreWithdrawn + " " + withdrawn
 	}
-	key := historyKey(account, broken.Run, broken.Previous, broken.Cause, restart.RepeatsKey(broken))
+	key := historyKey(account, broken.Run, broken.Previous, broken.Cause, historyMarker(broken))
 	return Alert{
 		Key: key, Kind: KindHistoryUnavailable, Severity: Routine, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the history of earlier runs is unavailable", account),
@@ -2021,6 +2028,35 @@ func HistoryUnavailableAlert(account string, h History, at time.Time) Alert {
 // historyRepeatsKeyMarker ends the key of a history-unavailable alert whose
 // break is an earlier log that repeats a key (restart.RepeatsKey).
 const historyRepeatsKeyMarker = ":repeats-key"
+
+// historyReconciliationInputMarker ends the key of a history-unavailable
+// alert whose break is an earlier log refused for a reconciliation result
+// recorded as an input (restart.RecordsReconciliationAsInput). It is as long
+// as historyRepeatsKeyMarker, so the page's key budget holds for both
+// (alerts-and-dashboard.md, "Pushover details").
+const historyReconciliationInputMarker = ":recon-input"
+
+// historyReconciliationInputDo is the phone's line for a break at an
+// earlier log refused for a reconciliation result recorded as an input
+// (WhatToDoAbout): the full text's remedy, after the every-alert opener.
+var historyReconciliationInputDo = everyAlertFirst("The engine wrote the earlier log that way, so no backup mends it: leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (alerts and dashboard, \"The history across restarts\").")
+
+// historyMarkers is every marker a history-unavailable key may end with,
+// none included.
+var historyMarkers = []string{"", historyRepeatsKeyMarker, historyReconciliationInputMarker}
+
+// historyMarker is the marker that ends the key of broken's alert: one for
+// each break at an earlier log that is left exactly as it is, never
+// restored over (AGENTS.md rule 6), and none for any other break.
+func historyMarker(broken *restart.ChainError) string {
+	switch {
+	case restart.RepeatsKey(broken):
+		return historyRepeatsKeyMarker
+	case restart.RecordsReconciliationAsInput(broken):
+		return historyReconciliationInputMarker
+	}
+	return ""
+}
 
 // HistoryUnavailableKeyPrefix begins the key of every history-unavailable
 // alert of account, so the reporter can forget them once the chain is whole.
@@ -2271,9 +2307,10 @@ func (m refusalMarks) names(id string) bool {
 const HistoryEarlierKindWithdrawn = "An earlier alert of another kind for this link is withdrawn and its advice no longer applies; its issue is closed after this alert is sent (a close that fails is retried)."
 
 // historyRestoreWithdrawn is in the body of a break whose earlier log
-// repeats a key, whose remedy is the opposite of an unreadable log's
-// restore advice (AGENTS.md rule 6; docs/runbooks/durable-log.md, "A log
-// that repeats a key").
+// repeats a key, or records a reconciliation result as an input, whose
+// remedy is the opposite of an unreadable log's restore advice (AGENTS.md
+// rule 6; docs/runbooks/durable-log.md, "A log that repeats a key";
+// alerts-and-dashboard.md, "The history across restarts").
 const historyRestoreWithdrawn = "If an earlier alert for this link gave restore advice, that advice no longer applies: do not restore over this log."
 
 // HistoryCauses is every cause a broken chain of runs can carry (the Cause
@@ -2285,28 +2322,24 @@ var HistoryCauses = []string{
 }
 
 // historyKey is the key of the history-unavailable alert of account for a
-// break at the link run, previous of cause, with historyRepeatsKeyMarker
-// when its earlier log repeats a key.
-func historyKey(account, run, previous, cause string, repeatsKey bool) string {
-	key := HistoryUnavailableKeyPrefix(account) + run + ":" + previous + ":" + cause
-	if repeatsKey {
-		key += historyRepeatsKeyMarker
-	}
-	return key
+// break at the link run, previous of cause, ended by marker (historyMarker).
+func historyKey(account, run, previous, cause, marker string) string {
+	return HistoryUnavailableKeyPrefix(account) + run + ":" + previous + ":" + cause + marker
 }
 
 // HistorySupersededKeys is the key of every other kind of
 // history-unavailable alert of account at exactly broken's link: every
-// cause, with and without historyRepeatsKeyMarker, but broken's own. They
-// are exact keys, never a prefix, since an unreadable earlier log's key
-// begins the key of one that repeats a key at the same link
+// cause, with each of historyMarkers, but broken's own. They are exact
+// keys, never a prefix, since an unreadable earlier log's key begins the
+// key of one that repeats a key, or records a reconciliation result as an
+// input, at the same link
 // (alerts-and-dashboard.md, "The history across restarts").
 func HistorySupersededKeys(account string, broken *restart.ChainError) []string {
-	current := historyKey(account, broken.Run, broken.Previous, broken.Cause, restart.RepeatsKey(broken))
+	current := historyKey(account, broken.Run, broken.Previous, broken.Cause, historyMarker(broken))
 	var keys []string
 	for _, cause := range HistoryCauses {
-		for _, repeats := range []bool{false, true} {
-			if key := historyKey(account, broken.Run, broken.Previous, cause, repeats); key != current {
+		for _, marker := range historyMarkers {
+			if key := historyKey(account, broken.Run, broken.Previous, cause, marker); key != current {
 				keys = append(keys, key)
 			}
 		}
