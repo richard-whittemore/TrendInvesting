@@ -823,8 +823,9 @@ CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
-and gives each shard its own runner. If a shard takes more than 12 minutes,
-CI fails the check and asks for a rebalance or a split of the slow test.
+and gives each shard its own runner. Each shard's time limit is warn 12 /
+fail 14: over 12 minutes CI warns and asks for a rebalance or a split of
+the slow test, and over 14 minutes it fails the check.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

@@ -669,19 +669,27 @@ with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
-The 12-minute wall-time budget applies only to a single `cmd/engine` shard
-(`--select K`), as run on both CI architectures for ready pull requests and
-pushes to `main`. Local `make test` and `make check` use `--select all`, where
-the shards share processors and the budget does not apply.
+The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**:
+a shard that takes more than 12 minutes prints a warning and still passes,
+and one that takes more than 14 minutes fails (supervisor decision
+2026-12-31 12:35Z). The 20-minute `go test` timeout is unchanged. The fail
+line is to come down to 12 minutes once the rebalance holds for three runs
+on `main`. The budget applies only to a single shard (`--select K`), as run
+on both CI architectures for ready pull requests and pushes to `main`.
+Local `make test` and `make check` use `--select all`, where the shards
+share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). It checks the budget
-after Go exits and reports Go's output and exit status for failed tests. If a passing
-shard took more than 12 minutes, the runner fails before writing the
-profile or manifest and reports a message like this one, with the time
-rounded up to a tenth of a minute.
+after Go exits and reports Go's output and exit status for failed tests.
+With or without `--times`, and with an empty timing file, the same lines
+apply. If a passing shard took more than 12 minutes, the runner prints a
+warning and writes the profile and manifest as usual. If it took more
+than 14 minutes, the runner fails before writing them. Both messages give
+the time rounded up to a tenth of a minute.
 
 ```text
-shard 3 took 12.6m (budget 12m): rebalance engine-times.json or split the slow test
+warning: shard 3 took 12.6m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+FAIL: shard 3 took 14.2m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
 ```
 
 Use the partition from another successful shard's `engine-K.json` to find the
@@ -810,7 +818,7 @@ The model explains both failures, the 192-test and the 200-test shard.
 Run `52950303798`'s shard 2 ran far faster than any model of these weights
 predicts; it is kept in the fit. The new partition has 101 to 103 tests per
 shard and predicts 506 to 510 seconds (8.5 minutes) for each, under the
-12-minute budget. Refitting with any one of the ten shards left out moves
+12-minute warning line. Refitting with any one of the ten shards left out moves
 no shard's prediction above 544 seconds. CI times vary between runs, so
 check the shard times of later runs. When a shard goes over, add that run
 to the fit and refit every weight as below; do not rescale single shards.
@@ -847,7 +855,7 @@ and verify the new partition.
 4. Write each test's weight as a × its base weight + b and the separate
    test's fitted seconds, to two decimal places in name order. Check the
    runner's predicted partition, then rerun CI and check each shard's wall
-   time on both architectures against the 12-minute budget.
+   time on both architectures against the warn 12 / fail 14 budget.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already

@@ -559,8 +559,11 @@ class MainTest(unittest.TestCase):
     def invocations(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
-    def timed_run(self, select, seconds, **extra):
-        args = self.command(select=select)[2:]
+    def timed_run(self, select, seconds, times=None, **extra):
+        # Each run starts without an earlier run's profile or manifests.
+        for old in (self.profile, *self.dir.glob("engine-*.json")):
+            old.unlink(missing_ok=True)
+        args = self.command(select=select, times=times)[2:]
         finish = run.Job.finish
         clock = mock.Mock(wraps=time)
         clock.monotonic.return_value = 0
@@ -576,23 +579,48 @@ class MainTest(unittest.TestCase):
             status = run.main(args)
         return subprocess.CompletedProcess(args, status, out.getvalue(), err.getvalue())
 
-    def test_slow_shard_fails_with_rebalance_message_and_no_artifacts(self):
-        result = self.timed_run(2, 754)
-        self.assertEqual(result.stderr,
-                         "shard 2 took 12.6m (budget 12m): rebalance engine-times.json or split the slow test\n")
-        self.assertNotEqual(result.returncode, 0)
+    def assert_warned(self, result, shard, minutes, before=""):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, before +
+                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
+                         "rebalance engine-times.json or split the slow test\n")
+        self.assertIn("engine.go:1.1,2.2 1 1", self.profile.read_text())
+        self.assertTrue((self.dir / f"engine-{shard}.json").exists())
+
+    def assert_failed_budget(self, result, shard, minutes, before=""):
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, before +
+                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
+                         "rebalance engine-times.json or split the slow test\n")
         self.assertFalse(self.profile.exists())
-        self.assertFalse((self.dir / "engine-2.json").exists())
+        self.assertFalse((self.dir / f"engine-{shard}.json").exists())
 
     def test_shard_budget_excludes_listing_and_allows_exactly_twelve_minutes(self):
         result = self.timed_run(1, 720)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
+        self.assertTrue((self.dir / "engine-1.json").exists())
 
-    def test_shard_budget_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
-        result = self.timed_run(1, 720.1)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("shard 1 took 12.1m (budget 12m)", result.stderr)
+    def test_shard_between_twelve_and_fourteen_minutes_warns_and_keeps_its_artifacts(self):
+        self.assert_warned(self.timed_run(2, 754), 2, "12.6")
+
+    def test_shard_warning_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
+        self.assert_warned(self.timed_run(1, 720.1), 1, "12.1")
+
+    def test_shard_of_exactly_fourteen_minutes_only_warns(self):
+        self.assert_warned(self.timed_run(1, 840), 1, "14.0")
+
+    def test_shard_over_fourteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
+        self.assert_failed_budget(self.timed_run(2, 840.1), 2, "14.1")
+        self.assert_failed_budget(self.timed_run(2, 1000), 2, "16.7")
+
+    def test_shard_budget_holds_with_empty_or_missing_timings(self):
+        empty = self.dir / "empty-times.json"
+        empty.write_text("{}")
+        missing = "go-test-shards: warning: missing timings for TestA, TestB, TestC\n"
+        self.assert_warned(self.timed_run(1, 800, times=empty), 1, "13.4", missing)
+        self.assert_failed_budget(self.timed_run(2, 900, times=empty), 2, "15.0", missing)
+        self.assert_failed_budget(self.timed_run(2, 900), 2, "15.0")
 
     def test_rest_has_no_shard_budget(self):
         result = self.timed_run("rest", 900)
@@ -607,13 +635,13 @@ class MainTest(unittest.TestCase):
         self.assertFalse(self.profile.exists())
 
     def test_all_merges_coverage_even_when_shards_exceed_the_ci_budget(self):
-        result = self.timed_run("all", 800)
+        result = self.timed_run("all", 900)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertIn("engine.go:1.1,2.2 1 2", self.profile.read_text())
 
     def test_all_reports_a_failing_shard_without_a_rebalance_message(self):
-        result = self.timed_run("all", 800, STANDIN_FAIL="TestB")
+        result = self.timed_run("all", 900, STANDIN_FAIL="TestB")
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL: ./cmd/engine shard 2/2", result.stderr)
         self.assertNotIn("rebalance engine-times.json", result.stderr)

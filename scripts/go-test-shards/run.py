@@ -44,8 +44,10 @@ OTHER = re.compile(r"^(Benchmark\w*|ok\s+\S+(\s.*)?|\?\s+\S+\s+\[no test files\]
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 # Seconds from the ending's TERM to the KILL of any go test still running.
 GRACE = 10.0
-# Wall time for a single selected engine shard, excluding the listing (docs/development.md, "Sharded Go tests").
-ENGINE_BUDGET_MINUTES = 12
+# Wall time for a single selected engine shard, excluding the listing: above the first a
+# warning, above the second a failure (docs/development.md, "Sharded Go tests").
+ENGINE_WARN_MINUTES = 12
+ENGINE_FAIL_MINUTES = 14
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
 
@@ -446,12 +448,14 @@ def main(argv):
         failed = [job.label for job in jobs if job.problem]
         if failed:
             print("FAIL: " + "; ".join(failed), file=sys.stderr)
-        slow = [job for job in jobs if not job.problem and job.elapsed > ENGINE_BUDGET_MINUTES * 60]
+        slow = [job for job in jobs if not job.problem and job.elapsed > ENGINE_WARN_MINUTES * 60]
+        over = [job for job in slow if job.elapsed > ENGINE_FAIL_MINUTES * 60]
         for job in slow:
             # Tenths of a minute rounded up, so an overrun never reads as within budget (docs/development.md, "Sharded Go tests").
-            print(f"shard {job.engine_shard} took {ceil(job.elapsed / 6) / 10:.1f}m (budget {ENGINE_BUDGET_MINUTES}m): "
-                  "rebalance engine-times.json or split the slow test", file=sys.stderr)
-        if failed or slow:
+            print(f"{'FAIL' if job in over else 'warning'}: shard {job.engine_shard} took "
+                  f"{ceil(job.elapsed / 6) / 10:.1f}m (warn above {ENGINE_WARN_MINUTES}m, fail above "
+                  f"{ENGINE_FAIL_MINUTES}m): rebalance engine-times.json or split the slow test", file=sys.stderr)
+        if failed or over:
             return 1
         merge_profiles([job.profile for job in jobs], a.profile)
         if selected is not None:
