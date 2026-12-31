@@ -131,6 +131,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
 		if err := recorder.resumeError(input, applyErr); err != nil {
+			recorder.staged = nil
 			return err
 		}
 	}
@@ -154,6 +155,7 @@ type resumeReport struct {
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	report := r.report
 	r.report = resumeReport{}
+	staged := r.staged
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
 	if report.panicked {
 		walk.met = true
@@ -161,7 +163,24 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	}
 	handler, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem == nil && r.failed == nil && r.expected == nil {
-		if walk.stop || len(failures) != 0 {
+		// Inspecting the outer error must not apply anything: an Apply it
+		// makes would supply the group the handler never did. A durability
+		// failure or divergence the handler reports of its own leaves the
+		// match unclear. Either stops replay for a person before the group
+		// is written (ADR 0027 §6, docs/manual/engine.md, "Apply error
+		// inspection").
+		if walk.stop {
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler reported a durability failure or divergence the recorder did not"}
+			return applyErr
+		}
+		if staged == nil {
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "Apply was called while the handler's error was inspected"}
+			return r.failed
+		}
+		if err := r.commitStaged(); err != nil {
+			return err
+		}
+		if len(failures) != 0 {
 			return applyErr
 		}
 		return nil

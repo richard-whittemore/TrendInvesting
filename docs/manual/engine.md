@@ -1752,6 +1752,20 @@ in the recorder's Apply, the outer handler's error and the writer's
 cause alike. The recorder refuses such an input before committing its
 group.
 
+On resume the recorder holds a group that matches the source until the
+outer handler's error has passed inspection, and only then writes it to
+the new log. Formatting happens during that inspection, so the
+recorder records the refusal text it already has and never formats
+the handler's error after the write. Resume stops for a person, with
+nothing of the group written, flushed or committed, when the outer
+error cannot be inspected or reports a durability failure or
+divergence the recorder did not. It also stops when inspecting the
+outer error applies an input, when the handler applies the input a
+second time or from inside its own Apply, or when a refusal's text is
+empty, which would read as a success. An error whose method passes
+once and panics on a later call stops resume the same way. A failed
+write or flush after that keeps only the log's own message.
+
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs
 without account-state checks. In that case the plain durable recorder

@@ -161,19 +161,29 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 				if !r.Failed() || err == nil {
 					t.Fatal("resume did not stop")
 				}
-				for _, want := range []string{tc.diagnostic, "*journal_test.secondAsPanics in the Apply error cannot be inspected"} {
+				// The group is flushed only after the outer error passes
+				// inspection, so a wrapped matcher stops resume before the
+				// flush, and a flush failure is reported without the
+				// matcher being inspected again (ADR 0027 §6).
+				wants, calls := []string{tc.diagnostic, "*journal_test.secondAsPanics in the Apply error cannot be inspected"}, 2
+				if tc.name == "flush" && path == "wrapped" {
+					wants = wants[1:]
+				} else if tc.name == "flush" {
+					wants, calls = wants[:1], 1
+				}
+				for _, want := range wants {
 					if n := strings.Count(err.Error(), want); n != 1 {
 						t.Errorf("got %d copies of %q, want 1", n, want)
 					}
 				}
 				var durability *journal.DurabilityError
-				if tc.name == "flush" && (!errors.As(err, &durability) || durability.Input != "evt-1" || !errors.Is(err, errSync)) {
-					t.Errorf("lost flush cause: %v", err)
+				if tc.name == "flush" && path == "separate" && (!errors.As(err, &durability) || durability.Input != "evt-1") {
+					t.Errorf("lost flush failure: %v", err)
 				}
 				_, again := r.Apply(t.Context(), testEnvelope(2))
 				for _, got := range []error{err, again} {
 					inspectSafely(t, got)
-					if errors.Is(got, m) || errors.Is(got, sibling) || m.calls != 2 {
+					if errors.Is(got, m) || errors.Is(got, sibling) || m.calls != calls {
 						t.Fatalf("unsafe failure retained, matcher calls=%d", m.calls)
 					}
 				}
@@ -223,10 +233,9 @@ func TestResumeDropsUnsafeWriterCause(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		cause error
-		want  string
 	}{
-		{"Is", panicIs{errors.New("writer")}, "cannot be inspected"},
-		{"Unwrap", panicUnwrapWriter{errors.New("writer")}, "cannot be unwrapped"},
+		{"Is", panicIs{errors.New("writer")}},
+		{"Unwrap", panicUnwrapWriter{errors.New("writer")}},
 	} {
 		for _, path := range []string{"wrapped", "separate"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -252,9 +261,12 @@ func TestResumeDropsUnsafeWriterCause(t *testing.T) {
 					t.Fatalf("want failed flush without a commit, got %v", err)
 				}
 				_, again := r.Apply(t.Context(), testEnvelope(2))
+				// The flush runs after the outer error passed inspection.
+				// Only the log's own text for the cause is kept; no method
+				// of the cause is called (ADR 0027 §6).
 				for _, got := range []error{err, again} {
 					inspectSafely(t, got)
-					if errors.Is(got, tc.cause) || strings.Count(got.Error(), tc.want) != 1 {
+					if errors.Is(got, tc.cause) || strings.Count(got.Error(), "flush: writer") != 1 {
 						t.Fatalf("want only safe evidence and one diagnostic, got %v", got)
 					}
 				}
@@ -266,7 +278,10 @@ func TestResumeDropsUnsafeWriterCause(t *testing.T) {
 // A second wrapper around the same failure must not duplicate the
 // recorder's report or hide an independent cause (ADR 0027 §6).
 func TestResumeCollapsesRepeatedRecorderFailure(t *testing.T) {
-	for _, mode := range []string{"limit", "flush", "divergence"} {
+	// A flush failure is not covered: the group is flushed only after the
+	// outer error passed inspection, so no handler wraps it
+	// (docs/manual/engine.md, "Apply error inspection").
+	for _, mode := range []string{"limit", "divergence"} {
 		t.Run(mode, func(t *testing.T) {
 			d := &disk{}
 			limit := journal.DefaultMaxRecords
@@ -433,9 +448,139 @@ func TestResumeRefusesUnknownIdentityBeforeUnwrap(t *testing.T) {
 				return nil, fmt.Errorf("apply: %w", err)
 			})
 			err = journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
-			if err == nil || calls != 0 || !strings.Contains(err.Error(), "identity is unknown") {
+			// The writer's cause is flushed only after the outer error passed
+			// inspection, and is never inspected (ADR 0027 §6).
+			want := "identity is unknown"
+			if path == "writer" {
+				want = "not durable"
+			}
+			if err == nil || calls != 0 || !strings.Contains(err.Error(), want) {
 				t.Fatalf("unwraps=%d err=%v", calls, err)
 			}
 		})
 	}
+}
+
+// matchingLog records one input whose handler decided one decision, and
+// returns the recovered log with the handler that reproduces it.
+func matchingLog(t *testing.T, refusal error) (replay.Handler, journal.Recovery) {
+	t.Helper()
+	handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, refusal
+	})
+	d := &disk{}
+	r := durableRecorder(t, handler, d)
+	_, _ = r.Apply(t.Context(), testEnvelope(1))
+	return handler, recoverLog(t, d.durable)
+}
+
+// resumeStopsWritingNothing resumes into a fresh log through the handler
+// through builds and requires resume to stop for a person before any of
+// the reproduced group is written, flushed or committed (ADR 0027 §6,
+// docs/manual/engine.md, "Apply error inspection").
+func resumeStopsWritingNothing(t *testing.T, inner replay.Handler, recovery journal.Recovery, through func(*journal.Recorder) replay.Handler) {
+	t.Helper()
+	d := &disk{}
+	r := durableRecorder(t, inner, d)
+	written, calls := d.written.Len(), len(d.calls)
+	var err error
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Fatalf("resume panicked: %v", p)
+			}
+		}()
+		err = journal.Resume(t.Context(), through(r), r, recovery)
+	}()
+	if err == nil || !r.Failed() {
+		t.Fatalf("resume did not stop: %v", err)
+	}
+	if d.written.Len() != written || len(d.calls) != calls {
+		t.Errorf("resume wrote %d bytes and made %d calls before stopping, want none", d.written.Len()-written, len(d.calls)-calls)
+	}
+}
+
+// A matching group is committed only after the outer error passes
+// inspection. An outer error that cannot be inspected leaves nothing.
+func TestResumeCommitsAMatchingGroupOnlyAfterTheOuterErrorPasses(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := r.Apply(ctx, in)
+			return out, errors.Join(err, (*event.ProcessingFailedError)(nil))
+		})
+	})
+}
+
+// applyingError calls Apply while it is inspected, so inspecting it would
+// supply the recorded input the handler never applied.
+type applyingError struct {
+	r  *journal.Recorder
+	in event.Envelope
+}
+
+func (e *applyingError) Error() string {
+	_, _ = e.r.Apply(context.Background(), e.in)
+	return "applies while inspected"
+}
+
+func TestResumeRefusesAnApplyMadeWhileTheOuterErrorIsInspected(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+			return nil, &applyingError{r, in}
+		})
+	})
+}
+
+func TestResumeRefusesASecondApplyOfAResumedInput(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			_, _ = r.Apply(ctx, in)
+			return r.Apply(ctx, in)
+		})
+	})
+}
+
+func TestResumeRefusesAReentrantApplyOfAResumedInput(t *testing.T) {
+	_, recovery := matchingLog(t, nil)
+	var r *journal.Recorder
+	entered := false
+	inner := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		if !entered {
+			entered = true
+			_, _ = r.Apply(ctx, in)
+		}
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, nil
+	})
+	resumeStopsWritingNothing(t, inner, recovery, func(rec *journal.Recorder) replay.Handler {
+		r = rec
+		return rec
+	})
+}
+
+// onceError formats once and panics on any later call.
+type onceError struct{ calls *int }
+
+func (e onceError) Error() string {
+	*e.calls++
+	if *e.calls > 1 {
+		panic("Error called again")
+	}
+	return "refused once"
+}
+
+func TestResumeRefusesARefusalWhoseErrorMethodIsCalledAgain(t *testing.T) {
+	_, recovery := matchingLog(t, errors.New("refused once"))
+	inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, onceError{new(int)}
+	})
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler { return r })
+}
+
+// An empty refusal text would index the reproduced group as a success.
+func TestResumeRefusesARefusalWithNoText(t *testing.T) {
+	inner, recovery := matchingLog(t, errors.New(""))
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler { return r })
 }

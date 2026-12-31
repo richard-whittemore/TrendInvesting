@@ -361,6 +361,10 @@ type errorWalk struct {
 	// ADR 0030 §3, docs/manual/engine.md, "Apply error inspection").
 	met         bool
 	diagnostics []inspectionDiagnostic
+	// text is the inspected error's own message, formatted once by the
+	// walk, so a refusal is recorded without calling Error again (ADR
+	// 0027 §6, docs/manual/engine.md, "Apply error inspection").
+	text string
 }
 
 // A diagnostic belongs to the error that failed inspection. A size
@@ -396,7 +400,7 @@ func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe err
 func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCommit bool) (safe error, failures []*event.ProcessingFailedError, invalid error) {
 	prior := len(walk.diagnostics)
 	walk.budget = maxApplyErrorNodes + walk.allowance
-	walk.exhausted, walk.occurrences, walk.stop = false, 0, false
+	walk.exhausted, walk.occurrences, walk.stop, walk.text = false, 0, false, ""
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && sameError(node, walk.target) {
 			walk.occurrences++
@@ -572,7 +576,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			}
 		}
 	}
-	_ = node.Error()
+	if text := node.Error(); len(path) == 1 {
+		walk.text = text
+	}
 	// Inspect every occurrence, but keep only the first recorder failure
 	// and rebuild wrappers that also carried another copy (ADR 0027 §6).
 	if walk.occurrences > 1 && sameError(node, walk.target) {

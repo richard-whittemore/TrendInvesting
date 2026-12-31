@@ -283,7 +283,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records. Resume reports that difference
   first even if the handler returns a different error or one the recorder
-  cannot safely inspect.
+  cannot safely inspect. A reproduced group reaches the new log only after
+  the outer handler's error passes inspection. Resume stops for a person,
+  with nothing of that group written, if the outer error cannot be
+  inspected, applies an input while inspected, or reports a durability
+  failure or divergence of its own, if an input is applied twice or from
+  inside its own Apply, or if a refusal has no text.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.
