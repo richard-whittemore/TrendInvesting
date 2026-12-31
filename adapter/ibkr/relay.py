@@ -2810,9 +2810,11 @@ def _fresh_runs_malformed_retirement(path, e, orders, engine_log_path):
 def _set_aside_notice(text, set_aside_path):
     """The line resolve --run-ended prints for one outbox entry set aside, its own text, into set_aside_path."""
     e = json.loads(text)
+    # The ID escaped as JSON escapes it, so one no terminal can print (a lone
+    # surrogate) can never stop the notice, or the refusal it goes with.
     return ("set aside outbox entry {} into {}, never sent: not a retirement as the relay queues one: {}. If it "
             "retires order {!r}, that order's sale stays attempted: check the order at IBKR and sell by hand if "
-            "needed (docs/manual/redelivery.md)".format(e["id"], set_aside_path, text,
+            "needed (docs/manual/redelivery.md)".format(json.dumps(str(e["id"]))[1:-1], set_aside_path, text,
                                                         e["payload"].get("client_order_id")))
 
 
@@ -3093,8 +3095,11 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
     journal keys an order by) refuses it. That last holds whatever the
     session-bounded log search (run_logs) returns: the settlement's own
     cancellation can end the order and leave its run's log out of the
-    search. An IBKR order ID that cannot be read (_broker_order_key), on a
-    queued report or in the settlement, counts as naming one. An entry
+    search. A queued report whose IBKR order ID cannot be read
+    (_broker_order_key), or a lifecycle report's that is missing (every one
+    states it, reports.LIFECYCLE_FIELDS; a fill states none), counts as
+    naming one; such an ID in the settlement itself refuses every retry,
+    whatever is queued, since which order that report is on is unknown. An entry
     queued under input_id itself must be the settled input, compared as the
     loop compares one (loop.AdapterLoop._is_settled_copy; ADR 0027, the
     restart model), or the retry is refused. No addition is exempt: the
@@ -3114,7 +3119,7 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
                 "its ID does not match the settled input. Leave the adapter stopped and start nothing; keep the "
                 "files as they are, check IBKR's orders and executions and give this message to the "
                 "supervisor".format(_shown_id(input_id), _shown_id(entry["id"])), named)
-    cids, keys, unread = set(), set(), False
+    cids, keys, unread = set(), set(), None
     for line in previous:
         cids.update(line["unsent"])
         for record in [line["input"]] + line["outbox"]:
@@ -3123,20 +3128,28 @@ def _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed
                 continue
             if _is_text(payload.get("client_order_id")):
                 cids.add(payload["client_order_id"])
-            if "order_id" in payload:
-                key = _broker_order_key(payload["order_id"])
+            kind = record.get("type", record.get("event_type"))
+            if "order_id" in payload or kind == LIFECYCLE_TYPE:
+                key = _broker_order_key(payload.get("order_id"))
                 if key is not None:
                     keys.add(key)
-                elif record.get("type", record.get("event_type")) in (LIFECYCLE_TYPE, FILL_TYPE):
-                    unread = True
+                elif kind in (LIFECYCLE_TYPE, FILL_TYPE):
+                    unread = record
+    if unread:
+        raise ResolveRefused(
+            "this command changed nothing: input {} is already settled in .run-ended and its settlement holds report "
+            "{} whose IBKR order ID is missing or cannot be read, so which order it is on is unknown and no retry "
+            "can show it adds nothing for that order. Leave the adapter stopped and start nothing; keep the files "
+            "as they are, check IBKR's orders and executions and give this message to the "
+            "supervisor".format(_shown_id(input_id), _shown_id(unread.get("id"))), named)
 
     def names_a_settled_order(entry):
         payload = entry["payload"]
-        if unread or (_is_text(payload.get("client_order_id")) and payload["client_order_id"] in cids):
+        if _is_text(payload.get("client_order_id")) and payload["client_order_id"] in cids:
             return True
-        if "order_id" not in payload:
+        if "order_id" not in payload and entry["event_type"] != LIFECYCLE_TYPE:
             return False
-        key = _broker_order_key(payload["order_id"])
+        key = _broker_order_key(payload.get("order_id"))
         return key is None or key in keys
 
     new = [e for e in queued if e["id"] != input_id and e["id"] not in listed
@@ -3299,6 +3312,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             raise ResolveRefused(
                 "the pending input {} in {} does not match the settlement record in {}; check the adapter's "
                 "folder and the engine's logs before starting".format(input_id, pending.path, pending.run_ended_path))
+        # The settlement matches the input, so what it already set aside is
+        # shown with any later refusal too (docs/manual/redelivery.md, "Who
+        # runs the commands").
+        named = [t for e in previous for t in e.get("set_aside", ())]
         earlier = set()
         for path in _earlier_logs(pending, engine_log_path, waiting):
             earlier |= released_client_order_ids(path)
@@ -3356,11 +3373,23 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 if not _same_json(by_id[ident], entry):
                     raise ResolveRefused(
                         "outbox entry {} does not match the settlement record in {}; check the adapter's "
-                        "folder before starting".format(_shown_id(ident), pending.run_ended_path))
+                        "folder before starting".format(_shown_id(ident), pending.run_ended_path), named)
                 unstruck.append(ident)
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]
+        # A report's client order ID that is not text names no order this
+        # adapter could have released, and cannot be told from one, so the
+        # command refuses rather than guess whose report it is (fail closed,
+        # AGENTS.md rule 5).
+        for e in queued:
+            if (e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)
+                    and "client_order_id" in e["payload"] and not _is_text(e["payload"]["client_order_id"])):
+                raise ResolveRefused(
+                    "this command changed nothing: outbox entry {} is a report from IBKR with a client_order_id "
+                    "that is not text, so the order it is on cannot be told. Leave the adapter stopped and start "
+                    "nothing; keep the files as they are, check IBKR's orders and executions and give this message "
+                    "to the supervisor".format(_shown_id(e["id"])), named)
         behind = [e for e in queued if e["id"] != input_id and e["id"] not in recorded and e["id"] not in aside
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)
@@ -3372,8 +3401,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 (e["id"], e["event_type"], e["schema_version"], e["payload"]) for e in behind]:
             unread = report_versions.problem(*report)
             if unread:
-                raise ResolveRefused("nothing is settled: {}".format(unread))
-        named = [t for e in previous for t in e.get("set_aside", ())]
+                raise ResolveRefused("nothing is settled: {}".format(unread), named)
         unnamed = [t for t in malformed_texts if t not in named]
         if previous and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE):
             _refuse_settled_report_additions(input_id, previous, queued, behind, unnamed, recorded | aside)

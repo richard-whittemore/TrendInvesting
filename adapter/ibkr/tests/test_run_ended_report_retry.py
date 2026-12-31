@@ -311,7 +311,117 @@ class ReportRetryTests(unittest.TestCase):
         late = lifecycle("late", "submitted", "tw-paper-9")
         late["payload"]["order_id"] = "order:11:8"
         self.outbox.append(late)
+        self.assert_refused_unchanged(cause="cannot be read")
+
+    def test_a_queued_lifecycle_report_with_no_broker_order_id_is_refused(self):
+        # Every lifecycle report states its IBKR order ID (reports
+        # LIFECYCLE_FIELDS), so one without it cannot be told from a report
+        # on a settled order (fail closed, AGENTS.md rule 5).
+        self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        self.interrupt("clear")
+        late = lifecycle("late", "submitted", "tw-paper-9")
+        del late["payload"]["order_id"]
+        self.outbox.append(late)
         self.assert_refused_unchanged()
+
+    def test_a_queued_fill_on_an_unnamed_order_still_stays_queued(self):
+        # A fill states no IBKR order ID, so its absence names nothing.
+        self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        self.interrupt("clear")
+        payload = dict(fill_payload("e.9.01", ACCOUNT), client_order_id="tw-paper-9")
+        self.assertNotIn("order_id", payload)
+        fill = dict(id="fill-9", event_type=relay.FILL_TYPE, schema_version=5, event_time=payload["filled_at"],
+                    payload=payload)
+        self.outbox.append(fill)
+        self.resolve()
+        self.assertIsNone(self.pending.load())
+        self.assertEqual(self.outbox.load(), [fill])
+
+    def test_a_settlement_with_an_unreadable_or_missing_broker_order_id_refuses_any_retry(self):
+        # Which order that report is on is unknown, so no retry can show it
+        # adds nothing for that order, whatever is queued (fail closed,
+        # AGENTS.md rule 5).
+        for order_id in ("order:11:8x", None, "missing"):
+            for stop in ("strike_all", "clear"):
+                with self.subTest(order_id=order_id, stop=stop):
+                    self.left_by_an_earlier_run(only=True, recorded_at=TUESDAY)
+                    cancel = lifecycle("cancel", "canceled")
+                    if order_id == "missing":
+                        del cancel["payload"]["order_id"]
+                    else:
+                        cancel["payload"]["order_id"] = order_id
+                    self.outbox.append(cancel)
+                    self.interrupt(stop)
+                    self.assert_refused_unchanged(cause="cannot be read")
+
+    def test_a_report_with_a_client_order_id_that_is_not_text_is_refused_with_the_notices(self):
+        for value in (["tw-paper-1"], {"id": "tw-paper-1"}):
+            with self.subTest(value=value):
+                self.left_by_an_earlier_run()
+                self.outbox.append(lifecycle("cancel", "canceled"))
+                self.outbox.append(dict(id="order-retired:tw-bad", event_type=relay.RETIRED_TYPE,
+                                        schema_version=99, event_time=test_loop.SESSION_CLOSED, payload={}))
+                self.interrupt("clear", aside=True)
+                late = lifecycle("late", "submitted")
+                late["payload"]["client_order_id"] = value
+                self.outbox.append(late)
+                printed, error = self.command()
+                self.assertIn("client_order_id that is not text", error)
+                self.assertIn("set aside outbox entry order-retired:tw-bad", printed)
+
+    def test_an_earlier_refusal_of_a_retry_still_shows_what_the_settlement_set_aside(self):
+        def unsupported_version(self):
+            self.outbox.append(dict(lifecycle("late", "submitted", OTHER), schema_version=99))
+            return "this build reads only versions"
+
+        def changed_listed_copy(self):
+            self.outbox._write([dict(e, payload=dict(e["payload"], status="filled")) if e["id"] == "cancel" else e
+                                for e in self.outbox.load()])
+            return "does not match the settlement record"
+
+        for change, stop in ((unsupported_version, "clear"), (changed_listed_copy, "strike_all")):
+            with self.subTest(change=change.__name__):
+                self.left_by_an_earlier_run()
+                self.outbox.append(lifecycle("cancel", "canceled"))
+                self.outbox.append(dict(id="order-retired:tw-bad", event_type=relay.RETIRED_TYPE,
+                                        schema_version=99, event_time=test_loop.SESSION_CLOSED, payload={}))
+                self.interrupt(stop, aside=True)
+                cause = change(self)
+                printed, error = self.command()
+                self.assertIn(cause, error)
+                self.assertIn("set aside outbox entry order-retired:tw-bad", printed)
+
+    def test_a_set_aside_id_no_terminal_can_print_still_leaves_the_refusal_and_every_notice(self):
+        self.left_by_an_earlier_run()
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        for ident in ("order-retired:tw-bad\ud800", "order-retired:tw-bad2"):
+            self.outbox.append(dict(id=ident, event_type=relay.RETIRED_TYPE, schema_version=99,
+                                    event_time=test_loop.SESSION_CLOSED, payload={}))
+        self.interrupt("clear", aside=True)
+        self.outbox.append(lifecycle("unrelated", "submitted", OTHER))
+        raw = io.BytesIO()
+        printed = io.TextIOWrapper(raw, encoding="utf-8", write_through=True)
+        error = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            status = relay.main(["resolve", "--run-ended", self.site.pending, self.ident, "--journal",
+                                 str(self.fresh.path), "--reason", "fresh run", "--set-aside-malformed"])
+        self.assertEqual(status, 1)
+        self.assertIn("this retry would list new entries", error.getvalue())
+        out = raw.getvalue().decode("utf-8")
+        self.assertEqual(out.count("set aside outbox entry"), 2)
+        self.assertIn("order-retired:tw-bad2", out)
+
+    def command(self):
+        """The owner's resolve --run-ended, refused: (printed, error) with every file as it was."""
+        before = snapshot(self.site.dir.name)
+        printed, error = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(error):
+            self.assertEqual(relay.main(["resolve", "--run-ended", self.site.pending, self.ident, "--journal",
+                                         str(self.fresh.path), "--reason", "fresh run", "--set-aside-malformed"]), 1)
+        self.assertEqual(snapshot(self.site.dir.name), before)
+        return printed.getvalue(), error.getvalue()
 
     def test_the_command_refusing_an_addition_still_shows_what_the_settlement_set_aside(self):
         self.left_by_an_earlier_run()
