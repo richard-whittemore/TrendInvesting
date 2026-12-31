@@ -2,6 +2,7 @@
 reporter uses, so a reporter that fails to label its alerts fails a rehearsal
 (ADR 0019, "Alerting")."""
 
+import hashlib
 import io
 import json
 import unittest
@@ -35,6 +36,38 @@ def call(method, path, body=None):
 class StandIn(unittest.TestCase):
     def setUp(self):
         github_standin.issues.clear()
+
+    def test_pages_pair_the_request_path_with_its_own_body(self):
+        pages = io.StringIO()
+        for endpoint, raw in [
+            ("/rehearsal", b"reason\nsecond line"),
+            ("/1/messages.json", b"message=unit+failed"),
+            ("/gh/repos/owner/repo/issues", b'{"body":"failed"}'),
+        ]:
+            github_standin.record_page(pages, endpoint, raw)
+        self.assertEqual([json.loads(row) for row in pages.getvalue().splitlines()], [
+            ["/rehearsal", "reason\nsecond line"],
+            ["/1/messages.json", "message=unit+failed"],
+            ["/gh/repos/owner/repo/issues", '{"body":"failed"}'],
+        ])
+
+    def test_original_alert_must_still_be_open(self):
+        key = "unit-failed:ti-engine@boost.service/first"
+        marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+        for _ in range(2):
+            call("POST", "/issues", {"body": "failure\n\n" + marker, "labels": ["alert"]})
+
+        def original():
+            return call("GET", "/issues/1")[1]
+
+        self.assertTrue(github_standin.open_alert(original(), 1, key))
+        self.assertFalse(github_standin.open_alert(original(), 1, key + "-other"))
+        self.assertFalse(github_standin.open_alert(call("GET", "/issues/2")[1], 1, key))
+        call("PATCH", "/issues/1", {"state": "closed"})
+        self.assertFalse(github_standin.open_alert(original(), 1, key))
+        call("PATCH", "/issues/1", {"state": "open"})
+        call("POST", "/issues/1/labels", {"labels": ["alert-resolved"]})
+        self.assertFalse(github_standin.open_alert(original(), 1, key))
 
     def test_listing_honours_the_label_filter(self):
         call("POST", "/issues", {"title": "a", "body": "x", "labels": ["alert"]})

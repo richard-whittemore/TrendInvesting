@@ -25,7 +25,7 @@ page() {
     pushover-first) pushover; ntfy "$2" ;;
   esac
 }
-reset() { : >"$probe/posts"; : >"$probe/posts.bodies"; }
+reset() { : >"$probe/posts.pages"; : >"$probe/posts"; : >"$probe/posts.bodies"; }
 
 first='engine stopping: marker-A from the first run'
 silent="ti-engine@boost.service: Failed with result 'exit-code'."
@@ -81,6 +81,15 @@ key="unit-failed:ti-data.service/0123456789abcdef0123456789abcdef"
 issues='POST /gh/repos/owner/repo/issues'
 comment="$issues/12/comments"
 reset
+# UnitFailedAlert supplies the ntfy and GitHub bodies, and pushoverPage
+# leads with the title (internal/report/unit_failed.go, cmd/reporter/notify.go).
+page_records() {
+  printf '["/rehearsal","The unit %s is failed as of now."]\n' "$1"
+  printf '["/1/messages.json","title=host:+%s+failed&message=host:+%s+failed"]\n' "$data" "$2"
+  printf '["/gh/repos/owner/repo/issues","{\\"title\\":\\"host: %s failed\\",\\"body\\":\\"The unit %s is failed as of now.\\"}"]\n' "$data" "$3"
+}
+data=ti-data.service
+page_records "$data" "$data" "$data" >"$probe/posts.pages"
 printf '%s\n' "$issues" "$comment" >"$probe/posts.github"
 window_baseline
 echo "$issues/12/labels" >>"$probe/posts.github"
@@ -106,6 +115,18 @@ delivery() {
 }
 valid="{\"keys\":[$channels,\"$receipt\"]}"
 held_entry="\"held:2026-10-30T10:00:00Z|$key\":\"2026-10-30T09:55:00Z\""
+for target in ntfy pushover github; do
+  page_records "$data" "$data" "$data" >"$probe/posts.pages"
+  case $target in
+    ntfy) page_records wrong.service "$data" "$data" ;;
+    pushover) page_records "$data" wrong.service "$data" ;;
+    github) page_records "$data" "$data" wrong.service ;;
+  esac >>"$probe/posts.pages"
+  if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted a misdirected $target page"; fi
+done
+page_records "$data" "$data" "$data" >"$probe/posts.pages"
+if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted only earlier bodies"; fi
+page_records "$data" "$data" "$data" >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
@@ -143,15 +164,56 @@ hold() {
   printf '{"keys":[],"sent":{"held:2026-10-30T10:00:00Z|%s":"%s"}}\n' "$1" "$2" >"$record"
 }
 hold "$key" "$hook_at"
-expect "hook timestamp" "$hook_at" "$(held_at "$key")"
+expect "hook timestamp" "$hook_at" "$(held_at "$key" 2026-10-30T10:00:00Z)"
 for at in "$hook_at" 2026-10-30T09:55:00Z invalid; do
   hold "$key" "$at"
-  if held_at "$key" "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
+  if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
 done
 hold "$key-other" 2026-10-30T09:55:01Z
-if held_at "$key" "$hook_at" >/dev/null 2>&1; then wrong "accepted a different invocation's refresh"; fi
+if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a different invocation's refresh"; fi
 hold "$key" 2026-10-30T09:55:01Z
-expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" "$hook_at")"
+if held_at "$key" 2026-10-30T10:01:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a refresh in another window"; fi
+expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" 2026-10-30T10:00:00Z "$hook_at")"
+
+# A missing EnvironmentFile refuses both starts (lightsail-deployment.md,
+# "What was rehearsed, and what was not"). Only the transition to failed
+# starts a hook, and that hook must finish before the retry.
+restart_case() (
+  local fault=$1 engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
+  local starts=0 waited=no
+  : >"$reports/hook-instances"
+  instances() { awk "END {print NR}" "$reports/hook-instances"; }
+  run_of() {
+    if test "$fault" = stale; then printf '%032d\n' 1; else printf '%032d\n' "$starts"; fi
+  }
+  wait_hook() {
+    test "$1 $2 $starts" = "1 $hook 1" || fail "wrong hook wait"
+    waited=yes
+  }
+  systemctl() {
+    case "$*" in
+      "start $engine")
+        starts=$((starts + 1))
+        if test "$starts" = 1 || test "$fault" = repeat; then
+          echo "$engine $(run_of)" >>"$reports/hook-instances"
+        fi
+        if test "$starts" = 2 && test "$fault" = accepted; then return 0; fi
+        return 1 ;;
+      "show -p ActiveState --value $engine")
+        if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi ;;
+      "show -p ActiveState --value $hook") echo inactive ;;
+      "list-jobs --no-legend --no-pager $hook")
+        if test "$fault" = queued; then echo "17 $hook start waiting"; fi ;;
+      *) fail "unexpected systemctl $*" ;;
+    esac
+  }
+  rehearse_failed_restart "$engine" "$hook" "$reports" || exit 1
+  test "$starts $waited" = "2 yes"
+)
+restart_case ok || wrong "refused a second failed start without a new hook"
+for fault in inactive-1 inactive-2 accepted stale repeat queued; do
+  if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
+done
 
 # The oneshot can fail after writing its record (ti-unit-failed@.service).
 instances() { echo 1; }

@@ -8,12 +8,6 @@
 # Needs its helpers: fail, pass, note, new_episode, fail_engine,
 # instances, run_of, ntfy_pages, pushover_pages, decoded_bodies.
 
-# bodies_since k: the decoded text of every message the stand-in channels took
-# after the first k (k from posts_count), so an earlier step's page cannot
-# satisfy a check of this one's.
-posts_count() { wc -l <"$probe/posts.bodies"; }
-bodies_since() { tail -n "+$(($1 + 1))" "$probe/posts.bodies" | python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()))'; }
-
 # report.SessionNear and Alert.Class (internal/report/paging.go and
 # docs/manual/alerts-and-dashboard.md, "Paging invariant"): 05:30 inclusive
 # to 16:00 exclusive New York time on NYSE trading days, even on early
@@ -77,7 +71,7 @@ window_baseline() {
   push0=$(pushover_pages)
   issues0=$(github_issues)
   comments0=$(github_comments)
-  posts0=$(posts_count)
+  posts0=$(wc -l <"$probe/posts.pages")
 }
 
 check_window_pages() {
@@ -116,8 +110,14 @@ check_reporter_retry_evidence() {
   check_retry_evidence "${1:+$2}" "reporter across a session boundary"
 }
 
-# cmd/reporter/maintenance.go, holdAlert: the value dates the decision.
-# The timestamp in the key is the window's end, a valid instant. With a
+# Save the marker's canonical UTC end before ti-maintenance end removes it
+# (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
+window_until() {
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)["until"])' <"$1"
+}
+
+# held_at key until [previous]: the value dates the decision (cmd/reporter/maintenance.go).
+# The timestamp in the key must match this marker's end. With a
 # previous decision, require a later one for this invocation (the reporter
 # refreshed the hold). A duplicate member fails, as the reporter's strict
 # decoder does (cmd/reporter/main.go): it could hide a capital-safety hold.
@@ -141,22 +141,22 @@ def unique(pairs):
 
 with open(sys.argv[1]) as record:
     sent = json.load(record, object_pairs_hook=unique).get("sent", {})
+expected_end = sys.argv[3]
+instant(expected_end)
 holds = []
 for key, at in sent.items():
     window, _, alert = key.partition("|")
     if window.startswith("held:") and alert == sys.argv[2]:
-        try:
-            instant(window.removeprefix("held:"))
-        except ValueError:
-            sys.exit(f"malformed window end in {key}")
+        if window != "held:" + expected_end:
+            sys.exit(f"expected window ending at {expected_end}, got {key}")
         holds.append(at)
 if holds:
     at, = holds
     current = instant(at)
-    if len(sys.argv) == 4 and current <= instant(sys.argv[3]):
+    if len(sys.argv) == 5 and current <= instant(sys.argv[4]):
         sys.exit("hold time did not advance")
     print(at)
-elif len(sys.argv) == 4:
+elif len(sys.argv) == 5:
     sys.exit("hold disappeared")
 PY
 }
@@ -166,14 +166,37 @@ PY
 check_window_delivery() {
   local unit=$1 key=$2 class=$3 record=$reports/unit-failures.json
   check_window_pages 1 "$unit delivery"
-  bodies_since "$posts0" | grep -Fq "$unit failed" || fail "the page does not name $unit"
   python3 -I -c '
 import json
 import re
 import sys
 import time
+from urllib.parse import parse_qs
 
-path, key, kind = sys.argv[1:]
+path, key, kind, unit, pages, start = sys.argv[1:]
+
+# UnitFailedAlert (internal/report/unit_failed.go) and pushoverPage
+# (cmd/reporter/notify.go): the short message starts with the title.
+with open(pages) as log:
+    rows = [json.loads(line) for n, line in enumerate(log) if n >= int(start)]
+
+def posted(endpoint):
+    body, = [body for target, body in rows if target == endpoint]
+    return body
+
+head = f"The unit {unit} is failed "
+title = f": {unit} failed"
+if not posted("/rehearsal").startswith(head):
+    sys.exit(f"wrong ntfy body for {unit}")
+form = parse_qs(posted("/1/messages.json"), keep_blank_values=True)
+subject, = form["title"]
+message, = form["message"]
+if not subject.endswith(title) or not message.splitlines()[0].endswith(title):
+    sys.exit(f"wrong Pushover page for {unit}")
+issue = json.loads(posted("/gh/repos/owner/repo/issues"))
+if not issue["title"].endswith(title) or not issue["body"].startswith(head):
+    sys.exit(f"wrong GitHub issue for {unit}")
+
 def checked_object(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -198,7 +221,7 @@ if not match:
     sys.exit("invalid Pushover receipt key")
 if not 0 <= time.time() - int(match.group(1)) < 3600:
     sys.exit("Pushover receipt stamp is not a send time in Unix seconds")
-' "$record" "$key" "$class" || fail "invalid $class delivery record for $key"
+' "$record" "$key" "$class" "$unit" "$probe/posts.pages" "$posts0" || fail "invalid $class delivery for $key"
 }
 
 # flex_status_now: a synthetic Boost Flex status, as the reader writes one
@@ -218,7 +241,7 @@ rehearse_maintenance_window() {
   chown ti-trader:ti-trader /var/lib/trend-investing/flex/boost/cash-movements.jsonl.status.json
   chmod 0640 /var/lib/trend-investing/flex/boost/cash-movements.jsonl.status.json
   new_episode
-  rehearse_data_hold
+  rehearse_data_hold end
   rehearse_engine_window
   rehearse_window_expiry
 }
@@ -229,7 +252,7 @@ rehearse_maintenance_window() {
 # with a fresh failure and fresh channel counts instead of guessing its class.
 rehearse_engine_window() {
   local marker=/run/ti-maintenance/maintenance.json n
-  local attempt clock0 clock1 clock2 held hook_held key class
+  local until_time attempt clock0 clock1 clock2 held hook_held key class
   for attempt in 1 2; do
     if test "$attempt" = 2; then
       note "session boundary during the engine drill, retrying with a new failure"
@@ -238,6 +261,7 @@ rehearse_engine_window() {
     n=$(($(instances) + 1))
     window_baseline
     ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
+    until_time=$(window_until "$marker") || fail "cannot read the engine window's end"
     runuser -u ti-trader -- test -r "$marker" || fail "the reporter's user cannot read the window's marker"
     ti-maintenance status | grep -q 'maintenance window open until' || fail "ti-maintenance status does not show the window"
 
@@ -246,7 +270,7 @@ rehearse_engine_window() {
     wait_hook "$n" "$hook"
     clock1=$(ny_clock)
     key="unit-failed:$engine/$(run_of)"
-    held=$(held_at "$key") || fail "cannot read the engine hook's record"
+    held=$(held_at "$key" "$until_time") || fail "cannot read the engine hook's record"
     class=$(engine_class --held "$held" "$clock0" "$clock1") || fail "cannot classify the engine hook for $key"
     case $class in
       retry)
@@ -265,7 +289,7 @@ rehearse_engine_window() {
     hook_held=$held
     systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed"
     clock2=$(ny_clock)
-    held=$(held_at "$key") || fail "cannot read the reporter's record"
+    held=$(held_at "$key" "$until_time") || fail "cannot read the reporter's record"
     ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
     test ! -e "$marker" || fail "ti-maintenance end left the marker"
     class=$(engine_class --held "$held" "$clock1" "$clock2") || fail "cannot classify the reporter firing for $key"
@@ -283,9 +307,9 @@ rehearse_engine_window() {
     test -n "$held" || fail "the reporter lost the hold on $key"
     # Each failed-unit decision refreshes the hold (cmd/reporter/unitfailed.go),
     # so the hook's own timestamp is no evidence of the reporter's decision.
-    test -z "$hook_held" || held_at "$key" "$hook_held" >/dev/null || fail "the reporter did not refresh the hook's hold on $key"
+    test -z "$hook_held" || held_at "$key" "$until_time" "$hook_held" >/dev/null || fail "the reporter did not refresh the hook's hold on $key"
     systemctl start ti-reporter@boost.service || fail "the reporter's firing after the window failed"
-    held=$(held_at "$key") || fail "cannot read the reporter's record after maintenance"
+    held=$(held_at "$key" "$until_time") || fail "cannot read the reporter's record after maintenance"
     test -z "$held" || fail "the reporter still held $key after maintenance"
     class=$(engine_class "$clock2" "$(ny_clock)") || fail "cannot classify the firing after maintenance for $key"
     if test "$class" = retry; then
@@ -324,6 +348,19 @@ wait_hook() {
   fail "$unit did not complete within 15 seconds"
 }
 
+# A resolve-only sample error is soft (cmd/reporter/unitfailed.go, unitStep).
+# Silence counts only if this firing queried the same still-failed run.
+second_data_firing() {
+  local run=$1 sample=$reports/data-sample
+  rm -f "$sample" || fail "cannot clear the previous reporter sample"
+  systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
+  awk -F= -v run="$run" '
+    $1 == "ActiveState" { states++; failed = ($0 == "ActiveState=failed") }
+    $1 == "InvocationID" { ids++; same = ($0 == "InvocationID=" run) }
+    END { exit !(states == 1 && failed && ids == 1 && same) }
+  ' "$sample" || fail "the second reporter firing did not sample failed ti-data.service/$run"
+}
+
 # rehearse_data_hold: the data job's failure is operational at every hour
 # (docs/manual/alerts-and-dashboard.md, the `<host>: <unit> failed` row), so a
 # window holds it whatever the clock says: this is the hold rehearsed during
@@ -331,7 +368,8 @@ wait_hook() {
 # unit's OnFailure= line, as in inside-systemd.sh; the real unit is put back
 # and the record cleared afterwards.
 rehearse_data_hold() {
-  local data_hook=ti-unit-failed@ti-data.service.service ondata before key held
+  local stand=/usr/local/lib/ti-data-probe dropin=/etc/systemd/system/ti-reporter@boost.service.d
+  local ondata
   ondata=$(grep -x 'OnFailure=.*' /deploy/systemd/ti-data.service) || fail "the data job's unit names no OnFailure="
   cat >/etc/systemd/system/ti-data.service <<UNIT
 [Unit]
@@ -342,29 +380,58 @@ $ondata
 Type=oneshot
 ExecStart=/bin/sh -c 'echo "ti-data: HTTP 403 for session 2026-10-23, marker-W" >&2; exit 1'
 UNIT
+  install -D -m 0755 /deploy/rehearsal/data-sample.sh "$stand/systemctl"
+  install -d "$dropin"
+  printf '[Service]\nEnvironment=PATH=%s:/usr/bin:/bin\n' "$stand" >"$dropin/data-sample.conf"
   systemctl daemon-reload
-  before=$(instances)
-  window_baseline
-  ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
-  systemctl start ti-data.service 2>/dev/null && fail "the stand-in data job did not fail"
-  wait_hook "$((before + 1))" "$data_hook"
-  key="unit-failed:ti-data.service/$(systemctl show -p InvocationID --value ti-data.service)"
-  check_window_pages 0 "data hook inside maintenance"
-  held=$(held_at "$key") || fail "cannot read the data hook's record"
-  test -n "$held" || fail "the hook did not hold $key"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing with the data job held failed"
-  check_window_pages 0 "data reporter inside maintenance"
-  held_at "$key" "$held" >/dev/null || fail "the reporter did not refresh the hold on $key"
-  ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing after maintenance failed"
-  check_window_delivery ti-data.service "$key" operational
-  systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
-  check_window_pages 1 "second firing with the data job still failed"
+  data_window "$1" /run/ti-maintenance/maintenance.json
   systemctl reset-failed ti-data.service
+  rm -f "$dropin/data-sample.conf" "$stand/systemctl" "$reports/data-sample"
   cp /deploy/systemd/ti-data.service /etc/systemd/system/ti-data.service
   rm -f "$reports/unit-failures.json"
   systemctl daemon-reload
-  pass "the hook and reporter hold a failed data job silently at any hour, then the first firing after maintenance pages each channel once"
+  pass "the failed data job stays silent until maintenance $1 and pages each channel once"
+}
+
+# Exercise both ways a hold ends (docs/manual/alerts-and-dashboard.md,
+# "Maintenance windows"). Allow the expiry hook its full 15-second deadline.
+data_window() {
+  local mode=$1 marker=$2 duration=10m before until_time data_run key held left original
+  if test "$mode" = expiry; then duration=20s; fi
+  before=$(instances)
+  window_baseline
+  ti-maintenance start "$duration" >/dev/null || fail "ti-maintenance start failed"
+  original=$(cat "$marker") || fail "cannot read the data window"
+  until_time=$(window_until "$marker") || fail "cannot read the data window's end"
+  if systemctl start ti-data.service 2>/dev/null; then fail "the stand-in data job did not fail"; fi
+  wait_hook "$((before + 1))" ti-unit-failed@ti-data.service.service
+  data_run=$(systemctl show -p InvocationID --value ti-data.service) || fail "cannot read the data job invocation"
+  [[ $data_run =~ ^[0-9a-f]{32}$ ]] || fail "invalid data job invocation: $data_run"
+  key="unit-failed:ti-data.service/$data_run"
+  check_window_pages 0 "data hook inside maintenance"
+  held=$(held_at "$key" "$until_time") || fail "cannot read the data hook's record"
+  test -n "$held" || fail "the hook did not hold $key"
+  case $mode in
+    end)
+      systemctl start ti-reporter@boost.service || fail "the reporter's firing with the data job held failed"
+      check_window_pages 0 "data reporter inside maintenance"
+      held_at "$key" "$until_time" "$held" >/dev/null || fail "the reporter did not refresh the hold on $key"
+      ti-maintenance end >/dev/null || fail "ti-maintenance end failed" ;;
+    expiry)
+      left=$(ti-maintenance left) || fail "cannot read time left in the window"
+      [[ $left =~ ^[1-9][0-9]?$ && $left -le 20 ]] || fail "no open expiry window after the hold: $left"
+      sleep "$((left + 1))"
+      ti-maintenance status | grep -qx 'maintenance window closed' || fail "the window did not expire"
+      check_window_pages 0 "before the first firing after expiry" ;;
+    *) fail "unknown maintenance drill: $mode" ;;
+  esac
+  systemctl start ti-reporter@boost.service || fail "the reporter's firing after maintenance failed"
+  check_window_delivery ti-data.service "$key" operational
+  second_data_firing "$data_run"
+  check_window_pages 1 "second firing with the data job still failed"
+  if test "$mode" = expiry; then
+    test "$(cat "$marker")" = "$original" || fail "a reader removed or changed the expired marker"
+  fi
 }
 
 # rehearse_window_expiry: a window that expires on its own: nobody ends it,
@@ -373,16 +440,14 @@ UNIT
 rehearse_window_expiry() {
   local marker=/run/ti-maintenance/maintenance.json n
   new_episode
+  rehearse_data_hold expiry
   n=$(($(instances) + 1))
   window_baseline
-  ti-maintenance start 2s >/dev/null || fail "ti-maintenance start 2s failed"
-  sleep 4
   fail_engine
   wait_hook "$n" "$hook"
   check_window_pages 1 "failure after maintenance expired"
   ti-maintenance status | grep -q 'maintenance window closed' || fail "ti-maintenance status calls the expired window open"
   test -e "$marker" || fail "the hook removed the expired marker: no reader removes one, so a start in flight is never undone"
-  new_episode
   pass "a window that expires on its own holds nothing after its expiry, and no reader removes the marker"
 }
 

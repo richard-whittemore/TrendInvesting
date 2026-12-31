@@ -8,8 +8,11 @@ data only (ADR 0019, "Alerting"; docs/manual/alerts-and-dashboard.md,
 "Alerts as GitHub Issues").
 """
 
+import hashlib
+import http.client
 import json
 import re
+import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
 PREFIX = "/gh"
@@ -95,3 +98,28 @@ def handle(handler, method, body, log):
     handler.end_headers()
     handler.wfile.write(payload)
     return True
+
+
+def record_page(stream, endpoint, body):
+    """Keep each POST with its body on one line (ADR 0019, "Alerting")."""
+    stream.write(json.dumps([endpoint, body.decode()]) + "\n")
+
+
+def open_alert(issue, number, key):
+    """Check the original incident by number and key (cmd/reporter/issues.go, issueMarker)."""
+    marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+    labels = {label["name"] for label in issue["labels"]}
+    return (
+        issue["number"] == number and issue["state"] == "open"
+        and "alert" in labels and "alert-resolved" not in labels
+        and marker in issue["body"].splitlines()
+    )
+
+
+if __name__ == "__main__":
+    number = int(sys.argv[1])
+    conn = http.client.HTTPConnection("127.0.0.1", 8099, timeout=5)
+    conn.request("GET", f"{REPO}/issues/{number}")
+    response = conn.getresponse()
+    if response.status != 200 or not open_alert(json.load(response), number, sys.argv[2]):
+        sys.exit("original GitHub alert missing, resolved or closed")
