@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -303,5 +304,100 @@ func TestAFailedPreCloseFlushWithNoTrackerClaimsNoDeferredClose(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "the state folder could not be flushed to disk") {
 		t.Errorf("the log does not say the flush failed: %q", out.String())
+	}
+}
+
+// A failed pre-close flush names held-back closes only when closeForgotten
+// would have closed something: a refused close-retry record (of an unknown
+// family, or with a count no firing writes) closes nothing, so it gives the
+// plain flush message, while a valid pending close of a key this firing did
+// not forget is still due. The firing fails in every case (fail closed;
+// alerts-and-dashboard.md, "How an issue closes").
+func TestAFailedPreCloseFlushNamesHeldBackClosesOnlyWhenACloseIsDue(t *testing.T) {
+	other := report.HistoryUnavailableKeyPrefix("other") + "x"
+	for _, tc := range []struct {
+		name    string
+		tracker bool
+		repeats map[string]int
+		held    bool
+	}{
+		{"a tracker with an empty state", true, nil, false},
+		{"no tracker with a saved pending close", false, map[string]int{closeTriesKey(other): 0}, false},
+		{"a tracker with a zero-try retry no forget matches", true, map[string]int{closeTriesKey(other): 0}, true},
+		{"a tracker with a retry of an unknown family", true, map[string]int{closeTriesKey("engine-state:halted"): 0}, false},
+		{"a tracker with a retry whose count no firing writes", true, map[string]int{closeTriesKey(other): maxCloseTries}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			state := filepath.Join(dir, "state.json")
+			spy := &flushSpy{dir: dir}
+			spy.install(t)
+			b := closeBench(t, state, nil)
+			if tc.repeats != nil {
+				if err := saveState(state, map[string]bool{}, map[string]time.Time{}, tc.repeats, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			spy.setGateFailing(true)
+			channels := "ntfy"
+			if tc.tracker {
+				channels += "," + issuesChannel
+			}
+			args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", channels}
+			var out bytes.Buffer
+			err := run(args, env(b.settings(false)), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: b})
+			if err == nil {
+				t.Fatal("a firing whose pre-close flush failed did not fail")
+			}
+			if got := strings.Contains(out.String(), noForgottenClose); got != tc.held {
+				t.Errorf("the log names held-back closes = %v, want %v: %q", got, tc.held, out.String())
+			}
+			if !strings.Contains(out.String(), "the state folder could not be flushed to disk") {
+				t.Errorf("the log does not say the flush failed: %q", out.String())
+			}
+		})
+	}
+}
+
+// closeWork is the one list of closes closeForgotten makes and closesDue
+// counts: forgotten GitHub deliveries and valid pending closes, less any key
+// with a refused count, with a refusal for each refused record.
+func TestCloseWorkListsOnlyTheClosesCloseForgottenMakes(t *testing.T) {
+	gone := report.HistoryUnavailableKeyPrefix("boost") + "x"
+	other := report.HistoryUnavailableKeyPrefix("other") + "x"
+	prefixes := []string{report.HistoryUnavailableKeyPrefix("boost")}
+	for _, tc := range []struct {
+		name     string
+		seen     map[string]bool
+		repeats  map[string]int
+		due      []string
+		refusals int
+	}{
+		{"empty input", nil, nil, nil, 0},
+		{"a forgotten GitHub delivery", map[string]bool{channelKey(issuesChannel, gone): true}, nil, []string{gone}, 0},
+		{"a forgotten delivery on another channel", map[string]bool{channelKey("ntfy", gone): true}, nil, nil, 0},
+		{"a valid zero-try retry", nil, map[string]int{closeTriesKey(other): 0}, []string{other}, 0},
+		{"a retry of an unknown family", nil, map[string]int{closeTriesKey("engine-state:halted"): 0}, nil, 1},
+		{"a retry whose count no firing writes", nil, map[string]int{closeTriesKey(other): maxCloseTries}, nil, 1},
+		{"a negative count", nil, map[string]int{closeTriesKey(other): -1}, nil, 1},
+		{"a refused count on a forgotten delivery", map[string]bool{channelKey(issuesChannel, gone): true}, map[string]int{closeTriesKey(gone): maxCloseTries}, nil, 1},
+		{"an unrelated count", nil, map[string]int{channelKey("ntfy", other): 1}, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			due, refusals := closeWork(prefixes, nil, tc.seen, tc.repeats)
+			if got := slices.Sorted(maps.Keys(due)); !slices.Equal(got, tc.due) {
+				t.Errorf("due = %v, want %v", got, tc.due)
+			}
+			if len(refusals) != tc.refusals {
+				t.Errorf("refusals = %v, want %d", refusals, tc.refusals)
+			}
+			tracker := []sender{&issuesSender{}}
+			if got := closesDue(tracker, prefixes, nil, tc.seen, tc.repeats); got != (len(tc.due) > 0) {
+				t.Errorf("closesDue = %v, want %v", got, len(tc.due) > 0)
+			}
+			if closesDue(nil, prefixes, nil, tc.seen, tc.repeats) {
+				t.Error("closesDue with no tracker = true")
+			}
+		})
 	}
 }

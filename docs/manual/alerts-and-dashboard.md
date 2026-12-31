@@ -2041,8 +2041,14 @@ the alert resolves:
   fails the save of the host clock record (`host-clock.json` sits beside
   the state file by default), and today a clock check whose save fails
   sends no clock-drift page at that firing, so on such a disk a failing
-  clock may not page; the reporter's own failure page and the missing
-  heartbeat ping still show that something is wrong. Only these four kinds
+  clock may not page. What still shows it: the firing fails; the reporter's
+  failure hook (`OnFailure=`) pages under the usual maintenance and paging
+  rules, so a [maintenance window](#maintenance-windows) can hold that
+  page; and the reporter that owns the outside heartbeat (Boost's; the
+  others run with `TI_HEARTBEAT=off`) sends no ping at a failed firing, so
+  Healthchecks pages only once its grace has passed. Another instance's
+  failure shows only through its own failure hook.
+  Only these four kinds
   wait for this flush; the other closes in this section do not yet. A
   known limit, not a guarantee: when the power is cut after a failed
   flush, or when every save fails before the rename, the ended fault's
