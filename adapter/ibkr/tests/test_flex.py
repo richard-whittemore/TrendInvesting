@@ -772,6 +772,24 @@ class LedgerNumberTests(unittest.TestCase):
                     with self.assertRaisesRegex(flex.StatementRefused, "line {}".format(line)):
                         reader(self.path)
 
+    def test_a_zero_with_an_exponent_beyond_400_refuses_the_whole_ledger(self):
+        # The engine bounds the written exponent before reading the value, zero or not
+        # (internal/event maxJSONDecimalExponent).
+        for reader, field, lines in self.fields():
+            for token in ("0e-401", "0E+401", "-0e401", "0.0e-0401"):
+                line = lines.count("\n") + 1
+                with self.subTest(reader=reader.__name__, field=field, line=line, token=token):
+                    self.with_token(lines, field, token)
+                    with self.assertRaisesRegex(flex.StatementRefused, "line {}".format(line)):
+                        reader(self.path)
+            if lines.count("\n"):
+                # A restatement to zero is stated; at the bound the engine reads it.
+                for token in ("0e-400", "0E+400"):
+                    with self.subTest(reader=reader.__name__, field=field, token=token):
+                        self.with_token(lines, field, token)
+                        (record,) = reader(self.path).values()
+                        self.assertEqual(record["payload"][field], 0)
+
     def test_exact_numbers_in_other_notations_are_accepted(self):
         for reader, field, lines in self.fields():
             for token in ("100", "1e2", self.AT_LIMIT, "12345678901234567000", "5e-324"):

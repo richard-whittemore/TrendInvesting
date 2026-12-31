@@ -399,6 +399,7 @@ every detail posting in order."""
 RECORD_FIELDS = ("id", "type", "schema_version", "event_time", "source", "payload")
 OPTIONAL_RECORD_FIELDS = ("note",)
 MAX_JSON_DECIMAL_LENGTH = 64  # internal/event maxJSONDecimalLength
+MAX_JSON_DECIMAL_EXPONENT = 400  # internal/event maxJSONDecimalExponent
 # A record's note, beside the engine's payload (internal/event CashMovementPayload, which has no field for it):
 # the transfer was added a reading late, after a record from the same snapshot whose figure it belongs in.
 LATER_WRITTEN_FIRST = ("a later transfer in the same interval was written first; its equity_before omits this one "
@@ -1160,6 +1161,10 @@ def _ledger_number(text, parse=float):
     None fails the field check but lets read_ledger name the transfer on the refused line.
     """
     if len(text) > MAX_JSON_DECIMAL_LENGTH:
+        return None
+    # The written exponent, not the value's: a zero such as 0e-401 is refused too.
+    exponent = text.lower().partition("e")[2]
+    if exponent and abs(int(exponent)) > MAX_JSON_DECIMAL_EXPONENT:
         return None
     try:
         figure = Decimal(text)

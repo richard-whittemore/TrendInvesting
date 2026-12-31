@@ -800,8 +800,10 @@ number longer than 24 characters.
 **Numbers already in the Flex files.** The adapter and the engine's file
 decoders apply the same check to each transfer's `amount` and `equity_before`,
 each cost's `amount` and each dividend's `cash_amount`, including restatements.
-A number must fit in 64 characters, read as a finite float and equal that
-float's shortest decimal in value (ADR 0019). For example, `100` and `1e2`
+A number must fit in 64 characters, be written with an exponent from −400
+to 400, read as a finite float and equal that float's shortest decimal in
+value (ADR 0019). The exponent bound holds for a zero too: both readers refuse
+`0e-401`. For example, `100` and `1e2`
 both pass, as does `1.0050`. Both readers refuse `1.0049999999999999` and
 `12345678901234567890` because reading them loses digits. They also refuse
 `1e-400`, which would turn a restatement into a reversal to zero.
