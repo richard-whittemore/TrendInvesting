@@ -9,9 +9,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
-// Isolate each refusal predicate of the opening standing, including
-// combinations a Momentum gate cannot produce, so none can pass at
-// opening (ADR 0030 §§2, 4).
+// Isolate the alarm level, the alarm ID, a margin reading and a
+// non-normal state, including combinations a Momentum gate cannot
+// produce, so none of them passes at opening (ADR 0030 §§2, 4).
 func TestMomentumOpeningStandingAlarm(t *testing.T) {
 	h, _ := momentumOpening(t, momentumOpeningConfig(), true)
 	want := event.StateStanding{AccountID: h.cfg.AccountID, State: event.EngineStateNormal,
