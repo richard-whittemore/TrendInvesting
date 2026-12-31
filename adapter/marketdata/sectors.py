@@ -196,9 +196,10 @@ def _unambiguous(rows):
 def _vocabulary(kind, rows):
     """Raise Unusable when a source that parsed unambiguous rows maps none of them (ADR 0026 point 8,
     amendment of 2026-10-18: refused is "a session in which either source that parsed maps none of its
-    labels"). Shared by the download, the check of a recording on disk and ``labels``, so a recording the
-    labels would refuse is never written or passed as checked. A source whose every row was ambiguous has
-    no vocabulary to judge and is skipped."""
+    labels"). Shared by the download, the check of a recording on disk and ``labels``, so a recording
+    whose own vocabulary the labels would refuse is never written or passed as checked. A source whose
+    every row was ambiguous has no vocabulary to judge and is skipped; a pair whose rows are all ambiguous
+    in both sources is judged only by ``labels``, as no single recording shows it."""
     name, table = {"sectors-iwv": ("iShares", GICS_SECTORS), "sectors-nasdaq": ("screener", NASDAQ_SECTORS)}[kind]
     if rows and not any(s in table for s in rows.values()):
         raise Unusable("none of the {} source's sectors map onto a Morningstar sector".format(name))

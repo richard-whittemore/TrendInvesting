@@ -43,6 +43,14 @@ class UnusableVocabularyTest(unittest.TestCase):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
             self.assertEqual(os.listdir(d), [])
 
+    def test_an_ishares_download_whose_every_sector_is_unknown_is_refused_and_nothing_is_written(self):
+        # The screener answers usably, so only the iShares download's own check can refuse this.
+        get = advancing([NOW()], dt.timedelta(0), iwv_csv(("A", "Info Tech", "Equity")), screener(("A", "Energy")))
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(sectors.Unusable, "iShares source's sectors map onto"):
+                sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+            self.assertEqual(os.listdir(d), [])
+
 
 class FetchWindowTest(unittest.TestCase):
     def test_a_first_download_finishing_after_the_window_is_backdated_before_the_next_request(self):
