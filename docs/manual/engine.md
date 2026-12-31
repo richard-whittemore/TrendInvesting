@@ -1153,10 +1153,21 @@ seven-day settlement window and an empty fill list. Unsettled proceeds and
 their snapshot time stay null until a reading exists. Every run starts
 with an empty release set.
 
-When Momentum accepts an approval, the recorder always stops before
-committing it or its acceptance, and only the configuration remains. The
-handler keeps no copy of the starting book it accepted, so the builder
-cannot show that the book it is given is that one (ADR 0030 §§1–2).
+When Momentum accepts an approval, the handler keeps its input ID, schema
+version and the SHA-256 hash it computes from the payload bytes in memory.
+A refused approval, including a second approval after one was accepted,
+leaves that record unchanged. If the acceptance cannot be stamped, the
+handler stays approved and keeps the record, but the start is unusable and
+the account-state writer refuses every later input. A test forces this by
+giving the writer an approval with an empty input ID directly; the engine
+itself rejects such an input before the handler sees it. Replay
+rebuilds the record from the recorded input (ADR 0030 §§1–2, 4). With the
+plain recorder, tests interleave two Momentum runs and match each log to
+its separate run, and to its resumed log, byte for byte.
+
+The test-only opening builder does not yet use that identity to verify the
+starting book. On acceptance the account-state recorder still stops before
+committing the approval or its acceptance. Only the configuration remains.
 Tests replay dry calendars byte for byte.
 
 The builder still checks an accepted approval in full first, so each of

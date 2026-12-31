@@ -128,7 +128,10 @@ def main(argv):
             path = steps.run_bars(client, instruments, session,
                                   args.out, args.lookback_days, settle=settle)
     except Exception as e:   # includes MissingData, MarketDataError, AlreadyRecorded, CannotAdjust
-        message = "marketdata failed: {}: {}".format(type(e).__name__, e)
+        detail = str(e)
+        if args.what == "sectors" and isinstance(e, sectors.RefusedRecording):
+            detail = "stop every data timer; {}; keep the recordings and show the owner the error".format(e)
+        message = "marketdata failed: {}: {}".format(type(e).__name__, detail)
         print(message.replace(key, "[MASSIVE_API_KEY]") if key else message, file=sys.stderr)
         return 1
     print(path)

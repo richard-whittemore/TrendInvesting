@@ -11,8 +11,8 @@ import sys
 
 MATRICES = {
     "deploy": ("deploy-amd64-shard", 7),
-    "engine": ("go-amd64-engine-shard", 4),
-    "arm64-engine": ("go-arm64-engine-shard", 4),
+    "engine": ("go-amd64-engine-shard", 5),
+    "arm64-engine": ("go-arm64-engine-shard", 5),
 }
 
 

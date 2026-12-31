@@ -36,20 +36,20 @@ class UnusableVocabularyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             sectors.verify_recording(record.write(d, iwv), "sectors-iwv")
 
-    def test_a_download_of_an_unusable_vocabulary_is_refused_and_nothing_is_written(self):
+    def test_a_download_of_an_unusable_vocabulary_writes_only_the_refusal(self):
         get = advancing([NOW()], dt.timedelta(0), iwv_csv(("A", "Energy", "Equity")), screener(("A", "Tech")))
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(sectors.RefusedRecording, "screener source's sectors map onto"):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
-            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(os.listdir(d), ["sector-refusal_2026-03-27.json"])
 
-    def test_an_ishares_download_whose_every_sector_is_unknown_is_refused_and_nothing_is_written(self):
+    def test_an_ishares_download_whose_every_sector_is_unknown_writes_only_the_refusal(self):
         # The screener answers usably, so only the iShares download's own check can refuse this.
         get = advancing([NOW()], dt.timedelta(0), iwv_csv(("A", "Info Tech", "Equity")), screener(("A", "Energy")))
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(sectors.RefusedRecording, "iShares source's sectors map onto"):
                 sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
-            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(os.listdir(d), ["sector-refusal_2026-03-27.json"])
 
 
 class PunctuationOnlySymbolTest(unittest.TestCase):
