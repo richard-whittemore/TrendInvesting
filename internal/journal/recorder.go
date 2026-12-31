@@ -94,11 +94,13 @@ func (e *EmissionLimitError) Error() string {
 // is refused whole rather than recorded in part.
 //
 // A durable Recorder also appends each input's group to
-// a durable log, flushed, before Apply returns any of its decisions:
+// a durable log, flushed, before releasing any live decisions:
 // journal-before-send (ADR 0019, amended 2026-09-24; ADR 0026 §3; ADR 0027).
-// Apply's return is the only path a decision has towards an adapter, so a
-// decision that was not made durable is never returned. A recording
+// Live Apply is the only path a decision has towards an adapter, so it
+// never returns a decision that was not made durable. A recording
 // failure in either mode prevents later inputs from reaching the handler.
+// Resume checks the outer handler before committing a reproduced group.
+// Its regenerated decisions reach only the replay path (ADR 0019).
 type Recorder struct {
 	handler    replay.Handler
 	entries    []Entry
@@ -344,9 +346,10 @@ func (e *DurabilityError) Unwrap() error {
 // can go wrong"). Never release decisions or count delivery after failure.
 func (r *Recorder) Failed() bool { return r.failed != nil }
 
-// Apply records one input and its decisions before releasing them (ADR
-// 0027). A handler refusal may include a valid explanation. A recording
-// failure releases nothing and stops the recorder in either mode.
+// Apply records one input and its decisions before live release (ADR
+// 0019, ADR 0027). On resume it stages a matching group for inspection
+// by Resume. A handler refusal may include a valid explanation. A
+// recording failure releases nothing and stops the recorder in either mode.
 func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
 	if r.failed != nil {
 		if !r.durable {
@@ -409,7 +412,13 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// A recorder without account-state checks keeps a stamp failure's
 	// valid prefix below even when the Apply error is also invalid (ADR 0027).
 	if invalid == nil {
-		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
+		var reason *string
+		if len(failures) > 0 {
+			reason = new(walk.reasons[failures[0]])
+		} else if applyErr != nil {
+			reason = &walk.text
+		}
+		invalid = r.missingAccountState(group, reason, stampErr, failures)
 	}
 	if stampErr != nil || invalid != nil {
 		// On resume an indexed stamp failure and the missing-state
@@ -448,46 +457,44 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// A candidate or resume must never match that prefix as a
 		// complete group. Leaving expected set makes Resume diverge.
 		if r.log != nil && r.expected == nil {
-			if err := r.record(input, group, stampErr); err != nil {
-				// The append failure goes first, so a bounded
-				// reinspection on resume reaches it (ADR 0027 §6).
+			if err := r.record(group, stampErr.Error()); err != nil {
 				r.failed = errors.Join(err, r.failed)
 			}
 		}
 		return nil, r.failed
 	}
-	if err := r.record(input, group, applyErr); err != nil {
-		// The divergence or append failure goes first, so a bounded
-		// reinspection on resume reaches it (ADR 0027 §6).
+	if r.expected != nil {
+		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
+			r.report.divergence = divergence
+			r.failed = errors.Join(divergence, applyErr)
+			return nil, r.failed
+		}
+		r.expected = nil
+		r.report.group, r.report.refusal = group, walk.text
+		r.report.texts = walk.captured
+		if applyErr != nil {
+			applyErr = &inspectedRefusal{cause: applyErr, text: walk.text}
+		}
+		return decisions, applyErr
+	}
+	if err := r.record(group, walk.text); err != nil {
 		r.failed = errors.Join(err, applyErr)
 		return nil, r.failed
 	}
 	return decisions, applyErr
 }
 
-// record checks the group against the recovered run while resuming, holds
-// it for the end-of-run journal and appends it to the live log (ADR 0027).
-//
-// A group whose log append failed is still held: the journal written at the
-// end of the run keeps it as evidence of what was decided, even if the log a
-// restart reads lacks it. Nothing of it was released.
-func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) error {
-	resuming := r.expected != nil
-	if resuming {
-		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
-			r.report.divergence = divergence
-			return divergence
-		}
-		r.expected = nil
-	}
+// record holds a validated group for the end-of-run journal and indexes it
+// only after a successful append (ADR 0019, ADR 0027). A failed append
+// leaves journal evidence but releases nothing. Pass only captured text,
+// never a handler error that would need formatting after the append.
+func (r *Recorder) record(group []Entry, refusal string) *DurabilityError {
+	input := group[0].Envelope
 	start := len(r.entries)
 	r.outputSequence += uint64(len(group[1:]))
 	r.entries = append(r.entries, group...)
 	if r.log != nil {
 		if err := r.log.Append(group); err != nil {
-			if resuming {
-				r.report.recording = &DurabilityError{Input: input.ID, Err: appendDiagnostic(err)}
-			}
 			return &DurabilityError{Input: input.ID, Err: err}
 		}
 	}
@@ -501,11 +508,7 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 		if r.committed == nil {
 			r.committed = map[string]committedGroup{}
 		}
-		g := committedGroup{start: start, end: len(r.entries), accountStatesBefore: before}
-		if refusal != nil {
-			g.refusal = refusal.Error()
-		}
-		r.committed[input.ID] = g
+		r.committed[input.ID] = committedGroup{start: start, end: len(r.entries), accountStatesBefore: before, refusal: refusal}
 	}
 	return nil
 }

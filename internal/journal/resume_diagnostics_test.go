@@ -124,7 +124,7 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 		name, diagnostic string
 	}{
 		{"ceiling", (&journal.EmissionLimitError{Input: "evt-1", Emitted: journal.MaxEmissionsPerInput + 1, Limit: journal.MaxEmissionsPerInput}).Error()},
-		{"flush", errSync.Error()},
+		{"flush", ""},
 		{"limit", "inspection limit of 1024 errors"},
 		{"stamp", "emission 1 of event evt-1 cannot be journalled"},
 	} {
@@ -146,6 +146,7 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 					}
 				}), d)
 				d.failSync = tc.name == "flush"
+				before := len(d.calls)
 				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 					_, err := r.Apply(ctx, in)
 					if path == "separate" {
@@ -161,14 +162,28 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 				if !r.Failed() || err == nil {
 					t.Fatal("resume did not stop")
 				}
+				if tc.name == "flush" {
+					if _, ok := r.Committed("evt-1"); ok {
+						t.Fatal("committed despite failed inspection or flush")
+					}
+					if path == "separate" {
+						var durability *journal.DurabilityError
+						if !errors.As(err, &durability) || durability.Input != "evt-1" || !errors.Is(err, errSync) || !errors.Is(err, sibling) || m.calls != 1 {
+							t.Fatalf("want flush failure with handler context and no further matcher calls: calls=%d err=%v", m.calls, err)
+						}
+						return
+					}
+					if errors.Is(err, errSync) || len(d.calls) != before {
+						t.Fatalf("attempted append before outer panic: calls=%v err=%v", d.calls, err)
+					}
+				}
 				for _, want := range []string{tc.diagnostic, "*journal_test.secondAsPanics in the Apply error cannot be inspected"} {
+					if want == "" {
+						continue
+					}
 					if n := strings.Count(err.Error(), want); n != 1 {
 						t.Errorf("got %d copies of %q, want 1", n, want)
 					}
-				}
-				var durability *journal.DurabilityError
-				if tc.name == "flush" && (!errors.As(err, &durability) || durability.Input != "evt-1" || !errors.Is(err, errSync)) {
-					t.Errorf("lost flush cause: %v", err)
 				}
 				_, again := r.Apply(t.Context(), testEnvelope(2))
 				for _, got := range []error{err, again} {
@@ -227,6 +242,8 @@ func TestResumeDropsUnsafeWriterCause(t *testing.T) {
 	}{
 		{"Is", panicIs{errors.New("writer")}, "cannot be inspected"},
 		{"Unwrap", panicUnwrapWriter{errors.New("writer")}, "cannot be unwrapped"},
+		{"typed nil", (*event.ProcessingFailedError)(nil), "nil processing failure"},
+		{"cycle", &selfPointer{}, "cycle through"},
 	} {
 		for _, path := range []string{"wrapped", "separate"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -284,9 +301,18 @@ func TestResumeCollapsesRepeatedRecorderFailure(t *testing.T) {
 			var failure error
 			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 				_, failure = r.Apply(ctx, in)
+				if mode == "flush" {
+					if failure != nil {
+						t.Error("flush reached handler before outer inspection")
+					}
+					return nil, other
+				}
 				return nil, errors.Join(failure, fmt.Errorf("wrapped: %w", failure), other)
 			})
 			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if mode == "flush" {
+				failure = errSync
+			}
 			if !r.Failed() || failure == nil || !errors.Is(err, failure) || !errors.Is(err, other) ||
 				strings.Count(err.Error(), failure.Error()) != 1 {
 				t.Fatalf("want one recorder failure and handler context, got %v", err)
@@ -437,5 +463,165 @@ func TestResumeRefusesUnknownIdentityBeforeUnwrap(t *testing.T) {
 				t.Fatalf("unwraps=%d err=%v", calls, err)
 			}
 		})
+	}
+}
+
+// A matching group is provisional until the outer handler returns a
+// replayable result (ADR 0019, ADR 0027 §6).
+func TestResumeInspectsOuterErrorBeforeCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		outer error
+		want  string
+	}{
+		{"inspection", panicIs{errors.New("outer")}, "cannot be inspected"},
+		{"refusal", &event.ProcessingFailedError{InputID: "evt-1", InputType: testEnvelope(1).Type, Refused: true, Err: errors.New("outer refusal")}, "outer refusal"},
+		{"divergence", &journal.ResumeDivergenceError{Input: "evt-1", Reason: "outer mismatch"}, "outer mismatch"},
+		{"durability", &journal.DurabilityError{Input: "evt-1", Err: errSync}, errSync.Error()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &disk{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), d)
+			before := len(d.calls)
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if _, err := r.Apply(ctx, in); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := r.Committed(in.ID); ok || len(d.calls) != before || r.Len() != 0 {
+					t.Errorf("group visible before outer inspection: committed=%t calls=%v held=%d", ok, d.calls[before:], r.Len())
+				}
+				return nil, tc.outer
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+			if _, ok := r.Committed("evt-1"); ok || len(d.calls) != before || r.Len() != 0 || !r.Failed() {
+				t.Fatalf("after stop: committed=%t calls=%v held=%d failed=%t", ok, d.calls[before:], r.Len(), r.Failed())
+			}
+		})
+	}
+}
+
+type onceText struct {
+	text  string
+	calls int
+	block chan struct{}
+}
+
+func (e *onceText) Error() string {
+	e.calls++
+	if e.calls > 1 {
+		if e.block == nil {
+			panic("repeated Error")
+		}
+		<-e.block
+	}
+	return e.text
+}
+
+// Refusal indexing and mark comparisons must use the guarded text
+// even when the next call would panic (ADR 0030 §3, ADR 0027 §6).
+func TestRecorderUsesInspectedText(t *testing.T) {
+	for _, mode := range []string{"ordinary", "plain", "stopping", "counted"} {
+		t.Run(mode, func(t *testing.T) {
+			kind := "fill"
+			if mode == "plain" {
+				kind = "snapshot"
+			}
+			var steps []stateStep
+			if mode == "ordinary" {
+				steps = stateSteps(t, "quiet_first")
+				steps[1] = refusalStep(t, steps[0].in, "fill", "fill", "plain", 2)
+			} else {
+				steps = fatalSteps(t, kind, "first", mode)
+			}
+			last := &steps[1]
+			want := last.err.Error()
+			once := &onceText{}
+			var failure *event.ProcessingFailedError
+			if errors.As(last.err, &failure) {
+				once.text = failure.Err.Error()
+				copyFailure := *failure
+				copyFailure.Err = once
+				last.err = stateFailure(t, copyFailure)
+			} else {
+				once.text = want
+				last.err = once
+			}
+			r := newStateRun(t, steps, true, intact)
+			if _, err := r.Apply(t.Context(), steps[0].in); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("unsafe mark or commit text: %v", p)
+				}
+			}()
+			_, err := r.Apply(t.Context(), last.in)
+			c, ok := r.Committed(last.in.ID)
+			if !ok || r.Failed() || !errors.Is(err, last.err) || c.Refusal != want || once.calls != 1 {
+				t.Fatalf("committed=%t calls=%d refusal=%q, want one call and %q", ok, once.calls, c.Refusal, want)
+			}
+		})
+	}
+}
+
+// Release a blocked second call so a regression cannot hang the suite
+// (docs/manual/engine.md, "Apply error inspection").
+func TestRecorderNeverBlocksReformattingRefusal(t *testing.T) {
+	for _, mode := range []string{"live", "resume", "engine"} {
+		t.Run(mode, func(t *testing.T) {
+			once := &onceText{text: "ordinary refusal", block: make(chan struct{})}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, once
+			}), &disk{})
+			var through replay.Handler = r
+			if mode == "engine" {
+				engine, err := replay.New(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				through = engine
+			}
+			done := make(chan error, 1)
+			go func() {
+				if mode == "live" {
+					_, err := r.Apply(t.Context(), testEnvelope(1))
+					done <- err
+					return
+				}
+				done <- journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			}()
+			select {
+			case once.block <- struct{}{}:
+				close(once.block)
+				t.Fatalf("blocked on a second Error call (eventual result %T)", <-done)
+			case err := <-done:
+				c, ok := r.Committed("evt-1")
+				var want error
+				if mode == "live" {
+					want = once
+				}
+				if !ok || once.calls != 1 || c.Refusal != once.text || r.Failed() || !errors.Is(err, want) {
+					t.Fatalf("committed=%t calls=%d refusal=%q err=%T", ok, once.calls, c.Refusal, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRecorderUsesInspectedTextInJoin(t *testing.T) {
+	once := &onceText{text: "ordinary refusal"}
+	joined := errors.Join(errors.New("context"), once)
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, joined
+	}), &disk{})
+	_, err := r.Apply(t.Context(), testEnvelope(1))
+	c, ok := r.Committed("evt-1")
+	if !ok || !errors.Is(err, joined) || once.calls != 1 || c.Refusal != "context\nordinary refusal" {
+		t.Fatalf("committed=%t calls=%d refusal=%q", ok, once.calls, c.Refusal)
 	}
 }

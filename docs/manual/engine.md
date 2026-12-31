@@ -1672,7 +1672,10 @@ a bar. If a wrapped or joined error contains several failures, they
 must agree on whether the engine refused or counted the input. When a
 mark is required, the first processing failure supplies its reason.
 The recorder keeps the original error and all its causes when it can
-inspect them safely.
+inspect them safely. It copies the refusal text and mark reason during
+that inspection. Checking the mark and indexing the committed reply use
+those copies, so neither step calls the handler's `Error` method again.
+
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
@@ -1697,20 +1700,24 @@ resume, replay discards the errors from both the inner and outer
 handlers and stops for a person. It reports the first difference from
 the log and keeps the recorder's own diagnostics, including a failed
 flush, the position of a bad stamp or an earlier inspection limit.
-After a panic, a write or flush failure keeps its recorded message
-but drops any custom error supplied by the writer. If reinspection
+If the writer's cause cannot be inspected, even because of a typed nil
+or a cycle, replay keeps the durability error and the recorded write or
+flush message and drops the unsafe cause. If reinspection
 runs out of room for the original diagnostics, replay keeps the
 recorder's complete report in place of the partial error tree.
 
 Replay reports a recorder failure once even if the outer handler
-wraps it several times. It also reports independent problems. For
+wraps it several times. It preserves the wrapper's own explanation.
+It reports each depth limit once. Reaching the limit on one path
+does not hide a problem found on a shorter path. For
 example, a nil processing failure still appears alongside a matcher
 that panicked. To recognize shared errors, replay uses Go equality
 only. An error that equality cannot compare, such as a slice, has no
 known identity. Replay stops on it before calling any of its methods,
 in the recorder's Apply, the outer handler's error and the writer's
 cause alike. The recorder refuses such an input before committing its
-group.
+group. A live durable recorder can accept an error of unknown identity,
+but the resulting log cannot be resumed if the handler returns it again.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs
@@ -1831,6 +1838,12 @@ survived the check. The new log and journal keep only the preceding
 groups. The failing input causes no write or flush, and the source
 stays unchanged.
 
+Even when a group matches, replay waits for the outer handler's result
+before writing or flushing the group or indexing its reply. If inspection
+fails or the result stops replay, the new log and journal keep only
+the preceding groups. An ordinary refusal that passes inspection still
+commits and replay continues.
+
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the
 stamp or state error. Replay checks the handler's returned error under
@@ -1859,8 +1872,8 @@ does not also report that the input was missing. A missing sole mark is
 at position 2. A release at that position also differs if only its
 recording time changed, even when its payload and hash match
 ([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).
-When the new recorder opts out and both runs omit the mark, the group
-commits and the original processing failure still stops replay.
+When the new recorder opts out and both runs omit the mark, the original
+processing failure still stops replay before the matching group commits.
 
 The v1 codec checks a state record's `fills` list and both cash histories
 (`window_fills` and `fills_through_basis`) across all book bases. Within

@@ -137,24 +137,39 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 	return nil
 }
 
+// inspectedRefusal gives replay wrappers the already inspected text while
+// retaining the cause for classification (ADR 0027 §6, ADR 0030 §3).
+type inspectedRefusal struct {
+	cause error
+	text  string
+}
+
+func (e *inspectedRefusal) Error() string { return e.text }
+func (e *inspectedRefusal) Unwrap() error { return e.cause }
+
 // resumeReport separates the first difference and recorder-generated
 // diagnostics from the untrusted Apply error. The diagnostic origins are
 // used only to count reports for this input (ADR 0027 §6, ADR 0030 §3).
 type resumeReport struct {
+	// A match stays provisional until the outer handler passes inspection.
+	// Nothing here advances either journal or the reply index (ADR 0019).
+	group       []Entry
+	refusal     string
+	texts       map[error]string
 	divergence  error
 	recording   error
 	panicked    bool
 	diagnostics inspectionDiagnostics
 }
 
-// resumeError classifies the handler's error within the same bounds and
-// panic guards as Apply. Keep the recorder's first difference ahead of a
-// missing group or a separate handler failure (ADR 0027 §6). Its
-// diagnostics name the recovered input in.
+// resumeError inspects the outer handler's result before committing a
+// match (ADR 0019, ADR 0027 §6). Use Apply's panic guards and the resume
+// limits. Keep the recorder's first difference ahead of a missing group
+// or a separate handler failure. Diagnostics name the recovered input in.
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	report := r.report
 	r.report = resumeReport{}
-	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
+	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance, priorText: report.texts}
 	if report.panicked {
 		walk.met = true
 		walk.diagnostics = slices.Clip(report.diagnostics)
@@ -162,7 +177,22 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	handler, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem == nil && r.failed == nil && r.expected == nil {
 		if walk.stop || len(failures) != 0 {
-			return applyErr
+			r.failed = applyErr
+			return r.failed
+		}
+		if report.group != nil {
+			if failure := r.record(report.group, report.refusal); failure != nil {
+				// Inspect only the writer here. The handler has already
+				// passed inspection before append (ADR 0019, ADR 0027 §6).
+				writer := errorWalk{allowance: resumeWrapperAllowance}
+				if _, _, issue := writer.inspectApplyError(in, failure); issue != nil {
+					safe := &DurabilityError{Input: in.ID, Err: appendDiagnostic(failure.Err)}
+					r.failed = errors.Join(safe, report.diagnostics.include(&writer))
+				} else {
+					r.failed = errors.Join(failure, applyErr)
+				}
+				return r.failed
+			}
 		}
 		return nil
 	}
@@ -178,6 +208,9 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	if r.failed == nil {
 		if problem != nil {
 			applyErr = report.diagnostics.include(&walk)
+			if applyErr == nil {
+				applyErr = problem
+			}
 		}
 		r.failed = errors.Join(missing, applyErr)
 		return r.failed

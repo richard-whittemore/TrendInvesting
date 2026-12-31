@@ -435,8 +435,8 @@ func checkFatalOmission(t *testing.T, steps []stateStep, branches ...error) *sta
 }
 
 // For input types that record refusals (event.RecordsRefusal), only an
-// opted-out recorder can commit an input-only fatal group. Even then
-// the processing failure stops resume (ADR 0030 §§1, 3).
+// opted-out live recorder can commit an input-only fatal group. Even
+// then the processing failure stops resume before commit (ADR 0030 §§1, 3).
 func checkFatalResume(t *testing.T, steps []stateStep, sourceFault stateFault) {
 	t.Helper()
 	last := steps[len(steps)-1]
@@ -462,16 +462,11 @@ func checkFatalResume(t *testing.T, steps []stateStep, sourceFault stateFault) {
 		err := journal.Resume(t.Context(), off.through, off.Recorder, recovery)
 		checkStateCause(t, last, err, dropFatalMark)
 		var divergence *journal.ResumeDivergenceError
-		want := source.snapshot(t)
-		for i := range want.commits {
-			want.commits[i].Sent = 0 // Resume delivers nothing (ADR 0027 §6).
+		if _, committed := off.Committed(last.in.ID); committed || !off.Failed() || errors.As(err, &divergence) || off.builds != builds {
+			t.Fatalf("matching fatal group must stop before commit: committed=%t failed=%t err=%v", committed, off.Failed(), err)
 		}
-		if off.Failed() || errors.As(err, &divergence) || off.builds != builds ||
-			!reflect.DeepEqual(off.snapshot(t), want) {
-			t.Fatalf("opted-out destination did not commit the same fatal group: %v", err)
-		}
-		off.checkLog(t, original.recovery.Entries)
-		off.checkJournal(t, original.recovery.Entries)
+		off.checkLog(t, prior)
+		off.checkJournal(t, prior)
 	}
 
 	dest := newStateRun(t, steps, true, dropFatalMark)

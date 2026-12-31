@@ -444,3 +444,57 @@ func TestAppendDiagnosticTrustsOnlyAppendsWrapper(t *testing.T) {
 		})
 	}
 }
+
+// The depth limit applies to the walk. Crossing it does not establish
+// that the unseen error failed a method (ADR 0027 §6).
+func TestResumeReportsShallowOriginAfterDepthLimit(t *testing.T) {
+	var bad *DurabilityError
+	var deep error = bad
+	for range maxApplyErrorDepth + resumeWrapperAllowance - 1 {
+		deep = fmt.Errorf("wrap: %w", deep)
+	}
+	var r Recorder
+	got := r.resumeError(event.Envelope{}, errors.Join(deep, panicMatcher{errors.New("other")}, bad))
+	for _, want := range []string{"inspection depth 72", "cannot be inspected", "nil *journal.DurabilityError"} {
+		if got == nil || strings.Count(got.Error(), want) != 1 {
+			t.Errorf("want %q once, got %v", want, got)
+		}
+	}
+}
+
+func TestResumeReportsDepthOnceAcrossWalks(t *testing.T) {
+	failure := errors.New("leaf")
+	for range maxApplyErrorDepth + resumeWrapperAllowance {
+		failure = fmt.Errorf("wrap: %w", failure)
+	}
+	r := Recorder{failed: failure}
+	got := r.resumeError(event.Envelope{}, fmt.Errorf("outer: %w", failure))
+	if got == nil || strings.Count(got.Error(), "inspection depth 72") != 1 {
+		t.Fatalf("want one depth diagnostic, got %v", got)
+	}
+}
+
+func TestResumeCannotSuppressOnlyInspectionProblem(t *testing.T) {
+	var bad *DurabilityError
+	var r Recorder
+	var prior errorWalk
+	_, _, _ = prior.inspectApplyError(event.Envelope{}, bad)
+	_ = r.report.diagnostics.include(&prior)
+	got := r.resumeError(event.Envelope{}, bad)
+	if !r.Failed() || got == nil || !strings.Contains(got.Error(), "nil *journal.DurabilityError") {
+		t.Fatalf("lost inspection problem: failed=%t err=%v", r.Failed(), got)
+	}
+}
+
+func TestResumeKeepsWrapperOfRepeatedFailure(t *testing.T) {
+	failure := errors.New("recording stopped")
+	wrapper := &event.ProcessingFailedError{InputID: "evt-1", InputType: "fill", Refused: true, Err: failure}
+	r := Recorder{failed: failure}
+	got := r.resumeError(event.Envelope{}, errors.Join(failure, wrapper, fmt.Errorf("handler context: %w", failure),
+		fmt.Errorf("%w", failure), errors.Join(failure, failure)))
+	var kept *event.ProcessingFailedError
+	if !errors.As(got, &kept) || kept.InputID != wrapper.InputID || !kept.Refused || !strings.Contains(got.Error(), "the engine refused fill evt-1") ||
+		!strings.Contains(got.Error(), "handler context") || !errors.Is(got, failure) || strings.Count(got.Error(), failure.Error()) != 1 {
+		t.Fatalf("lost wrapper or repeated the recorder failure: %v", got)
+	}
+}
