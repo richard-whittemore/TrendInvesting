@@ -732,3 +732,40 @@ func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
 		})
 	}
 }
+
+// A missing final state the recorder finds on resume stays within the
+// reinspection limit even when the handler's error fills it (ADR 0030 §3).
+func TestResumeKeepsMissingStateAtLimit(t *testing.T) {
+	r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), leaves(1023)
+	}), &disk{}, true)
+	err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var first *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
+		!strings.Contains(err.Error(), "event source is required") ||
+		!strings.Contains(err.Error(), "missing final strategy.account.state decision") ||
+		!strings.Contains(err.Error(), "inspection limit of 1032 errors") {
+		t.Fatalf("want divergence, stamp failure, missing state and the limit diagnostic: %.400v", err)
+	}
+}
+
+// An outer handler that joins its own mismatch ahead of the recorder's
+// error keeps that order; resume does not reorder errors it did not build
+// (docs/manual/engine.md, "Account state in tests").
+func TestResumeKeepsOuterHandlerJoinOrder(t *testing.T) {
+	r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1)[:1], nil
+	}), &disk{}, true)
+	outer := &journal.ResumeDivergenceError{Input: "outer"}
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, err := r.Apply(ctx, in)
+		return nil, errors.Join(outer, err)
+	})
+	err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var first *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &first) || first.Input != "outer" || !errors.Is(err, outer) ||
+		!strings.Contains(err.Error(), "decision-2-0 at position 2") ||
+		strings.Count(err.Error(), "event evt-1 did not reproduce") != 1 {
+		t.Fatalf("want the outer mismatch first and one recorder divergence, got %.500v", err)
+	}
+}

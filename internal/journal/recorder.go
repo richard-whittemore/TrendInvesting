@@ -397,13 +397,13 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
 	}
 	if stampErr != nil || invalid != nil {
-		// On resume the indexed stamp failure goes ahead of the Apply
-		// error, so the bounded reinspection keeps it even when the Apply
-		// error fills the limit. A live refusal keeps the Apply error
-		// first (ADR 0027 §6, ADR 0030 §1, docs/manual/engine.md,
-		// "Account state in tests").
-		if r.expected != nil {
-			r.failed = errors.Join(stampErr, applyErr, invalid)
+		// On resume an indexed stamp failure and the missing-state
+		// diagnostic it causes go ahead of the Apply error, so the bounded
+		// reinspection keeps them even when the Apply error fills the
+		// limit. A live refusal keeps the Apply error first (ADR 0027 §6,
+		// ADR 0030 §§1, 3, docs/manual/engine.md, "Account state in tests").
+		if r.expected != nil && stampErr != nil {
+			r.failed = errors.Join(stampErr, invalid, applyErr)
 		} else {
 			r.failed = errors.Join(applyErr, stampErr, invalid)
 		}

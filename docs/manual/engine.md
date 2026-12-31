@@ -1718,13 +1718,16 @@ eight more levels for the wrappers its own path adds (the replay engine
 adds one), even when a group is missing. A refusal recording accepted at
 either limit therefore replays. Beyond the allowance, replay stops and
 reports the limit it applied: 1032 errors on replay, 1024 when recording.
-It puts a disk failure or an indexed stamp error ahead of the handler's
-error so the limit cannot hide the recording problem.
-Replay reports the recorder's first difference first and the handler's
-separate error second, even if the handler reports a different mismatch.
-Inspection diagnostics name the recovered input and its sequence. If replay
-cannot safely inspect the handler's error, it stops and reports the
-inspection problem in that error's place.
+It puts a disk failure, or an indexed stamp error and the missing final
+state it leaves, ahead of the handler's error so the limit cannot hide
+the recording problem.
+The recorder puts its first difference ahead of the handler error it
+wraps, even if that error reports a different mismatch. A handler that
+wraps the recorder and joins its own mismatch ahead of the recorder's
+error keeps that order. If replay cannot safely inspect the handler's
+error, it stops and reports the inspection problem in that error's
+place. A nil processing failure found there names the recovered input
+and its sequence; the other inspection problems do not.
 
 The recorder identifies the first difference by decision ID and group
 position, counting the input as position 1. For example, if replay
