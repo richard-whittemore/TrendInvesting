@@ -851,15 +851,27 @@ recorded exactly, so `1.0050` is unchanged from a recorded `1.005`, and
 for byte as before. The dividends file follows the same rule, and setting it
 aside leaves the dividends aside alone.
 
-A line recorded before this rule was built from a figure that did not fit was
-written rounded. IBKR's own figure now differs from it, so each reading takes it
-for a restatement it cannot write and sets the costs (or dividends) aside again,
-for as long as that transaction is inside the statement's window. The reason
-names both figures: IBKR's, and the recorded line ("recorded: ..."). None is expected,
-since IBKR states these amounts to a few places. If you see one, don't edit the
-ledger (recorded evidence is never rewritten): report it as a defect, and treat
-the cash it leaves unexplained as in the row "A dividend, interest charge, fee
-or fill the journal has not recorded" ("What can go wrong").
+A refused amount stays refused: each reading that holds the row sets the
+costs (or dividends) aside again, and the reason names IBKR's figure and, for a
+restatement, the recorded line ("recorded: ..."). The same happens to a line
+recorded before this rule was built from a figure that did not fit (it was
+written rounded, so IBKR's figure now reads as a restatement). There is no way
+back by command or by period:
+
+- **A new row refused.** Its costs (or dividends) are never recorded past it.
+  Once its day leaves the statement's window the period cannot move on and the
+  reader stops as a coverage gap; a custom period reaching back to that day holds
+  the same row and is refused again.
+- **A restatement refused.** Once its day leaves the window the reader reads
+  normally again, and the figure already recorded keeps counting: IBKR's
+  restatement is never recorded.
+
+None is expected, since IBKR states these amounts to a few places. If you see
+one, don't edit the ledger (recorded evidence is never rewritten): report it as
+a defect, and treat the cash it leaves unexplained as in the row "A dividend,
+interest charge, fee or fill the journal has not recorded" ("What can go
+wrong").
+
 A row whose amount is not a number at all has the whole statement refused,
 deposits and withdrawals included ("What can go wrong"). The reporter and the dashboard count each cost once, at its
 latest value. The costs text counts every restatement line, so a cost restated
