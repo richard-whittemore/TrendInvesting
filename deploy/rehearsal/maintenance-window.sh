@@ -249,6 +249,20 @@ if not match:
 if not 0 <= time.time() - int(match.group(1)) < 3600:
     sys.exit("Pushover receipt stamp is not a send time in Unix seconds")
 
+# cmd/reporter/main.go, decodeDeliveryState (alerts-and-dashboard.md,
+# "The delivery rules"): only bookkeeping times can stand alone.
+# The drill separately refuses any hold left after paging.
+for name in state["sent"]:
+    channel, _, alert = name.partition("|")
+    if not channel or not alert:
+        sys.exit("invalid send time key")
+    if channel.startswith(("receipt:", "cancel:")):
+        sys.exit("send time for a receipt or cancellation")
+    if channel in ("observed", "escalation", "handled") or channel.startswith(("held:", "run:", "reminded:")):
+        continue
+    if name not in keys:
+        sys.exit("send time without a matching delivery key")
+
 # pageRun stamps each delivery. With no send time remindRun treats a
 # channel as due immediately (cmd/reporter/unitfailed.go).
 # The offset is bounded here: Python 3.9 normalises +00:99 to a valid instant.
@@ -526,11 +540,11 @@ data_window() {
   until_time=$(window_until "$marker") || fail "cannot read the data window's end"
   # The stand-in's own TimeoutStartSec= ends a stalled start inside 30 seconds;
   # only its refusal (Result=exit-code) is the failure rehearsed.
-  timeout 30 systemctl start ti-data.service 2>/dev/null || rc=$?
-  case $rc in
-    0) fail "the stand-in data job did not fail" ;;
-    124) fail "systemctl start ti-data.service did not return within 30 seconds" ;;
-  esac
+  # A timeout(1) error or signal leaves Result untrusted, even if a previous
+  # invocation failed as expected (coreutils timeout, "Exit status").
+  timeout --foreground --kill-after=1 30 systemctl start ti-data.service 2>/dev/null || rc=$?
+  test "$rc" -ne 0 || fail "the stand-in data job did not fail"
+  test "$rc" -lt 124 || fail "systemctl start ti-data.service failed with status $rc (30-second limit)"
   result=$(systemctl show -p Result --value ti-data.service) || fail "cannot read the data job's result"
   test "$result" = exit-code || fail "the stand-in data job ended with Result=$result, not its refusal"
   wait_hook "$((before + 1))" ti-unit-failed@ti-data.service.service

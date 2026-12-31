@@ -4109,7 +4109,10 @@ nor that nothing was analysed ("Its log", above).
   firing must send nothing, including no reminder comment. For both the
   data job and the engine, the drill checks that the original issue stays
   open with the `alert` label and without `alert-resolved`, and that all three
-  channel send times stay unchanged. For an engine failure the drill also
-  checks the recorded hold time against New York session hours. A
-  capital-safety hold fails the drill even if the clock crossed a session
-  boundary while the hook or reporter ran.
+  channel send times stay unchanged. It also checks that each channel send
+  time has a matching delivery key and that no receipt or cancellation
+  has a send time. Bookkeeping times can stand alone (see "The delivery
+  rules"). For an engine failure the drill also checks the recorded hold
+  time against New York session hours. A capital-safety hold fails the
+  drill even if the clock crossed a session boundary while the hook or
+  reporter ran.

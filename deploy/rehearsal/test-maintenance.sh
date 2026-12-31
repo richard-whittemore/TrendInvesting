@@ -281,8 +281,8 @@ incident_delivery() {
   echo 'POST /gh/repos/owner/repo/issues' >>"$probe/posts.github"
   # pageRun stamps all three channels, and remindRun uses those stamps
   # (cmd/reporter/unitfailed.go). Keep all four keys even if sent is lost.
-  # The bad-offset fault stamps them with an out-of-range offset minute that
-  # Python 3.9 normalises to now, so only the stamp's form can refuse it.
+  # The minute bound matters where fromisoformat normalises +00:99
+  # (Python 3.9/3.10). Require the same diagnostic even where parsing raises.
   python3 -I - "$reports/unit-failures.json" "$probe/posts.pages" "$1" "$expected_key" "${2:-operational}" "${fault:-ok}" <<'PY'
 from datetime import datetime, timedelta, timezone
 import hashlib, json, sys, time
@@ -302,14 +302,15 @@ receipt = f"receipt:pushover:-:{int(time.time())}:{kind}|{key}"
 sent = datetime.now(timezone.utc).isoformat()
 if fault == "bad-offset":
     sent = (datetime.now(timezone.utc) + timedelta(minutes=99)).strftime("%Y-%m-%dT%H:%M:%S+00:99")
+# Bookkeeping can exist without a delivery key (cmd/reporter/main.go, sendBookkeeping).
 with open(record, "w") as out:
-    json.dump({"keys": channels + [receipt], "sent": dict.fromkeys(channels, sent)}, out)
+    json.dump({"keys": channels + [receipt], "sent": dict.fromkeys(channels + ["observed|" + key], sent)}, out)
 PY
 }
 incident_firing() {
   case $fault in
     discarded) : >"$reports/unit-failures.json" ;;
-    lost-times|changed-time|bad-time)
+    lost-times|changed-time|bad-time|orphaned-send-time|receipt-time|cancel-time)
       python3 -I - "$reports/unit-failures.json" "$fault" "$expected_key" <<'PY'
 from datetime import datetime, timedelta
 import json, sys
@@ -318,6 +319,13 @@ with open(path) as src:
     state = json.load(src)
 if fault == "lost-times":
     del state["sent"]
+elif fault == "orphaned-send-time":
+    state["sent"]["ntfy|" + key + "-other"] = state["sent"]["ntfy|" + key]
+elif fault in ("receipt-time", "cancel-time"):
+    receipt = state["keys"][-1]
+    if fault == "cancel-time":
+        receipt = receipt.replace("receipt:", "cancel:", 1)
+    state["sent"][receipt] = state["sent"]["ntfy|" + key]
 else:
     name = "ntfy|" + key
     state["sent"][name] = "bad" if fault == "bad-time" else (datetime.fromisoformat(state["sent"][name]) - timedelta(seconds=1)).isoformat()
@@ -353,6 +361,7 @@ expiry_case() (
         if test "$fault" = slow; then clock=$((clock + 20)); fi
         return 1 ;;
       "show -p Result --value ti-data.service")
+        case $fault in timeout-*|stall-start) fail "read Result after a failed timeout" ;; esac
         if test "$fault" = timed-out; then echo timeout; else echo exit-code; fi ;;
       "show -p InvocationID --value ti-data.service") echo "$invocation" ;;
       "start ti-reporter@boost.service")
@@ -388,12 +397,16 @@ expiry_case() (
     if test "$fault" != early; then clock=$((clock + $1)); fi
     if test "$fault" = touched; then printf '\n' >>"$marker"; fi
   }
-  # The data job's start is bounded twice: the unit's TimeoutStartSec= and
-  # timeout(1) on systemctl. A stalled systemctl is status 124.
+  # Check the full budget, then shorten it for a systemctl that ignores TERM
+  # (docs/development.md, "Ending processes").
   timeout() {
-    [[ $1 =~ ^[1-9][0-9]*$ ]] || fail "timeout without a bound: $*"
-    shift
-    if test "$fault" = hung && test "$*" = "systemctl start ti-data.service"; then return 124; fi
+    case $fault in timeout-*) return "${fault#timeout-}" ;; esac
+    test "$*" = "--foreground --kill-after=1 30 systemctl start ti-data.service" || fail "unsafe start timeout: $*"
+    if test "$fault" = stall-start; then
+      command timeout "$1" "$2" 1 bash -c 'trap "" TERM; echo ready; exec sleep 6' >"$reports/stalled"
+      return
+    fi
+    shift 3
     "$@"
   }
   second_data_firing() {
@@ -405,8 +418,42 @@ expiry_case() (
 )
 expiry_case ok || fail "refused a held data failure released at expiry"
 expiry_case slow || fail "refused a slow data job start and hook inside the expiry window"
-for fault in missing paged early removed trailing touched hung timed-out discarded patch label resolved lost-times changed-time bad-time bad-offset; do
-  if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
+for rc in 124 125 126 127 137; do
+  if expiry_case "timeout-$rc" 2>"$work/out"; then fail "accepted start status $rc"; fi
+  grep -Fq "systemctl start ti-data.service failed with status $rc" "$work/out" || fail "wrong start refusal for $rc: $(cat "$work/out")"
+done
+: >"$reports/stalled"
+began=$(date +%s)
+if expiry_case stall-start 2>"$work/out"; then fail "accepted a stalled data start"; fi
+expect "data start stall" ready "$(cat "$reports/stalled")"
+grep -Fq "systemctl start ti-data.service failed with status" "$work/out" || fail "wrong start stall refusal: $(cat "$work/out")"
+test "$(($(date +%s) - began))" -le 4 || fail "stalled data start outlasted timeout"
+delivery_faults=(discarded patch label resolved lost-times changed-time bad-time bad-offset orphaned-send-time receipt-time cancel-time)
+check_refusal() {
+  local reason
+  case $2 in
+    missing) reason="the hook did not hold" ;;
+    paged) reason="hook paged before expiry" ;;
+    early) reason="the window did not expire" ;;
+    removed|trailing) reason="a reader removed or changed the expired marker" ;;
+    touched) reason="a reader removed or changed the expired marker before the release firing" ;;
+    timed-out) reason="ended with Result=timeout" ;;
+    discarded|lost-times) reason="invalid ${3:-operational} delivery for" ;;
+    patch|label) reason="the second firing wrote to GitHub" ;;
+    resolved) reason="is missing, closed or resolved" ;;
+    changed-time) reason="channel send times changed" ;;
+    bad-time|bad-offset) reason="invalid channel send time" ;;
+    orphaned-send-time) reason="send time without a matching delivery key" ;;
+    receipt-time|cancel-time) reason="send time for a receipt or cancellation" ;;
+  esac
+  if "$@" 2>"$work/out"; then
+    fail "accepted invalid $*"
+  elif ! grep -Fq "$reason" "$work/out"; then
+    fail "$*: expected '$reason', got $(cat "$work/out")"
+  fi
+}
+for fault in missing paged early removed trailing touched timed-out "${delivery_faults[@]}"; do
+  check_refusal expiry_case "$fault"
 done
 # The next firing must preserve delivery at the hook or on release
 # (docs/manual/alerts-and-dashboard.md, "Maintenance windows").
@@ -445,8 +492,8 @@ engine_case() (
 )
 for kind in operational capital-safety; do
   engine_case ok "$kind" || fail "refused a valid $kind engine delivery"
-  for fault in discarded patch label resolved lost-times changed-time bad-time bad-offset; do
-    if engine_case "$fault" "$kind" 2>/dev/null; then fail "accepted invalid $kind engine recheck: $fault"; fi
+  for fault in "${delivery_faults[@]}"; do
+    check_refusal engine_case "$fault" "$kind"
   done
 done
 
