@@ -201,8 +201,10 @@ Once the reporter saves a delivery or corrected delivery time, that channel
 waits one hour from the saved time, or the configured escalation period if
 longer. This holds across reporter restarts. A save before delivery alone
 cannot establish that the channel took the page. An all-clear can also
-repeat until saved. If the same firing clears an expired Pushover receipt
-and cannot save that change, the all-clear waits for a successful save.
+repeat until saved. After a completed login, the all-clear (the GitHub
+issue's close and the Pushover cancel) waits for the first save that holds
+the login: while no save works, the issue stays open and a sounding Pushover
+emergency keeps sounding, so acknowledge it in the Pushover app.
 
 The instance reads its restart times directly from
 `/etc/trend-investing/gateway-INSTANCE.env` (`-gateway-instance-env`; INSTANCE
@@ -2024,7 +2026,8 @@ the alert resolves:
   channels have forgotten the page, together with the passing check or the
   login. If that save fails it closes nothing, the firing fails, and a later
   firing closes the issue. Until then a sounding Pushover emergency is not
-  cancelled either: acknowledge it by hand in the Pushover app. A fault that comes back pages your phone afresh.
+  cancelled either: acknowledge it by hand in the Pushover app. A fault that
+  comes back pages your phone afresh.
   Right after a power cut, a clock fault's new GitHub issue may open only
   after its next all-clear;
 - a broken history at one link whose break changes kind closes the earlier
