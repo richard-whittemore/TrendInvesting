@@ -449,6 +449,16 @@ def _holdings(reading):
     return reading.positions, reading.open_orders, reading.balances.get(TOTAL_CASH), reading.balances.get(SETTLED_CASH)
 
 
+def _check_committed_content(entry, committed):
+    """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
+    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
+                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
+        raise OutboxInvalid(
+            "the outbox entry {} carries other content than the input the engine committed under "
+            "that ID; it is neither sent nor struck off: a person decides which is right "
+            "(docs/manual/paper-trading.md)".format(entry["id"]))
+
+
 def _next_entry(entries):
     """The outbox entry to send next: the oldest, except that a broker report behind a stream entry goes before it."""
     if "envelope" in entries[0]:
@@ -1619,11 +1629,8 @@ class AdapterLoop:
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
         # records later is judged at the top of the next turn.
         check_while_running(self.pending, self.outbox, self.delivery)
-        # First, whatever the link does: a margin reading is never sent late,
-        # nor counted as a delivery waiting (_waiting_deliveries).
-        self.margin.drop_unsent()
-        self.urgent.drop_unsent()
-        # Nor does an open episode's page wait for a link or a reading
+        self._drop_unsent()
+        # An open episode's page never waits for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
         self._incomplete.judge_clock()
         self.conn.maintain()
@@ -1645,6 +1652,28 @@ class AdapterLoop:
         # committed (urgent_snapshot).
         if self.urgent.step(self._urgent_held, self._session_reading):
             self._drain()
+
+    def _drop_unsent(self):
+        """Check all leftover readings and extra snapshot inputs before striking any in this turn.
+
+        Index the outbox, which refuses repeated IDs, and walk every commit
+        under each ID. A later match cannot clear an earlier disagreement
+        (docs/manual/ibkr-adapter.md, "Never late").
+        """
+        entries = self.outbox.load()
+        readings = self.margin.unsent(entries)
+        snapshots = self.urgent.unsent(entries)
+        candidates = {e["id"]: e for e in readings + snapshots}
+        if not candidates:
+            return
+        for committed in read_engine_log(self._engine_log_path, verify_chain=True).inputs:
+            if committed.id in candidates:
+                _check_committed_content(candidates[committed.id], committed)
+        self.outbox.strike_all(list(candidates))
+        if readings:
+            self.margin.dropped([e["id"] for e in readings])
+        if snapshots:
+            self.urgent.dropped([e["id"] for e in snapshots])
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""
@@ -3223,14 +3252,7 @@ class AdapterLoop:
                         # sent on either; it is read again.
                         continue
                 if committed is not None:
-                    # Type for type, as JSON: a false the engine committed
-                    # as 0 is other content (docs/manual/paper-trading.md).
-                    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
-                                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
-                        raise OutboxInvalid(
-                            "the outbox entry {} carries other content than the input the engine committed under "
-                            "that ID; it is neither sent nor struck off: a person decides which is right "
-                            "(docs/manual/paper-trading.md)".format(entry["id"]))
+                    _check_committed_content(entry, committed)
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue

@@ -60,9 +60,9 @@ then leave its own end to complete the next full read (ADR 0025 point 5: a
 late answer must not complete a later read). However old it is, nothing
 tells them apart on that link, and a margin reading never drops the link.
 
-A reading is sent in the turn that takes it. One still in the outbox at a
-later turn, or at a later start, is dropped (drop_unsent): a late one would
-page on an old figure, and a later run may hold no full snapshot.
+A reading is sent in the turn that takes it. A later turn or start drops
+an unsent reading after the saved-input checks. A late reading would page
+on an old figure, and a later run may hold no full snapshot.
 """
 import functools
 import logging
@@ -183,19 +183,27 @@ class MarginReadings:
         self._said_none = False  # whether the log says why this run reads none
 
     def drop_unsent(self):
-        """Strike every reading an earlier turn or start left in the outbox, but the one awaiting the engine's reply.
+        """At start, strike the leftover readings before the first read."""
+        left = [e["id"] for e in self.unsent(self._outbox.load())]
+        if left:
+            self._outbox.strike_all(left)
+            self.dropped(left)
+
+    def unsent(self, entries):
+        """Every leftover reading but the one awaiting the engine's reply.
 
         That one was sent, so it is asked for again byte for byte as any
         input is (ADR 0027 section 4).
         """
-        left = [e["id"] for e in self._outbox.load() if e["event_type"] == MARGIN_READING_TYPE]
+        left = [e for e in entries if e["event_type"] == MARGIN_READING_TYPE]
         if not left:
-            return
+            return []
         waiting = self._pending.load()
-        left = [i for i in left if waiting is None or waiting.get("id") != i]
-        if left:
-            self._outbox.strike_all(left)
-            log.info("ibkr margin reading dropped unsent: %s was not sent when it was read", ", ".join(left))
+        return [e for e in left if waiting is None or waiting.get("id") != e["id"]]
+
+    @staticmethod
+    def dropped(ids):
+        log.info("ibkr margin reading dropped unsent: %s was not sent when it was read", ", ".join(ids))
 
     def step(self, conn, held):
         """Take and record the reading of a tick not yet judged; True once one is in the outbox, for the caller to send.
@@ -261,8 +269,9 @@ class MarginReadings:
         run reads no margin. The log is read with its record hash chain
         checked, so a record changed in place is a reason like any other.
 
-        A log that cannot be read is a reason here and nothing more: the
-        loop's own reads of it, before each input, are what stop the adapter.
+        An unreadable log costs this tick. The loop's own checks before
+        cleanup and sending stop the adapter (docs/manual/ibkr-adapter.md,
+        "The margin reading during the day").
         """
         try:
             if not reads_margin(_header_version(self._engine_log_path)):

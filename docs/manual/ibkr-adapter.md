@@ -1175,8 +1175,16 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   clock is synchronised, and compare it with the time IBKR reports. The
   Gateway's own clock is not what is compared here.
 - **Never late.** A reading that could not go to the engine at once is
-  dropped at the adapter's next turn or start. Only one already handed to the
-  engine is asked for again.
+  dropped at the adapter's next turn or start. An input awaiting a reply
+  stays for replay. During a run, the adapter checks all unsent margin
+  readings and extra full snapshot inputs before dropping any of them.
+  It compares each with every input committed under its ID in this run's
+  log. The event type, schema version and payload must agree, including
+  the JSON number types (`1` and `1.0` differ). The event time can differ.
+  A disagreement, an unreadable log or a broken record hash chain stops
+  the adapter with nothing dropped. Otherwise it drops these entries
+  together, including exact repeats and entries with no committed input
+  under their ID.
 - **Never one that would waste the automatic sale.** None goes before the
   run's first full snapshot, nor while the latest one could not read the
   positions, the open orders or the net liquidation, nor while it is still
@@ -1214,11 +1222,14 @@ ends it. `ibkr margin reading of HH:MM UTC is already in the engine's log;
 not read again` is an info line: the mark was read before a restart. A
 warning `... not read: the engine's log holds a reading at HH:MM:SS UTC,
 later than this tick (a clock or ordering discrepancy)` means the server's
-clock went back or the log is out of order: check the server's clock. A log
-that cannot be read, or whose records were changed, gives `missed: the
-engine's log could not be judged`. Once per start it says `ibkr margin
-readings are not sent in this run` when the engine reads none. Nothing pages you yet when readings stop. A full
-day adds about 67 KB to the engine's log (78 readings of about 860 bytes).
+clock went back or the log is out of order: check the server's clock. When
+deciding whether to take a fresh reading, an unreadable log or changed
+records give `missed: the engine's log could not be judged`. If the adapter
+cannot verify the log before dropping an unsent reading or extra snapshot
+input during a run, it stops and keeps all of them. Once per start it says
+`ibkr margin readings are not sent in this run` when the engine reads none.
+Missed readings alone do not page you. A full day adds about 67 KB to the
+engine's log (78 readings of about 860 bytes).
 
 ## The extra full snapshot for an urgent sale
 
@@ -1283,17 +1294,20 @@ decide the sale during the session. The engine still makes the decision.
   fresh run from that log yet; the row "awaits its reply from an earlier
   engine run" applies only to a fresh run started from a log with no such mark.
 - **Never late.** One that could not go to the engine at once is dropped at the
-  adapter's next turn or start. Only its own two inputs, exactly as the
-  adapter writes them, are dropped: the check of saved inputs ("The margin
-  ratio", above) stops the adapter at anything else whose ID ends as
-  theirs does. A retirement named after one goes to the engine as any
-  retirement does: it is checked at IBKR before it is sent ("A queued
-  retirement is checked at IBKR before it is sent", below). Only an input already handed to the engine and
-  not yet answered is asked for again, byte for byte (ADR 0027, section 4). If
-  the adapter stops after sending the
-  reconciliation but before the snapshot, the engine keeps the reconciliation
-  alone (as after a reconnect), and the sale waits for the next scheduled
-  snapshot.
+  adapter's next turn or start. During a run, the adapter checks the unsent
+  reconciliation and snapshot together with any unsent margin readings
+  [as described above](#the-margin-reading-during-the-day). A disagreement
+  with even one committed input under the same ID, an unreadable log or a
+  broken record hash chain stops the adapter with all those entries intact.
+  Only the extra snapshot's own two inputs qualify. The check of saved
+  inputs ("The margin ratio", above) stops the adapter at anything else
+  whose ID ends as theirs does. A retirement named after one gets the same
+  check at IBKR as any other retirement ("A queued retirement is checked at
+  IBKR before it is sent", below). Only an input already handed to the engine
+  and still awaiting a reply is asked for again, byte for byte (ADR 0027,
+  section 4). If the adapter stops after sending the reconciliation but
+  before the snapshot, the engine keeps the reconciliation alone (as after
+  a reconnect), and the sale waits for the next scheduled snapshot.
 - **What waits meanwhile.** The waits between tries add up to at most 50
   seconds, and each try's own reads are on top, as for the reading after the
   close. IBKR's messages are still taken in, overdue commissions and the clock
@@ -1307,9 +1321,12 @@ decide the sale during the session. The engine still makes the decision.
   after the close, raises the alarm again if the cushion is still urgent and
   decides the sale from its own figures; margin readings start only after that
   snapshot.
-- **If the engine's log can't be judged** (for example, a record in a version
-  this adapter does not know), no extra snapshot is taken. The journal says once
-  what was wrong, and the adapter looks again when the log has a new record.
+- **If the engine's log can't be judged** when deciding whether a fresh
+  snapshot is due (for example, a record in a version this adapter does not
+  know), no extra snapshot is taken. The journal says once what was wrong,
+  and the adapter looks again when the log has a new record. If the log
+  cannot be verified before dropping unsent inputs during a run, the adapter
+  stops with those inputs still in the outbox.
 
 What the journal says (`journalctl -u ti-adapter-boost`): `ibkr extra full
 snapshot begun`, then `recorded for the engine`; or `waits: <why>`, `not taken:
