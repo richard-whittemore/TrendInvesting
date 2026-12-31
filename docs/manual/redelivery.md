@@ -295,7 +295,12 @@ a folder, the command refuses without changing anything: the adapter's
 files are never links. It also refuses when the lock belongs to another
 user than the pending file, or can't be opened. A command that reads the
 pending input refuses if the file appeared, disappeared or was replaced
-(even by a link to the same file) since the owner check. A command also
+(even by a link to the same file) since the owner check.
+`resolve --run-ended` also refuses, changing nothing, a run record
+(`PENDING_FILE.run`) that is a link (even one pointing nowhere), a FIFO
+or a folder ("is not a regular file (a link or a folder?)"); a FIFO put
+in its place before it is opened is refused without waiting or reading
+("is not a regular file (a FIFO or a device?)"). A command also
 refuses if someone replaces an existing lock or the required decisions
 file between the owner check and opening it. After taking the lock, it checks
 that the lock path still names the file it locked. If the lock disappeared
