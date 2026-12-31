@@ -1,7 +1,9 @@
 """Owner commands use the files they inspected (docs/manual/redelivery.md, "Who runs the commands")."""
+import contextlib
 import errno
 import io
 import json
+import json.scanner
 import os
 import shutil
 import signal
@@ -18,6 +20,7 @@ if tests_dir not in sys.path:
 import relay
 import test_loop
 import test_relay
+from test_relay_nan_refusal import assert_refused_with_no_write, snapshot
 
 
 class RelayLockTests(unittest.TestCase):
@@ -795,3 +798,166 @@ class OwnerLinkTests(unittest.TestCase):
                                                          "-never-sent"):
             self.settle()
         self.assertFalse(Path(self.pending.lock_path).exists())
+
+
+class RunEndedPendingReadTests(unittest.TestCase):
+    """resolve --run-ended judges only a pending file that is absent or holds one input object it can read.
+
+    Every refusal comes before the first write, with one stderr line and
+    nothing changed (docs/manual/redelivery.md, "Who runs the commands";
+    fail closed, AGENTS.md rule 5).
+    """
+
+    def site(self, damaged=True):
+        """The first run's input left waiting, with an eligible malformed retirement unless not damaged; the args."""
+        site = test_loop.LoopTests("setUp")
+        site.setUp()
+        self.addCleanup(site.doCleanups)
+        if damaged:
+            second, _ = site.damaged_retirement_left_by_the_first_run(lambda e: e.update(schema_version=True))
+        else:
+            second = site.left_waiting_by_the_first_run("session:1", commits=True)
+        Path(site.pending + ".lock").touch()
+        return site.pending, site.set_aside_args(second)
+
+    def settle(self, args):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(relay.main(args, today=test_loop.SESSION), 0)
+        self.assertFalse(Path(args[2]).exists())
+        return printed.getvalue()
+
+    def test_run_ended_refuses_a_pending_file_that_is_not_an_input_object(self):
+        deep = b"[" * 200 + b"]" * 200
+        cases = [("a", b"null", False), ("b", b"null", True)]
+        cases += [("c", data, False) for data in (b"[]", b'"x"', b"1", b"true", b"false")]
+        cases += [("d", data, False) for data in (b"[[[1]]]", deep)]
+        for case, data, settled_first in cases:
+            with self.subTest(case=case, data=data[:8]):
+                path, args = self.site()
+                if settled_first:
+                    self.assertIn("set aside outbox entry order-retired:tw-paper-1", self.settle(args))
+                Path(path).write_bytes(data)
+                assert_refused_with_no_write(self, args, path, "not an input object")
+
+    def test_run_ended_reprints_notices_only_when_the_pending_file_is_absent(self):
+        path, args = self.site()
+        text = self.settle(args)
+        [aside] = relay.PendingInput(path).run_ended()[0]["set_aside"]
+        self.assertEqual(text.count(relay.mask_account_numbers(aside)), 1)
+        before = snapshot(Path(path).parent)
+        for _ in range(2):
+            again = self.settle(args)
+            self.assertEqual(again.count("set aside outbox entry order-retired:tw-paper-1"), 1)
+            self.assertEqual(again.count(relay.mask_account_numbers(aside)), 1)
+            self.assertEqual(snapshot(Path(path).parent), before)
+        Path(path).write_bytes(b"null")
+        assert_refused_with_no_write(self, args, path, "not an input object")
+        with self.subTest("absent, with no settlement naming a set-aside text"):
+            path, args = self.site(damaged=False)
+            self.settle(args)
+            assert_refused_with_no_write(self, args, path, "no input awaits its reply")
+
+    def test_run_ended_refuses_an_unreadable_pending_file_at_each_pre_write_read(self):
+        # (a) one digit past the interpreter's integer limit, (b) not JSON,
+        # (c) arrays nested past the recursion limit under the pure-Python
+        # scanner, which recurses where the C one may not. Written in place
+        # just before the first read, and before each of the two rereads
+        # ahead of any write.
+        limit = sys.get_int_max_str_digits()
+        depth = sys.getrecursionlimit() + 1
+        cases = (("a", b'{"id":"session:1","n":' + b"1" * (limit + 1) + b"}"),
+                 ("b", b"{bad"),
+                 ("c", b"[" * depth + b"]" * depth))
+        real = relay.PendingInput.load_for_owner
+        for read in (1, 2, 3):
+            for case, data in cases:
+                with self.subTest(read=read, case=case):
+                    if case == "a" and limit == 0:
+                        self.skipTest("the interpreter has no integer digit limit")
+                    path, args = self.site()
+                    expected = dict(snapshot(Path(path).parent), **{Path(path).name: data})
+                    calls = []
+
+                    def load(pending, inspected):
+                        calls.append(inspected)
+                        if len(calls) == read:
+                            Path(pending.path).write_bytes(data)
+                        return real(pending, inspected)
+
+                    scanner = (mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner)
+                               if case == "c" else contextlib.nullcontext())
+                    with scanner, mock.patch.object(relay.PendingInput, "load_for_owner", autospec=True,
+                                                    side_effect=load):
+                        assert_refused_with_no_write(self, args, path, "cannot be read as JSON: ", expected)
+                    self.assertEqual(len(calls), read, "refused at the read the file was damaged before")
+
+    def test_run_ended_refuses_a_pending_input_whose_type_is_not_a_string(self):
+        # A settlement whose input type is not a string is one run_ended
+        # refuses at every later start, so none is written (fail closed,
+        # AGENTS.md rule 5).
+        for kind in (None, False, 1, [], {}):
+            with self.subTest(kind=kind):
+                path, args = self.site()
+                waiting = json.loads(Path(path).read_bytes())
+                waiting["type"] = kind
+                Path(path).write_text(json.dumps(waiting), encoding="utf-8")
+                line = assert_refused_with_no_write(self, args, path, "type that is not a string")
+                self.assertIn("this command changed nothing", line)
+
+    def test_run_ended_refuses_an_input_whose_recorded_run_is_empty(self):
+        # An empty run is no run: run_ended refuses a settlement naming it
+        # (fail closed, AGENTS.md rule 5).
+        path, args = self.site()
+        pending = relay.PendingInput(path)
+        record = json.loads(Path(pending.run_path).read_bytes())
+        record["run"] = ""
+        Path(pending.run_path).write_text(json.dumps(record), encoding="utf-8")
+        assert_refused_with_no_write(self, args, pending.run_path, "no record of the run it was sent to")
+
+    def test_run_ended_refuses_a_settlement_it_cannot_read_back(self):
+        # The settlement's line is read back as run_ended reads it before
+        # anything is written: one too deeply nested to read refuses with
+        # nothing changed (fail closed, AGENTS.md rule 5).
+        path, args = self.site()
+        pending = relay.PendingInput(path)
+        real = relay._strict_loads
+        reached = []
+
+        def loads(text):
+            if '"refused":"run ended"' in text:
+                reached.append(text)
+                raise RecursionError("maximum recursion depth exceeded")
+            return real(text)
+
+        with mock.patch.object(relay, "_strict_loads", loads):
+            line = assert_refused_with_no_write(self, args, pending.run_ended_path, "too deeply nested")
+        self.assertEqual(len(reached), 1, "the settlement's own line was the one read back")
+        self.assertIn("this command changed nothing", line)
+
+    def test_run_ended_reader_names_a_settlement_too_deeply_nested_to_read(self):
+        # A settlement line the decoder cannot read for its depth stops the
+        # reader with HandoverRecordInvalid, never a traceback (fail closed,
+        # AGENTS.md rule 5).
+        path, args = self.site()
+        self.settle(args)
+        pending = relay.PendingInput(path)
+        with mock.patch.object(relay, "_strict_loads", side_effect=RecursionError("maximum recursion depth")):
+            with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                pending.run_ended()
+        self.assertIn(pending.run_ended_path + " line 1", str(caught.exception))
+        self.assertIn("too deeply nested", str(caught.exception))
+
+    def test_run_ended_pending_refusals_say_this_command_changed_nothing(self):
+        # A rerun after SettledNotCleared meets an input already settled, so
+        # the pending-file refusals never say nothing is settled.
+        path, args = self.site()
+        Path(path).write_bytes(b"null")
+        line = assert_refused_with_no_write(self, args, path, "not an input object")
+        self.assertNotIn("nothing is settled", line)
+        self.assertIn("this command changed nothing", line)
+        path, args = self.site()
+        Path(path).write_bytes(b"{bad")
+        line = assert_refused_with_no_write(self, args, path, "cannot be read as JSON: ")
+        self.assertNotIn("nothing is settled", line)
+        self.assertIn("this command changed nothing", line)
