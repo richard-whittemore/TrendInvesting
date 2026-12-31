@@ -3811,6 +3811,39 @@ old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 
 if section classes; then
 
+# Repeating a tag repairs only the selected programs, even when their
+# recorded tags still match (docs/manual/server.md, "Installing a build"
+# and "Installing by class").
+fresh_server
+expect "install all classes" 0 "$(run --engine v1.0.0)"
+fake_program "$TI_PREFIX/bin/ti-reporter" "echo ti-reporter changed"
+expect "repair changed bytes" 0 "$(run --auto-only v1.0.0)"
+cmp -s "$TI_PREFIX/bin/ti-reporter" "$work/rel/v1.0.0/ti-reporter" || fail "same tag left changed bytes"
+
+repair_mode() {
+  local file=$TI_PREFIX/bin/$1 what="same tag with $1 mode $2"
+  chmod "$2" "$file"
+  shift 2
+  expect "$what" 0 "$(run "$@" v1.0.0)"
+  expect "$what" 755 "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")"
+}
+repair_mode universe-rank 0644 --auto-only
+chmod 0700 "$TI_PREFIX/bin/ti-gateway-heal"
+expect "weekday repeat ignores weekend permissions" 0 "$(run --auto-only v1.0.0)"
+says "weekday repeat ignores weekend permissions" "already installed; nothing to do"
+repair_mode ti-gateway-heal 0700
+repair_mode ti-engine 0644 --engine
+repair_mode operator 0775 --engine
+cat >"$work/confirm-mode" <<'STUB'
+#!/bin/bash
+echo "$*" >"$FAKE_CTL_LOG.args"
+STUB
+chmod 0755 "$work/confirm-mode"
+repair_mode operator 0644 --auto-only --confirm "$work/confirm-mode"
+expect "confirm the operator mode repair" "v1.0.0 $auto_names operator" "$(cat "$work/ctl.log.args" 2>/dev/null || true)"
+expect "repeat after mode repairs" 0 "$(run --engine v1.0.0)"
+says "repeat after mode repairs" "already installed; nothing to do"
+
 # A held-back program cannot claim the incoming tag with its older digest
 # (server.md, Installing by class).
 fresh_server

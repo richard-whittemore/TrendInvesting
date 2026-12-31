@@ -79,7 +79,8 @@ lock folder and the kernel lock file. Never remove `current` to force a services
 
 On a ti-release-managed server, where
 `/opt/trend-investing/releases/current` exists, use `ti-release` to install
-builds. `bin/BUILD` records the installed engine build; `releases/current`
+builds. `ti-release` installs each selected program as a regular file with
+mode `0755`. `bin/BUILD` records the installed engine build; `releases/current`
 records the release installed for the other programs. They may differ. The services step skips
 every Go program a release carries (`ti-release --programs`: `ti-engine`,
 `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`, `universe-rank`,
@@ -432,7 +433,21 @@ The `ti-release` before this change moved `operator` with every release. Install
 
 **Installing by class.** `sudo ti-release --auto-only vX.Y.Z` is an ordinary install that moves only the `auto` programs. The `weekend` programs stay on the build they are on, the engine and `operator` are treated as in any run without `--engine`, and the output names each program it left. Run `sudo ti-release vX.Y.Z` with the same tag later to move the rest. It cannot be combined with `--engine` or `--rollback`.
 
-So programs can be on different releases. `ti-release --installed` prints each program and its release tag, and `--status` shows the same list under `tag of each program:`. The installed file decides: a tag is printed only when the program's SHA-256 is the one recorded for that tag, or the one in a kept release's checksums. Otherwise it says `unknown`: a hand-built program, one replaced by hand, or one an install had replaced when it was cut short. `unknown` is never a guess, and the automatic-install decision refuses everything while an `auto` or `weekend` program is `unknown`; an ordinary `sudo ti-release <tag>` puts that right, with a newer tag or the current one. Before reporting `already installed; nothing to do` for the current tag, `ti-release` verifies the saved build, including its checksums and generation marker. Each line in `.tags` that names the saved build's own tag must match the SHA-256 for that program in `checksums.txt`. If a digest disagrees, or if `.tags` is present and `.programs` is missing or says `six`, `ti-release` refuses even when the installed files match. An `--engine` retry leaves `.engine-before/pending` in place in either case. It skips the install only while every `auto` and `weekend` program it would install is, by its SHA-256, the one that build recorded, so it also replaces a program you put in by hand, and one that build has no record of (a build saved by an older `ti-release` may lack some). If the current build's folder or its `checksums.txt` is gone, a run with anything to install refuses, changing nothing. The hand-built engine and `operator` say `unknown` until the first `--engine` install, which stops nothing.
+So programs can be on different releases. `ti-release --installed` prints each program and its release tag, and `--status` shows the same list under `tag of each program:`. The installed file decides: a tag is printed only when the program's SHA-256 is the one recorded for that tag, or the one in a kept release's checksums. Otherwise it says `unknown`: a hand-built program, one replaced by hand, or one an install had replaced when it was cut short. `unknown` is never a guess, and the automatic-install decision refuses everything while an `auto` or `weekend` program is `unknown`; an ordinary `sudo ti-release <tag>` puts that right, with a newer tag or the current one.
+
+Before reporting `already installed; nothing to do` for the current tag, `ti-release` verifies the saved build, including its checksums and generation marker. Each line in `.tags` that names the saved build's own tag must match the SHA-256 for that program in `checksums.txt`. If a digest disagrees, or if `.tags` is present and `.programs` is missing or says `six`, `ti-release` refuses even when the installed files match. An `--engine` retry leaves `.engine-before/pending` in place in either case.
+
+To skip the install, every program the command would install must be a
+regular file with mode `0755` and match its build's SHA-256. If the bytes
+or permissions differ, or an older build has no record of a selected
+program, `ti-release` runs the normal verified install again. For example,
+`--auto-only` leaves a weekend program with the wrong permissions alone
+until you repeat the tag without that flag. Only `--engine` repairs
+`ti-engine`. Without it, `operator` can still be repaired from a verified
+copy belonging to the installed engine, and `--confirm` includes it in
+the request when its mode needs repair.
+
+If the current build's folder or its `checksums.txt` is gone, a run with anything to install refuses, changing nothing. The hand-built engine and `operator` say `unknown` until the first `--engine` install, which stops nothing.
 
 The record is a file, `.tags`, in each kept build's folder: one `program tag sha256` line for every program as it was when that install finished. A server from before this file needs no step: its programs are recognised from the kept release's checksums, and the file is written at the next install. If the saved file is damaged, `ti-release` refuses the next install or rollback without changing anything (`the tag list ... is damaged`). Before saving a new build, `ti-release` also checks the new `.tags` against the incoming tag and its `checksums.txt`. If a held-back program claims that tag with an older digest, the error names `.staging/.tags`. The installer tries to put back the programs it moved and exits with status 1 without saving the new build. Before retrying, compare the held-back program's installed SHA-256 with the checksum published for the tag that the current build's `.tags` names.
 

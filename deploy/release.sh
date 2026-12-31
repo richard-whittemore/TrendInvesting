@@ -978,15 +978,36 @@ held_back() {
   test "${had%% *}" != "${1##*/}"
 }
 
-# differs DIR PROGRAM: the installed PROGRAM is not shown to be the one the
-# build DIR records. A DIR that says nothing of PROGRAM shows nothing, so it
-# differs (fail closed; docs/manual/server.md, "Installing by class").
+# installed_mode PROGRAM: require the regular file and exact permissions
+# install_from publishes (docs/manual/server.md, "Installing a build").
+installed_mode() {
+  local found
+  found=$(find "$bin/$1" -prune -type f -perm 0755 -print 2>/dev/null) && test -n "$found"
+}
+
+# differs DIR PROGRAM: a missing record, wrong mode or unverified digest
+# requires installation (docs/manual/server.md, "Installing by class").
 differs() {
-  local had now=none
+  local had now
   had=$(recorded "$1" "$2")
-  test -n "$had" || return 0
-  if test -f "$bin/$2"; then now=$(sha "$bin/$2") || now=; fi
+  test -n "$had" && installed_mode "$2" || return 0
+  now=$(sha "$bin/$2") || return 0
   test "${had#* }" != "$now"
+}
+
+# Use the same test for skipping, confirming and repairing the installed
+# engine's own operator (docs/manual/server.md, "Installing by class").
+operator_matches() { installed_mode operator && cmp -s "$bin/operator" "$1/operator"; }
+
+# Without --engine only a proved copy of the installed engine's operator
+# can be selected (docs/manual/server.md, "Installing a release").
+engine_class_matches() {
+  local src
+  if test "$engine" = 1; then
+    installed_mode ti-engine && same_engine "$1" && operator_matches "$1"
+  else
+    ! src=$(operator_source) || operator_matches "$src"
+  fi
 }
 
 # tag_of PROGRAM: the release tag the installed PROGRAM is on, or unknown. The
@@ -1932,7 +1953,7 @@ install_from() {
 match_operator() {
   local src
   src=$(operator_source "$@") || return 0
-  if ! cmp -s "$bin/operator" "$src/operator"; then
+  if ! operator_matches "$src"; then
     if test "$asks" = 2 && test "$asked_operator" != 1; then
       log "operator now needs replacing but was not in the confirmation request"
       return 1
@@ -1941,7 +1962,7 @@ match_operator() {
     install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
     require_publish operator
     mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
-    cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
+    operator_matches "$src" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
   fi
   ln -sfn "$bin/operator" "$link_dir/operator"
 }
@@ -2743,7 +2764,7 @@ if test "$mode" = release; then
     done
   fi
   # The auto and weekend programs to install that the installed build TAG left
-  # on another build, or whose installed bytes are not shown to be TAG's: a tag
+  # on another build, or whose installed bytes or mode are wrong: a tag
   # installed with --auto-only is finished by the same tag without it, and so is
   # one put back over programs the records did not describe, or one whose build
   # has no record of a program.
@@ -2762,8 +2783,7 @@ if test "$mode" = release; then
   # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
   # own, else the installed engine's wherever a kept build holds it. With
   # previous naming the same build the records do not say what is installed.
-  if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test "$still_held" = 0 && test -z "$state_installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
-    || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
+  if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test "$still_held" = 0 && test -z "$state_installing" && engine_class_matches "$releases/$tag"; then
     # Matching bytes cannot vouch for the saved generation or finish a
     # pending engine install on their own (server.md, Installing by class).
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
@@ -2843,7 +2863,7 @@ if test "$mode" = release; then
     # match_operator can also put the installed engine's own operator back.
     read -r -a replacements <<<"$moving"
     asked_operator=0
-    if src=$(operator_source "$stage" "$tag") && ! cmp -s "$bin/operator" "$src/operator"; then
+    if src=$(operator_source "$stage" "$tag") && ! operator_matches "$src"; then
       replacements+=(operator)
       asked_operator=1
     fi
