@@ -332,6 +332,65 @@ def _pending_at_start(pending):
     return waiting, text
 
 
+# The pending inputs whose figures a later save or comparison relies on
+# (docs/manual/ibkr-adapter.md, "The margin ratio"; ADR 0019).
+_FINANCIAL = (kinds.MARGIN_READING[0], BROKER_SNAPSHOT_TYPE, kinds.ACCOUNT_SNAPSHOT[0], kinds.RECONCILIATION[0])
+
+
+def _key_fault_anywhere(value):
+    """The first engine field-name fault (engine_log._key_fault) in any object at any depth of value, else None.
+
+    The engine matches field names case-insensitively in every object it
+    decodes, a position or open-order row as much as the envelope (ADR 0015).
+    """
+    if isinstance(value, relay.engine_log._Pairs):
+        fault = relay.engine_log._key_fault(value, relay._shown_name)
+        return fault or next((f for f in (_key_fault_anywhere(v) for _, v in value) if f), None)
+    if isinstance(value, list):
+        return next((f for f in map(_key_fault_anywhere, value) if f), None)
+    return None
+
+
+def _exact_financial_text(path, text):
+    """Refuse (relay.OutboxInvalid) a pending financial input's text unless every name and number is read as stated.
+
+    Each object at any depth names each field once under the engine's
+    case-insensitive match, and each finite number's float is the decimal its text
+    states: a later save writes the float, so an inexact figure would be
+    recorded rounded (fail closed, AGENTS.md; ADR 0015; ADR 0019;
+    docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    try:
+        fault = _key_fault_anywhere(json.loads(text, object_pairs_hook=relay.engine_log._Pairs))
+    except RecursionError:
+        fault = "is nested too deeply to check its field names"
+    if fault:
+        raise relay.OutboxInvalid(f"pending {path} {fault}")
+    try:
+        json.loads(text, parse_float=_finite_exact)
+    except relay.engine_log.Inexact as err:
+        token, value = err.args
+        token = token if len(token) <= 40 else f"{token[:40]}\u2026 ({len(token)} characters)"
+        raise relay.OutboxInvalid(f"pending {path} states the number {token} that the adapter cannot hold exactly: "
+                                  f"as a float it reads as {value!r}, so the amount it states cannot be "
+                                  "verified") from None
+
+
+def _finite_exact(token):
+    """engine_log's exact float, except that a number past a float's range reads as its infinity.
+
+    That number keeps the named refusal its judged field gets, and a queued
+    copy of it cannot be written (relay.FileNotEncodable), so it is never
+    saved rounded (ADR 0019; docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    try:
+        return relay.engine_log._exact_float(token)
+    except relay.engine_log.Inexact as err:
+        if math.isfinite(err.args[1]):
+            raise
+        return err.args[1]
+
+
 def start_refusals(pending, outbox, delivery, *, saved=None):
     """Keep refused content for comparison and all locations, including passing copies of the same ID."""
     refusals, locations = [], defaultdict(list)
@@ -372,14 +431,19 @@ def start_refusals(pending, outbox, delivery, *, saved=None):
         # A repeated balance can hide a zero behind a passing value. Refuse
         # the whole financial input before judging any of its figures
         # (docs/manual/ibkr-adapter.md, "The margin ratio", ADR 0019).
+        financial = waiting.get("type") in _FINANCIAL
         try:
             relay._strict_loads(text)
         except relay._StatedTwice as err:
-            if waiting.get("type") in (kinds.MARGIN_READING[0], BROKER_SNAPSHOT_TYPE,
-                                       kinds.ACCOUNT_SNAPSHOT[0], kinds.RECONCILIATION[0]):
+            if financial:
                 raise relay.OutboxInvalid(relay._stated_twice(pending.path, err)) from None
             text = None  # Other inputs keep their own checks, but cannot prove a match.
         judge(waiting, "pending", f"pending {pending.path}", text)
+        if financial and not refusals:
+            # A pending financial input the figures' checks pass is still
+            # refused whole unless its text reads as stated; one they refuse
+            # keeps its more specific refusal.
+            _exact_financial_text(pending.path, text)
     for index, (entry, text) in enumerate(outbox.load_texts(), 1):
         held[entry["id"]] = (entry, judge(entry, "outbox", f"outbox {outbox.path} element {index}", text))
 
@@ -715,9 +779,15 @@ def _handover(pending, path, current, text, unread=None):
             return warning + f"{prefix}: its log no longer confirms the committed input; {_CHECK_ANY}"
         unsent = earlier.unsent
 
-    orders = [r.payload["client_order_id"] for r in current.released
-              if r.sequence == sequence and isinstance(r.payload, dict) and r.payload.get("send") is True
-              and relay._is_text(r.payload.get("client_order_id"))]
+    released = [r.payload for r in current.released if r.sequence == sequence]
+    # A release this check cannot read (no object payload, no boolean send,
+    # or a send without a text client order ID, as relay._release_fault
+    # judges a reply's) could be an order sent, so none of the input's
+    # releases is read as the whole list (ADR 0027 section 4, fail closed).
+    if not all(isinstance(p, dict) and type(p.get("send")) is bool
+               and (not p["send"] or relay._is_text(p.get("client_order_id"))) for p in released):
+        return warning + f"{prefix}: its log holds a release the adapter cannot read; {_CHECK_ANY}"
+    orders = [p["client_order_id"] for p in released if p["send"]]
     # Discovery omits sent and broker-confirmed orders. The reread must still
     # account for everything it did find (ADR 0027 section 4, fail closed).
     if any(cid not in orders for cid, _ in unsent):
@@ -733,7 +803,12 @@ def _handover(pending, path, current, text, unread=None):
 
 
 def check_at_start(pending, outbox, delivery, engine_log_path):
-    """Stop before any cleanup or retry. A loader's own error always comes first."""
+    """Stop before any cleanup or retry. A loader's own error always comes first.
+
+    A pass judges the pending text this check read and keeps none of it:
+    the retry reads the file again, and a file replaced between the two
+    reads is not judged here (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
     failed_load = None
     saved = None
     try:

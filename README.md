@@ -435,8 +435,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   in a stream batch, stops the adapter with the files intact.
   Startup also stops if the pending file changes between reads or a
   pending margin reading, broker snapshot, account snapshot or reconciliation
-  repeats a field, even when the last value looks safe. If the adapter
-  cannot verify the pending ID, check IBKR for any order the input released.
+  repeats a field (even when the last value looks safe), states two names
+  that differ only in case in any of its objects, or states a number more
+  exactly than the adapter can hold. If the adapter cannot verify the
+  pending ID, or cannot read a release the engine logged for it, check IBKR
+  for any order the input released.
   Each turn checks the saved pending input and outbox for unsafe figures
   before cleanup or sending, except that a zero is allowed.
   The next turn checks what this turn records. If this check fails with

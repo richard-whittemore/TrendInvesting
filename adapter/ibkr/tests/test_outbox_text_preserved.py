@@ -417,5 +417,99 @@ class BatchedMarginReadingTests(unittest.TestCase):
         self.assertIsNone(outbox_guard._problem(tail, "staged"))
 
 
+class PendingFinancialTextTests(unittest.TestCase):
+    """A pending financial input is read exactly and with one name per field at every depth, or the start stops.
+
+    docs/manual/ibkr-adapter.md, "The margin ratio"; ADR 0015, ADR 0019; fail
+    closed, AGENTS.md.
+    """
+
+    fresh, waiting, refused = guard.StartTests.fresh, guard.StartTests.waiting, guard.StartTests.refused
+
+    def inputs(self):
+        """Each financial input, with a figure (as its JSON text) the test rewrites and a field name no figure check reads.
+
+        A judged figure's name in another case keeps its own refusal ("is
+        stated in another case"); these names are below the envelope, the
+        last one in a position row.
+        """
+        import test_outbox_guard_structure as structure
+        return {"margin reading": (guard.reading("margin", nl=100.5), b"100.5", b'"account_id"'),
+                "broker snapshot": (guard.snapshot("daily", nl=100.5), b"100.5", b'"account_id"'),
+                "account snapshot": (guard.account("book", net_liquidation=100.5), b"100.5", b'"account_id"'),
+                "reconciliation": (structure.reconciliation("r"), b"2500.0", b'"quantity"')}
+
+    def rewritten(self, item, old, new):
+        adapter = self.fresh()
+        self.waiting(item)
+        path = Path(adapter.pending.path)
+        data = path.read_bytes()
+        self.assertIn(old, data)
+        path.write_bytes(data.replace(old, new))
+        return path
+
+    def test_an_inexact_pending_figure_stops_the_start(self):
+        # The float reads as the figure, so the text alone shows the
+        # difference a saved copy would round away.
+        for kind, (item, figure, _) in self.inputs().items():
+            with self.subTest(kind=kind):
+                token = figure + b"0000000000000000001"
+                path = self.rewritten(item, figure, token)
+                message = self.refused(f"pending {path} states the number {token.decode()} that the adapter "
+                                       "cannot hold exactly", outbox_guard._CHECK_ANY)
+                self.assertNotIn("released no orders", message)
+
+    def test_a_case_variant_of_a_nested_field_stops_the_start(self):
+        for kind, (item, _, name) in self.inputs().items():
+            with self.subTest(kind=kind):
+                path = self.rewritten(item, name, name.upper() + b': "x", ' + name)
+                message = self.refused(f"pending {path} ", "more than once under the engine's case-insensitive match",
+                                       outbox_guard._CHECK_ANY)
+                self.assertNotIn("zero rule", message)
+
+    def test_an_exact_pending_financial_input_still_passes_the_guard(self):
+        # Control: the adapter's own writing is exact and states each name once.
+        for kind, (item, _, _) in self.inputs().items():
+            with self.subTest(kind=kind):
+                adapter = self.fresh()
+                self.waiting(item)
+                self.assertEqual(outbox_guard.start_refusals(adapter.pending, adapter.outbox, adapter.delivery)[0],
+                                 [])
+
+
+class MalformedReleaseTests(unittest.TestCase):
+    """A committed release the adapter cannot read never yields a claim about what was released (ADR 0027 section 4)."""
+
+    MALFORMED = {"payload not an object": ["tw-1"], "no send": {"client_order_id": "tw-1"},
+                 "send not a boolean": {"send": 1, "client_order_id": "tw-1"},
+                 "send without a text ID": {"send": True, "client_order_id": 7}}
+
+    def risk(self, released):
+        site = guard.StartTests.fresh(self)
+        envelope = guard.StartTests.waiting(self, guard.reading("margin"), committed=False)
+        commit = CommittedMoreThanOnceTests.commit(self, 1, 100)._replace(id=envelope["id"])
+        current = mock.Mock(inputs=[commit], released=[relay.ReleasedOutput(1, p) for p in released])
+        return outbox_guard._handover(site.pending, self.site.engine_log, current, Path(site.pending.path).read_text())
+
+    def test_a_malformed_release_alone_is_never_read_as_no_orders(self):
+        for name, payload in self.MALFORMED.items():
+            with self.subTest(release=name):
+                risk = self.risk([payload])
+                self.assertIn(outbox_guard._CHECK_ANY, risk)
+                self.assertNotIn("released no orders", risk)
+
+    def test_a_malformed_release_beside_a_valid_one_sends_the_person_to_ibkr_for_any_order(self):
+        for name, payload in self.MALFORMED.items():
+            with self.subTest(release=name):
+                risk = self.risk([{"send": True, "client_order_id": "tw-2"}, payload])
+                self.assertIn(outbox_guard._CHECK_ANY, risk)
+
+    def test_well_formed_releases_are_still_named(self):
+        # Control: a dry-run release and a release to send are both readable.
+        risk = self.risk([{"send": False}, {"send": True, "client_order_id": "tw-2"}])
+        self.assertIn("released tw-2", risk)
+        self.assertEqual(self.risk([{"send": False}]), 'pending input "margin" released no orders for sending')
+
+
 if __name__ == "__main__":
     unittest.main()
