@@ -111,6 +111,12 @@ func loadHostClock(path string) (hostClock, error) {
 	if err == nil {
 		err = json.Unmarshal(raw, &h)
 	}
+	if err == nil && refusedCount(h.Failures) {
+		err = errors.New("consecutive failure count out of range")
+	}
+	if err == nil {
+		err = validateHostRepeats(h.Repeats)
+	}
 	if err != nil {
 		return h, fmt.Errorf("reporter: the host clock state %s is unreadable and is not reset, since a reset forgets a page already sent: %w", path, err)
 	}
@@ -190,11 +196,11 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			// The clock went back: that is itself the fault, a failed check
 			// counted in its own right whatever the new check says.
 			c = steppedBack(c, -age)
-			h.Failures++
+			h.Failures = nextCount(h.Failures)
 		case c.Passed:
 			h.Failures = 0
 		default:
-			h.Failures++
+			h.Failures = nextCount(h.Failures)
 		}
 		h.Last = &c
 		if err := record(); err != nil {

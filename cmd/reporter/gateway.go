@@ -154,6 +154,9 @@ func loadHostGateway(path string) (hostGateway, error) {
 	if err == nil {
 		err = json.Unmarshal(raw, &h)
 	}
+	if err == nil {
+		err = validateHostRepeats(h.Repeats)
+	}
 	if err != nil {
 		return h, fmt.Errorf("reporter: the gateway state %s is unreadable and is not reset, since a reset forgets a page already sent: %w", path, err)
 	}

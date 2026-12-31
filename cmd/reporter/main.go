@@ -1404,20 +1404,29 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 // (alerts-and-dashboard.md, "Account numbers on the phone").
 var errCountOutOfRange = errors.New("repeat count out of range")
 
-// refusedCount reports a repeat count the next repeat cannot take: a negative
-// one would turn a due repeat into a first delivery, and the maximum int
-// would overflow on it (alerts-and-dashboard.md, "The delivery rules").
+// refusedCount rejects a negative count, which could delay a clock page or
+// turn a due repeat into a first delivery, and the maximum int, which would
+// overflow on increment (alerts-and-dashboard.md, "The delivery rules").
 func refusedCount(n int) bool { return n < 0 || n == math.MaxInt }
 
-// nextCount is the count after one more repeat, run or reminder of n. It
+// validateHostRepeats rejects a clock or Gateway record with any refused
+// repeat count (alerts-and-dashboard.md, "The delivery rules").
+func validateHostRepeats(repeats map[string]int) error {
+	for _, n := range repeats {
+		if refusedCount(n) {
+			return errCountOutOfRange
+		}
+	}
+	return nil
+}
+
+// nextCount advances a repeat, run, reminder or clock failure count. It
 // keeps every written count below math.MaxInt, the value refusedCount
 // refuses: a count at math.MaxInt-1, the largest accepted, stays there
 // rather than becoming one the next firing refuses, so the state stays
 // readable and a due page is still sent (ADR 0019, "Alerting": a page is
 // never withheld; alerts-and-dashboard.md, "The delivery rules"). Below the
-// cap it is n+1, a negative n included: the host clock and Gateway states
-// are read without refusedCount, so a damaged count there advances as it
-// always has.
+// cap it is n+1, a negative n included.
 func nextCount(n int) int {
 	if n >= math.MaxInt-1 {
 		return math.MaxInt - 1

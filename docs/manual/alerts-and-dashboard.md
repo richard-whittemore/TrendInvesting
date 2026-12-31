@@ -1484,6 +1484,10 @@ The delivery rules:
   `host-gateway.json` or `host-gateway-<instance>.json` for the Gateway, and
   the marker `<account>.ran`, which says the account has run. An empty
   `.lock` file sits beside each of these records except the marker.
+  If the clock's consecutive failure count or a repeat count in a clock or
+  Gateway record is negative or at the largest number the reporter can hold,
+  the reporter leaves the file untouched, reports it as unreadable and fails
+  the firing without holding back other incident pages.
 - Secrets (the ntfy topic, the Pushover token and user key, the GitHub token) never appear in output or errors.
 
 Pushover details: you buy the Pushover app once, create an application named
