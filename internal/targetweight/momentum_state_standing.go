@@ -27,8 +27,11 @@ func (h *Handler) momentumOpeningStanding() (event.StateStanding, error) {
 		h.momentum.snapshot != nil, h.momentum.carried)
 }
 
-// projectMomentumOpeningStanding rejects even a cleared setting because
-// its evidence would need an earlier group (ADR 0030 §§2, 4).
+// projectMomentumOpeningStanding turns the opening gate into its stated
+// standing. Any switch or reading evidence is refused, even a cleared
+// setting, because an opening states none. An incident, a non-normal
+// state or a carried rebalance is refused as an undecided earlier group,
+// since an opening names none (ADR 0030 §§2, 4).
 func projectMomentumOpeningStanding(g risklimit.StandingSnapshot, hasMarginReading, snapshotAdopted bool,
 	carried *event.RebalanceInProgress) (event.StateStanding, error) {
 	if g.KillEngaged || g.KillID != "" || g.LastKillSet || g.LastKill != "" || !g.LastKillAt.IsZero() ||

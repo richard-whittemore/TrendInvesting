@@ -9,15 +9,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
-// A gate raises an alarm, holds a margin reading or leaves the normal
-// state only alongside other evidence. Isolate each so none can pass at
+// Isolate each refusal predicate of the opening standing, including
+// combinations a Momentum gate cannot produce, so none can pass at
 // opening (ADR 0030 §§2, 4).
 func TestMomentumOpeningStandingAlarm(t *testing.T) {
 	h, _ := momentumOpening(t, momentumOpeningConfig(), true)
-	want, err := h.momentumOpeningStanding()
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := event.StateStanding{AccountID: h.cfg.AccountID, State: event.EngineStateNormal,
+		MarginLevel: event.MarginAlarmClear, ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{},
+		ScopeOrderIDs: []string{}, ScopeOrderInstruments: []event.OrderInstrument{}}
 	clean := risklimit.StandingSnapshot{
 		AccountID: h.cfg.AccountID, State: event.EngineStateNormal, AlarmLevel: event.MarginAlarmClear,
 		ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{},
