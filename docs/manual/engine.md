@@ -1079,12 +1079,43 @@ a retirement takes a different path. In a test with an injected counting
 defect, the writer skips construction and the recorder commits the version 2
 failure mark. The writer blocks the next input before Boost sees it.
 
-After a successful opening, a later bar is outside this builder's scope.
-The recorder stops and preserves the committed start for replay.
-Tests interleave two Boost runs and a Boost run with a synthetic Momentum
-writer. Each opening log matches its isolated run byte for byte. Both
-logs can use `account-state:2` because each start has a null predecessor
-and carries only its own strategy's fields.
+After a usable opening, the Boost test writer ends each supported input
+group with one state. It names the preceding state in that run, repeats
+the full Boost strategy state and replaces only entries that changed
+(ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
+a later bar and a mark each leave every replacement list empty. A second
+bar before the close keeps its original error and gets a state with no
+refusal mark or report. The next input links to that state.
+
+An operator instruction setting the switch to off, a Flex transfer and
+an adapter mark get three separate commits, in that order. Even if the
+switch was already off, its new input ID replaces the prior evidence in
+`standing`. The engagement ID stays null. The accepted approval ID stays
+on the account, or stays null for an unapproved dry run. The transfer
+itself remains in the log for reconciliation. It changes no comparison
+book or pending cash entry in the state.
+
+For example, a mark sent at sequence 3 after those two records were queued
+gets a reply at sequence 5. After a crash, resending the original request
+at 3 returns the same reply. The next fresh request starts at 6. Replay
+rebuilds the state links and standing from the flushed log. Redelivery
+applies none of the three inputs again. Interleaved Boost accounts and a
+synthetic Momentum control each produce the same log as when run alone.
+
+Before any order release, a refused paper cancellation for an unknown
+order or with an unreadable quantity keeps the exact version 1 refusal
+mark. The state follows it and links the refused report to that mark.
+The report could name all earlier releases, which here means an empty
+list. A refused retirement in paper or dry mode names no venue orders.
+Neither refusal credits an acknowledgement, end or retirement.
+
+The builder still stops before commit for a dry-run venue report, a fill,
+a clearance, a session that emits a target, an engaged switch, a snapshot,
+a margin reading or any order history. It also refuses later inputs with
+the wrong configuration hash or full strategy version, and unmarked
+inputs with repeated or non-ASCII keys at any depth. Only the previously
+committed groups replay. A stopping refusal or a processing failure
+bypasses the builder and follows the separate rules below.
 
 Other tests still use synthetic account facts to check how the writer
 records inherited sales, Momentum and later inputs.
