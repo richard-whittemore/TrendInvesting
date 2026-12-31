@@ -384,6 +384,7 @@
   "TestStateCrashReplayMomentumFillRefused": 24.06,
   "TestStateCrashReplayMomentumFillSellRest": 12.03,
   "TestStateCrashReplayMomentumPaper": 25.52,
+  "TestStateCrashReplaySelections": 0.01,
   "TestStateEncodingLimits": 72.33,
   "TestStateFatalLogIO": 1.12,
   "TestStateLogIOHelpers": 0.00,

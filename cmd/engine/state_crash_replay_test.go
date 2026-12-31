@@ -20,42 +20,52 @@ import (
 // cases are spread over several top-level tests so the engine shards can
 // balance them (docs/development.md, "Sharded Go tests").
 func TestStateCrashReplayBoost(t *testing.T) {
-	// Every reply case but the two slow Momentum ones runs here, so a new
-	// case is covered by default.
-	crashReplies(t, func(name string) bool { return !slices.Contains(momentumReplies, name) })
+	crashReplies(t, "Boost")
 	// Each fill case runs here for Boost and in its own test for Momentum.
-	if len(crashFills) != 4 {
-		t.Fatal("each fill case needs its own Momentum test")
-	}
 	for _, fill := range crashFills {
 		crashFill(t, "boost", fill)
 	}
 }
 
-var momentumReplies = []string{"order/momentum_paper", "order/momentum_calendar"}
+// crashReplyTests names the reply cases each Momentum test runs; these
+// cases use the Momentum strategy. Boost runs every other reply case, so a
+// new case is covered by default.
+var crashReplyTests = map[string][]string{
+	"MomentumPaper":    {"order/momentum_paper"},
+	"MomentumCalendar": {"order/momentum_calendar"},
+}
+
+// crashFillTests names the fill case each Momentum fill test runs; together
+// they cover the fill table exactly once.
+var crashFillTests = map[string][]string{
+	"MomentumFillAccepted": {"accepted"},
+	"MomentumFillRefused":  {"refused"},
+	"MomentumFillBuyRest":  {"buy_rest"},
+	"MomentumFillSellRest": {"sell_rest"},
+}
 
 func TestStateCrashReplayMomentumPaper(t *testing.T) {
-	crashReplies(t, func(name string) bool { return name == "order/momentum_paper" })
+	crashReplies(t, "MomentumPaper")
 }
 
 func TestStateCrashReplayMomentumCalendar(t *testing.T) {
-	crashReplies(t, func(name string) bool { return name == "order/momentum_calendar" })
+	crashReplies(t, "MomentumCalendar")
 }
 
 func TestStateCrashReplayMomentumFillAccepted(t *testing.T) {
-	crashFill(t, "momentum", crashFills[0])
+	crashMomentumFills(t, "MomentumFillAccepted")
 }
 
 func TestStateCrashReplayMomentumFillRefused(t *testing.T) {
-	crashFill(t, "momentum", crashFills[1])
+	crashMomentumFills(t, "MomentumFillRefused")
 }
 
 func TestStateCrashReplayMomentumFillBuyRest(t *testing.T) {
-	crashFill(t, "momentum", crashFills[2])
+	crashMomentumFills(t, "MomentumFillBuyRest")
 }
 
 func TestStateCrashReplayMomentumFillSellRest(t *testing.T) {
-	crashFill(t, "momentum", crashFills[3])
+	crashMomentumFills(t, "MomentumFillSellRest")
 }
 
 type crashReply struct {
@@ -86,17 +96,19 @@ var crashFills = []crashFillCase{
 	{"buy_rest", "fill:rest", false}, {"sell_rest", "fill:rest", true},
 }
 
-// crashReplies runs the reply cases that include selects, in table order.
-func crashReplies(t *testing.T, include func(string) bool) {
-	ran := false
+// crashReplies runs, in table order, the reply cases that crashReplyTests
+// selects for test, checking re-delivery on request (ADR 0027, amendment
+// "re-delivery on request"; ADR 0030 §4). The selection must cover the reply
+// table exactly once and give test at least one reply case.
+func crashReplies(t *testing.T, test string) {
+	selected := crashSelected(t, crashReplyNames(), crashReplyTests, "Boost", test)
 	for _, tc := range crashReplyCases {
-		if !include(tc.name) {
+		if !slices.Contains(selected, tc.name) {
 			continue
 		}
-		ran = true
 		crashCheckpoints(t, tc.name, func(t *testing.T) *redeliveryPlan {
 			strategy, variant := "boost", "config"
-			if slices.Contains(momentumReplies, tc.name) {
+			if test != "Boost" {
 				strategy, variant = "momentum", "empty"
 			}
 			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: firstFixture(t, strategy, variant)}, dual: tc.name == "order/momentum_calendar"}
@@ -116,9 +128,48 @@ func crashReplies(t *testing.T, include func(string) bool) {
 			return p
 		})
 	}
-	if !ran {
-		t.Fatal("no crash reply case selected")
+}
+
+// crashMomentumFills runs, for Momentum, the fill cases that crashFillTests
+// selects for test.
+func crashMomentumFills(t *testing.T, test string) {
+	selected := crashSelected(t, crashFillNames(), crashFillTests, "", test)
+	for _, fill := range crashFills {
+		if slices.Contains(selected, fill.name) {
+			crashFill(t, "momentum", fill)
+		}
 	}
+}
+
+func crashReplyNames() []string {
+	names := make([]string, len(crashReplyCases))
+	for i, tc := range crashReplyCases {
+		names[i] = tc.name
+	}
+	return names
+}
+
+func crashFillNames() []string {
+	names := make([]string, len(crashFills))
+	for i, fill := range crashFills {
+		names[i] = fill.name
+	}
+	return names
+}
+
+// crashSelected returns the case names that test runs, failing when the
+// selection does not cover names exactly once.
+func crashSelected(t *testing.T, names []string, listed map[string][]string, rest, test string) []string {
+	t.Helper()
+	tests, err := crashSelect(names, listed, rest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, ok := tests[test]
+	if !ok {
+		t.Fatalf("no crash case selection for %s", test)
+	}
+	return selected
 }
 
 func crashFill(t *testing.T, strategy string, fill crashFillCase) {
@@ -405,5 +456,73 @@ func (r *crashRun) checkExecutions(t *testing.T, entries []journal.Entry) {
 	if len(credits) != 2 || credits[0].FillID != "execution:part" || credits[0].InputID != "fill:part" || credits[1].FillID != "execution:rest" || credits[1].InputID != "fill:rest" ||
 		credits[0].QuantityScale != order.QuantityScale || credits[1].QuantityScale != order.QuantityScale || credits[0].Quantity+credits[1].Quantity != order.Quantity {
 		t.Fatalf("expected only execution:part and execution:rest covering the release, got %d credits", len(credits))
+	}
+}
+
+// crashSelect assigns each of names to exactly one test: every test in
+// listed takes the names it lists and rest, when not empty, takes the
+// others. It fails when a listed name is not in names, a name is selected
+// twice or not at all, or a test selects nothing.
+func crashSelect(names []string, listed map[string][]string, rest string) (map[string][]string, error) {
+	owner := map[string]string{}
+	tests := map[string][]string{}
+	for test, sel := range listed {
+		if len(sel) == 0 {
+			return nil, fmt.Errorf("%s selects no crash case", test)
+		}
+		for _, name := range sel {
+			if !slices.Contains(names, name) {
+				return nil, fmt.Errorf("%s selects missing crash case %q", test, name)
+			}
+			if prev, ok := owner[name]; ok {
+				return nil, fmt.Errorf("crash case %q is selected by both %s and %s", name, prev, test)
+			}
+			owner[name] = test
+		}
+		tests[test] = sel
+	}
+	for _, name := range names {
+		if _, ok := owner[name]; ok {
+			continue
+		}
+		if rest == "" {
+			return nil, fmt.Errorf("crash case %q is not selected by any test", name)
+		}
+		tests[rest] = append(tests[rest], name)
+	}
+	if _, ok := tests[rest]; rest != "" && !ok {
+		return nil, fmt.Errorf("%s selects no crash case", rest)
+	}
+	return tests, nil
+}
+
+// TestStateCrashReplaySelections checks that the selections the tests above
+// run cover the reply and fill tables exactly once, and that crashSelect
+// rejects a bad selection.
+func TestStateCrashReplaySelections(t *testing.T) {
+	if _, err := crashSelect(crashReplyNames(), crashReplyTests, "Boost"); err != nil {
+		t.Error(err)
+	}
+	if _, err := crashSelect(crashFillNames(), crashFillTests, ""); err != nil {
+		t.Error(err)
+	}
+	names := []string{"a", "b", "c"}
+	for _, tc := range []struct {
+		label  string
+		listed map[string][]string
+		rest   string
+		ok     bool
+	}{
+		{"rest_takes_the_others", map[string][]string{"One": {"b"}}, "Rest", true},
+		{"exact_without_rest", map[string][]string{"One": {"a", "b"}, "Two": {"c"}}, "", true},
+		{"unselected_case", map[string][]string{"One": {"a"}, "Two": {"c"}}, "", false},
+		{"missing_case", map[string][]string{"One": {"a", "b", "c", "d"}}, "", false},
+		{"selected_twice", map[string][]string{"One": {"a", "b"}, "Two": {"b", "c"}}, "", false},
+		{"empty_rest", map[string][]string{"One": {"a", "b", "c"}}, "Rest", false},
+		{"empty_selection", map[string][]string{"One": {}, "Two": {"a", "b", "c"}}, "", false},
+	} {
+		if _, err := crashSelect(names, tc.listed, tc.rest); (err == nil) != tc.ok {
+			t.Errorf("%s: got error %v, want ok %v", tc.label, err, tc.ok)
+		}
 	}
 }
