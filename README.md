@@ -110,6 +110,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
+  In synthetic crash logs for dry Boost and approved paper Momentum,
+  changing only `orders_unknown` in the first state stops replay at
+  input 2 even with a valid hash chain. The new log keeps only the
+  configuration. Unchanged copies resume byte for byte.
   Once the test engine is listening, a rejected group gets no decisions
   and one error reply if it fits and the decision finishes in time.
   The engine stops before applying the next request. The log ends at
@@ -723,12 +727,13 @@ refused (`docs/development.md`, "Local checks").
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
-`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
+`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests)
+and gives each shard its own runner.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.
-On amd64 each shard has its own runner. CI merges their coverage with
-the other packages before checking the floor. A draft runs `make check-main-ci`
+On amd64, CI merges the shards' coverage with that of the other packages
+before checking the floor. A draft runs `make check-main-ci`
 on amd64, workflow and shell lint and the rule-surface check. The engine
 shards and coverage floor wait until the pull request is ready for
 review, along with the rest of the full set (`docs/development.md`, "What CI runs").
