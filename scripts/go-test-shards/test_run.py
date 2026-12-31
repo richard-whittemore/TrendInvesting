@@ -559,6 +559,61 @@ class MainTest(unittest.TestCase):
     def invocations(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
+    def timed_run(self, select, seconds, **extra):
+        args = self.command(select=select)[2:]
+        finish = run.Job.finish
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.return_value = 0
+
+        def advance_and_finish(job):
+            clock.monotonic.return_value += 900 if job.listing else seconds
+            finish(job)
+
+        with (mock.patch.dict(os.environ, self.env(**extra)), mock.patch.object(signal, "signal"),
+              mock.patch.object(run, "time", clock), mock.patch.object(run.Job, "finish", advance_and_finish),
+              mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+              mock.patch("sys.stderr", new_callable=io.StringIO) as err):
+            status = run.main(args)
+        return subprocess.CompletedProcess(args, status, out.getvalue(), err.getvalue())
+
+    def test_slow_shard_fails_with_rebalance_message_and_no_artifacts(self):
+        result = self.timed_run(2, 754)
+        self.assertEqual(result.stderr,
+                         "shard 2 took 12.6m (budget 12m): rebalance engine-times.json or split the slow test\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.profile.exists())
+        self.assertFalse((self.dir / "engine-2.json").exists())
+
+    def test_shard_budget_excludes_listing_and_allows_exactly_twelve_minutes(self):
+        result = self.timed_run(1, 720)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_shard_budget_compares_before_rounding_minutes(self):
+        result = self.timed_run(1, 720.1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("shard 1 took 12.0m (budget 12m)", result.stderr)
+
+    def test_rest_has_no_shard_budget(self):
+        result = self.timed_run("rest", 900)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+    def test_slow_failing_shard_keeps_go_test_exit_status(self):
+        result = self.timed_run(2, 900, STANDIN_FAIL="TestB")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exit status 1", result.stdout)
+        self.assertIn("FAIL: ./cmd/engine shard 2/2", result.stderr)
+        self.assertFalse(self.profile.exists())
+
+    def test_slow_shard_is_reported_alongside_a_failing_sibling(self):
+        result = self.timed_run("all", 800, STANDIN_FAIL="TestB")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("FAIL: ./cmd/engine shard 2/2", result.stderr)
+        self.assertIn("shard 1 took ", result.stderr)
+        self.assertEqual(result.stderr.count("rebalance engine-times.json"), 1)
+        self.assertFalse(self.profile.exists())
+
     def test_rest_skips_even_the_engine_listing(self):
         result = self.run_main(select="rest")
         self.assertEqual(result.returncode, 0, result.stderr)

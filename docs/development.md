@@ -669,6 +669,25 @@ with four `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
+Each `cmd/engine` shard has a 12-minute wall-time budget, enforced locally
+and on both CI architectures for ready pull requests and pushes to `main`.
+The runner times each shard's `go test -run` process separately, excluding
+test listing and the other packages (`--select rest`). It checks the budget
+after Go exits. It reports Go's output and exit status for failed tests. If a passing
+shard took more than 12 minutes, the runner fails before writing the
+profile or manifest and reports a message like this one.
+
+```text
+shard 3 took 12.6m (budget 12m): rebalance engine-times.json or split the slow test
+```
+
+Use the partition from another successful shard's `engine-K.json` to find the
+slow shard's tests. Remeasure them and the largest recorded tests with the
+commands below. Update `scripts/go-test-shards/engine-times.json` in the
+same pull request and check the new shard times on both architectures.
+If one test dominates a shard, split it into independent top-level tests.
+Subtests always run with their parent.
+
 Local runs use the default `--select all`. On both CI architectures, `--select rest`
 runs the other packages without building the engine test listing. Each
 engine runner uses `--select K` to compute the full partition and run only
@@ -718,10 +737,18 @@ detector, as the full refresh below measures.
 ```
 
 After a successful run, merge the printed entries into `engine-times.json`
-in name order, keeping the other entries and two decimal places. Entries
-recorded before these commands set `GOMAXPROCS=3 GOFLAGS=-p=2` were
-measured without those limits, so a gap-filled file mixes two setups until
-the next full refresh below puts every entry on the same one.
+in name order, keeping the other entries and two decimal places.
+
+The current file uses relative weights. The local measurements used
+`GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
+pairs because the measurement sandbox prohibited binding socket paths.
+To account for differences between local and CI costs, the weights use
+the partition from CI run `52866168997`. Each group's total is proportional
+to its slower amd64 or arm64 package time, with shard 3's local seconds
+as the reference. Within each group, measured tests retain their relative
+costs. Three Git fixture tests keep their previous weights. Tests added
+since that CI run use their local seconds. Check actual wall time on both
+architectures after a refresh.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
