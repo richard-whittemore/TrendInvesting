@@ -280,8 +280,8 @@ restart_case() (
   late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
   # Start three quarters of a second into a tick. Five 950 ms intervals
   # cross five whole seconds but leave 250 ms for the last two queries.
-  # The final list-jobs takes 100 ms or all 250 ms. Each query gets only
-  # the time left (lightsail-deployment.md, "What was rehearsed, and what was not").
+  # The final list-jobs takes no time, 100 ms, all 250 ms or 300 ms, which
+  # ends past the limit. Each query gets only the time left (lightsail-deployment.md, "What was rehearsed, and what was not").
   settle_now() {
     if test "$fault" = clock-error && test "$naps" = 1; then return 1; fi
     if test "$fault" = overrun && test "$naps" = 1; then echo 6750000000; return; fi
@@ -291,6 +291,7 @@ restart_case() (
       case $fault in
         budget) echo 5600000000; return ;;
         budget-spent) echo 5750000000; return ;;
+        budget-overrun) echo 5800000000; return ;;
       esac
     fi
     echo $((750000000 + naps * 950000000))
@@ -347,11 +348,17 @@ restart_case() (
   test "$fault" != ok || test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 6 || fail "the hook was not sampled over the settle period"
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
+expect "final query budgets with no time taken" $'list-jobs 0.25\nshow 0.25' "$(sed 's/0*$//' "$reports/last-queries")"
 restart_case budget || wrong "settle queries did not share the remaining budget"
 expect "final query budgets" $'list-jobs 0.25\nshow 0.15' "$(sed 's/0*$//' "$reports/last-queries")"
-if said=$(restart_case budget-spent); then wrong "accepted a sample after list-jobs exhausted the budget"; fi
-expect "no show after list-jobs exhausted the budget" "list-jobs 0.25" "$(sed 's/0*$//' "$reports/last-queries")"
-expect "exhausted state query budget" "REHEARSAL FAIL: cannot query ti-unit-failed@ti-engine@boost.service.service state" "$said"
+# At or past the limit no show runs, with timeout or without it: the
+# stand-in systemctl leaves last-state when the hook is shown.
+for fault in budget-spent budget-overrun; do
+  if said=$(restart_case "$fault"); then wrong "$fault: accepted a sample after list-jobs exhausted the budget"; fi
+  expect "$fault: no bounded show" "list-jobs 0.25" "$(sed 's/0*$//' "$reports/last-queries")"
+  test ! -e "$reports/last-state" || wrong "$fault: the hook was shown after list-jobs exhausted the budget"
+  expect "$fault: refusal" "REHEARSAL FAIL: cannot query ti-unit-failed@ti-engine@boost.service.service state" "$said"
+done
 if said=$(restart_case short-sleep); then wrong "accepted a fifth sample with only 100 ms left"; fi
 expect "insufficient time for the fifth sleep" "REHEARSAL FAIL: cannot confirm ti-unit-failed@ti-engine@boost.service.service within 5 seconds after retry" "$said"
 for fault in overrun at-limit clock-error stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
