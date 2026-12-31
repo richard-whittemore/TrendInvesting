@@ -104,6 +104,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   Boost crash, repeating the request reproduces the original adapter
   reply byte for byte. The durable log still numbers every decision,
   including account states.
+  If the engine cannot number or encode the committed decisions for a first or
+  repeated reply, it refuses every later input before applying it.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
   refusal without another log entry. After a dry Boost restart, the
