@@ -199,6 +199,11 @@ func TestRecordingFailurePreservesAppendAndHandlerCauses(t *testing.T) {
 			if out != nil || !errors.As(err, &durability) || !errors.Is(err, handlerErr) || stamp && !strings.Contains(err.Error(), "emission 1") {
 				t.Errorf("released=%d, err=%v, want all causes", len(out), err)
 			}
+			joined, ok := any(err).(interface{ Unwrap() []error })
+			if !ok || len(joined.Unwrap()) != 2 || any(joined.Unwrap()[0]) != durability ||
+				!errors.Is(durability, errSync) || !errors.Is(joined.Unwrap()[1], handlerErr) {
+				t.Fatalf("want append failure before handler refusal, got %v", err)
+			}
 			assertCommitted(t, "failed sync", r, testEnvelope(2), false)
 			if _, err := r.Apply(t.Context(), testEnvelope(3)); !errors.As(err, &durability) {
 				t.Fatalf("later input: %v", err)
@@ -621,7 +626,7 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 	// wrapper allowance covers them, so nothing is cut (ADR 0027 §6).
 	children := make([]error, 1023)
 	for i := range children {
-		children[i] = plain
+		children[i] = fmt.Errorf("handler cause %d", i)
 	}
 	for _, tc := range []struct {
 		name         string
@@ -650,12 +655,117 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 			var got *journal.ResumeDivergenceError
 			if !errors.As(err, &got) || got.Input != in.ID || !strings.Contains(got.Reason, "position 2") ||
 				!strings.Contains(got.Reason, recorded.ID) || !strings.Contains(got.Reason, replayed.ID) ||
-				!strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "not recorded again") ||
+				!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "not recorded again") ||
 				errors.Is(err, handlerErr) != (tc.inner != nil) {
-				t.Fatalf("want first mismatch, missing group and %q, got %.500v", tc.want, err)
+				t.Fatalf("want first mismatch without a missing group and %q, got %.500v", tc.want, err)
+			}
+			if strings.Count(err.Error(), got.Error()) != 1 {
+				t.Fatalf("want exactly one recorder divergence, got %.500v", err)
+			}
+			if tc.name == "recorder_limit" {
+				for _, child := range children {
+					if !errors.Is(err, child) {
+						t.Fatalf("lost %v during reinspection", child)
+					}
+				}
 			}
 			if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
 				t.Fatalf("failed=%t committed=%t log calls=%d", r.Failed(), committed, len(d.calls)-before)
+			}
+		})
+	}
+}
+
+func TestResumeInspectionNamesRecoveredInput(t *testing.T) {
+	in := testEnvelope(7)
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, nil
+	}), &disk{})
+	through := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, (*event.ProcessingFailedError)(nil)
+	})
+	err := journal.Resume(t.Context(), through, r, journal.Recovery{
+		Header: testLogHeader(), Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: in}},
+	})
+	if !r.Failed() || err == nil || !strings.Contains(err.Error(), "event evt-7 at input 7 has a nil processing failure") ||
+		!strings.Contains(err.Error(), "not recorded again") {
+		t.Fatalf("want missing group and inspection error at input 7, got %v", err)
+	}
+}
+
+func TestResumeRejectionReportsRecorderDivergenceFirst(t *testing.T) {
+	for _, stamp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stamp=%t", stamp), func(t *testing.T) {
+			inner := &journal.ResumeDivergenceError{Input: "inner"}
+			out := invalidGroup(1)
+			if !stamp {
+				out = out[:1]
+			}
+			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return out, inner
+			}), &disk{}, true)
+			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var first *journal.ResumeDivergenceError
+			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
+				!strings.Contains(first.Reason, "position 2") || !errors.Is(err, inner) ||
+				strings.Contains(err.Error(), "emission 1") != stamp {
+				t.Fatalf("want recorder divergence before inner error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
+	for _, field := range []string{"type", "version"} {
+		t.Run(field, func(t *testing.T) {
+			out := invalidGroup(1)
+			want := "event type is required"
+			if field == "type" {
+				out[1].Type = ""
+			} else {
+				out[1].EnvelopeVersion = 0
+				want = "envelope version is required"
+			}
+			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return out, leaves(1023)
+			}), &disk{}, true)
+			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var first *journal.ResumeDivergenceError
+			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
+				!strings.Contains(err.Error(), "emission 1 of event evt-1 cannot be journalled") ||
+				!strings.Contains(err.Error(), "event source is required") || !strings.Contains(err.Error(), want) {
+				t.Fatalf("lost indexed stamp failure: %.350v", err)
+			}
+		})
+	}
+}
+
+func TestResumeReportsRecorderBeforeJoinedHandlerFailure(t *testing.T) {
+	for _, diskFailure := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disk=%t", diskFailure), func(t *testing.T) {
+			d := &disk{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if diskFailure {
+					return nil, nil
+				}
+				return []event.Envelope{decisionFor(1, 0)}, nil
+			}), d)
+			d.failSync = diskFailure
+			other := &journal.DurabilityError{Input: "handler", Err: &journal.ResumeDivergenceError{Input: "handler"}}
+			tail := errors.New("additional context")
+			var recorderErr error
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, recorderErr = r.Apply(ctx, in)
+				return nil, fmt.Errorf("through: %w", errors.Join(other, fmt.Errorf("record: %w", recorderErr), tail))
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var difference *journal.ResumeDivergenceError
+			var durability *journal.DurabilityError
+			if !r.Failed() || !errors.Is(err, recorderErr) || !errors.Is(err, other) || !errors.Is(err, tail) ||
+				strings.Count(err.Error(), recorderErr.Error()) != 1 ||
+				diskFailure && (!errors.As(err, &durability) || !errors.Is(durability, errSync)) ||
+				!diskFailure && (!errors.As(err, &difference) || difference.Input != "evt-1") {
+				t.Fatalf("want recorder failure once before handler failure, got %v", err)
 			}
 		})
 	}

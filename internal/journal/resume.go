@@ -129,7 +129,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		input := group[0].Envelope
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
-		if err := recorder.resumeError(input.ID, applyErr); err != nil {
+		if err := recorder.resumeError(input, applyErr); err != nil {
 			return err
 		}
 	}
@@ -139,22 +139,21 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // resumeError classifies the handler's error within the same bounds and
 // panic guards as Apply. Keep the recorder's first difference ahead of a
 // missing group or a separate handler failure (ADR 0027 §6).
-func (r *Recorder) resumeError(input string, applyErr error) error {
-	in := event.Envelope{ID: input}
+func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
-	_, failures, problem := walk.inspectApplyError(in, applyErr)
+	applyErr, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem != nil {
 		applyErr = problem
 	} else if r.failed == nil && r.expected == nil {
-		if walk.stop || len(failures) != 0 {
+		if walk.firstStop < len(walk.nodes) || len(failures) != 0 {
 			return applyErr
 		}
 		return nil
 	}
 	if r.expected != nil {
 		r.expected = nil
-		if r.divergence == nil || problem != nil || !walk.found {
-			missing := &ResumeDivergenceError{Input: input, Reason: "the input was not recorded again"}
+		if r.divergence == nil {
+			missing := &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
 			applyErr = errors.Join(missing, applyErr)
 		}
 	}
@@ -163,7 +162,6 @@ func (r *Recorder) resumeError(input string, applyErr error) error {
 		return r.failed
 	}
 	if problem == nil && walk.found {
-		// A safe wrapper already carries the recorder failure once.
 		return applyErr
 	}
 
@@ -171,11 +169,11 @@ func (r *Recorder) resumeError(input string, applyErr error) error {
 	// call. The recorder joins an append failure first, so the safe
 	// prefix kept here holds it, and the first difference is kept
 	// apart from the prefix (ADR 0027 §6).
-	recorder := errorWalk{allowance: resumeWrapperAllowance}
+	recorder := errorWalk{target: r.divergence, allowance: resumeWrapperAllowance}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
 		var divergence error
-		if r.divergence != nil {
+		if r.divergence != nil && !recorder.found {
 			divergence = r.divergence
 		}
 		r.failed = errors.Join(divergence, safe, issue)

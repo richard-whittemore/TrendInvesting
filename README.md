@@ -230,8 +230,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records. Resume reports that difference
-  first even if the handler returns a different error or one the recorder
-  cannot safely inspect.
+  first even if the handler joins its own mismatch ahead of the recorder's
+  error, returns a different error or supplies one the recorder cannot
+  safely inspect.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.

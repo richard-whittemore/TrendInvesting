@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -90,7 +91,7 @@ func TestResumeErrorPreservesWrappedDurabilityError(t *testing.T) {
 	cause := errors.New("flush failed")
 	applyErr := fmt.Errorf("apply: %w", &DurabilityError{Input: "evt-1", Err: cause})
 	var r Recorder
-	got := r.resumeError("evt-1", applyErr)
+	got := r.resumeError(event.Envelope{ID: "evt-1"}, applyErr)
 	if any(got) != any(applyErr) {
 		t.Errorf("resumeError = %p, want original Apply error %p", got, applyErr)
 	}
@@ -110,7 +111,7 @@ func TestResumeErrorKeepsRecorderFailureOnce(t *testing.T) {
 	t.Run("panicking_matcher", func(t *testing.T) {
 		r := Recorder{failed: failure}
 		unsafe := errors.Join(panicMatcher{errors.New("other")}, wrapped)
-		got := r.resumeError("evt-1", unsafe)
+		got := r.resumeError(event.Envelope{ID: "evt-1"}, unsafe)
 		if any(got) == any(unsafe) || !errors.Is(got, failure) || errors.As(got, new(*DurabilityError)) ||
 			strings.Count(got.Error(), failure.Error()) != 1 || !strings.Contains(got.Error(), "cannot be inspected") {
 			t.Fatalf("want recorder failure once and an inspection diagnostic, got %v", got)
@@ -127,7 +128,7 @@ func TestResumeErrorKeepsRecorderFailureOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := Recorder{failed: failure}
-			if got := r.resumeError("evt-1", tc.err); any(got) != any(tc.want) {
+			if got := r.resumeError(event.Envelope{ID: "evt-1"}, tc.err); any(got) != any(tc.want) {
 				t.Errorf("resume error = %v, want original %v", got, tc.want)
 			}
 		})
@@ -154,7 +155,7 @@ func TestResumeErrorIdentityBudget(t *testing.T) {
 			children[len(children)-1] = failure
 			applyErr := errors.Join(children...)
 			r := Recorder{failed: failure}
-			got := r.resumeError("evt-1", applyErr)
+			got := r.resumeError(event.Envelope{ID: "evt-1"}, applyErr)
 			if position == limit {
 				if any(got) != any(applyErr) {
 					t.Fatal("lost handler context at the search limit")
@@ -162,7 +163,7 @@ func TestResumeErrorIdentityBudget(t *testing.T) {
 				return
 			}
 			if !errors.Is(got, failure) || errors.Is(got, applyErr) || strings.Count(got.Error(), failure.Error()) != 1 ||
-				!strings.Contains(got.Error(), "inspection limit") {
+				!strings.Contains(got.Error(), fmt.Sprintf("inspection limit of %d errors", limit)) {
 				t.Fatalf("want recorder failure once and a limit diagnostic, got %.150v", got)
 			}
 		})
@@ -183,6 +184,8 @@ func TestInspectApplyErrorIdentity(t *testing.T) {
 		{"typed_nil", (*DurabilityError)(nil), false, "nil *journal.DurabilityError"},
 		{"empty", errorList{}, false, ""},
 		{"same_text", errors.New("failure"), false, ""},
+		{"match_only", preferredFailure{errors.New("other"), &event.ProcessingFailedError{Err: target}}, false, ""},
+		{"both", preferredFailure{target, &event.ProcessingFailedError{Err: target}}, true, ""},
 		{"wrapped", errorList{nil, panicMatcher{target}, fmt.Errorf("apply: %w", target)}, true, "cannot be inspected"},
 		{"cycle", cycle, false, "inspection depth"},
 	} {
@@ -205,8 +208,83 @@ func TestResumeErrorHonorsCustomMatches(t *testing.T) {
 	for _, cause := range []error{&ResumeDivergenceError{Input: "evt-1"}, &DurabilityError{Input: "evt-1", Err: errors.New("failed")}} {
 		var r Recorder
 		handler := resumeMatch{cause}
-		if got := r.resumeError("evt-1", handler); any(got) != handler {
+		if got := r.resumeError(event.Envelope{ID: "evt-1"}, handler); any(got) != handler {
 			t.Errorf("resume ignored custom match for %T", cause)
 		}
+	}
+}
+
+func TestResumeErrorIgnoresIdentityOutsideUnwrap(t *testing.T) {
+	difference := &ResumeDivergenceError{Input: "evt-1", Reason: "first difference"}
+	r := Recorder{failed: errors.Join(difference), divergence: difference}
+	handler := preferredFailure{errors.New("handler"), &event.ProcessingFailedError{Err: r.failed}}
+	got := r.resumeError(event.Envelope{ID: "evt-1"}, handler)
+	var first *ResumeDivergenceError
+	if !errors.As(got, &first) || first != difference || !errors.Is(got, r.failed) || !errors.Is(got, handler) {
+		t.Fatalf("want recorder failure and handler context, got %v", got)
+	}
+}
+
+// The uninspected suffix must cost neither visits nor a copy, even after
+// an earlier bad child (ADR 0030 §3, docs/manual/engine.md, "Account state in tests").
+func TestInspectApplyErrorWideChildren(t *testing.T) {
+	children := make(errorList, 1<<20)
+	kept, beyond := errors.New("kept"), errors.New("beyond budget")
+	for _, name := range []string{"wide", "early_failure", "nil_children"} {
+		t.Run(name, func(t *testing.T) {
+			for i := range children[:maxApplyErrorNodes-1] {
+				children[i] = kept
+			}
+			switch name {
+			case "early_failure":
+				children[0] = (*DurabilityError)(nil)
+			case "nil_children":
+				clear(children[1 : maxApplyErrorNodes-1])
+			}
+			children[maxApplyErrorNodes-1] = beyond
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			safe, _, problem := inspectApplyError(event.Envelope{}, children)
+			runtime.ReadMemStats(&after)
+			if problem == nil || strings.Count(problem.Error(), "inspection limit") != 1 ||
+				!errors.Is(safe, kept) || errors.Is(safe, beyond) || any(children[maxApplyErrorNodes-1]) != any(beyond) {
+				t.Errorf("want only inspected prefix, problem=%v", problem)
+			}
+			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 2<<20 {
+				t.Errorf("allocated %d bytes inspecting a shared child slice", allocated)
+			}
+		})
+	}
+}
+
+func TestResumeJoinedFailureWithCustomMatch(t *testing.T) {
+	first := &ResumeDivergenceError{Input: "evt-1"}
+	other := &ResumeDivergenceError{Input: "handler"}
+	r := Recorder{failed: errors.Join(first), divergence: first}
+	outside := &event.ProcessingFailedError{Err: errors.New("outside")}
+	handler := preferredFailure{errors.Join(other, r.failed), outside}
+	got := r.resumeError(event.Envelope{ID: "evt-1"}, handler)
+	var difference *ResumeDivergenceError
+	if !errors.As(got, &difference) || difference != first || !errors.Is(got, other) ||
+		!errors.Is(got, r.failed) || errors.Is(got, outside) {
+		t.Fatalf("want recorder first and only unwrapped causes, got %v", got)
+	}
+}
+
+// Reinspection may discard an alias of the first difference at the
+// depth bound. Resume still owes that difference once (ADR 0027 §6,
+// docs/manual/engine.md, "Account state in tests").
+func TestResumeRestoresDifferenceDiscardedDuringInspection(t *testing.T) {
+	first := &ResumeDivergenceError{Input: "evt-1"}
+	var deep error = first
+	for range maxApplyErrorDepth + resumeWrapperAllowance - 1 {
+		deep = fmt.Errorf("wrap: %w", deep)
+	}
+	r := Recorder{failed: errors.Join(first, deep), divergence: first}
+	got := r.resumeError(event.Envelope{ID: first.Input}, nil)
+	var difference *ResumeDivergenceError
+	if !errors.As(got, &difference) || difference != first || strings.Count(got.Error(), first.Error()) != 1 ||
+		!strings.Contains(got.Error(), "inspection depth") {
+		t.Fatalf("want first difference once and depth diagnostic, got %v", got)
 	}
 }

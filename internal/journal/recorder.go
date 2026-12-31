@@ -396,15 +396,24 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	if invalid == nil {
 		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
 	}
+	if stampErr != nil || invalid != nil {
+		// On resume, keep the indexed stamp failure within the inspection
+		// budget even at the refusal limit (ADR 0030 §1, docs/manual/engine.md,
+		// "Account state in tests"). Preserve live refusal order.
+		if r.expected != nil {
+			r.failed = errors.Join(stampErr, applyErr, invalid)
+		} else {
+			r.failed = errors.Join(applyErr, stampErr, invalid)
+		}
+	}
 	if invalid != nil && (r.writesAccountState || stampErr == nil) || r.writesAccountState && stampErr != nil {
-		r.failed = errors.Join(applyErr, stampErr, invalid)
 		// Keep the prefix only as live journal evidence (ADR 0030 §§1, 4).
 		// On resume a matching omission still stops recording, but only a
 		// difference from the source is a divergence (ADR 0027 §6).
 		if r.expected != nil {
 			if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 				r.divergence = divergence
-				r.failed = errors.Join(r.failed, divergence)
+				r.failed = errors.Join(divergence, r.failed)
 			}
 			r.expected = nil
 		} else if r.writesAccountState {
@@ -416,7 +425,6 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// Preserve the live log's input and valid prefix (ADR 0027).
 		// A candidate or resume must never match that prefix as a
 		// complete group. Leaving expected set makes Resume diverge.
-		r.failed = errors.Join(applyErr, stampErr, invalid)
 		if r.log != nil && r.expected == nil {
 			if err := r.record(input, group, stampErr); err != nil {
 				// The append failure goes first, so a bounded

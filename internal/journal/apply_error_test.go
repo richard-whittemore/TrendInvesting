@@ -314,8 +314,14 @@ func TestApplyErrorRejectsUnsafeSharedBranches(t *testing.T) {
 				err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("failed=%t committed=%t released=%d log calls=%d err=%.300v", r.Failed(), committed, len(out), len(d.calls)-before, err)
 			}
-			if tc.name == "wrapped_as" && !errors.Is(err, sibling) {
-				t.Fatalf("lost independent sibling: %v", err)
+			_, later := r.Apply(t.Context(), testEnvelope(2))
+			for _, refusal := range []error{err, later} {
+				var failed *event.ProcessingFailedError
+				_ = errors.As(refusal, &failed)
+				if tc.name == "wrapped_as" && (!errors.Is(refusal, sibling) ||
+					errors.Is(refusal, parent) || errors.Is(refusal, matcher)) {
+					t.Fatalf("lost sibling or kept unsafe wrapper: %v", refusal)
+				}
 			}
 		})
 	}
@@ -334,6 +340,13 @@ func TestApplyErrorRejectsSharedPanickingAsBeforeCommit(t *testing.T) {
 	if w.calls != 2 || !r.Failed() || committed || out != nil || len(d.calls) != before ||
 		!errors.Is(err, sibling) || !strings.Contains(err.Error(), "cannot be inspected") {
 		t.Fatalf("As calls=%d failed=%t committed=%t released=%d log calls=%d err=%v", w.calls, r.Failed(), committed, len(out), len(d.calls)-before, err)
+	}
+	_, later := r.Apply(t.Context(), testEnvelope(2))
+	for _, refusal := range []error{err, later} {
+		var failed *event.ProcessingFailedError
+		if errors.As(refusal, &failed) || errors.Is(refusal, w) || !errors.Is(refusal, sibling) {
+			t.Fatalf("unsafe matcher or missing sibling: %v", refusal)
+		}
 	}
 }
 

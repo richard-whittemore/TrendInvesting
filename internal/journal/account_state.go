@@ -353,9 +353,15 @@ type errorWalk struct {
 	// (ADR 0027 §6). Apply itself inspects with none.
 	allowance int
 	// Resume classifies the error during this guarded walk (ADR 0027 §6).
-	target error // recorder failure to match by identity
-	found  bool
-	stop   bool // divergence or durability failure
+	target    error // recorder failure to match by identity
+	found     bool
+	firstStop int // earliest divergence or durability match in errors.As order
+
+	// Each visited subtree occupies nodes[i:end[i]] in inspection order.
+	// A zero end marks a rejected branch. A negative end skips a subtree
+	// reached only through As, outside the returned chain (ADR 0030 §3).
+	nodes []error
+	end   []int
 }
 
 // inspectApplyError checks every recorder's failure chain before exemptions
@@ -368,10 +374,8 @@ func inspectApplyError(in event.Envelope, err error) (safe error, failures []*ev
 
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
 	walk.budget = maxApplyErrorNodes + walk.allowance
-	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
-		if walk.target != nil && reflect.ValueOf(node).Comparable() && any(node) == any(walk.target) {
-			walk.found = true
-		}
+	walk.firstStop = walk.budget
+	failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		switch any(node) {
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil), (*ResumeDivergenceError)(nil):
 			return fmt.Errorf("journal: nil %T in Apply error", node)
@@ -380,17 +384,78 @@ func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe err
 		}
 		switch any(node).(type) {
 		case *ResumeDivergenceError, *DurabilityError:
-			walk.stop = true
+			walk.firstStop = min(walk.firstStop, len(walk.nodes)-1)
 		}
 		if e, ok := any(node).(*LogReadError); ok && e.Err == nil {
 			invalid = errors.New("journal: LogReadError with nil cause in Apply error")
 		}
 		return nil
 	})
-	if problem != nil {
-		return safe, nil, errors.Join(problem, invalid)
+	// Only an Unwrap path carries the recorder failure by identity.
+	// Move it ahead of a competing match, preserving independent causes
+	// without probing any method twice (docs/manual/engine.md, "Account state in tests").
+	target := -1
+	if walk.target != nil {
+		for i := 0; i < len(walk.nodes); i++ {
+			if walk.end[i] < 0 {
+				i = -walk.end[i] - 1
+				continue
+			}
+			node := walk.nodes[i]
+			if reflect.ValueOf(node).Comparable() && any(node) == any(walk.target) {
+				target = i
+				break
+			}
+		}
 	}
-	return safe, failures, invalid
+	walk.found = target >= 0
+	if problem == nil && target <= walk.firstStop {
+		return err, failures, invalid
+	}
+
+	// A later occurrence can invalidate an earlier one. Drop every
+	// enclosing wrapper without calling Unwrap again. For values without
+	// comparable identity, fail closed by type (ADR 0030 §3).
+	rejected := make(map[any]bool)
+	for i, node := range walk.nodes {
+		if walk.end[i] == 0 {
+			if reflect.ValueOf(node).Comparable() {
+				rejected[node] = true
+			} else {
+				rejected[reflect.TypeOf(node)] = true
+			}
+		}
+	}
+	var kept []error
+	if problem == nil {
+		kept = append(kept, walk.target)
+		walk.end[target] = -walk.end[target]
+	}
+	nextBad := len(walk.nodes)
+	for i, node := range slices.Backward(walk.nodes) {
+		if problem == nil && i == target || rejected[reflect.TypeOf(node)] || reflect.ValueOf(node).Comparable() && rejected[node] {
+			nextBad = i
+		}
+		if walk.end[i] > nextBad {
+			walk.end[i] = 0
+		}
+	}
+	for i := 0; i < len(walk.nodes); {
+		switch end := walk.end[i]; {
+		case end < 0: // As-only match, outside the returned chain.
+			i = -end
+		case end == 0:
+			i++
+		default:
+			kept = append(kept, walk.nodes[i])
+			i = end
+		}
+	}
+	if problem != nil {
+		walk.found = target >= 0 && walk.end[target] > 0
+		return errors.Join(kept...), nil, errors.Join(problem, invalid)
+	}
+	return errors.Join(kept...), failures, invalid
 }
 
 const maxApplyErrorDepth = 64
@@ -405,78 +470,71 @@ const maxApplyErrorNodes = 1024
 // own failures add. Past it, resume stops (ADR 0027 §6, docs/manual/engine.md).
 const resumeWrapperAllowance = 8
 
-// errApplyErrorTooLarge stops recording when inspection exceeds the limit
-// (ADR 0027, docs/manual/engine.md, "Account state in tests").
-var errApplyErrorTooLarge = fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes)
+const applyErrorLimitFormat = "journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected"
 
-// inspectBranch keeps an intact error by identity. If a branch cannot be
-// inspected, discard it and every wrapper leading to it, retaining safe
-// siblings for diagnosis (ADR 0027, ADR 0030 §3).
-func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
+// inspectBranch records the extent of each safe branch so a rejection
+// can keep independent siblings by identity (ADR 0027, ADR 0030 §3).
+func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (failures []*event.ProcessingFailedError, problem error) {
 	if node == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if walk.budget <= 0 {
 		walk.exhausted = true
-		return nil, nil, errApplyErrorTooLarge
+		return nil, fmt.Errorf(applyErrorLimitFormat, maxApplyErrorNodes+walk.allowance)
 	}
 	walk.budget--
+	index := len(walk.nodes)
+	walk.nodes = append(walk.nodes, node)
+	walk.end = append(walk.end, 0)
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
 	if len(path) >= maxApplyErrorDepth+walk.allowance {
-		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance)
+		return nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance)
 	}
 	if reflect.ValueOf(node).Comparable() && slices.Contains(path, node) {
-		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
+		return nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
 	}
 	as, hasAs := any(node).(interface{ As(any) bool })
 	is, hasIs := any(node).(interface{ Is(error) bool })
 	path = append(path, node)
 	if err := visit(node); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	next, err := unwrapNode(node)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if failed, ok := any(node).(*event.ProcessingFailedError); ok {
 		failures = append(failures, failed)
 	}
-	var causes []error
-	for i, child := range next {
-		if child == nil {
-			continue
-		}
+	for i := range next {
 		if walk.budget <= 0 {
-			// The remaining children cannot be inspected, so none is kept.
-			if problem == nil {
-				causes = slices.Clone(next)
+			if !walk.exhausted {
+				problem = errors.Join(problem, fmt.Errorf(applyErrorLimitFormat, maxApplyErrorNodes+walk.allowance))
+				walk.exhausted = true
 			}
-			if problem == nil || !walk.exhausted {
-				problem = errors.Join(problem, errApplyErrorTooLarge)
-			}
-			walk.exhausted = true
-			clear(causes[i:])
 			break
 		}
-		cause, matches, issue := inspectBranch(child, path, walk, visit)
+		// A nil slot in a multi-error still costs a visit (ADR 0030 §3,
+		// docs/manual/engine.md, "Account state in tests").
+		child := next[i]
+		if child == nil {
+			walk.budget--
+			continue
+		}
+		matches, issue := inspectBranch(child, path, walk, visit)
 		failures = append(failures, matches...)
 		if issue != nil {
-			if problem == nil {
-				causes = slices.Clone(next)
-			}
-			causes[i] = cause
 			problem = errors.Join(problem, issue)
 		}
 	}
 	if problem != nil {
-		return errors.Join(causes...), nil, problem
+		return nil, problem
 	}
 	// Probe the methods used for classification and refusal text only
 	// after the children are safe to keep without their parent (ADR 0027 §6).
 	defer func() {
 		if recover() != nil {
-			safe = errors.Join(next...)
 			failures = nil
 			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 		}
@@ -488,10 +546,10 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
 		if as.As(&divergence) && divergence != nil {
-			walk.stop = true
+			walk.firstStop = min(walk.firstStop, index)
 		}
 		if as.As(&durability) && durability != nil {
-			walk.stop = true
+			walk.firstStop = min(walk.firstStop, index)
 		}
 		var failed *event.ProcessingFailedError
 		if as.As(&failed) {
@@ -501,16 +559,21 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 				copy(failures[1:i+1], failures[:i])
 				failures[0] = failed
 			} else {
-				_, matches, issue := inspectBranch(failed, path, walk, visit)
+				start := len(walk.nodes)
+				matches, issue := inspectBranch(failed, path, walk, visit)
+				if len(walk.nodes) > start {
+					walk.end[start] = -len(walk.nodes)
+				}
 				if issue != nil {
-					return errors.Join(next...), nil, issue
+					return nil, issue
 				}
 				failures = append(matches, failures...)
 			}
 		}
 	}
 	_ = node.Error()
-	return node, failures, nil
+	walk.end[index] = len(walk.nodes)
+	return failures, nil
 }
 
 // unwrapNode stops recording when a wrapper's Unwrap panics, for example
@@ -524,7 +587,10 @@ func unwrapNode(node error) (next []error, err error) {
 	}()
 	switch e := any(node).(type) {
 	case interface{ Unwrap() error }:
-		return []error{e.Unwrap()}, nil
+		if child := e.Unwrap(); child != nil {
+			return []error{child}, nil
+		}
+		return nil, nil
 	case interface{ Unwrap() []error }:
 		return e.Unwrap(), nil
 	}
