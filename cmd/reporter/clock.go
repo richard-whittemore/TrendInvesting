@@ -102,6 +102,12 @@ type hostClock struct {
 	Failures int                `json:"consecutive_failures"`
 }
 
+// errClockFailures is a refused consecutive failure count (refusedCount).
+var errClockFailures = errors.New("consecutive failure count out of range")
+
+// loadHostClock reads the host's clock record. A refused count is reported
+// with errCountOutOfRange or errClockFailures along with the record as read,
+// which the check still uses (countsRefused).
 func loadHostClock(path string) (hostClock, error) {
 	var h hostClock
 	raw, err := os.ReadFile(path)
@@ -112,10 +118,12 @@ func loadHostClock(path string) (hostClock, error) {
 		err = json.Unmarshal(raw, &h)
 	}
 	if err == nil && refusedCount(h.Failures) {
-		err = errors.New("consecutive failure count out of range")
+		err = errClockFailures
 	}
-	if err == nil {
-		err = validateHostRepeats(h.Repeats)
+	if err == nil || errors.Is(err, errClockFailures) {
+		if _, refused := splitRepeats(h.Repeats); len(refused) > 0 {
+			err = errors.Join(err, errCountOutOfRange)
+		}
 	}
 	if err != nil {
 		return h, fmt.Errorf("reporter: the host clock state %s is unreadable and is not reset, since a reset forgets a page already sent: %w", path, err)
@@ -138,7 +146,7 @@ func loadHostClock(path string) (hostClock, error) {
 // such a channel set aside this run or whose resolve failed, whose record is
 // kept until a run in which it works (resolveAndForget). It returns the check
 // the summary shows, if any.
-func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (*report.ClockCheck, error) {
+func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (_ *report.ClockCheck, retErr error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("reporter: the host clock state's lock: %w", err)
@@ -151,9 +159,20 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		}
 		return nil, fmt.Errorf("reporter: the host clock state's lock: %w", err)
 	}
-	h, err := loadHostClock(path)
-	if err != nil {
-		return nil, err
+	h, loadErr := loadHostClock(path)
+	if loadErr != nil && !countsRefused(loadErr) {
+		return nil, loadErr
+	}
+	// A refused count is set aside, kept in every save and never used: the
+	// check still runs and pages, and the firing fails afterwards. A refused
+	// failure count is taken as already at the paging threshold, so a failed
+	// check pages at once (ADR 0019, "Alerting": a page is never withheld;
+	// alerts-and-dashboard.md, "The delivery rules").
+	defer func() { retErr = errors.Join(retErr, loadErr) }()
+	repeatsRead, refused := splitRepeats(h.Repeats)
+	storedFailures := h.Failures
+	if refusedCount(h.Failures) {
+		h.Failures = clockPagesAfter
 	}
 	// The time is taken now, under the lock, not carried from the start of
 	// the firing: the alerts delivered before this step can take seconds, and
@@ -166,12 +185,16 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	for k, at := range h.Sent {
 		sent[k] = at
 	}
-	for k, n := range h.Repeats {
+	for k, n := range repeatsRead {
 		repeats[k] = n
 	}
 	record := func() error {
-		d := deliveredOf(seen, sent, repeats, nil)
-		raw, err := json.Marshal(hostClock{delivered: d, Last: h.Last, Failures: h.Failures})
+		d := deliveredOf(seen, sent, keepRefused(repeats, refused), nil)
+		failures := h.Failures
+		if refusedCount(storedFailures) {
+			failures = storedFailures
+		}
+		raw, err := json.Marshal(hostClock{delivered: d, Last: h.Last, Failures: failures})
 		if err != nil {
 			return err
 		}
@@ -222,6 +245,12 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, h.Failures), seen, sent, repeats, now, every, record, nil)
 	}
 	return h.Last, nil
+}
+
+// countsRefused reports a host record whose only fault is a refused count
+// (refusedCount), which fails the firing but holds back no page.
+func countsRefused(err error) bool {
+	return errors.Is(err, errCountOutOfRange) || errors.Is(err, errClockFailures)
 }
 
 // steppedBack is the failed check for a clock found set back by about the

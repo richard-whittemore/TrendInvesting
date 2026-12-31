@@ -1409,15 +1409,19 @@ var errCountOutOfRange = errors.New("repeat count out of range")
 // overflow on increment (alerts-and-dashboard.md, "The delivery rules").
 func refusedCount(n int) bool { return n < 0 || n == math.MaxInt }
 
-// validateHostRepeats rejects a clock or Gateway record with any refused
-// repeat count (alerts-and-dashboard.md, "The delivery rules").
-func validateHostRepeats(repeats map[string]int) error {
-	for _, n := range repeats {
+// splitRepeats sets each refused count apart from those delivery uses, for
+// keepRefused to put back in every save (alerts-and-dashboard.md, "The
+// delivery rules").
+func splitRepeats(counts map[string]int) (repeats, refused map[string]int) {
+	repeats, refused = map[string]int{}, map[string]int{}
+	for k, n := range counts {
 		if refusedCount(n) {
-			return errCountOutOfRange
+			refused[k] = n
+		} else {
+			repeats[k] = n
 		}
 	}
-	return nil
+	return repeats, refused
 }
 
 // nextCount advances a repeat, run, reminder or clock failure count. It
@@ -1533,13 +1537,7 @@ func splitState(path string, raw []byte) (firingState, error) {
 		return firingState{}, unreadableState(path, err)
 	}
 	maps.Copy(st.sent, d.Sent)
-	for k, n := range d.Repeats {
-		if refusedCount(n) {
-			st.refused[k] = n
-			continue
-		}
-		st.repeats[k] = n
-	}
+	st.repeats, st.refused = splitRepeats(d.Repeats)
 	maps.Copy(st.baselines, d.Baselines)
 	return st, nil
 }
