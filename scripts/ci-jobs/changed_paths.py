@@ -1,18 +1,33 @@
-"""Select the light CI set only for a complete docs-only PR diff (docs/development.md, "What CI runs")."""
+"""Select light checks plus deploy only for a complete docs-only PR diff (docs/development.md, "What CI runs")."""
 import os
 import re
 import subprocess
 
 
+# Keep every go:embed package inside these excluded trees, so even a new
+# file matched by a directory or glob runs full CI (docs/development.md, "What CI runs").
+PROGRAM_TREES = (b"cmd/", b"internal/", b"adapter/")
+# Recorded declarations resolve headings in these files during engine tests
+# (docs/manual/shadow-replay.md, "Declaring an expected difference").
+SHADOW_REFERENCES = {b"docs/manual/engine.md", b"docs/manual/momentum.md"}
+
+
 def documentation(path):
+    """Count only known prose and images after excluding program and test inputs (docs/development.md, "What CI runs")."""
     name = path.rsplit(b"/", 1)[-1]
-    if (not name or name.endswith((b".go", b".py", b".sh")) or name in (b"Makefile", b"go.mod")
-            or path.startswith(b".github/workflows/")):
+    if (path.startswith(PROGRAM_TREES) or path.startswith(b".github/workflows/")
+            or b"testdata" in path.split(b"/") or path in SHADOW_REFERENCES):
         return False
-    return path.startswith(b"docs/") or name.endswith(b".md") or name.startswith(b"README")
+    under_docs = path.startswith(b"docs/")
+    if name.startswith(b"README"):
+        return name == b"README.md" or (name == b"README" and not under_docs)
+    if under_docs:
+        return name.endswith((b".md", b".png", b".jpg", b".svg"))
+    return name.endswith(b".md")
 
 
 def docs_only(event, base, head):
+    """Allow a skip only for a complete, unambiguous, nonempty docs-only PR diff (docs/development.md, "What CI runs")."""
     if event != "pull_request" or not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
         return False
     # Compare the event's commits from their merge base. Disabling rename detection

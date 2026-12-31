@@ -6,24 +6,35 @@ ready starts a new run. CodeQL's separate `Analyze (go)` check still applies.
 
 ## When a skipped job is expected
 
-A docs-only pull request runs four jobs in the CI workflow.
+A ready docs-only pull request runs 12 jobs in the CI workflow. The deploy
+tests check instructions in the README and runbooks, including the Gateway
+and remote-access safeguards.
 
 | Job | What it checks |
 |---|---|
 | `go-amd64` | Runs `make check-main-ci`, including the manual and uncovered-branch audits (`manualaudit` and `coverageaudit`). |
 | `workflow-and-shell-lint` | Checks the workflows and shell scripts. |
 | `rule-surface-append-only` | Classifies the changed paths and checks that released rule surfaces are intact. |
-| `go` | Requires those three jobs to pass and the full-set jobs it depends on to be skipped. |
+| Seven `deploy-amd64-shard` jobs | Run the complete deploy test suite. |
+| `deploy-amd64` | Requires all seven shards to pass in this attempt. |
+| `go` | Requires the first three checks and `deploy-amd64` to pass and its remaining dependencies to be skipped. |
 
-The engine shards on both architectures, deploy shards, their summaries
-(including the coverage floor), `marketdata-amd64` and `go-arm64` show as
-skipped. Drafts use the same light set with the draft check name.
+The engine shards on both architectures, their summaries (including the
+coverage floor), `marketdata-amd64` and `go-arm64` show as skipped. A draft
+also skips deploy. It runs the first three checks and `go (draft)`.
 
-Each changed path must be under `docs/`, end in `.md` or have a filename
-starting with `README`. Go, Python and shell source files, `Makefile`,
-`go.mod` and workflow changes always require the full set on a ready pull
-request. Both names of a moved file count. An empty or uncertain list
-also triggers the full set. Every push to `main` runs the full set.
+Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
+`docs/`. A filename starting with `README` must be exactly `README.md`
+or, outside `docs/`, exactly `README`.
+The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
+any `testdata/` directory and files cited by recorded shadow-replay
+declarations (currently [engine](engine.md) and [Momentum](momentum.md)).
+Both names of a moved file count. If any path falls outside these rules
+or the list is empty or uncertain, a ready pull request runs the full
+suite. Every push to `main` runs the full suite.
+
+For workflow changes, review the workflow diff itself. The pull request
+runs its own workflow, including the steps that select and check jobs.
 
 See [What CI runs](../development.md#what-ci-runs) for the full job list.
 

@@ -79,18 +79,20 @@ def unsafe_make_scope(scope):
 FULL_SET = ("${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true"
             " && needs.rule-surface-append-only.outputs.docs_only != 'true') }}")
 FULL_SET_SUMMARY = FULL_SET.replace("cancelled() == false", "always()")
+READY = "${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true) }}"
+READY_SUMMARY = READY.replace("cancelled() == false", "always()")
+DEPLOY_JOBS = {"deploy-amd64-shard": READY, "deploy-amd64": READY_SUMMARY}
 # The independent amd64 runner uploads rest.out on every ready run.
 REST_UPLOAD = "${{ github.event_name == 'push' || github.event.pull_request.draft != true }}"
 FULL_SET_JOBS = {"go-arm64": FULL_SET, "go-arm64-engine-shard": FULL_SET, "go-arm64-engine": FULL_SET_SUMMARY,
-                 "marketdata-amd64": FULL_SET, "deploy-amd64-shard": FULL_SET,
-                 "deploy-amd64": FULL_SET_SUMMARY, "go-amd64-engine-shard": FULL_SET,
+                 "marketdata-amd64": FULL_SET, "go-amd64-engine-shard": FULL_SET,
                  "go-amd64-coverage": FULL_SET_SUMMARY}
 LIGHT_SET_JOBS = {"go-amd64": None, "workflow-and-shell-lint": None,
                   "rule-surface-append-only": "${{ github.event_name == 'pull_request' }}"}
 # The most jobs a draft's run may start, `go` included (docs/development.md, "What CI runs").
 DRAFT_JOB_LIMIT = 5
 # A job's concurrency setting: one group per job and pull request, a reopened run's and a run on main's their
-# own; a push that replaces the head, or marking the pull request ready, cancels the unfinished job.
+# own. A push or marking the pull request ready cancels only jobs both runs start in the same group.
 CANCEL = "${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}"
 GROUP = "${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}"
 
@@ -137,7 +139,7 @@ DEPLOY_GATE = """    concurrency:
     needs:
       - deploy-amd64-shard
       - rule-surface-append-only
-    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -171,12 +173,12 @@ def deploy_targets(found):
     if gate != expected_deploy_gate():
         return set()
     if (list(job) != DEPLOY_SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})"
-            or job["if"] != FULL_SET or job["timeout-minutes"] != "25"):
+            or job["if"] != READY or job["timeout-minutes"] != "25"):
         return set()
     if job["strategy"] != {"fail-fast": "false", "matrix": {"shard": list(SHARD_IDS)}}:
         return set()
     test = jobs("jobs:\n  shard:\n    steps:\n" + SHARD_TEST_STEP)["shard"]["steps"][0]
-    if test not in make_steps(job):
+    if test not in make_steps(job, READY):
         return set()
     return set(SHARDS)
 
@@ -365,6 +367,11 @@ GATE = """    name: ${{{{ github.event.pull_request.draft && 'go (draft)' || 'go
           else
             test "${on_pull_requests}" = skipped
           fi
+          if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then
+            test "$DEPLOY_RESULT" = skipped
+          else
+            test "$DEPLOY_RESULT" = success
+          fi
           if test "$EVENT_NAME" = pull_request && {{ test "$DRAFT" = true || test "$DOCS_ONLY" = true; }}; then
 {skipped}
             echo "Full set skipped for a draft or docs-only pull request."
@@ -542,7 +549,45 @@ exit "$STATUS"
                                  f"diff --no-renames --name-only -z {base}...{head} --")
 
     def test_documentation_paths(self):
-        self.check_output("true", b"docs/manual/chart.svg\0some/notes.md\0README\0sub/README.txt\0")
+        self.check_output("true", b"docs/manual/chart.svg\0docs/a.png\0docs/b.jpg\0some/notes.md\0README\0sub/README.md\0")
+
+    def test_program_inputs_and_readme_prefixes_require_the_full_set(self):
+        for path in (b"cmd/triage/prompt.md", b"internal/pkg/spec.md", b"adapter/ibkr/README.md",
+                     b"cmd/engine/README_arm64.s", b"README_arm64.s", b"sub/README.txt",
+                     b"sub/README_extra.md", b"docs/README_old.md"):
+            with self.subTest(path=path):
+                self.check_output("false", path + b"\0")
+
+    def test_embed_directives_stay_in_trees_excluded_from_documentation(self):
+        # Go embed patterns can select any descendant of their package directory
+        # (docs/development.md, "What CI runs"). Check all build tags and test files.
+        import changed_paths
+        sources = subprocess.check_output(["git", "grep", "-lz", "//go:embed", "--", "*.go"], cwd=ROOT)
+        for source in sources.rstrip(b"\0").split(b"\0"):
+            with self.subTest(source=source):
+                self.assertTrue(source.startswith(changed_paths.PROGRAM_TREES))
+
+    def test_testdata_and_non_prose_under_docs_require_the_full_set(self):
+        for path in (b"testdata/golden.md", b"docs/testdata/image.svg", b"some/testdata/README",
+                     b"docs/a.json", b"docs/a.yaml", b"docs/a.csv", b"docs/script", b"docs/README"):
+            with self.subTest(path=path):
+                self.check_output("false", path + b"\0")
+
+    def test_every_recorded_shadow_reference_requires_the_full_set(self):
+        import changed_paths
+        fixtures = ROOT / "cmd/engine/testdata"
+        files = list((fixtures / "shadow-replay-declared").glob("*.json"))
+        self.assertTrue(files)
+        expected = fixtures / "shadow-replay/expected.json"
+        if expected.exists():
+            files.append(expected)
+        references = {entry["reference"].split("#", 1)[0].encode()
+                      for file in files for entry in json.loads(file.read_text())["declarations"]}
+        self.assertTrue(references)
+        for path in references:
+            with self.subTest(path=path):
+                self.check_output("false", path + b"\0")
+                self.assertIn(path, changed_paths.SHADOW_REFERENCES)
 
     def test_any_code_or_workflow_requires_the_full_set(self):
         for path in (b"main.go", b"tools/a.py", b"run.sh", b"Makefile", b"go.mod",
@@ -564,7 +609,7 @@ exit "$STATUS"
 
     def test_rename_checks_both_paths_even_with_newlines(self):
         self.check_output("false", b"src/old\nname.py\0docs/new.md\0")
-        self.check_output("true", b"old.md\0docs/new\nname.txt\0")
+        self.check_output("true", b"old.md\0docs/new\nname.md\0")
 
 
 class CIJobsTest(unittest.TestCase):
@@ -646,6 +691,7 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn("go-arm64-engine", dependencies(found))
         gate = found["go-arm64-engine"]
         expected = (DEPLOY_GATE.replace("deploy-amd64", "go-arm64-engine")
+                    .replace(READY_SUMMARY, FULL_SET_SUMMARY)
                     .replace("deploy-jobs.json", "engine-jobs.json")
                     .replace("Require every deploy shard", "Require every engine shard")
                     .replace("check_shards.py deploy", "check_shards.py arm64-engine"))
@@ -1005,7 +1051,7 @@ class CIJobsTest(unittest.TestCase):
         run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
         named = ("    name: deploy-amd64-shard (${{ matrix.shard }})\n"
                  "    needs: rule-surface-append-only\n")
-        condition = named + "    if: " + FULL_SET + "\n"
+        condition = named + "    if: " + READY + "\n"
         for old, new in ((run, '        "if": matrix.shard != 2\n' + run),
                          (run, "        'if': matrix.shard != 2\n" + run),
                          (run, "        if : matrix.shard != 2\n" + run),
@@ -1101,9 +1147,10 @@ class CIJobsTest(unittest.TestCase):
         found = jobs(self.workflow)
         self.assertEqual({name: found[name].get("if") for name in FULL_SET_JOBS}, FULL_SET_JOBS)
         self.assertEqual({name: found[name].get("if") for name in LIGHT_SET_JOBS}, LIGHT_SET_JOBS)
-        self.assertEqual(set(found), {"go", *FULL_SET_JOBS, *LIGHT_SET_JOBS})
+        self.assertEqual({name: found[name].get("if") for name in DEPLOY_JOBS}, DEPLOY_JOBS)
+        self.assertEqual(set(found), {"go", *FULL_SET_JOBS, *DEPLOY_JOBS, *LIGHT_SET_JOBS})
         draft = pull_request_event("synchronize", True)
-        for name in FULL_SET_JOBS:
+        for name in (*FULL_SET_JOBS, *DEPLOY_JOBS):
             with self.subTest(job=name):
                 self.assertFalse(runs(found[name], draft))
                 self.assertTrue(runs(found[name], push_event()))
@@ -1139,7 +1186,10 @@ class CIJobsTest(unittest.TestCase):
             "env": {"BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                     "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"},
             "run": ('set -euo pipefail\n'
-                    'result=$(git show "$BASE_SHA:scripts/ci-jobs/changed_paths.py" | python3 -I -) || result=docs_only=false\n'
+                    'result=docs_only=false\n'
+                    'if [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] && [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then\n'
+                    '  result=$(git show "$BASE_SHA:scripts/ci-jobs/changed_paths.py" | python3 -I -) || result=docs_only=false\n'
+                    'fi\n'
                     'echo "$result" >> "$GITHUB_OUTPUT"\n')})
         for name, condition in FULL_SET_JOBS.items():
             with self.subTest(job=name):
@@ -1155,24 +1205,33 @@ class CIJobsTest(unittest.TestCase):
             output = Path(folder, "output")
             git = Path(folder, "git")
             git.write_text("""#!/bin/sh
-test "$1" = show && test "$2" = base:scripts/ci-jobs/changed_paths.py || exit 1
+touch "$GITHUB_OUTPUT.called"
+test "$1" = show && test "$2" = "$BASE_SHA:scripts/ci-jobs/changed_paths.py" || exit 1
 echo 'print("docs_only=true")'
 exit "$STATUS"
 """)
             git.chmod(0o755)
-            for status, expected in ((0, "true"), (1, "false")):
-                with self.subTest(status=status):
+            base, head = "a" * 40, "b" * 40
+            called = output.with_suffix(".called")
+            for first, last, status, expected in ((base, head, 0, "true"), (base, head, 1, "false"),
+                                                  ("", head, 0, "false"), (base, "", 0, "false"),
+                                                  (base.upper(), head, 0, "false"), (base, head[:-1], 0, "false")):
+                with self.subTest(base=first, head=last, status=status):
                     output.write_text("")
+                    called.unlink(missing_ok=True)
                     env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"],
-                               GITHUB_OUTPUT=str(output), BASE_SHA="base", STATUS=str(status))
+                               GITHUB_OUTPUT=str(output), BASE_SHA=first, HEAD_SHA=last, STATUS=str(status))
                     subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, env=env, check=True)
+                    self.assertEqual(called.exists(), (first, last) == (base, head))
                     self.assertEqual(output.read_text(), f"docs_only={expected}\n")
 
     def test_only_an_explicit_docs_only_output_allows_a_ready_skip(self):
         found = jobs(self.workflow)
         ready = pull_request_event("ready_for_review", False)
         docs = dict(ready, docs_only="true")
-        self.assertEqual(sorted(started(found, docs)), sorted(["go", *LIGHT_SET_JOBS]))
+        deploy = [f"deploy-amd64-shard ({shard})" for shard in SHARD_IDS]
+        self.assertEqual(sorted(started(found, docs)), sorted(["go", *LIGHT_SET_JOBS, *deploy, "deploy-amd64"]))
+        self.assertEqual(started(found, dict(docs, draft=True)), started(found, pull_request_event("opened", True)))
         self.assertEqual(interpolate(found["go"]["name"], docs), "go")
         self.assertEqual(len(started(found, dict(push_event(), docs_only="true"))), 25)
         for output in ("", "false", "unknown"):
@@ -1205,6 +1264,8 @@ exit "$STATUS"
                              (dict(ready, docs_only=""), "missing output")):
             if event is draft or event is docs:
                 good = {job: "skipped" if job in FULL_SET_JOBS else "success" for job in RESULTS}
+                if event is draft:
+                    good["deploy-amd64"] = "skipped"
             else:
                 good = dict.fromkeys(RESULTS, "success")
                 if event["event_name"] == "push":
@@ -1233,6 +1294,10 @@ exit "$STATUS"
         every = {(name, shard) for name in gating
                  for shard in (found[name]["strategy"]["matrix"]["shard"] if "strategy" in found[name] else [None])}
         light = {job for job in every if job[0] in LIGHT_SET_JOBS}
+        with self.subTest(case="code to docs-only"):
+            code = pull_request_event("synchronize", False, run_id=1)
+            docs = dict(pull_request_event("synchronize", False, run_id=2), docs_only="true")
+            self.assertEqual(cancelled_by(found, code, docs), light | {job for job in every if job[0] in DEPLOY_JOBS})
         actions = ("opened", "synchronize", "reopened", "ready_for_review")
         for earlier in actions:
             for draft in (True, False):

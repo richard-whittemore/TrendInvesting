@@ -856,8 +856,8 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. On `main` and ready pull requests that
-change more than documentation, CI splits `make check` across parallel
+`CONTRIBUTING.md` covers the toolchain. On `main` and ready pull requests
+that require the full suite, CI splits `make check` across parallel
 amd64 jobs. It checks that each test in `make deploy-test` belongs to
 exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
@@ -876,14 +876,15 @@ Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
 25-minute timeout, and a shard over 12 minutes gets a warning annotation on
 the run while the check stays green.
 
-A [docs-only pull request](docs/manual/ci.md) runs `go-amd64` (including
-`manualaudit` and `coverageaudit`), `workflow-and-shell-lint`,
-`rule-surface-append-only` and the required `go` check. CodeQL's
-`Analyze (go)` runs separately as usual. CI skips the engine and deploy
-shards, their summaries, the coverage floor, `marketdata-amd64` and
-`go-arm64`. An uncertain diff on a ready pull request runs the full set.
-Drafts run the same light checks under `go (draft)`. Marking a draft ready
-starts a fresh [CI run](docs/development.md#what-ci-runs).
+Drafts run `go-amd64` (including `manualaudit` and `coverageaudit`),
+`workflow-and-shell-lint`, `rule-surface-append-only` and `go (draft)`.
+Marking a draft ready starts a fresh [CI run](docs/development.md#what-ci-runs)
+with the required `go` check. A ready [docs-only pull request](docs/manual/ci.md)
+also runs all seven deploy shards and `deploy-amd64` to check the runbooks.
+Both drafts and docs-only runs skip the engine shards, their summaries,
+the coverage floor, `marketdata-amd64` and `go-arm64`. An uncertain diff or
+a change to a chapter cited by a recorded shadow-replay declaration triggers
+the full suite on a ready pull request. CodeQL's `Analyze (go)` runs separately.
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
