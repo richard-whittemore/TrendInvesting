@@ -5235,7 +5235,9 @@ for f in current.new previous.new; do
     # Both whole builds, programs, kept copies and checksums included, must
     # survive the refused retry for the owner to compare.
     for b in .replaced "$arg"; do
-      test -x "$TI_PREFIX/releases/$b/ti-reporter" || fail "$f refusal: releases/$b has no ti-reporter"
+      if test -L "$TI_PREFIX/releases/$b/ti-reporter" || ! cmp -s "$work/rel/$arg/ti-reporter" "$TI_PREFIX/releases/$b/ti-reporter"; then
+        fail "$f refusal: releases/$b does not hold the published ti-reporter"
+      fi
     done
     replaced_was=$(tree_sums "$TI_PREFIX/releases/.replaced")
     build_was=$(tree_sums "$TI_PREFIX/releases/$arg")
