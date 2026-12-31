@@ -683,10 +683,11 @@ The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). That process also
 links the race and coverage test binary and writes the profile, so its wall
 time is longer than the `cmd/engine` package time Go reports. A selected
-shard always gets `-count=1` unless the caller passes a `-count`, because CI
-restores Go's build cache, test results included, and a cached result would
-pass the shard and its budget without running its tests. It checks the budget
-after Go exits and reports Go's output and exit status for failed tests.
+shard always gets `-count=1` unless the caller passes a `-count` (or
+`-test.count`) on the command line, because CI restores Go's build cache,
+test results included, and a cached result would pass the shard and its
+budget without running its tests. A count set only through `GOFLAGS` is
+overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.
 With or without `--times`, and with a timing file of `{}`, the same lines
 apply. If a passing shard took more than 12 minutes, the runner prints a
 warning and writes the profile and manifest as usual. If it took more

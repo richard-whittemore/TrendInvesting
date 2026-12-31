@@ -439,7 +439,8 @@ def main(argv):
                              "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest]))
         # A single shard always runs its tests: a result from a restored build cache would pass
         # the shard and its budget unrun (docs/development.md, "Sharded Go tests").
-        counted = any(f.lstrip("-").split("=", 1)[0] == "count" for f in flags)
+        # Go accepts each test flag under a test. prefix too, so -test.count is a caller's count.
+        counted = any(f.lstrip("-").split("=", 1)[0] in ("count", "test.count") for f in flags)
         shard_flags = [*flags, "-count=1"] if selected is not None and not counted else flags
         for i, shard in enumerate(shards):
             if selected is not None and selected != i + 1:
