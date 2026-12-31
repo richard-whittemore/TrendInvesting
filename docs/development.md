@@ -880,8 +880,9 @@ seconds but shard 4 took over 12 minutes. Multiplying a test's weight
 cannot fix a shard of many short tests, because under the race detector
 each test costs a few seconds of its own however short it is locally.
 
-The weights are now fitted from both of the last two runs together. These
-are their `cmd/engine` package times in seconds.
+A first fit used both of those runs together; a later refit scaled its
+weights per group (below). These are their `cmd/engine` package times in
+seconds.
 
 | Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 | Shard 5 |
 |---|---|---:|---:|---:|---:|---:|
@@ -908,8 +909,9 @@ seconds for `TestAmbiguousPayloadInStateLog`, within the 90.0 seconds left
 for it in run `52950303798`'s shard 1 after the model's estimate of that
 shard's other 61 tests. Each test's new weight is a × its base weight + b,
 and `TestAmbiguousPayloadInStateLog` weighs 72.92, all to two decimal
-places. A maintainer can recover the base weights from the file as about
-(weight − 3.68) ÷ 0.386.
+places. Before that refit, a maintainer could recover the base weights
+from the file as about (weight − 3.68) ÷ 0.386; now divide the weight by
+its group factor first.
 
 | Run | Shard | Tests | Observed | Fitted | Residual |
 |---|---:|---:|---:|---:|---:|
@@ -940,7 +942,54 @@ below the line. Refitting with any one of the ten shards left out keeps
 every shard's prediction well under that line. CI times vary between runs,
 so check the shard times of later runs. Much more growth needs another
 shard or faster tests. When a shard goes over, add that run
-to the fit and refit every weight as below; do not rescale single shards.
+to the fit and refit every weight as below; do not rescale single shards
+one at a time.
+
+That fit drifted: on later runs shards 2 and 3 took 3 to 7 minutes and
+shards 1, 4 and 5 took 8 to 14, and nine newer tests were missing from the
+file. The file was refitted from the six CI runs below, all using the same
+timing file, whose manifests were still available: `53036335798`,
+`53036598836`, `53040833660`, `53041243920`, `53041269332` and
+`53042158502` (2026-12-31 UTC). Each sample is the time of the shard's
+`go test -run` process (the runner's listing warning to its
+`=== ./cmd/engine shard` line), at the larger of its two architectures,
+which is what the budget measures. Five of the runs had the same
+partition, the one `main` run `53041269332` used; `53041243920` listed
+more tests and mixed the groups, which is what makes the factors
+identifiable. The model gives each test in group k of that partition a
+factor c_k:
+
+> shard seconds ≈ Σ over its tests of (file weight × c of the test's group)
+
+Tests outside the five groups keep factor 1, and the nine missing tests
+use the runner's fallback weight (6.24, the 90th percentile) in the fit.
+An ordinary least-squares fit with no constant over the 30 shards gives
+c = 1.215, 0.532, 0.795, 1.328 and 1.053 for groups 1 to 5. Each test's new
+weight is its old weight times its group's factor; each missing test gets
+6.24 times its group's factor; tests no longer listed keep their weights.
+All are rounded to two decimal places. Seconds below are per shard 1 to 5.
+
+| Run | Tests | Observed (larger arch) | Fitted | Residual |
+|---|---|---|---|---|
+| `53036335798` | 103 103 104 104 105 | 634.7 287.2 383.5 757.9 480.1 | 634.1 275.6 411.8 688.1 549.1 | +0.6 +11.6 −28.3 +69.8 −69.0 |
+| `53036598836` | 103 103 104 104 105 | 634.1 292.0 380.6 654.8 567.0 | as above | 0.0 +16.4 −31.2 −33.3 +17.9 |
+| `53040833660` | 103 103 104 104 105 | 532.8 240.3 435.8 755.7 580.2 | as above | −101.3 −35.3 +24.0 +67.6 +31.1 |
+| `53041269332` | 103 103 104 104 105 | 699.5 278.0 394.3 536.5 521.7 | as above | +65.4 +2.4 −17.5 −151.6 −27.4 |
+| `53042158502` | 103 103 104 104 105 | 694.9 281.6 399.9 668.2 576.4 | as above | +60.8 +6.0 −11.9 −19.9 +27.3 |
+| `53041243920` | 103 104 105 104 104 | 484.1 235.6 458.8 826.7 692.8 | 587.7 457.8 505.5 506.8 507.2 | −103.6 −222.2 −46.7 +319.9 +185.6 |
+
+Under the old file the model predicts 634.1, 275.6, 411.8, 688.1 and 549.1
+seconds for `main`'s 519-test listing (spread 412.5). With the new file the
+runner's `partition()` gives 102, 104, 105, 104 and 104 tests and the model
+predicts 512.8, 511.6, 512.8, 510.8 and 510.8 seconds (8.5 minutes, spread
+2.0). These are point estimates. The mixed run fits worst: the factors
+are per group, not per test, so a few slow tests that moved between groups
+are only averaged in; its shard 4 took 319.9 seconds more than predicted.
+A shard that far over its new prediction would take about 833 seconds,
+over the 12-minute warning but under the 14-minute fail line. Check the
+shard times of the next runs on both architectures, and refit from them
+(this model, with their manifests' partitions) if the shards drift apart
+again.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
