@@ -1079,6 +1079,17 @@ expect "$what says the build is installed" \
   "ti-release: release v1.1.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
   "$(tail -1 "$work/out")"
 
+# A window that will not close is named before the owner line, which stays
+# last (docs/manual/server.md, "If a release fails part way").
+fresh_server
+what="pending changed during a successful install, close fails"
+expect "$what" 1 "$(FAKE_MAINT_FAIL=end TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine v1.1.0)"
+says "$what" "ALERT: the maintenance window could not be closed; it ends by itself"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "$what left the lock"
+expect "$what ends with the owner line" \
+  "ti-release: release v1.1.0 is installed and recorded, but $before_dir/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. ALERT: the maintenance window could not be closed. $owner_check" \
+  "$(tail -1 "$work/out")"
+
 fresh_server
 expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.0.0)"
 expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.1.0)"
@@ -1090,6 +1101,17 @@ says "$what" "the engine build and its operator were installed"
 expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
 expect "$what says the build is installed" \
   "ti-release: the rollback to v1.0.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
+  "$(tail -1 "$work/out")"
+
+fresh_server
+expect "pending changed during a successful rollback, close fails setup" 0 "$(run --engine v1.0.0)"
+expect "pending changed during a successful rollback, close fails setup" 0 "$(run --engine v1.1.0)"
+what="pending changed during a successful rollback, close fails"
+expect "$what" 1 "$(FAKE_MAINT_FAIL=end TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine --rollback)"
+says "$what" "ALERT: the maintenance window could not be closed; it ends by itself"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "$what left the lock"
+expect "$what ends with the owner line" \
+  "ti-release: the rollback to v1.0.0 is installed and recorded, but $before_dir/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. ALERT: the maintenance window could not be closed. $owner_check" \
   "$(tail -1 "$work/out")"
 
 # The failed flush cannot give the old holder permission to remove the

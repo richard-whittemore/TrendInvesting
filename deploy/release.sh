@@ -240,19 +240,22 @@ dir_identity() { state_entry "$1" directory identity; }
 # A retry would accept a changed entry as its starting point, so a failed
 # recheck needs the owner's inspection (docs/manual/server.md, "The engine snapshot").
 snapshot_owner_check="Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
-# Once the full exit trap exists (keep_replaced is set with it), the window
-# is closed and the lock removed first, as die_after_put_back does, so a
-# cleanup ALERT comes before the final line and the owner sentence stays last
-# (docs/manual/server.md, "If a release fails part way").
+# close_before_owner_line: once the full exit trap exists, close the window
+# and remove the lock now, as die_after_put_back does, adding any failure to
+# cleanup, so a cleanup ALERT comes before the final line and the owner
+# sentence stays last (docs/manual/server.md, "If a release fails part way").
+close_before_owner_line() {
+  trap '' HUP INT TERM
+  trap - EXIT
+  close_window || cleanup+=" ALERT: the maintenance window could not be closed."
+  cleanup_release full || cleanup+=" ALERT: the release lock could not be removed."
+}
+
+# The full exit trap exists once keep_replaced is set with it.
 snapshot_changed() {
   local unfinished='' cleanup=''
   if test -n "$state_pending"; then unfinished=" The engine install is still unfinished."; fi
-  if test -n "${keep_replaced:-}"; then
-    trap '' HUP INT TERM
-    trap - EXIT
-    close_window || cleanup+=" ALERT: the maintenance window could not be closed."
-    cleanup_release full || cleanup+=" ALERT: the release lock could not be removed."
-  fi
+  if test -n "${keep_replaced:-}"; then close_before_owner_line; fi
   die "$1 changed or could not be checked. $2$unfinished$cleanup ${3:-Check the release state before retrying}"
 }
 
@@ -2474,9 +2477,11 @@ finish_put_back() {
 # die_pending_kept WHAT [NOTE]: WHAT is installed and recorded, but the
 # snapshot or mark changed before pending could be cleared, so the mark stays
 # and no retry is named: one would adopt the change (docs/manual/server.md,
-# "The engine snapshot").
+# "The engine snapshot"). It runs under the full exit trap.
 die_pending_kept() {
-  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}. $snapshot_owner_check"
+  local cleanup=''
+  close_before_owner_line
+  die "$1 is installed and recorded, but $pending_changed changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished${2:-}.$cleanup $snapshot_owner_check"
 }
 
 # die_after_put_back NAME REASON ROLE [NOTE]: the requested change failed
