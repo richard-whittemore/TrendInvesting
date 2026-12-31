@@ -54,7 +54,7 @@ class UnusableVocabularyTest(unittest.TestCase):
 
 class PunctuationOnlySymbolTest(unittest.TestCase):
     """A screener symbol with no letter or digit normalises to no ticker, so its sector could satisfy the
-    vocabulary check while labelling no stock (docs/manual/market-data.md, "Sector labels")."""
+    vocabulary check while labelling no stock (docs/manual/market-data.md, "Encoding")."""
     ROWS = [("---", "Energy"), ("B", "Miscellaneous")]
 
     def test_a_download_is_refused_and_nothing_is_written(self):

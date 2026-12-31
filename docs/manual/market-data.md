@@ -671,8 +671,17 @@ source's stocks map to no Morningstar sector at all: a renamed column or vocabul
 outage to fix, not a month of unlabelled stocks. A download whose own
 sectors all fail to map is not written and stops the data job for a person,
 as such a recording found on disk does, rather than being reported as a
-source that is down: the session is refused, not encoded with an earlier
-session's labels.
+source that is down: while the data timers stay stopped, the session is not
+encoded with an earlier session's labels. Only a firing for the latest
+settled session downloads labels, so once the next session settles a
+catch-up of the refused session downloads nothing and encodes it with the
+week's earlier labels; the owner decides that before the timers start again
+(see "the sectors-... download of ... is refused and nothing was written"
+in the stops below).
+
+An iShares equity row whose `Ticker` has no letter or digit (iShares writes
+`-` for some holdings) labels no stock and is skipped, so its sector cannot
+pass the vocabulary check for the stocks that do have tickers.
 
 At download, verification and replay, every Nasdaq row must have a
 nonblank text `symbol` with at least one letter or digit (a symbol of
@@ -1745,6 +1754,19 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   show the owner the file and the reason for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
+- "the sector recording of ... is refused: the sectors-iwv download of ...
+  is refused and nothing was written: none of the ... source's sectors map
+  onto a Morningstar sector" (or `sectors-nasdaq`): the source answered, but
+  none of its sectors maps onto a Morningstar name, so it has likely
+  renamed its vocabulary. There is no file to keep or restore: the message's
+  "keep the sector recording as it is" means only that nothing should be
+  written by hand. Stop every data timer and show the owner the message. It
+  clears only when a firing for that session, still before the next
+  session's close, downloads a vocabulary that maps again (or the mapping in
+  the code is updated for the new names). If the window closes first, the
+  owner decides before any timer starts again: accept that a catch-up
+  encodes the session with the week's earlier labels, or keep the session
+  unpublished.
 - `cannot list sector recordings in ...` or `invalid sector recording name ...`
   means the job could not read the whole directory or found a filename
   outside the exact date format. Follow the sector recording stop above.

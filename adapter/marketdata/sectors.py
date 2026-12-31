@@ -138,7 +138,10 @@ def parse_iwv(text):
         raise Unusable("the iShares file has no 'Sector' column")
     rows = {}
     for row in reader:
-        if row.get("Asset Class") == "Equity" and row.get("Ticker"):
+        # A ticker with no letter or digit (iShares writes "-" for some holdings) labels no stock, so it is
+        # skipped rather than let its sector satisfy the vocabulary check (docs/manual/market-data.md,
+        # "Encoding").
+        if row.get("Asset Class") == "Equity" and row.get("Ticker") and norm(row["Ticker"]):
             _put(rows, norm(row["Ticker"]), (row.get("Sector") or "").strip())
     if not rows:
         raise Unusable("the iShares file lists no equity")
@@ -151,7 +154,7 @@ def _nasdaq_rows(rows):
     has_sector = False
     for row in rows:
         # A symbol with no letter or digit normalises to no ticker: its sector would label no stock yet could
-        # satisfy the vocabulary check (docs/manual/market-data.md, "Sector labels").
+        # satisfy the vocabulary check (docs/manual/market-data.md, "Encoding").
         if (not isinstance(row, dict) or not massive._text(row.get("symbol")) or not norm(row["symbol"])
                 or (row.get("sector") is not None and not isinstance(row["sector"], str))):
             raise Unusable("invalid screener row")
@@ -237,7 +240,7 @@ def labels(iwv, nasdaq):
 def _downloaded(get, url, now, session, until):
     """(text, URL read, moment the download completed). Raises Backdated when it completed at or after
     ``until``, the next session's close, before the body is judged or another source asked: a late file may
-    describe a later session (docs/manual/market-data.md, "Sector labels")."""
+    describe a later session (docs/manual/market-data.md, "Encoding")."""
     if now() >= until:
         raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
     try:
@@ -283,7 +286,7 @@ def _fetch_nasdaq(get, day, now, until):
     try:
         # A repeated field is refused, not resolved to its last value, so the
         # rows checked are the rows the screener sent
-        # (docs/manual/market-data.md, "Sector labels").
+        # (docs/manual/market-data.md, "Encoding").
         body = json.loads(text, object_pairs_hook=massive._unique_fields)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
