@@ -1049,6 +1049,7 @@ sudo ls /var/lib/trend-investing/engines/trad-ira/
 ```text
 active
 ~ Started ti-engine@trad-ira\.service
+recorded the owner's approval of the account's first run at sequence 2; the adapter's first input carries sequence 3
 listening on /run/ti-engine-trad-ira/engine.sock
 run-ira-2026-10-29.log
 ```
