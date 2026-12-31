@@ -92,11 +92,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   first account state after configuration, if processing input 2 fails,
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
-  Only tests enable this writer and the recorder checks below.
+  Only tests enable this writer. They select `NewAccountStateRecorder`
+  to check account states and refusal marks before each commit.
+  Before creating a log, the engine refuses a missing handler or a
+  recorder choice that disagrees with the handler's `WritesAccountState`
+  declaration.
   In dry Boost and paper Momentum tests, turning on the writer keeps
   the first reply byte for byte the same. The log and journal keep
   account state. The adapter still sees the original decision numbers,
-  including on orders and changes to engine state.
+  including on orders and changes to engine state. After a simulated
+  Boost crash, repeating the request reproduces the original adapter
+  reply byte for byte. The durable log still numbers every decision,
+  including account states.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
   refusal without another log entry. In paper tests for both strategies,
@@ -222,7 +229,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the record; references to an earlier log are compared the same way
   among references to that log. The same reference may repeat in several
   histories.
-  The installed engine does not opt in. The read-only helper
+  The installed engine uses `NewDurableRecorder` without these checks.
+  The read-only helper
   and its Python handoff are also test-only. The helper checks for gaps
   in both input and decision sequences across the whole recording.
   Through the requested input, it requires the configuration to stand

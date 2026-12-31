@@ -414,12 +414,9 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 				if !stamp {
 					out = out[:1]
 				}
-				var handler replay.Handler = replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 					return out, tc.err
 				})
-				if writer {
-					handler = stateWriter{handler}
-				}
 				check := func(t *testing.T, err error, later bool) {
 					t.Helper()
 					var failed *event.ProcessingFailedError
@@ -435,7 +432,7 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 				}
 				t.Run(name+"/apply", func(t *testing.T) {
 					d := &disk{}
-					r := durableRecorder(t, handler, d)
+					r := recorderForMode(t, handler, d, writer)
 					for _, in := range testInputs(2) {
 						got, err := r.Apply(t.Context(), in)
 						if got != nil || !r.Failed() {
@@ -456,7 +453,7 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 				})
 				t.Run(name+"/resume", func(t *testing.T) {
 					d := &disk{}
-					r := durableRecorder(t, handler, d)
+					r := recorderForMode(t, handler, d, writer)
 					in := testEnvelope(1)
 					recovery := journal.Recovery{Header: testLogHeader(), Entries: []journal.Entry{
 						{Kind: journal.KindInput, Envelope: in},
@@ -546,7 +543,7 @@ func TestResumeHandlerDurabilityErrorKeepsStampDivergence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := journal.NewDurableRecorder(stateWriter{replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+	r := journal.NewAccountStateRecorder(stateWriter{replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 		return invalidGroup(1), nil
 	})}, log, journal.DefaultMaxRecords)
 	other := &journal.ResumeDivergenceError{Input: "other", Reason: "handler's own"}

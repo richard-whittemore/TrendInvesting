@@ -210,6 +210,7 @@ func (r *shutdownRun) install(t *testing.T, done <-chan struct{}) func() {
 			r.probe.Handler = c.handler.(*targetweight.Handler)
 			p := shutdownProbe{&r.probe, r.target}
 			c.handler = p
+			c.recorder = testRecorderKind(r.enabled)
 			if r.enabled {
 				c.handler = targetweight.WithAccountState(p, p.build)
 			}

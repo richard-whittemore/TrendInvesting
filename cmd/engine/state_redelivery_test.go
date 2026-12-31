@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -13,6 +14,50 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
+
+// After a crash the engine must reproduce the committed release on request
+// without spending another input or decision number (ADR 0027 §4, ADR 0030 §§1, 4).
+func TestAccountStateResumeRedeliversCommittedRelease(t *testing.T) {
+	p := &replyPlan{startFixture: firstFixture(t, "boost", "config")}
+	p.comp = p.compose(t)
+	p.inputs = []event.Envelope{p.comp.configEnvelope}
+	boostRelease(t, p)
+	p.freeze(t)
+	p.checkNumbers(t, 6, 6, 2, 6)
+
+	first := p.isolated(t)
+	source := &replyProbe{plan: p, enabled: true}
+	frames := source.direct(t, first, false)
+	source.check(t, first, false)
+	release := p.requests[len(p.requests)-1]
+	original := frames[len(frames)-1]
+	startCheck(t, frameMismatch(release.frame, original))
+
+	resume := nextRun(t, filepath.Dir(first.logPath), "3")
+	resume.resumePath = first.logPath
+	crashed := readFile(t, resume.resumePath)
+	// Only the release and the new observation go over the resumed socket.
+	// The independent handler advances once, for the observation alone.
+	p.requests = []replyRequest{release}
+	at := boostSession(1).Add(-time.Hour)
+	p.send(t, "first", event.ReconciliationEventType, event.ReconciliationSchemaVersion, at, event.ReconciliationPayload{
+		AccountID: p.cfg.AccountID, ReconciliationID: "first", Trigger: event.ReconciliationTriggerMorning, AsOf: at,
+		Unreadable: []string{event.ReconciliationComponentPositions}, Positions: []event.AccountPosition{}, Currency: "USD",
+	}, true)
+	p.predictNextReply(t, release.at+1)
+	p.checkNumbers(t, 7, 7, 6, 11)
+
+	resumed := &replyProbe{plan: p, enabled: true}
+	got := resumed.serve(t, resume)
+	startCheck(t, frameMismatch(original, got[0]))
+	startCheck(t, frameMismatch(p.requests[1].frame, got[1]))
+	// Compare every Apply and every Write/Sync pair after the engine joins.
+	// The repeat must add none to the replayed prefix and one fresh group.
+	resumed.check(t, resume, true)
+	if !bytes.Equal(crashed, readFile(t, resume.resumePath)) || !bytes.HasPrefix(readFile(t, resume.logPath), crashed) {
+		t.Fatal("resume changed the source or failed to reproduce its committed prefix")
+	}
+}
 
 // TestStateRedelivery checks explicit requests on an open run (ADR 0027
 // §4 and ADR 0030 §1). Each checkpoint owns a fresh pair of recordings so
@@ -123,6 +168,10 @@ func (p *redeliveryPlan) extend(t *testing.T, id string, pending bool) {
 		p.inputs = append(p.inputs, op, move)
 	}
 	p.send(t, "mark:"+id, event.MarkRecordedEventType, 1, at, event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: 400, Source: "ibkr"}, false)
+	p.predictNextReply(t, sent)
+}
+
+func (p *replyPlan) predictNextReply(t *testing.T, sent uint64) {
 	q := &p.requests[len(p.requests)-1]
 	q.sent.Sequence = sent
 	var seq uint64

@@ -120,6 +120,7 @@ func (d *divergenceCase) install(o options, flip bool) (q *divergenceProbe, rest
 			if _, ok := c.handler.(journal.AccountStateWriter); !ok {
 				return c, errors.New("missing state writer declaration")
 			}
+			c.recorder = accountStateRecorder
 			return c, nil
 		}
 	}
@@ -141,7 +142,9 @@ func divergenceRecorder(t *testing.T, o options, c composition) (*journal.Record
 	t.Cleanup(func() { startCheck(t, file.Close()) })
 	log, err := journal.CreateLog(durableLogSink(file), logHeader(c))
 	startCheck(t, err)
-	rec := journal.NewDurableRecorder(c.handler, log, durableRecordLimit)
+	newRecorder, err := c.recorder.constructor(c.handler)
+	startCheck(t, err)
+	rec := newRecorder(log)
 	engine, err := replay.New(rec)
 	startCheck(t, err)
 	return rec, engine

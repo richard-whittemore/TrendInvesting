@@ -279,7 +279,7 @@ func (p *conclusionPlan) open(t *testing.T, fault bool, source replay.Handler) *
 	if _, ok := outer.(journal.AccountStateWriter); ok != (source == nil) {
 		t.Fatal("wrong writer declaration before Apply")
 	}
-	r.rec = journal.NewDurableRecorder(outer, r.log, durableRecordLimit)
+	r.rec = testRecorder(t, source == nil, outer, r.log)
 	r.engine, err = replay.New(r.rec)
 	startCheck(t, err)
 	return r
@@ -689,7 +689,7 @@ func (p *conclusionPlan) serve(t *testing.T, fault bool) {
 	o := p.isolated(t)
 	disk := &conclusionDisk{path: o.logPath}
 	q := &conclusionProbe{plan: p, fault: fault}
-	restore := p.installWriter(&disk.sink, q.wrap)
+	restore := p.installWriter(&disk.sink, true, q.wrap)
 	signal := newReadySignal()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
