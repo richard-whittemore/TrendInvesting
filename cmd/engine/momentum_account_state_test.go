@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,7 +169,7 @@ func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string)
 func (s *openingStream) refuseThird(t *testing.T) {
 	t.Helper()
 	var in event.Envelope
-	reason := "not yet stated by this slice"
+	reason := "cannot state"
 	if s.cfg.StrategyID == "boost" {
 		s.bar(t)
 		in, reason = s.last(), "unsupported Boost opening state"
@@ -446,10 +447,31 @@ func TestMomentumBookState(t *testing.T) {
 					TotalCash: 10000, SettledCash: new(10000.0)})
 			}
 			in.PayloadHash = event.HashPayload(in.Payload)
-			s.noCommit(t, in, "not yet stated by this slice")
+			s.noCommit(t, in, "cannot state")
 			if len(s.probe.builds) != 1 || s.probe.cause != nil {
 				t.Fatalf("input did not apply successfully: %v", s.probe.cause)
 			}
+			s.configOnly(t)
+		})
+	}
+}
+
+// A validly stamped opening input with an ambiguous key commits nothing past
+// the configuration and delivers nothing, because recovery would refuse the
+// log (ADR 0030 §4).
+func TestMomentumOpeningRefusesAmbiguousKeys(t *testing.T) {
+	for _, c := range []struct{ name, old, replacement, reason string }{
+		{"dry/repeated_key", `{`, `{"source":"x",`, "source"},
+		{"dry/nested_repeated_key", `{`, `{"x":{"k":1,"k":2},`, "x.k"},
+		{"dry/non_ascii_key", `{`, `{"ſource":"x",`, "outside ASCII"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newOpeningStream(t, dryMomentumOpening(t, false), false)
+			s.apply(t, s.inputs[0])
+			in := s.calendar(t, 2)
+			in.Payload = []byte(strings.Replace(string(in.Payload), c.old, c.replacement, 1))
+			in.PayloadHash = event.HashPayload(in.Payload)
+			s.noCommit(t, in, c.reason)
 			s.configOnly(t)
 		})
 	}

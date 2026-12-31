@@ -64,7 +64,7 @@ func openingCalendar(t *testing.T, h *Handler) event.Envelope {
 	return in
 }
 
-func checkMomentumStart(t *testing.T, h *Handler, in event.Envelope, out []event.Envelope, disposition string, inc *event.IncidentInForce) event.AccountStatePayload {
+func checkMomentumStart(t *testing.T, h *Handler, in event.Envelope, out []event.Envelope, disposition string) event.AccountStatePayload {
 	t.Helper()
 	if disposition == "accepted" {
 		if len(out) != 2 || out[0].Type != event.RunApprovalAcceptedEventType || !h.approved {
@@ -92,11 +92,6 @@ func checkMomentumStart(t *testing.T, h *Handler, in event.Envelope, out []event
 		ScopeInstrumentIDs: []string{}, ScopeCashComponents: []string{},
 		ScopeOrderIDs: []string{}, ScopeOrderInstruments: []event.OrderInstrument{}}
 	standing.AcceptedApprovalID = start.AcceptedApprovalID
-	if inc != nil {
-		standing.State, standing.IncidentID, standing.OrdersUnknown = inc.State, &inc.IncidentID, inc.OrdersUnknown
-		standing.ScopeInstrumentIDs, standing.ScopeCashComponents = inc.ScopeInstrumentIDs, inc.ScopeCashComponents
-		standing.ScopeOrderIDs, standing.ScopeOrderInstruments = inc.ScopeOrderIDs, inc.ScopeOrderInstruments
-	}
 	if !reflect.DeepEqual(s.Standing, []event.StateStanding{standing}) {
 		t.Fatalf("standing: %+v", s.Standing)
 	}
@@ -156,7 +151,7 @@ func TestMomentumFirstState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "dry", nil), nil)
+			checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "dry"), nil)
 		})
 	}
 }
@@ -202,7 +197,7 @@ func checkMomentumApproval(t *testing.T, a event.OperatorRunApprovedPayload) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "accepted", a.IncidentInForce), &a)
+	checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "accepted"), &a)
 }
 
 func TestMomentumBookState(t *testing.T) {
@@ -246,7 +241,7 @@ func checkEarlierGroupRefusal(t *testing.T, a event.OperatorRunApprovedPayload, 
 		t.Fatalf("expected accepted approval alone, got %d decisions, %v", len(out), err)
 	}
 	if !errors.Is(err, errEarlierGroupUndecided) || !strings.Contains(err.Error(), missing) ||
-		!strings.Contains(err.Error(), event.OperatorRunApprovedEventType) || !strings.Contains(err.Error(), "not yet stated by this slice") {
+		!strings.Contains(err.Error(), event.OperatorRunApprovedEventType) || !strings.Contains(err.Error(), "cannot state a Momentum opening") {
 		t.Fatalf("want missing earlier group for %s, got %v", missing, err)
 	}
 	later := openingCalendar(t, h)
@@ -284,7 +279,7 @@ func checkMomentumRejected(t *testing.T, kind string) {
 	if err == nil || !strings.Contains(err.Error(), reason) || h.approved || h.momentum.carried != nil || h.prelude {
 		t.Fatalf("wrong rejection: %v", err)
 	}
-	checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "required-approval-not-accepted", nil), nil)
+	checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "required-approval-not-accepted"), nil)
 	if kind == "calendar" {
 		late := momentumApprovalInput(t, h, a)
 		late.Sequence = 3
@@ -337,7 +332,7 @@ func checkUnsupportedMomentum(t *testing.T, kind string) {
 	}
 	out, err := w.Apply(t.Context(), in)
 	if len(out) != 0 || !errors.Is(err, errUnsupportedOpening) ||
-		!strings.Contains(err.Error(), in.Type) || !strings.Contains(err.Error(), "not yet stated by this slice") {
+		!strings.Contains(err.Error(), in.Type) || !strings.Contains(err.Error(), "cannot state this input") {
 		t.Fatalf("want unsupported %s, got %d decisions, %v", in.Type, len(out), err)
 	}
 }
@@ -443,10 +438,20 @@ func TestMomentumOpeningRefusesUncheckedFacts(t *testing.T) {
 			r.Decisions = []event.Envelope{d}
 		}
 	}
-	duplicate := func(r *StateResult) {
-		r.Input.Payload = append([]byte(`{"account_id":"x",`), r.Input.Payload[1:]...)
-		r.Input.Payload = append([]byte(`{"account_id":"x",`), r.Input.Payload[1:]...)
+	// Each ambiguous payload keeps a valid stamp, so only the key check can refuse it.
+	rewrite := func(old, replacement string) func(*StateResult) {
+		return func(r *StateResult) {
+			raw := strings.Replace(string(r.Input.Payload), old, replacement, 1)
+			if raw == string(r.Input.Payload) {
+				panic("payload lacks " + old)
+			}
+			r.Input.Payload, r.Input.PayloadHash = []byte(raw), event.HashPayload([]byte(raw))
+		}
 	}
+	calendarRepeat, calendarNested, calendarNonASCII := rewrite(`{`, `{"source":"x",`), rewrite(`{`, `{"x":{"k":1,"k":2},`), rewrite(`{`, `{"ſource":"x",`)
+	approvalRepeat := rewrite(`{`, `{"account_id":"DUIRA",`)
+	approvalNested := rewrite(`"currency":"USD"`, `"currency":"USD","currency":"USD"`)
+	approvalNonASCII := rewrite(`{`, `{"ſtarting_book":null,`)
 	foreignHash := func(r *StateResult) { r.Input.ConfigurationHash = event.HashPayload([]byte("other")) }
 	foreignBuild := func(r *StateResult) { r.Input.StrategyVersion += "-other" }
 	extra := func(r *StateResult) { r.Decisions = append(r.Decisions, event.Envelope{ID: "extra"}) }
@@ -472,10 +477,17 @@ func TestMomentumOpeningRefusesUncheckedFacts(t *testing.T) {
 		{"accepted/acceptance_schema", accepted2(accepted), func(r *StateResult) { r.Decisions[0].SchemaVersion++ }, "schema version"},
 		{"dry/foreign_hash", dry, foreignHash, "does not match this Momentum handler"},
 		{"dry/foreign_build", dry, foreignBuild, "does not match this Momentum handler"},
-		{"dry/repeated_key", dry, duplicate, "account_id"},
-		{"dry/extra_decision", dry, extra, "not yet stated by this slice"},
-		{"refused/repeated_key", refused, duplicate, "account_id"},
-		{"refused/extra_decision", refused, extra, "not yet stated by this slice"},
+		{"accepted/repeated_key", accepted2(accepted), approvalRepeat, "account_id"},
+		{"accepted/nested_repeated_key", accepted2(accepted), approvalNested, "currency"},
+		{"accepted/non_ascii_key", accepted2(accepted), approvalNonASCII, "starting_book"},
+		{"dry/repeated_key", dry, calendarRepeat, "source"},
+		{"dry/nested_repeated_key", dry, calendarNested, "x.k"},
+		{"dry/non_ascii_key", dry, calendarNonASCII, "outside ASCII"},
+		{"dry/extra_decision", dry, extra, "cannot state this input"},
+		{"refused/repeated_key", refused, approvalRepeat, "account_id"},
+		{"refused/nested_repeated_key", refused, approvalNested, "currency"},
+		{"refused/non_ascii_key", refused, approvalNonASCII, "outside ASCII"},
+		{"refused/extra_decision", refused, extra, "cannot state this input"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -496,4 +508,141 @@ func TestMomentumOpeningRefusesUncheckedFacts(t *testing.T) {
 
 func accepted2(f func(*testing.T, event.OperatorRunApprovedPayload) (*Handler, StateResult)) func(*testing.T) (*Handler, StateResult) {
 	return func(t *testing.T) (*Handler, StateResult) { return f(t, openingIRAApproval()) }
+}
+
+// Each usable start and each refusal states the gate as the handler left it,
+// so the builder refuses any gate evidence an opening cannot name: a switch,
+// a reading, an alarm, an incident or a carried rebalance (ADR 0030 §§2, 4).
+func TestMomentumOpeningRefusesGateEvidence(t *testing.T) {
+	bases := map[string]func(t *testing.T) (*Handler, StateResult){
+		"dry": func(t *testing.T) (*Handler, StateResult) {
+			cfg := momentumOpeningConfig()
+			cfg.Mode = event.TradingModeDryRun
+			h, w := momentumOpening(t, cfg, false)
+			in := openingCalendar(t, h)
+			out, err := h.Apply(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h, StateResult{Opening: w.opening, Input: in, Decisions: out, ApprovalDisposition: "dry"}
+		},
+		"refused": func(t *testing.T) (*Handler, StateResult) {
+			h, w := momentumOpening(t, momentumOpeningConfig(), true)
+			in := momentumApprovalInput(t, h, openingIRAApproval())
+			in.ConfigurationHash = event.HashPayload([]byte("other"))
+			out, err := h.Apply(t.Context(), in)
+			if err == nil || h.approved {
+				t.Fatal("approval not refused")
+			}
+			return h, StateResult{Opening: w.opening, Input: in, Decisions: out, Err: err, ApprovalDisposition: "required-approval-not-accepted"}
+		},
+		"accepted": func(t *testing.T) (*Handler, StateResult) {
+			h, w := momentumOpening(t, momentumOpeningConfig(), true)
+			in := momentumApprovalInput(t, h, openingIRAApproval())
+			out, err := h.Apply(t.Context(), in)
+			if err != nil || !h.approved {
+				t.Fatalf("approval not accepted: %v", err)
+			}
+			return h, StateResult{Opening: w.opening, Input: in, Decisions: out, ApprovalDisposition: "accepted"}
+		},
+	}
+	faults := map[string]func(t *testing.T, h *Handler){
+		"prior_switch": func(t *testing.T, h *Handler) {
+			if err := h.gate.SetKillSwitch("off", event.KillSwitchPayload{AccountID: h.cfg.AccountID, AsOf: refusalAt, Operator: "owner", Detail: "off"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"engaged_switch": func(t *testing.T, h *Handler) {
+			if err := h.gate.SetKillSwitch("on", event.KillSwitchPayload{AccountID: h.cfg.AccountID, AsOf: refusalAt, Engaged: true, Operator: "owner", Detail: "on"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// The gate refuses a margin reading for the IRA, so only a broker
+		// reading can reach it here (ADR 0026 point 6).
+		"broker_reading": func(t *testing.T, h *Handler) {
+			if _, err := h.gate.ObserveBroker("reading", event.BrokerSnapshotPayload{
+				AccountID: h.cfg.AccountID, AsOf: refusalAt, NetLiquidation: 10000, ExcessLiquidity: 100, QuantityScale: event.FractionalQuantityScale,
+				Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}, Unreadable: []string{},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"incident": func(t *testing.T, h *Handler) {
+			if err := h.gate.RestoreIncident(*openingIncident(true)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"carried": func(_ *testing.T, h *Handler) { h.momentum.carried = carriedIRAApproval().Momentum.RebalanceInProgress },
+	}
+	for base, open := range bases {
+		for fault, inject := range faults {
+			t.Run(base+"/"+fault, func(t *testing.T) {
+				h, r := open(t)
+				if _, err := MomentumState(h)(r); err != nil {
+					t.Fatalf("consistent result must build: %v", err)
+				}
+				inject(t, h)
+				s, err := MomentumState(h)(r)
+				if err == nil || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+					t.Fatalf("want refusal and no state, got %+v, %v", s, err)
+				}
+			})
+		}
+	}
+}
+
+// The approval the builder decodes must be the one the handler accepted:
+// this account, Momentum-shaped, carrying the rebalance the handler and the
+// acceptance carry. The acceptance must be this handler's own decision
+// (ADR 0030 §§1–3).
+func TestMomentumAcceptedStateRefusesForeignFacts(t *testing.T) {
+	approval := func(edit func(*event.OperatorRunApprovedPayload)) func(*testing.T, *Handler, *StateResult) {
+		return func(t *testing.T, h *Handler, r *StateResult) {
+			a := openingIRAApproval()
+			edit(&a)
+			in := momentumApprovalInput(t, h, a)
+			in.ID = r.Input.ID
+			r.Input = in
+		}
+	}
+	stamp := func(edit func(*event.Envelope)) func(*testing.T, *Handler, *StateResult) {
+		return func(_ *testing.T, _ *Handler, r *StateResult) {
+			d := r.Decisions[0]
+			edit(&d)
+			r.Decisions = []event.Envelope{d}
+		}
+	}
+	for _, c := range []struct {
+		name, want string
+		fault      func(*testing.T, *Handler, *StateResult)
+	}{
+		{"approval/account", "approval does not match this Momentum handler", approval(func(a *event.OperatorRunApprovedPayload) { a.AccountID = "DUOTHER" })},
+		{"approval/boost_shaped", "approval does not match this Momentum handler", approval(func(a *event.OperatorRunApprovedPayload) {
+			a.Momentum, a.Boost.Latched = nil, new(false)
+		})},
+		{"approval/carried", "approval does not match this Momentum handler", approval(func(a *event.OperatorRunApprovedPayload) {
+			*a = carriedIRAApproval()
+		})},
+		{"acceptance/hash", "acceptance is not this handler's", stamp(func(d *event.Envelope) { d.ConfigurationHash = event.HashPayload([]byte("other")) })},
+		{"acceptance/build", "acceptance is not this handler's", stamp(func(d *event.Envelope) { d.StrategyVersion += "-other" })},
+		{"acceptance/source", "acceptance is not this handler's", stamp(func(d *event.Envelope) { d.Source = "engine" })},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, w := momentumOpening(t, momentumOpeningConfig(), true)
+			in := momentumApprovalInput(t, h, openingIRAApproval())
+			out, err := h.Apply(t.Context(), in)
+			if err != nil || !h.approved {
+				t.Fatalf("approval not accepted: %v", err)
+			}
+			r := StateResult{Opening: w.opening, Input: in, Decisions: out, ApprovalDisposition: "accepted"}
+			if _, err := MomentumState(h)(r); err != nil {
+				t.Fatalf("consistent result must build: %v", err)
+			}
+			c.fault(t, h, &r)
+			s, err := MomentumState(h)(r)
+			if err == nil || !strings.Contains(err.Error(), c.want) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+				t.Fatalf("want refusal %q and no state, got %+v, %v", c.want, s, err)
+			}
+		})
+	}
 }

@@ -119,8 +119,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The Momentum opening builder records the risk gate's standing and the
   configured cash rule after a dry session calendar or an approval. An
   accepted starting book in `USD` with readable cash supplies both
-  comparisons. Like Boost's, the opening must match the run's build and
-  come from the engine. A carried rebalance, a restored incident or a
+  comparisons. Like Boost's, a dry calendar or accepted approval must match
+  the run's build, and only an accepted approval must come from the engine.
+  The gate must hold no switch, reading, alarm or incident. A carried rebalance, a restored incident or a
   comparison that needs an earlier log stops the recorder before commit.
   The approval alone cannot identify the earlier group.
   Only tests enable this writer. They select `NewAccountStateRecorder`

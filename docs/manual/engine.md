@@ -1104,18 +1104,23 @@ and dry calendars byte for byte.
 As for Boost, the dry calendar or accepted approval must match the run's
 configuration hash and full strategy version, including the build, and an
 accepted approval must come from the engine. Its acceptance must name the
-approval's ID, input number and account and the same carried rebalance.
-A dry calendar, a refused approval or a refused calendar stops before
-commit if it repeats a key or uses a non-ASCII key at any depth, because
-recovery would refuse that log.
+approval's ID, input number and account and the same carried rebalance,
+and it must carry this run's configuration hash, strategy version and the
+target-weight source. The approval itself must name this account, state
+Momentum's facts and carry the same rebalance as its acceptance.
+Any opening input, accepted or refused, stops before commit if it repeats a
+key or uses a non-ASCII key at any depth, because recovery would refuse that
+log. So does any opening whose risk gate already holds a kill-switch
+setting, a margin or broker reading, a raised alarm or an incident, since
+the opening cannot name the records behind them (ADR 0030 §§2, 4).
 
 If Momentum refuses the approval, or refuses a calendar while waiting for
 approval, the writer records an unusable start with no inherited facts.
 A later approval cannot repair it. If Momentum accepts a carried rebalance
 or restores an incident, or needs a comparison book from an earlier log,
 the recorder stops before committing the approval or its acceptance. An
-incident's ID and order scope belong to the earlier run, and its sale needs
-the trigger evidence. The previous log's name and
+incident's ID and order scope belong to the earlier run, and a reference
+across runs must name the earlier group (ADR 0030 §§2, 4). The previous log's name and
 final hash alone cannot identify the group that supplied each fact.
 Only the configuration remains. Other inputs that reach this builder
 also stop before commit. For example, after a successful opening, a failed
