@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -68,19 +67,23 @@ func TestRepeatCountWithoutKeyWithholdsNoPage(t *testing.T) {
 	}
 }
 
-func TestRepeatCountWithoutKeyNeedsAnExactMatch(t *testing.T) {
-	for _, key := range []string{"ntfy|old", "ntfy|close-tries:old", "github-issues|old"} {
+// The keyless-count rule is the account file's only: the shared unit-failure
+// record is read by every unit's failure path, and refusing it whole would
+// stop the backup pages of units no account firing samples (ADR 0019,
+// "Alerting": a page is never withheld; alerts-and-dashboard.md, "The
+// delivery rules").
+func TestUnitRecordLoadsARepeatCountWithoutKey(t *testing.T) {
+	for _, key := range []string{"ntfy|old", "github-issues|old"} {
 		t.Run(key, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "unit-failures.json")
 			raw := fmt.Sprintf(`{"keys":["ntfy|Old","pushover|old"],"repeats":{%q:0}}`, key)
 			writeFileT(t, path, raw)
-			_, _, _, _, err := loadState(path)
-			if err == nil || !strings.Contains(err.Error(), "the state file is unreadable") ||
-				!strings.Contains(err.Error(), "repeat count without a matching delivery key") || strings.Contains(err.Error(), key) {
-				t.Errorf("want the missing delivery refused without printing the key, got %v", err)
+			_, _, counts, _, err := loadState(path)
+			if err != nil {
+				t.Fatalf("want the unit record read, got %v", err)
 			}
-			if saved := readBytes(t, path); string(saved) != raw {
-				t.Errorf("state changed to %s", saved)
+			if n, ok := counts[key]; !ok || n != 0 {
+				t.Errorf("want the count kept as read, got %v", counts)
 			}
 		})
 	}
@@ -112,44 +115,49 @@ func TestRepeatCountWithKeyLoadsWithoutSendTime(t *testing.T) {
 	}
 }
 
-// A phone delivery must not recreate the missing key beside a refused count:
-// the count would then be read back as valid at the next firing. So the
-// delivery is not recorded, the count stays refused and kept, and the alert
-// is sent again at every firing until the count is corrected (ADR 0019,
-// "Alerting": fail closed, a page is never withheld; alerts-and-dashboard.md,
-// "The delivery rules").
-func TestPhoneDeliveryDoesNotReviveARepeatCountWithoutKey(t *testing.T) {
+// A phone delivery under a keyless count is recorded like any other: its
+// key and send time are saved, and the refused count is kept beside it as
+// read, so no delivery evidence is dropped and the alert is not sent again at
+// the next firing. The firing that found the count fails (ADR 0019,
+// "Alerting": a page is never withheld; alerts-and-dashboard.md, "The
+// delivery rules").
+func TestPhoneDeliveryUnderAKeylessCountIsRecorded(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "boost.reporter.json")
 	entries := haltedEntries(t)
 	halt := alertKey(t, entries, report.KindHalted)
 	keys := []string{channelKey("ntfy", halt), channelKey("pushover", halt)}
-	writeFileT(t, path, fmt.Sprintf(`{"keys":[],"repeats":{%q:17,%q:17}}`, keys[0], keys[1]))
+	entries17 := []string{fmt.Sprintf("%q:17", keys[0]), fmt.Sprintf("%q:17", keys[1])}
+	writeFileT(t, path, `{"keys":[],"repeats":{`+entries17[0]+`,`+entries17[1]+`}}`)
 	settings := map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://" + ntfyHost,
 		"TI_PUSHOVER_APP_TOKEN": "synthetic", "TI_PUSHOVER_USER_KEY": "synthetic"}
 	r := &relay{sent: map[string][]string{}}
 	client := &http.Client{Transport: r}
 	args := []string{"-journal", writeRun(t, dir, entries), "-state", path, "-channel", "ntfy,pushover"}
-	for i, at := range []time.Time{t0, t0.Add(time.Minute)} {
-		err := run(args, env(settings), func() time.Time { return at }, io.Discard, client)
-		if !errors.Is(err, errCountWithoutKey) {
-			t.Fatalf("firing %d: want the keyless counts refused, got %v", i+1, err)
+	if err := run(args, env(settings), func() time.Time { return t0 }, io.Discard, client); !errors.Is(err, errCountWithoutKey) {
+		t.Fatalf("want the keyless counts refused, got %v", err)
+	}
+	saved := readBytes(t, path)
+	for _, e := range entries17 {
+		if !bytes.Contains(saved, []byte(e)) {
+			t.Errorf("refused entry %s changed in %s", e, saved)
 		}
-		st, err := loadFiringState(path)
-		if err != nil {
-			t.Fatal(err)
+	}
+	st, err := loadFiringState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		if !st.seen[key] || st.sent[key].IsZero() {
+			t.Errorf("want the delivery of %s recorded, got %+v", key, st)
 		}
-		for _, key := range keys {
-			if _, used := st.repeats[key]; used || st.refused[key] != 17 || st.seen[key] {
-				t.Fatalf("firing %d: want %s refused and kept without its key, got %+v", i+1, key, st)
-			}
-		}
-		if got := count(r.to(ntfyHost), "engine halted"); got != i+1 {
-			t.Errorf("firing %d: %d halt pages on ntfy, want one per firing", i+1, got)
-		}
-		if got := count(pushoverMessages(t, r), "engine halted"); got != i+1 {
-			t.Errorf("firing %d: %d halt pages on Pushover, want one per firing", i+1, got)
-		}
+	}
+	_ = run(args, env(settings), func() time.Time { return t0.Add(time.Minute) }, io.Discard, client)
+	if got := count(r.to(ntfyHost), "engine halted"); got != 1 {
+		t.Errorf("%d halt pages on ntfy, want the recorded one only", got)
+	}
+	if got := count(pushoverMessages(t, r), "engine halted"); got != 1 {
+		t.Errorf("%d halt pages on Pushover, want the recorded one only", got)
 	}
 }
 
@@ -188,48 +196,5 @@ func TestRecordsSetAsidePhoneCopyNamesNoSecretsFix(t *testing.T) {
 	}
 	if got := count(pushoverMessages(t, r), "cannot deliver to "+issuesChannel); got != 1 {
 		t.Errorf("got %d records set-aside pages on Pushover, want one for the continuing incident", got)
-	}
-}
-
-// Repeat entries colliding with an operational alert's observation and
-// escalation clocks are refused and kept, but the clocks themselves stand
-// alone and are saved: the alert's delayed page still comes due on time
-// (ADR 0019, "Alerting": a page is never withheld or postponed;
-// alerts-and-dashboard.md, "The delivery rules").
-func TestRefusedClockCountsKeepThePageOnTime(t *testing.T) {
-	const alert = "history-unavailable:joint:7"
-	clocks := []string{channelKey("observed", alert), channelKey("escalation", alert)}
-	st := firingState{seen: map[string]bool{}, refused: map[string]int{clocks[0]: 1, clocks[1]: 1, channelKey("ntfy", alert): 4}}
-	sent := map[string]time.Time{clocks[0]: t0, clocks[1]: t0}
-	if got := withoutKeys(sent, st.keyless()); !got[clocks[0]].Equal(t0) || !got[clocks[1]].Equal(t0) {
-		t.Errorf("want both clocks saved beside their refused counts, got %v", got)
-	}
-	if !errors.Is(st.countRefusal(""), errCountWithoutKey) {
-		t.Errorf("want the colliding counts still refused, got %v", st.countRefusal(""))
-	}
-	if got := st.keyless(); len(got) != 1 || got[0] != channelKey("ntfy", alert) {
-		t.Errorf("want only the phone delivery's keyless count withheld from saves, got %v", got)
-	}
-}
-
-// Ending an alert whose phone count is out of range takes the refused count
-// with its key, so the next incident is recorded once instead of sent
-// unrecorded at every firing (alerts-and-dashboard.md, "The delivery rules").
-func TestForgetTakesARefusedPhoneCountWithItsKey(t *testing.T) {
-	seen := map[string]bool{"ntfy|a:1": true, "pushover|a:1": true, "github-issues|a:1": true, "ntfy|b": true}
-	loaded := maps.Clone(seen)
-	sent := map[string]time.Time{"ntfy|a:1": t0}
-	repeats := map[string]int{}
-	refused := map[string]int{"ntfy|a:1": -1, "pushover|a:1": -1, "github-issues|a:1": -1, "ntfy|b": -1}
-	forget("a:", seen, sent, repeats)
-	saved := keepRefused(repeats, withoutForgotten(refused, loaded, seen))
-	if _, kept := saved["ntfy|a:1"]; kept {
-		t.Errorf("the ended alert's refused ntfy count was written back without its key: %v", saved)
-	}
-	if _, kept := saved["pushover|a:1"]; kept {
-		t.Errorf("the ended alert's refused Pushover count was written back without its key: %v", saved)
-	}
-	if saved["github-issues|a:1"] != -1 || saved["ntfy|b"] != -1 {
-		t.Errorf("want the tracker's and other alerts' refused counts kept, got %v", saved)
 	}
 }
