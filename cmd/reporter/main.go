@@ -741,11 +741,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	failures = append(failures, cancelAsideReceipts(senders, asideKeys, seen, now())...)
-	// Save the account record once more when a Flex, summary or
-	// acknowledged issue is due to close. All delivery attempts are over
-	// so no page waits on this save (ADR 0019, "Alerting";
-	// alerts-and-dashboard.md, "How an issue closes").
-	saveBeforeClose := len(closes.keys) > 0 || hasIssuesSender(senders) && slices.ContainsFunc(alerts, func(a report.Alert) bool {
+	// Save the account record once more when any account issue is due to
+	// close, a close already pending from an earlier firing included, so
+	// none closes unless this firing's state is saved. All delivery
+	// attempts are over so no page waits on this save (ADR 0019,
+	// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
+	saveBeforeClose := len(closes.keys) > 0 || closesDue(senders, forgotten, superseded, seen, repeats) || hasIssuesSender(senders) && slices.ContainsFunc(alerts, func(a report.Alert) bool {
 		return acknowledgedCloseDue(a, seen)
 	})
 	if saveBeforeClose {
@@ -763,11 +764,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// try; a later firing closes them (alerts-and-dashboard.md, "How an
 	// issue closes"; server.md, "What can still undo a correction").
 	if closesUnsaved {
-		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no forgotten issue closed, nor any other issue at this firing; a later firing closes them")
+		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them")
 	} else if err := syncDir(*statePath); err != nil {
 		failures = append(failures, err)
-		if saveBeforeClose || closesDue(senders, forgotten, superseded, seen, repeats) {
-			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed, nor any other issue at this firing; a later firing closes them")
+		if saveBeforeClose {
+			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them")
 		} else {
 			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk at the end of the firing")
 		}
@@ -1025,6 +1026,12 @@ func saySummaryRoute(senders []sender, setAside []channelFault, closes *issueClo
 	echoed := slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return echo })
 	if !echoed && !deliveredAnywhere(seen, a.Key) {
 		_, _ = fmt.Fprintln(out, "reporter: "+a.Body)
+	}
+	// Observed when first sent, as the Flex alerts are, so a GitHub
+	// delivery kept only for its close is told from this notice's own.
+	if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
+		dropPendingClose(a.Key, seen, sent, repeats)
+		sent[observed] = at
 	}
 	// No paging policy: this is a routine notice said once, not an incident
 	// with an escalation clock (alerts-and-dashboard.md, "The delivery rules").

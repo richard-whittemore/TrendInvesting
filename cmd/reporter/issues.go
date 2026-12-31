@@ -575,8 +575,11 @@ type issueCloses struct {
 	keys []string
 }
 
-// forget cancels receipts and forgets phone deliveries now so a recurrence
-// pages afresh. A set-aside tracker keeps its delivery for a later firing.
+// forget cancels receipts and forgets phone deliveries and the observed
+// clock now so a recurrence pages afresh. The GitHub delivery is kept until
+// a firing with a GitHub channel closes its issue, even while that channel
+// is set aside or left out; it then counts for no new incident
+// (dropPendingClose).
 func (c *issueCloses) forget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
 	paging, trackers := splitTrackers(senders)
 	failed, err := resolveAll(paging, key, seen, at)
@@ -584,12 +587,30 @@ func (c *issueCloses) forget(key string, senders []sender, setAside []channelFau
 	for _, name := range failed {
 		keep[name] = true
 	}
-	if seen[channelKey(issuesChannel, key)] && hasIssuesSender(trackers) {
+	if seen[channelKey(issuesChannel, key)] {
 		keep[issuesChannel] = true
-		c.keys = append(c.keys, key)
+		if hasIssuesSender(trackers) {
+			c.keys = append(c.keys, key)
+		}
 	}
 	forgetAlert(key, keep, seen, sent, repeats)
 	return err
+}
+
+// dropPendingClose is called just before a Flex alert or the summary notice
+// is sent. A GitHub delivery with no observed clock is one forget kept only
+// for its close, so it is dropped: the incident is sent to GitHub as a new
+// one and opens its own issue once the old one closed (ADR 0019,
+// "Alerting": once per incident; alerts-and-dashboard.md, "How an issue
+// closes").
+func dropPendingClose(key string, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) {
+	if !sent[channelKey("observed", key)].IsZero() {
+		return
+	}
+	k := channelKey(issuesChannel, key)
+	delete(seen, k)
+	delete(sent, k)
+	delete(repeats, k)
 }
 
 // close drops only successful GitHub deliveries. A failed close is tried

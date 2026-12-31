@@ -55,6 +55,7 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		// An alert is observed when first sent, even with the paging policy
 		// bypassed, so the clock marks it open until it is resolved.
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
+			dropPendingClose(a.Key, seen, sent, repeats)
 			sent[observed] = at
 		}
 		if err := deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, save, p, unsavedCorrections...); err != nil {

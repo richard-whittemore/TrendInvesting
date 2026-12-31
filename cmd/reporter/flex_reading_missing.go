@@ -26,6 +26,7 @@ func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender
 	if a, missing := report.FlexReadingMissing(instance, ledger, os.ReadFile, at, now); missing {
 		// Observed when first sent, so the clock marks it open until resolved.
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
+			dropPendingClose(a.Key, seen, sent, repeats)
 			sent[observed] = at
 		}
 		if err := deliver(senders, a, seen, sent, repeats, at, 7*24*time.Hour, record, p); err != nil {

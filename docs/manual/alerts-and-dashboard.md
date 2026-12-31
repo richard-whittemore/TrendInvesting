@@ -1351,9 +1351,12 @@ The delivery rules:
   only the public relay), the run is not an error; when your server's channel
   is set aside for a bad secret, the run still ends with an error naming that
   channel, as for any channel set aside. Once your server takes the summary,
-  the notice is forgotten (its GitHub issue is closed first; if that channel
-  is set aside then, or its close fails, its record is kept and the close retried at a later firing). It
-  tells you again only if your server is later left out or set aside.
+  the notice is forgotten on the phone channels at once. Its GitHub issue
+  closes only after the account save and folder flush that follow every
+  delivery; until it has closed, GitHub's record is kept, even while that
+  channel is set aside or left out, and the close is retried at a later
+  firing ("How an issue closes"). It tells you again only if your server is
+  later left out or set aside.
 - ntfy takes a message of at most 4096 bytes. A longer one (an alert naming
   many instruments, or a long summary) is sent as numbered parts, each titled
   with the alert's title and "(1/3)", "(2/3)" and so on; read them in order.
@@ -2034,12 +2037,14 @@ Flex alerts and the notice that the daily summary has no channel. Unit,
 Gateway and clock checks handle their own closes separately.
 
 If a required save or the flush fails, the firing fails, spends no close
-try and leaves all those account issues open. The log identifies the
-failed step.
+try and leaves all those account issues open, a close already pending from
+an earlier firing included. The log identifies the failed step. An issue
+the unit, Gateway or clock checks closed earlier in the firing stays
+closed.
 
 ```text
-reporter: the state could not be saved before the issues were closed, so no forgotten issue closed, nor any other issue at this firing; a later firing closes them
-reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed, nor any other issue at this firing; a later firing closes them
+reporter: the state could not be saved before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them
+reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them
 ```
 
 With no close due, a failed flush reports only that the state folder could
@@ -2057,8 +2062,9 @@ The reason for closing an issue depends on the alert.
   that replaced it, close it by hand ("Action needed or for information");
 - for Flex and the summary notice, the reporter cancels any outstanding
   emergency and forgets phone deliveries when the alert ends. It keeps
-  GitHub's delivery until the issue closes. A deferred close waits for a
-  firing that can reach GitHub and sees the recovery again. The token check
+  GitHub's delivery until the issue closes, even while that channel is set
+  aside or left out of `-channel`. A deferred close waits for a firing that
+  can reach GitHub and sees the recovery again. The token check
   needs a valid date for that login or an urgent stage replacing its weekly
   warning. The reading check needs a configured ledger and no missing
   reading. The notice needs `-summary`, a readable journal and a channel
@@ -2066,10 +2072,11 @@ The reason for closing an issue depends on the alert.
 
   If the issue closes but the last save is lost, the next such firing
   drops the delivery without a second closing comment. If the fault comes
-  back first, the phone gets a fresh alert under the usual delivery rules,
-  but GitHub still counts it as delivered. That incident can go without a
-  new issue until it ends. The reporter does not retry this close while
-  the fault is present;
+  back first, a delivery kept only for its close counts for nothing: the
+  phone gets a fresh alert under the usual delivery rules, and GitHub opens
+  a new issue for the new incident. If the old issue never closed (its
+  close was held or GitHub was out), the new incident is added to that
+  open issue instead, and the phone channels still page afresh;
 - a page the reporter resolves for the other channels, such as a failed unit
   that recovers, a Gateway that logs in again or a clock check that passes
   again, closes its issue in the same firing. If the `github-issues` channel

@@ -37,8 +37,46 @@ func newResolveBench(t *testing.T, channels string) *resolveBench {
 	settings["TI_REPORTER_CONFIG"] = filepath.Join(dir, "reporter.env")
 	writeFileT(t, settings["TI_REPORTER_CONFIG"], "TI_FLEX_EXPIRY_BOOST=2027-12-31\n")
 	settings["TI_PUSHOVER_APP_TOKEN"], settings["TI_PUSHOVER_USER_KEY"] = "synthetic", "synthetic"
-	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-account", "boost", "-state", state, "-channel", channels + "," + issuesChannel}
-	return &resolveBench{asideBench: b, spy: spy, state: state, settings: settings, args: args}
+	args := []string{"-journal", writeRun(t, dir, haltedEntries(t)[:3]), "-account", "boost", "-state", state, "-channel", ""}
+	r := &resolveBench{asideBench: b, spy: spy, state: state, settings: settings, args: args}
+	r.channels(channels + "," + issuesChannel)
+	return r
+}
+
+// channels names the firing's channels; a leading comma is GitHub alone.
+func (b *resolveBench) channels(list string) {
+	b.args[slices.Index(b.args, "-channel")+1] = strings.TrimPrefix(list, ",")
+}
+
+// loseSavesAfterClose fails every file write once GitHub has been asked to
+// close an issue, as a stop right after the close would.
+func (b *resolveBench) loseSavesAfterClose(t *testing.T) func() {
+	t.Helper()
+	saved := syncFile
+	syncFile = func(f *os.File) error {
+		if f.Name() != b.spy.dir && count(b.gh.methods, "PATCH ") > 0 {
+			return errors.New("disk full")
+		}
+		return saved(f)
+	}
+	restore := func() { syncFile = saved }
+	t.Cleanup(restore)
+	return restore
+}
+
+// noticeBench is a bench whose summary notice is open on ntfy's public
+// relay and GitHub; restoring the owner's server clears it.
+func noticeBench(t *testing.T) *resolveBench {
+	t.Helper()
+	b := newResolveBench(t, "ntfy")
+	// No session close, so there is no summary delivery to save the forget.
+	writeRun(t, b.spy.dir, haltedEntries(t)[:2])
+	b.args = append(b.args, "-summary")
+	delete(b.settings, "TI_NTFY_SERVER")
+	b.fire(t, 0, false)
+	b.want(t, "public relay", noticeTitle, true)
+	b.settings["TI_NTFY_SERVER"] = "https://" + ntfyHost
+	return b
 }
 
 func (b *resolveBench) fire(t *testing.T, n int, fail bool) string {
@@ -132,14 +170,7 @@ func TestAFlexResolveClosesNoIssueUntilItsForgetIsSaved(t *testing.T) {
 const noticeTitle = "daily summary has no channel"
 
 func TestASummaryNoticeResolveClosesNoIssueUntilItsForgetIsSaved(t *testing.T) {
-	b := newResolveBench(t, "ntfy")
-	// No session close, so there is no summary delivery to save the forget.
-	writeRun(t, b.spy.dir, haltedEntries(t)[:2])
-	b.args = append(b.args, "-summary")
-	delete(b.settings, "TI_NTFY_SERVER")
-	b.fire(t, 0, false)
-	b.want(t, "public relay", noticeTitle, true)
-	b.settings["TI_NTFY_SERVER"] = "https://" + ntfyHost
+	b := noticeBench(t)
 	restore := failAccountSaves(t, b.spy.dir)
 	b.fire(t, 1, true)
 	restore()
@@ -246,7 +277,7 @@ func TestOneFailedSaveBeforeTheClosesHoldsEveryCloseOfTheFiring(t *testing.T) {
 			for _, title := range titles {
 				b.want(t, fault+" failed", title, true)
 			}
-			if !strings.Contains(out, noForgottenClose+", nor any other issue") || len(b.relay.to("ping.test")) != 1 {
+			if !strings.Contains(out, noForgottenClose+", nor any Flex, summary-notice or acknowledged issue, at this firing") || len(b.relay.to("ping.test")) != 1 {
 				t.Fatalf("want a held-close log and no new heartbeat: %q", out)
 			}
 			st, err := loadFiringState(b.state)
@@ -290,8 +321,9 @@ func TestOneFailedSaveBeforeTheClosesHoldsEveryCloseOfTheFiring(t *testing.T) {
 }
 
 // Lose every write after GitHub closes the issue. The record the next
-// firing loads must already let the phone page a new incident (ADR 0019,
-// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
+// firing loads must already let the phone page a new incident, which also
+// opens its own issue (ADR 0019, "Alerting"; alerts-and-dashboard.md, "How
+// an issue closes").
 func TestAResolveCloseWhoseLastSaveFailedIsOnlyClosedAgain(t *testing.T) {
 	for _, fault := range []string{"fault ended", "fault back, phone paged"} {
 		t.Run(fault, func(t *testing.T) {
@@ -327,7 +359,11 @@ func TestAResolveCloseWhoseLastSaveFailedIsOnlyClosedAgain(t *testing.T) {
 				pages++
 			}
 			b.fire(t, 2, false)
-			b.want(t, "next firing", readingTitle, false)
+			if back {
+				b.want(t, "next firing", readingTitle, false, true)
+			} else {
+				b.want(t, "next firing", readingTitle, false)
+			}
 			if count(b.gh.methods, "PATCH ") != 1 {
 				t.Fatal("GitHub was asked to close twice")
 			}
@@ -342,4 +378,99 @@ func TestAResolveCloseWhoseLastSaveFailedIsOnlyClosedAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitHub alone: a close the last save lost is no delivery of the alert's
+// next incident, which opens its own issue (ADR 0019, "Alerting": once per
+// incident; alerts-and-dashboard.md, "How an issue closes").
+func TestAPendingCloseIsNoDeliveryOfTheNextIncident(t *testing.T) {
+	for _, alert := range []string{"reading", "notice"} {
+		t.Run(alert, func(t *testing.T) {
+			var b *resolveBench
+			title := readingTitle
+			if alert == "reading" {
+				b = newResolveBench(t, "")
+				b.startReader(t)
+				b.fire(t, 0, false)
+				b.want(t, "first incident", title, true)
+				b.reading(t)
+			} else {
+				title = noticeTitle
+				b = noticeBench(t)
+			}
+			restore := b.loseSavesAfterClose(t)
+			b.fire(t, 1, true)
+			restore()
+			b.want(t, "lost final save", title, false)
+			if alert == "reading" {
+				if err := os.Remove(b.ledger + ".status.json"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				b.channels("," + issuesChannel)
+			}
+			b.fire(t, 2, false)
+			b.want(t, "next incident", title, false, true)
+		})
+	}
+}
+
+// GitHub left out while the alert ends keeps its delivery, so the first
+// firing with GitHub back closes the issue (alerts-and-dashboard.md, "How an
+// issue closes").
+func TestALeftOutGitHubKeepsItsDeferredClose(t *testing.T) {
+	for _, alert := range []string{"reading", "notice"} {
+		t.Run(alert, func(t *testing.T) {
+			var b *resolveBench
+			title, phones := readingTitle, "ntfy,pushover"
+			if alert == "reading" {
+				b = newResolveBench(t, phones)
+				b.startReader(t)
+				b.fire(t, 0, false)
+				b.want(t, "first incident", title, true)
+				b.reading(t)
+			} else {
+				title, phones = noticeTitle, "ntfy"
+				b = noticeBench(t)
+			}
+			b.channels(phones)
+			b.fire(t, 1, false)
+			b.want(t, "GitHub left out", title, true)
+			b.channels(phones + "," + issuesChannel)
+			b.fire(t, 2, false)
+			b.want(t, "GitHub back", title, false)
+			if keeps(t, b.state, report.FlexReadingMissingKey("boost")) || keeps(t, b.state, summaryNoChannelPrefix) {
+				t.Fatal("closed GitHub delivery still recorded")
+			}
+		})
+	}
+}
+
+// A close already pending from an earlier firing waits while every account
+// save fails, even when the folder flush works (alerts-and-dashboard.md,
+// "How an issue closes").
+func TestAPendingForgottenCloseWaitsWhileTheAccountSavesFail(t *testing.T) {
+	b := newResolveBench(t, "ntfy")
+	record := filepath.Join(b.spy.dir, "pending.json.incomplete-read")
+	writeFileT(t, record, "[]")
+	b.args = append(b.args, "-incomplete-read", record)
+	b.fire(t, 0, false)
+	b.want(t, "first incident", unreadableNotice, true)
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	token := b.settings["TI_GITHUB_ISSUES_TOKEN"]
+	b.settings["TI_GITHUB_ISSUES_TOKEN"] = ""
+	b.fire(t, 1, true)
+	b.settings["TI_GITHUB_ISSUES_TOKEN"] = token
+	b.want(t, "GitHub set aside", unreadableNotice, true)
+	restore := failAccountSaves(t, b.spy.dir)
+	out := b.fire(t, 2, true)
+	restore()
+	b.want(t, "saves failed", unreadableNotice, true)
+	if !strings.Contains(out, noForgottenClose) {
+		t.Errorf("held close missing from log: %q", out)
+	}
+	b.fire(t, 3, false)
+	b.want(t, "retry", unreadableNotice, false)
 }
