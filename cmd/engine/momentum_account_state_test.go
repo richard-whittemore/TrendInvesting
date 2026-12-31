@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,7 +138,7 @@ func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
 	return crash
 }
 
-func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string) {
+func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string) error {
 	t.Helper()
 	before := bytes.Clone(s.log.Bytes())
 	flushed := len(s.sink.flushed)
@@ -146,6 +147,7 @@ func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string)
 	if _, ok := s.rec.Committed(in.ID); ok || !s.rec.Failed() || len(out) != 0 || !bytes.Equal(before, s.log.Bytes()) || len(s.sink.flushed) != flushed {
 		t.Fatal("failed group committed or released a prefix")
 	}
+	return err
 }
 
 // Input three must leave the committed group through input two byte-identical,
@@ -164,7 +166,7 @@ func (s *openingStream) refuseThird(t *testing.T) {
 		in = s.calendar(t, 3)
 		in.ID = "next-calendar"
 	}
-	s.noCommit(t, in, reason)
+	_ = s.noCommit(t, in, reason)
 	if s.probe.cause != nil || len(s.probe.builds) != 2 || s.probe.builds[1].Input.Sequence != 3 {
 		t.Fatalf("input three never reached construction: %v", s.probe.cause)
 	}
@@ -322,7 +324,7 @@ func checkAcceptedStops(t *testing.T, f startFixture, reason string) *openingStr
 	t.Helper()
 	s := newOpeningStream(t, f, false)
 	s.apply(t, s.inputs[0])
-	s.noCommit(t, s.inputs[1], reason)
+	_ = s.noCommit(t, s.inputs[1], reason)
 	if s.probe.cause != nil || len(s.probe.prefix) != 1 || s.probe.prefix[0].Type != event.RunApprovalAcceptedEventType || len(s.probe.builds) != 1 {
 		t.Fatal("approval never accepted at Apply")
 	}
@@ -419,6 +421,14 @@ func TestMomentumAcceptedStopResume(t *testing.T) {
 			} else if errors.As(err, &divergence) || !strings.Contains(trace.output.String(), "resumed 1 record(s)") {
 				t.Fatalf("expected a successful configuration replay before retrying approval: %v", err)
 			}
+			sink := &trace.sink
+			if !slices.Equal(sink.calls, []string{"write", "sync", "write", "sync"}) {
+				t.Fatalf("want only the header and configuration written and flushed, got %v", sink.calls)
+			}
+			checkStartWrites(t, sink, readStart(t, config, false, true))
+			if len(sink.flushed) != 2 || !bytes.Equal(sink.flushed[0], sink.writes[0]) || !bytes.Equal(sink.flushed[1], config) {
+				t.Fatal("expected the header alone at the first flush and configuration only at the last")
+			}
 			if !bytes.Equal(readFile(t, o.resumePath), source) || !bytes.Equal(readFile(t, o.logPath), config) || strings.Contains(trace.output.String(), "listening on ") {
 				t.Fatal("resume changed the source, committed past configuration or started serving")
 			}
@@ -439,7 +449,7 @@ func TestMomentumFirstState(t *testing.T) {
 	for _, kind := range []string{"dry", "dry_cash_account"} {
 		t.Run(kind, func(t *testing.T) { replayMomentumOpening(t, dryMomentumOpening(t, kind == "dry_cash_account")) })
 	}
-	t.Run("accepted_first", func(t *testing.T) { checkAcceptedStops(t, firstFixture(t, "momentum", "empty"), unestablishedBook) })
+	t.Run("refused/accepted_first", func(t *testing.T) { checkAcceptedStops(t, firstFixture(t, "momentum", "empty"), unestablishedBook) })
 	for _, kind := range []string{"halted_unscoped", "degraded_scoped"} {
 		t.Run("incident_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "restored incident") })
 	}
@@ -484,7 +494,7 @@ func refuseMomentumStart(t *testing.T, kind string) {
 	if !s.probe.reject {
 		late := s.inputs[1]
 		late.Sequence = 3
-		s.noCommit(t, late, "no usable starting state")
+		_ = s.noCommit(t, late, "no usable starting state")
 		if len(s.probe.applied) != 2 || len(s.probe.builds) != 1 {
 			t.Fatal("late approval reached handler or builder")
 		}
@@ -493,7 +503,7 @@ func refuseMomentumStart(t *testing.T, kind string) {
 
 func TestMomentumBookState(t *testing.T) {
 	for _, kind := range []string{"empty", "holdings_d7f"} {
-		t.Run("opening/"+kind, func(t *testing.T) {
+		t.Run("refused/opening/"+kind, func(t *testing.T) {
 			f := firstFixture(t, "momentum", "empty")
 			f.approval.ApprovedAt = f.approval.ApprovedAt.Add(123456789 * time.Nanosecond)
 			if kind == "empty" {
@@ -534,7 +544,7 @@ func TestMomentumBookState(t *testing.T) {
 					TotalCash: 10000, SettledCash: new(10000.0)})
 			}
 			in.PayloadHash = event.HashPayload(in.Payload)
-			s.noCommit(t, in, "cannot state this input")
+			_ = s.noCommit(t, in, "cannot state this input")
 			if len(s.probe.builds) != 1 || s.probe.cause != nil {
 				t.Fatalf("input did not apply successfully: %v", s.probe.cause)
 			}
@@ -587,9 +597,12 @@ func TestMomentumOpeningRefusesAmbiguousKeys(t *testing.T) {
 			if kind == "refused_approval" {
 				reason = "build account state for " + in.ID + ": " + in.Type + " payload: " + reason
 			}
-			s.noCommit(t, in, reason)
+			err := s.noCommit(t, in, reason)
 			if len(s.probe.builds) != 1 || (kind == "dry") != (s.probe.cause == nil) {
 				t.Fatalf("input did not reach the builder with the handler's outcome: %v", s.probe.cause)
+			}
+			if s.probe.cause != nil && !errors.Is(err, s.probe.cause) {
+				t.Fatalf("lost handler error %v in %v", s.probe.cause, err)
 			}
 			if kind == "armed_calendar" {
 				requireText(t, s.probe.cause, "before the owner's approval")
