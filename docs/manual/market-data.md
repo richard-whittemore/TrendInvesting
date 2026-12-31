@@ -222,9 +222,13 @@ that has not appeared before. Only the last page omits `next_url`. If
 page 300 still points to another page, the job refuses the whole answer.
 It refuses it the same way, before asking for another page, once the pages
 of one request add up to more than 256 MiB as downloaded ("exceeded
-268435456 bytes"). That bounds one answer's downloads; the pages kept in
-memory once read are a few times larger, so the bound is on the order of a
-gigabyte, not 256 MiB.
+268435456 bytes"). That bounds one answer's downloads. The whole market's
+splits and dividends are not kept in memory as they arrive: each page's rows
+are written to a temporary file and the recording is written from it
+("Memory the data job needs", below). For the other paged requests (one
+instrument's bars and dividends, the listings) the pages are kept in memory
+once read, and those are a few times larger, so their bound is on the order
+of a gigabyte, not 256 MiB.
 It checks ticker symbols and types on listings and the requested adjustment
 on each instrument's daily bars.
 
@@ -1008,6 +1012,48 @@ and a test holds the extra memory that 40,000 other listings' action rows
 may add under 2 MiB on Boost's daily firing, its rerun and the momentum
 stream.
 
+Fetching a window's splits and dividends holds about two pages of the
+answer at a time, whatever its length. As each page arrives and passes its
+checks, its rows are written to a temporary file in the data directory (the
+system's temporary directory if the data directory does not exist yet), one
+row per line, which has no name on disk, so a job that dies leaves nothing
+behind. Once the whole answer has arrived the recording is written from that
+file, the same bytes and digest as before, and installed as every recording
+is ("When a file is installed", above). A refusal at any page installs
+nothing, as before, and the temporary file goes with it. Fetching and
+recording a synthetic 20-page answer of 390,000 dividends (a 50.3 MB
+recording) peaks at about 24 MB, with or without a 429 retry in the middle;
+holding every page until the write, as before 2026-12-31, peaked at about
+190 MB. The temporary file is about the size of the recording, so the data
+directory's disk briefly holds both.
+
+The job keeps its own count and SHA-256 of what it wrote to the temporary
+file, and checks the file against them as it writes the recording. A file
+that has lost a row, gained one, had a value changed or ends partway through
+a row is refused as corrupt ("the row spool does not hold the rows added to
+it") and that recording is never installed. The two kinds are installed one
+after the other, splits first, so a refused dividend file leaves the
+window's splits recording installed and unchanged. A retry for the same
+window verifies and keeps that recording and fetches only the missing
+dividends. A different window can require both requests.
+
+When writing the temporary file, the job refuses a row if any key or value
+has a non-built-in type, including a subclass of a built-in type. It also
+refuses more than 61 nested containers, counting the row itself as the first:
+the recording file puts each row inside three more (the file's object, its
+`record` and the row list), and a file nested more than 64 levels deep is
+refused (below), so a deeper row is refused as it arrives rather than after
+the whole answer has been fetched.
+
+A single row larger than the 1 MiB value limit (below) is refused with the
+same message as without the temporary file. The job writes and copies its
+text a piece at a time, even when one string is that long or only the spaces
+after commas and colons take the recording's row over the limit. To write
+fields in canonical order, the job sorts references to their names. The
+extra memory grows with the number of fields in each object still being
+written. Spooling a synthetic row with 125,000 fields in one nested object
+peaks at about 1.2 MB beyond the decoded page.
+
 **Time spent reading actions.** Each stream encoding makes two passes over
 each action recording, one to find the ids it needs and one to read their
 rows. Each pass counts the nesting once before streaming (below). On a
@@ -1064,7 +1110,11 @@ recording is one text with no list of rows, so it is always read whole). A
 backfill that finds a session's grouped bars already recorded, on disk or
 written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
-148 MB).
+148 MB). A window recording another job wrote first must also be that
+kind's recording of that window: one whose `kind`, `from` or `session`
+differs from the window its file name stands for is refused as corrupt
+("is not the dividends recording of ..."), even with a valid digest, and
+the job stops for a person; the other kind's recording is still kept.
 
 **Row-by-row verification and replay use the same recording checks.**
 Before streaming action windows, screener rows or grouped bars, the job
@@ -1119,13 +1169,13 @@ about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 
 (the two years from 2025-01-02), where before it grew with the history, to
 about 1.1 GB at only 150 sessions. The budget is 100 MB for the job.
 Fetching and recording 390,000 synthetic dividends (20 pages, 50.3 MB on
-disk) peaked above that budget at about 190 MB of Python memory because
-the job still holds all the parsed rows until the write and cannot yet save
-each page to disk as it arrives. Retrying the eleventh page after a 429
-gave the same peak, well within the extra page (10 MiB) the test allows.
-The peak grows with the answer, at about 3.7 times its size on disk, so
-fetching the server's two-year dividend recording (96 MB, above) would peak
-at roughly 350 MB of Python memory.
+disk) now peaks at about 24 MB of Python memory, with or without a 429
+retry of the eleventh page, because each page's rows are saved to disk as
+they arrive (above). Historical measurement: until 2026-12-31 the job held
+all the parsed rows until the write, and the same fetch peaked at about
+190 MB, above the budget, growing with the answer at about 3.7 times its
+size on disk (roughly 350 MB for the server's two-year dividend recording,
+96 MB, above).
 The 477 MB measured on the server on 2026-12-01 was before the job read those
 recordings a row at a time. The batch jobs are still the kernel's first
 victims when memory runs out ([the

@@ -4,6 +4,7 @@ Fail closed (AGENTS.md, docs/manual/ibkr-adapter.md, "The margin ratio").
 Judge parsed adapter entries on their content alone. Only a stop needs the
 engine's log and handover evidence, and neither can change the verdict.
 """
+import io
 import json
 import math
 import os
@@ -12,7 +13,7 @@ from decimal import Decimal
 
 import relay
 import urgent_snapshot
-from delivery import DeliveryRecordInvalid
+from delivery import DeliveryRecordInvalid, _pending_text
 from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, margin_pair_problems
 from values import is_unset_figure
 from wire import kinds
@@ -249,6 +250,13 @@ def _problem(item, where, zero_rule=True):
             return f"zero rule: {', '.join(zeros)} (excess_liquidity={excess}, {net_field}={nl})"
         if problems:
             return f"ratio rule: {', '.join(problems.values())} (excess_liquidity={excess}, {net_field}={nl})"
+    # The adapter queues a margin reading only as an ordinary outbox entry,
+    # so a staged copy, a run tag or an envelope is refused here, before
+    # resume can finish a move and strike it or cleanup can drop it unjudged
+    # (fail closed, AGENTS.md; docs/manual/ibkr-adapter.md, "Never late").
+    if where != "pending" and kinds.MARGIN_READING[0] in (_content(item, where)[0], item.get("event_type")) and (
+            where == "staged" or tuple(sorted(item)) != relay.OUTBOX_FIELDS):
+        return "cannot be judged: a margin reading is never part of a stream batch"
     # After the margin checks, so a more specific refusal is kept: an extra
     # snapshot's input is known by its type, ID and recorded identity
     # together, by the one rule its clean-up strikes by (urgent_input), and
@@ -279,7 +287,133 @@ def _shown_id(ident):
     return relay._shown_name(ident) if relay._is_text(ident) else "no usable ID"
 
 
-def start_refusals(pending, outbox, delivery):
+def _saved_text(pending):
+    """Only a missing pending file counts as absent (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    try:
+        return _pending_text(pending)
+    except UnicodeDecodeError as err:
+        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}") from None
+    except OSError as err:
+        raise relay.OutboxInvalid(f"pending {pending.path} could not be read: {err}") from err
+
+
+def _states_exactly(item, text):
+    """Whether text, the saved copy item was read from, states each number exactly as item's float holds it.
+
+    A saved number whose text states more than its float holds (0.0049999999999999999999
+    reads as 0.005) reads the same as the commit, so a refused copy is shown as
+    committed with the same content only when its own text is read exactly, as
+    cleanup reads it; any other text, or one that no longer reads as item,
+    leaves the commit unjudged (fail closed, AGENTS.md; ADR 0019;
+    docs/manual/ibkr-adapter.md, "Never late").
+    The loaders have already checked repeated fields (relay._stated_once).
+    """
+    if text is None:
+        return False
+    try:
+        return relay._same_json(relay.engine_log.exact_loads(text), item)
+    except (ValueError, RecursionError, TypeError, OverflowError):
+        return False
+
+
+def _pending_at_start(pending):
+    """Use the same text for judgment and handover (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+    text = _saved_text(pending)
+    waiting = pending._read_input(io.StringIO(text)) if text is not None else None
+    if _saved_text(pending) != text:
+        raise relay.OutboxInvalid(f"pending {pending.path} changed while it was read")
+    if isinstance(waiting, dict):
+        # The engine matches ID and id as one name (ADR 0015). Check before
+        # choosing a commit, even when the last ID's figures would pass.
+        pairs = json.loads(text, object_pairs_hook=relay.engine_log._Pairs)
+        fault = relay.engine_log._key_fault(pairs, relay._shown_name)
+        if fault:
+            raise relay.OutboxInvalid(f"pending {pending.path} {fault}")
+    return waiting, text
+
+
+# The pending inputs whose figures a later save or comparison relies on
+# (docs/manual/ibkr-adapter.md, "The margin ratio"; ADR 0019).
+_FINANCIAL = (kinds.MARGIN_READING[0], BROKER_SNAPSHOT_TYPE, kinds.ACCOUNT_SNAPSHOT[0], kinds.RECONCILIATION[0])
+
+
+def _key_fault_anywhere(value):
+    """The first engine field-name fault (engine_log._key_fault) in any object at any depth of value, else None.
+
+    The engine matches field names case-insensitively in every object it
+    decodes, a position or open-order row as much as the envelope (ADR 0015).
+    """
+    if isinstance(value, relay.engine_log._Pairs):
+        fault = relay.engine_log._key_fault(value, relay._shown_name)
+        return fault or next((f for f in (_key_fault_anywhere(v) for _, v in value) if f), None)
+    if isinstance(value, list):
+        return next((f for f in map(_key_fault_anywhere, value) if f), None)
+    return None
+
+
+def _exact_financial_text(path, text):
+    """Refuse (relay.OutboxInvalid) a pending financial input's text unless every name and number is read as stated.
+
+    Each object at any depth names each field once under the engine's
+    case-insensitive match, and each finite number's float is the decimal its text
+    states: a later save writes the float, so an inexact figure would be
+    recorded rounded (fail closed, AGENTS.md; ADR 0015; ADR 0019;
+    docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    try:
+        fault = _key_fault_anywhere(json.loads(text, object_pairs_hook=relay.engine_log._Pairs))
+    except RecursionError:
+        fault = "is nested too deeply to check its field names"
+    if fault:
+        raise relay.OutboxInvalid(f"pending {path} {fault}")
+    try:
+        json.loads(text, parse_float=_finite_exact, parse_int=_whole_exact)
+    except relay.engine_log.Inexact as err:
+        token, value = err.args
+        token = token if len(token) <= 40 else f"{token[:40]}\u2026 ({len(token)} characters)"
+        raise relay.OutboxInvalid(f"pending {path} states the number {token} that the adapter cannot hold exactly: "
+                                  f"as a float it reads as {value!r}, so the amount it states cannot be "
+                                  "verified") from None
+
+
+def _finite_exact(token):
+    """engine_log's exact float, except that a number past a float's range reads as its infinity.
+
+    This check does not refuse that number. In a judged field its own
+    figure check names the refusal; in a field the guard does not judge it
+    passes here and is stopped later, when its queued copy cannot be
+    written (relay.FileNotEncodable), so it is never saved rounded (ADR
+    0019; docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    try:
+        return relay.engine_log._exact_float(token)
+    except relay.engine_log.Inexact as err:
+        if math.isfinite(err.args[1]):
+            raise
+        return err.args[1]
+
+
+def _whole_exact(token):
+    """A whole JSON number, or Inexact when its float, which the engine reads, is not that number.
+
+    The engine reads every JSON number as a float64, so a whole number such
+    as 2**53 + 1 would be read, and later saved, as its neighbour. Unlike a
+    decimal past a float's range, a whole number past it is read here as an
+    exact integer, so no later write refuses it as an infinity: it is
+    refused here, as reading as one (fail closed, AGENTS.md; ADR 0015; ADR
+    0019; docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    value = int(token)
+    try:
+        as_float = float(value)
+    except OverflowError:
+        raise relay.engine_log.Inexact(token, math.inf) from None
+    if as_float != value:
+        raise relay.engine_log.Inexact(token, as_float)
+    return value
+
+
+def start_refusals(pending, outbox, delivery, *, saved=None):
     """Keep refused content for comparison and all locations, including passing copies of the same ID."""
     refusals, locations = [], defaultdict(list)
     # Each ID's saved contents as JSON, across pending, outbox and staged: an
@@ -290,55 +424,68 @@ def start_refusals(pending, outbox, delivery):
     # (docs/manual/market-data.md, "What happens to the file").
     contents, held = defaultdict(set), {}
 
-    def judge(item, source, where):
+    def judge(item, source, where, text):
         ident = item.get("id")
+        exact = _states_exactly(item, text)
         if relay._is_text(ident):
             locations[ident].append(where)
             if source != "staged" or ident in contents:
-                contents[ident].add(relay._canonical_json(list(_content(item, source))))
+                contents[ident].add(relay._canonical_json(list(_content(item, source))) if exact else None)
         else:
             ident = None
         why = _problem(item, source)
         if why:
-            refusals.append(Refusal(ident, where, why, _content(item, source)))
+            refusals.append(Refusal(ident, where, why, _content(item, source) if exact else None))
+        return exact
 
-    # Read first, strictly: a settlement that cannot be read stops the start
+    # Read strictly: a settlement that cannot be read stops the start
     # before delivery.resume can finish a half-made move and strike its
     # entries (docs/manual/redelivery.md, "What can go wrong").
     pending.run_ended()
-    try:
-        waiting = pending.load()
-    except UnicodeDecodeError as err:
-        # Not UTF-8 stops as a refusal, so check_at_start adds the hand-over
-        # risk and the do-not-edit list (docs/manual/ibkr-adapter.md).
-        raise relay.OutboxInvalid(f"pending {pending.path} is not JSON: {err}") from None
-    if not isinstance(waiting, dict) and (waiting is not None or _pending_there(pending)):
+    waiting, text = _pending_at_start(pending) if saved is None else saved
+    if not isinstance(waiting, dict) and (text is not None or _pending_there(pending)):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing
         # file, and one lookup that cannot tell counts the file as there.
         where = f"pending {pending.path}"
         refusals.append(Refusal(None, where, f"cannot be judged: holds {_shown_value(waiting)}, not an input object",
                                 None))
     elif waiting is not None:
-        judge(waiting, "pending", f"pending {pending.path}")
-    for index, entry in enumerate(outbox.load(), 1):
-        judge(entry, "outbox", f"outbox {outbox.path} element {index}")
-        held[entry["id"]] = entry
+        # A repeated balance can hide a zero behind a passing value. Refuse
+        # the whole financial input before judging any of its figures
+        # (docs/manual/ibkr-adapter.md, "The margin ratio", ADR 0019).
+        financial = waiting.get("type") in _FINANCIAL
+        try:
+            relay._strict_loads(text)
+        except relay._StatedTwice as err:
+            if financial:
+                raise relay.OutboxInvalid(relay._stated_twice(pending.path, err)) from None
+            text = None  # Other inputs keep their own checks, but cannot prove a match.
+        judge(waiting, "pending", f"pending {pending.path}", text)
+        if financial and not refusals:
+            # A pending financial input the figures' checks pass is still
+            # refused whole unless its text reads as stated; one they refuse
+            # keeps its more specific refusal.
+            _exact_financial_text(pending.path, text)
+    for index, (entry, text) in enumerate(outbox.load_texts(), 1):
+        held[entry["id"]] = (entry, judge(entry, "outbox", f"outbox {outbox.path} element {index}", text))
 
-    def staged(entry, path, line):
+    def staged(entry, path, line, text):
         where = f"staged {path} line {line}"
-        judge(entry, "staged", where)
+        exact = judge(entry, "staged", where, text)
         # A staged copy and the outbox copy under one ID are one input only
-        # when they are equal as whole entries; otherwise which is right is
-        # a person's to decide (docs/manual/redelivery.md, "What can go wrong").
-        other = held.get(entry["id"])
-        if other is not None and not relay._same_json(entry, other):
+        # when they are equal as whole entries, each read from its own text
+        # exactly (a float can round a decimal difference away); otherwise
+        # which is right is a person's to decide (docs/manual/redelivery.md,
+        # "What can go wrong"; fail closed, AGENTS.md).
+        other, other_exact = held.get(entry["id"], (None, False))
+        if other is not None and not (exact and other_exact and relay._same_json(entry, other)):
             refusals.append(Refusal(entry["id"], where, "cannot be judged: its copies disagree", None))
             contents[entry["id"]].add(None)
 
     if delivery is not None:
-        delivery.scan_staged_at_start(staged)
-    refusals[:] = [r._replace(content=None) if r.ident is not None and len(contents[r.ident]) > 1 else r
-                   for r in refusals]
+        delivery.scan_staged_at_start(staged, texts=True)
+    refusals[:] = [r._replace(content=None) if r.ident is not None and (
+        len(contents[r.ident]) > 1 or None in contents[r.ident]) else r for r in refusals]
     # Validate before delivery.resume can strike entries (docs/manual/redelivery.md).
     # On a margin refusal _handover reports damaged records alongside the refusal.
     if not refusals:
@@ -484,12 +631,18 @@ def check_while_running(pending, outbox, delivery=None):
 
 
 def _log_view(refusal, committed):
-    # No content: the refusal's copies differ, or none can be read whole.
-    if committed is None or refusal.ident is None or refusal.content is None:
+    if committed is None or refusal.ident is None:
         return "could not be judged against the engine log"
-    saved = committed.get(refusal.ident)
-    if saved is None:
+    saved = committed.get(refusal.ident, [])
+    # The log can establish multiplicity even when the saved copy cannot
+    # establish content (ADR 0027 section 4).
+    if len(saved) > 1:
+        return "committed more than once, could not be judged against the engine log"
+    if refusal.content is None:
+        return "could not be judged against the engine log"
+    if not saved:
         return "absent from the engine log on the first read"
+    saved = saved[0]
     if relay._same_json([saved.event_type, saved.schema_version, saved.payload], list(refusal.content)):
         return "committed, same content"
     return "committed, other content"
@@ -574,10 +727,30 @@ def _trusted_log(path):
     return log
 
 
-def _handover(pending, path, current, unread=None):
+_MORE_THAN_ONE = object()
+
+
+def _only_sequence(log, ident):
+    """The sequence of ident's one commit in log, None when absent, _MORE_THAN_ONE when committed more than once.
+
+    The releases of one commit cannot speak for another under the same ID,
+    so more than one sends the person to IBKR (fail closed, AGENTS.md; ADR
+    0027 section 4).
+    """
+    found = [i.sequence for i in log.inputs if i.id == ident]
+    if len(found) > 1:
+        return _MORE_THAN_ONE
+    return found[0] if found else None
+
+
+def _handover(pending, path, current, text, unread=None):
     """Describe all orders for the waiting input, including any a failed record leaves in doubt."""
+    # Never select a commit by a replacement ID or the last of two IDs
+    # (ADR 0027 section 4; docs/manual/ibkr-adapter.md, "The margin ratio").
     try:
-        waiting = pending.load()
+        if _saved_text(pending) != text:
+            return f"pending {pending.path} changed before released orders could be checked; {_CHECK_ANY}"
+        waiting = pending._read_input_strict(io.StringIO(text)) if text is not None else None
     except (ValueError, OSError) as err:
         return f"pending input could not be read to check released orders: {err}; {_CHECK_ANY}"
 
@@ -587,10 +760,10 @@ def _handover(pending, path, current, unread=None):
         pending.decisions()
     except (relay.HandoverRecordInvalid, OSError, UnicodeError) as err:
         warning = f"handover marks could not be read: {err}. "
-    if waiting is None:
+    if text is None and not _pending_there(pending):
         return warning.rstrip()
     if not isinstance(waiting, dict):
-        return warning + f"pending {pending.path} is not an input object: released orders could not be checked"
+        return warning + f"pending {pending.path} is not an input object; {_CHECK_ANY}"
     ident = waiting.get("id")
     if not relay._is_text(ident):
         return warning + f"pending {pending.path} has no usable ID to check for released orders; {_CHECK_ANY}"
@@ -600,7 +773,9 @@ def _handover(pending, path, current, unread=None):
         return warning + f"{prefix}: released orders could not be judged against the engine log{why}; {_CHECK_ANY}"
 
     unsent = ()
-    sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
+    sequence = _only_sequence(current, ident)
+    if sequence is _MORE_THAN_ONE:
+        return warning + f"{prefix}: committed more than once in the engine log; {_CHECK_ANY}"
     if sequence is None:
         try:
             earlier = relay.earlier_run(pending, path)
@@ -621,14 +796,20 @@ def _handover(pending, path, current, unread=None):
             current = _trusted_log(os.path.join(os.path.dirname(path), earlier.log))
         except (relay.ResolveRefused, OSError) as err:
             return warning + f"{prefix}: its log could not be read for released orders: {err}; {_CHECK_ANY}"
-        sequence = next((i.sequence for i in current.inputs if i.id == ident), None)
-        if earlier.input_id != ident or sequence is None:
+        sequence = _only_sequence(current, ident)
+        if earlier.input_id != ident or sequence is None or sequence is _MORE_THAN_ONE:
             return warning + f"{prefix}: its log no longer confirms the committed input; {_CHECK_ANY}"
         unsent = earlier.unsent
 
-    orders = [r.payload["client_order_id"] for r in current.released
-              if r.sequence == sequence and isinstance(r.payload, dict) and r.payload.get("send") is True
-              and relay._is_text(r.payload.get("client_order_id"))]
+    released = [r.payload for r in current.released if r.sequence == sequence]
+    # A release this check cannot read (no object payload, no boolean send,
+    # or a send without a text client order ID, as relay._release_fault
+    # judges a reply's) could be an order sent, so none of the input's
+    # releases is read as the whole list (ADR 0027 section 4, fail closed).
+    if not all(isinstance(p, dict) and type(p.get("send")) is bool
+               and (not p["send"] or relay._is_text(p.get("client_order_id"))) for p in released):
+        return warning + f"{prefix}: its log holds a release the adapter cannot read; {_CHECK_ANY}"
+    orders = [p["client_order_id"] for p in released if p["send"]]
     # Discovery omits sent and broker-confirmed orders. The reread must still
     # account for everything it did find (ADR 0027 section 4, fail closed).
     if any(cid not in orders for cid, _ in unsent):
@@ -644,33 +825,48 @@ def _handover(pending, path, current, unread=None):
 
 
 def check_at_start(pending, outbox, delivery, engine_log_path):
-    """Stop before any cleanup or retry. A loader's own error always comes first."""
+    """Stop before any cleanup or retry. A loader's own error always comes first.
+
+    A pass judges the pending text this check read and keeps none of it:
+    the retry reads the file again, and a file replaced between the two
+    reads is not judged here (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
     failed_load = None
+    saved = None
     try:
-        refusals, locations = start_refusals(pending, outbox, delivery)
+        saved = _pending_at_start(pending)
+        refusals, locations = start_refusals(pending, outbox, delivery, saved=saved)
     except (relay.OutboxInvalid, relay.HandoverRecordInvalid, DeliveryRecordInvalid, json.JSONDecodeError) as err:
         failed_load = err
     else:
         if not refusals:
             return
 
-    unread = None
-    try:
-        current = _trusted_log(engine_log_path)
-    except (relay.ResolveRefused, OSError) as err:
-        current, unread = None, err
+    current = unread = None
+    if saved is not None:
+        try:
+            current = _trusted_log(engine_log_path)
+        except (relay.ResolveRefused, OSError) as err:
+            unread = err
 
     if failed_load is not None:
         lines = [str(failed_load)]
     else:
-        committed = {i.id: i for i in current.inputs} if current is not None else None
+        committed = None
+        if current is not None:
+            committed = defaultdict(list)
+            for i in current.inputs:
+                committed[i.id].append(i)
         lines = ["Saved margin readings refused at start:"]
         for refusal in refusals:
             ident = _shown_id(refusal.ident)
             other = [where for where in locations[refusal.ident] if where != refusal.where]
             copies = "; also in " + ", ".join(other) if other else ""
             lines.append(f"{refusal.where}: {ident}: {refusal.why}; {_log_view(refusal, committed)}{copies}")
-    risk = _handover(pending, engine_log_path, current, unread)
+    if saved is None:
+        risk = f"pending input could not be read to check released orders: {failed_load}; {_CHECK_ANY}"
+    else:
+        risk = _handover(pending, engine_log_path, current, saved[1], unread)
     if risk:
         lines.append(risk)
     lines.append(_do_not_edit(pending, outbox, delivery))

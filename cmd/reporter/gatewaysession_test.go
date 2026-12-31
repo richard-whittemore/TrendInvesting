@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 const sessionDialog = "host ibc[1]: 2026-11-20 13:05:45:805 IBC: detected dialog entitled: Existing session detected; event=Opened"
@@ -237,7 +240,7 @@ func TestGatewaySessionSetAsideResolvesHealthyChannels(t *testing.T) {
 		return nil
 	}
 	at := tuesday(10, 0)
-	if err := target.sessionNotices(h, []time.Time{at}, true, "host", []sender{healthy}, []channelFault{{channel: "ntfy"}}, seen, sent, repeats, at, record); err != nil {
+	if err := target.sessionNotices(h, []time.Time{at}, true, "host", []sender{healthy}, []channelFault{{channel: "ntfy"}}, seen, sent, repeats, at, record, nil); err != nil {
 		t.Errorf("set-aside channel added a notice error: %v", err)
 	}
 	if len(healthy.alerts) != 1 || len(healthy.resolutions) != 1 {
@@ -247,7 +250,7 @@ func TestGatewaySessionSetAsideResolvesHealthyChannels(t *testing.T) {
 		t.Fatal("notice lost before set-aside channel could take delivery")
 	}
 	for i := 1; i <= 2; i++ {
-		if err := target.sessionNotices(h, nil, true, "host", []sender{healthy, returning}, nil, seen, sent, repeats, at.Add(time.Duration(i)*time.Minute), record); err != nil {
+		if err := target.sessionNotices(h, nil, true, "host", []sender{healthy, returning}, nil, seen, sent, repeats, at.Add(time.Duration(i)*time.Minute), record, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -322,4 +325,53 @@ func TestGatewaySessionSkippedFirstFiringDefersCursor(t *testing.T) {
 	if checks != 1 || len(p.alerts) != 0 {
 		t.Fatalf("first real read: checks=%d historical pages=%d", checks, len(p.alerts))
 	}
+}
+
+// A failed save never holds a session notice back: each goes, marked, and the
+// step returns the error (server.md, "When another login takes the Gateway's
+// session"; ADR 0019, "Alerting").
+func TestASessionNoticeIsDeliveredWhenTheCursorSaveFails(t *testing.T) {
+	g := newStandInGateway(t)
+	g.ibc(stamp(tuesday(9, 0), ibcCompleted), stamp(tuesday(9, 59), sessionDialog))
+	g.unit(0, "active", "running")
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	ntfy, incidents := gatewayDurableSenders()
+	d := newDurableDisk(t, path)
+	d.failTemp = func() bool { return true }
+	if err := gatewaySaveStep(t, g, path, tuesday(10, 0), nil, ntfy, incidents); !errors.Is(err, errSyntheticDisk) {
+		t.Fatalf("got %v, want the failed save", err)
+	}
+	if n := sessionNoticesTo(ntfy); n != 1 || !strings.HasPrefix(ntfy.alerts[0].Title, report.StateNotSavedTitle) {
+		t.Fatalf("ntfy notices %+v, want one marked", ntfy.alerts)
+	}
+	if len(incidents.resolutions) != 0 {
+		t.Fatalf("resolved %v on unsaved state", incidents.resolutions)
+	}
+}
+
+func TestALaterSessionNoticeIsDeliveredWhenAnEarlierRemovalSaveFails(t *testing.T) {
+	g := newStandInGateway(t)
+	second := strings.Replace(sessionDialog, "13:05:45:805", "13:05:50:805", 1)
+	g.ibc(stamp(tuesday(9, 0), ibcCompleted), stamp(tuesday(9, 58), sessionDialog), stamp(tuesday(9, 59), second))
+	g.unit(0, "active", "running")
+	path := filepath.Join(t.TempDir(), "gateway.json")
+	ntfy, incidents := gatewayDurableSenders()
+	d := newDurableDisk(t, path)
+	d.failTemp = func() bool { return len(incidents.resolutions) > 0 }
+	if err := gatewaySaveStep(t, g, path, tuesday(10, 0), nil, ntfy, incidents); !errors.Is(err, errSyntheticDisk) {
+		t.Fatalf("got %v, want the failed save", err)
+	}
+	if n := sessionNoticesTo(ntfy); n != 2 || !strings.HasPrefix(ntfy.alerts[1].Title, report.StateNotSavedTitle) {
+		t.Fatalf("ntfy notices %+v, want both, the second marked", ntfy.alerts)
+	}
+}
+
+func sessionNoticesTo(s *policyRecorder) int {
+	n := 0
+	for _, a := range s.alerts {
+		if a.Kind == "gateway-session" {
+			n++
+		}
+	}
+	return n
 }
