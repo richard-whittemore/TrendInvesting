@@ -198,9 +198,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   `repeated`. For inputs that record refusals, the last decision must be
   the input's version 1 mark if a refusal stops the run, or its version
   2 mark if the engine counted the input and then failed. Neither group
-  may contain an earlier mark or account state. A typed processing
-  failure must name the same input ID and type, even when wrapped or
-  joined with another error.
+  may contain an earlier mark or account state. Every typed processing
+  failure must name the current input's ID and type, even on the opening
+  configuration or a bar. Wrapped or joined failures must also agree
+  on whether the engine refused or counted the input.
   An earlier input's mark never counts. The recorder checks every stamped
   decision, even on the opening configuration or a failed bar that needs
   no mark. The first invalid decision stops recording before any of that

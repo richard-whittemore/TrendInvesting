@@ -1444,11 +1444,13 @@ checking that each order ID is a string. In each case the engine records
 no clearance and leaves the next instruction pending without a note.
 The log reads cleanly to its previous commit.
 
-Every processing failure in a wrapped or joined error must be non-nil,
-name the current input's ID and type, and agree on whether the engine
-refused or counted the input. The recorder uses the first processing
-failure for the mark reason. It keeps the original error and all its
-causes when it can inspect them safely.
+With account-state checks enabled, every processing failure must name
+the current input's ID and type, even on the opening configuration or
+a bar. If a wrapped or joined error contains several failures, they
+must agree on whether the engine refused or counted the input. When a
+mark is required, the first processing failure supplies its reason.
+The recorder keeps the original error and all its causes when it can
+inspect them safely.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
@@ -1487,6 +1489,12 @@ mark fails the check, the journal keeps any earlier release and leaves
 out both the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.
+
+Suppose the engine emits a valid mark for a stopping refusal or a
+counted input that failed. If a later decision fails to stamp, the
+recorder reports the final mark as missing alongside the stamp error.
+The journal keeps the valid mark, but only a fully stamped group can
+establish that it came last.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies
