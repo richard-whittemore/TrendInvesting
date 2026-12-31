@@ -577,7 +577,7 @@ class OwnerLinkTests(unittest.TestCase):
         before = self.entries()
         with mock.patch.object(relay.os, "fstat", reused_by_a_fifo), \
                 mock.patch.object(relay.PendingInput, "_read_run", side_effect=AssertionError("read")):
-            with self.assertRaisesRegex(relay.ResolveRefused, r"is not a regular file \(a link or a folder\?\)") as caught:
+            with self.assertRaisesRegex(relay.ResolveRefused, r"is not a regular file \(a FIFO or a device\?\)") as caught:
                 relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
         self.assertIn(self.pending.run_path, str(caught.exception))
         self.assertEqual(self.entries(), before)

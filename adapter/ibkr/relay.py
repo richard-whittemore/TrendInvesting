@@ -1130,8 +1130,10 @@ class PendingInput:
                 # O_NONBLOCK would let us read. Only a regular file is read
                 # (fail closed, AGENTS.md rule 5).
                 if not stat.S_ISREG(opened.st_mode):
-                    raise ResolveRefused("{} is not a regular file (a link or a folder?): the adapter's files are "
-                                         "never links; check the adapter's folder".format(path))
+                    # A link or a folder never reaches here (O_NOFOLLOW and
+                    # open refuse them), so the hint names what can.
+                    raise ResolveRefused("{} is not a regular file (a FIFO or a device?): the adapter's files are "
+                                         "regular files; check the adapter's folder".format(path))
                 return read(f)
         except OSError as err:
             if isinstance(err, FileNotFoundError) and inspected is None and path == self.path:
@@ -1374,8 +1376,10 @@ class PendingInput:
         The .run record is inspected without following a link (_owner_stat)
         and read only from that file (_read_for_owner), so a link, a FIFO or
         a folder there refuses as ResolveRefused before the command's first
-        write, and a FIFO is never opened (docs/manual/redelivery.md, "Who
-        runs the commands"; fail closed, AGENTS.md rule 5). An absent record
+        write. A FIFO there at the inspection is never opened; one put in its
+        place before the open is opened without waiting and refused before
+        anything is read (docs/manual/redelivery.md, "Who runs the commands";
+        fail closed, AGENTS.md rule 5). An absent record
         is None, as run_of reads it. The record is then read as run_of
         reads it.
         """
@@ -2997,7 +3001,11 @@ def earlier_run(pending, engine_log_path):
 
 
 def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
-    """earlier_run for waiting; owner reads the .run record as an owner command must (PendingInput.run_of_for_owner)."""
+    """earlier_run for waiting: an input the running log has not committed, sent to an earlier run (ADR 0027, the restart model).
+
+    owner reads the .run record only as the regular file inspected
+    (PendingInput.run_of_for_owner; fail closed, AGENTS.md rule 5).
+    """
     if waiting is None:
         return None
     input_id = waiting.get("id")
