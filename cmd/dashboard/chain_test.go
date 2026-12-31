@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 var sessions = time.Date(2024, time.January, 2, 21, 0, 0, 0, time.UTC)
@@ -216,7 +218,7 @@ func TestDashboardKeepsBothLogNamesForADamagedEarlierLog(t *testing.T) {
 // decision"), so such a log adds no equity or costs as an earlier run
 // either: it is the broken link, on the first read and on a read served
 // from the kept earlier logs alike (docs/manual/alerts-and-dashboard.md,
-// "Reading the page").
+// "The history across restarts").
 func TestDashboardRefusesAnEarlierLogHoldingAReconciliationResultAsAnInput(t *testing.T) {
 	dir := t.TempDir()
 	base := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
@@ -245,6 +247,45 @@ func TestDashboardRefusesAnEarlierLogHoldingAReconciliationResultAsAnInput(t *te
 	}
 	if wholeReads != 1 {
 		t.Fatalf("run1.log read whole %d times, want once: the second request must be served from the kept log", wholeReads)
+	}
+}
+
+// TestDashboardRefusesAReconciliationInputBeforeAnOversizedFinalFragment: an
+// earlier log's damage after its committed groups (a final fragment longer
+// than any line the writer writes) comes back beside them, so a
+// reconciliation result recorded as an input among them is still the
+// refusal the chain is told, with the damage beside it, on the first read
+// and the kept read alike (AGENTS.md rule 6;
+// docs/manual/alerts-and-dashboard.md, "The history across restarts").
+func TestDashboardRefusesAReconciliationInputBeforeAnOversizedFinalFragment(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	result := event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched",
+	}
+	writeRun(t, dir, "run1.log", approval("", ""), 0, base,
+		input(t, 0, at(1), event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "result:run1", result))
+	path := filepath.Join(dir, "run1.log")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(bytes.Repeat([]byte("x"), 8<<20+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, base, base); err != nil {
+		t.Fatal(err)
+	}
+	c := newLogCache(os.ReadFile, func(path string) (io.ReadCloser, error) { return os.Open(path) })
+	for _, read := range []string{"first read", "kept read"} {
+		_, err := c.earlier(path)
+		if !errors.Is(err, restart.ErrReconciliationAsInput) || !errors.As(err, new(*journal.LogDamageError)) {
+			t.Fatalf("%s: %v, want the reconciliation-input refusal with the damage beside it", read, err)
+		}
 	}
 }
 

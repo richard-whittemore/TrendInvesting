@@ -729,8 +729,14 @@ func (c *logCache) earlier(path string) (journal.Recovery, error) {
 		return journal.Recovery{}, err
 	}
 	kept := cachedLog{size: info.Size(), modified: info.ModTime(), recovery: report.ForHistory(recovery, c.benchmark), err: err}
-	if err == nil {
-		kept.refused = report.RefuseEntryReconciliation(recovery.Entries)
+	// Damage after the committed groups (an oversized final fragment) comes
+	// back beside them, so their refusal is checked too and wraps first:
+	// the chain gives the evidence-preservation stop, with the damage named
+	// beside it (AGENTS.md rule 6).
+	if refused := report.RefuseEntryReconciliation(recovery.Entries); refused != nil && err != nil {
+		kept.refused = fmt.Errorf("%w; %w", refused, err)
+	} else {
+		kept.refused = refused
 	}
 	c.mu.Lock()
 	c.histories[path] = kept
