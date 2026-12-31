@@ -198,6 +198,20 @@ class RecordTest(unittest.TestCase):
                 record.write(d, iwv)
                 self.assert_recording_refused(d, record.write(d, nasdaq), nasdaq["kind"])
 
+    def test_a_screener_download_with_a_duplicate_field_is_refused_and_nothing_is_written(self):
+        # The earlier value is the bad one, so a decoder keeping the last
+        # value would pass the rows' checks (docs/manual/market-data.md,
+        # "Sector labels").
+        good = screener(("A", "Energy"))
+        cases = {"symbol": good.replace('"symbol": "A"', '"symbol": " ", "symbol": "A"', 1),
+                 "rows": good.replace('"rows": [', '"rows": [{"symbol": " "}], "rows": [', 1)}
+        for field, body in cases.items():
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d:
+                get, _ = getter(iwv_csv(("A", "Energy", "Equity")), body)
+                with self.assertRaises(sectors.Unusable):
+                    sectors.record_sectors(d, D(2026, 3, 27), get=get, now=NOW)
+                self.assertEqual(os.listdir(d), [])
+
     def test_duplicate_iwv_fields_refuse_verification_and_replay_even_with_a_matching_digest(self):
         iwv, nasdaq = records([("A", "Energy", "Equity")], [("B", "Energy")])
         for field in ("record", "sha256", "body", "session"):

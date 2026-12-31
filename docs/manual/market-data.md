@@ -674,7 +674,8 @@ At download, verification and replay, every Nasdaq row must have a
 nonblank text `symbol`. At least one row must have a `sector` field.
 An individual row can omit it or supply `null` or empty text for no label.
 Any other value must be text. A bad row stops the download before either
-new file is installed. Verification and replay also reject duplicate JSON
+new file is installed. So does a screener download that repeats a JSON
+field anywhere, even if its last value would pass. Verification and replay also reject duplicate JSON
 fields anywhere in the IWV file, including the outer document and its
 `record` object, even if the last values match the digest.
 

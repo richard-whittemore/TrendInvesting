@@ -230,7 +230,10 @@ def _fetch_nasdaq(get, day, now):
     text, url = get(NASDAQ_URL)
     done = now()
     try:
-        body = json.loads(text)
+        # A repeated field is refused, not resolved to its last value, so the
+        # rows checked are the rows the screener sent
+        # (docs/manual/market-data.md, "Sector labels").
+        body = json.loads(text, object_pairs_hook=massive._unique_fields)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
     parse_nasdaq(body)
