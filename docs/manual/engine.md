@@ -1027,10 +1027,45 @@ affected.
 ## Account state in tests
 
 The installed engine does not yet write [account state decisions](../account-state-v1.md).
-In startup tests, Boost and Momentum use their usual handlers with a
-test builder for the account facts. The writer waits for the handler's
-result before recording whether the owner's approval took effect.
-The same checks apply on replay.
+In startup tests, the writer waits for the usual handler to finish before
+recording whether the owner's approval took effect. The same checks apply
+on replay.
+
+The Boost opening builder reads the handler's latch and order history
+and the risk gate's restrictions. A successful first bar in a dry run
+has no approval and no book. If Boost accepts an approval with a readable
+starting book and no incident in force, the daily and cumulative comparisons
+each get a separate copy of the owner's whole shares and total cash,
+including an explicit zero. Both comparisons use the approval time as
+their cutoff, including fractional seconds. The gate still has no
+snapshot. On a fresh run the prior log name and hash stay
+on the approval input. Neither comparison needs to follow that link
+when the owner supplies the book. Tests replay these starts byte for byte.
+
+A refused approval leaves both comparisons empty.
+
+Only the configuration remains for replay if the builder stops before
+commit. This happens on a refused first dry bar, a recovered decision
+or an accepted approval that needs a book from an earlier run. The
+builder also stops in these cases.
+
+- The first dry bar or a refused approval repeats a key or uses a
+  non-ASCII key, even inside a price view or the starting book. Recovery
+  would refuse the whole log.
+- The dry bar or accepted approval has a different configuration hash
+  or strategy version from this run. The build must match too.
+- The accepted approval names a source other than the engine.
+- The risk gate already took a margin reading, even if the alarm stayed clear.
+- The starting book's `currency` differs from `USD`, even in case.
+- Starting cash is [IBKR's unset marker of either sign or a nonzero
+  subnormal amount](ibkr-adapter.md#the-book-basis).
+- The handler already tracks a watched, undecided or rejected order.
+  The opening state has no orders to support those references.
+- An incident is still in force. Even with a new book, the builder
+  cannot establish what triggered the incident sale.
+
+Other tests still use synthetic account facts to check how the writer
+records inherited sales, Momentum and later inputs.
 
 - **Configuration alone** is still a start cut short. The log contains
   no account state or clean stop marker. A requested stop also writes
@@ -1052,7 +1087,7 @@ The same checks apply on replay.
   those checks but the strategy refuses the input, the test engine flushes
   the original approval and a state marked `required-approval-not-accepted`.
   The writer sets the approval IDs in `start` and `standing` to null.
-  The test builder leaves out the starting book, latch, incident, sale
+  The state leaves out the refused book, latch, incident, sale
   attempt and rebalance. There is no acceptance decision or refusal mark.
   The engine returns the original error before
   opening the socket or writing a shutdown journal. The log has no clean

@@ -236,6 +236,109 @@ class StreamAssemblyTest(unittest.TestCase):
         self.assert_refused(result, "interrupted sector scan")
         self.assertFalse(job.path(LAST).exists())
 
+    def test_sector_listing_change_after_verification_refuses_before_ranking(self):
+        for change in ("remove", "replace", "add"):
+            with self.subTest(change=change):
+                job = self.job()
+                if change != "add":
+                    sectors.record_sectors(str(job.data), DAY, get=sector_pages, now=lambda: after_settle(DAY))
+                newest = job.data / "sectors-iwv_2026-11-30.json"
+                listing = encode.list_recordings
+
+                def changed(directory):
+                    if change == "remove":
+                        # Friday's labels are still valid for Monday: the week's look-back
+                        # (docs/manual/market-data.md, "A job for the IRAs", step 5).
+                        newest.unlink()
+                    elif change == "replace":
+                        newest.write_bytes(newest.read_bytes() + b"\n")
+                    else:
+                        sectors.record_sectors(directory, DAY, get=sector_pages, now=lambda: after_settle(DAY))
+                    return listing(directory)
+
+                with mock.patch.object(encode, "list_recordings", changed):
+                    result = job.main(after_settle(LAST), *BACKFILL)
+                self.assert_refused(result, "sector listing")
+                self.assertEqual(job.ranker.requests, [])
+                self.assertFalse(job.path(LAST).exists())
+
+    def test_sector_identity_belongs_to_the_file_opened_for_verification(self):
+        job = self.job()
+        newest = job.data / "sectors-iwv_2026-11-30.json"
+        other = job.data / "other"
+
+        def swapped(path, *args, **kwargs):
+            if path == str(newest):
+                other.write_bytes(newest.read_bytes())
+                return open(other, *args, **kwargs)
+            return open(path, *args, **kwargs)
+
+        with mock.patch.object(sectors, "open", swapped, create=True):
+            result = job.main(after_settle(LAST), *BACKFILL)
+        self.assert_refused(result, "sector listing")
+        self.assertEqual(job.ranker.requests, [])
+        self.assertFalse(job.path(LAST).exists())
+
+    def test_nasdaq_sector_content_is_read_from_the_file_opened_for_verification(self):
+        job = self.job()
+        newest = job.data / "sectors-nasdaq_2026-11-30.json"
+        other = job.data / "other"
+
+        def swapped(path, *args, **kwargs):
+            if path == str(newest):
+                # The path keeps the good recording; only the opened file is damaged.
+                doc = json.loads(newest.read_bytes())
+                doc["sha256"] = "0" * 64
+                other.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                return open(other, *args, **kwargs)
+            return open(path, *args, **kwargs)
+
+        with mock.patch.object(sectors, "open", swapped, create=True):
+            result = job.main(after_settle(LAST), *BACKFILL)
+        self.assert_refused(result, "sha256 digest mismatch")
+        self.assertEqual(job.ranker.requests, [])
+        self.assertFalse(job.path(LAST).exists())
+
+    def test_unlisted_stream_refuses_a_change_to_verified_sectors_even_for_an_omission(self):
+        job = self.job()
+        (job.data / "universe_2026-11-30.json").unlink()
+        job.sectors_get = mock.Mock(side_effect=OSError("source down"))
+        status, _, err = job.main(tidata.quiet_until(LAST), *BACKFILL)
+        self.assertEqual(status, 0, err)
+        manifest = job.stream_dir() / tidata.MANIFEST
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), files=[])))
+        sectors.record_sectors(str(job.data), LAST, get=sector_pages, now=lambda: after_settle(LAST))
+        listing = encode.list_recordings
+
+        def disappear(directory):
+            (job.data / "sectors-iwv_2026-11-30.json").unlink(missing_ok=True)
+            return listing(directory)
+
+        with mock.patch.object(encode, "list_recordings", disappear):
+            result = job.main(tidata.quiet_until(LAST))
+        self.assert_refused(result, "sector listing")
+        self.assertEqual(json.loads(manifest.read_text())["files"], [])
+
+    def test_universe_arriving_during_actions_refuses_publication(self):
+        job = self.job()
+        universe = job.data / "universe_2026-11-30.json"
+        recording = universe.read_bytes()
+        universe.unlink()
+        job.sectors_get = mock.Mock(side_effect=OSError("source down"))
+        actions = tidata.history.record_actions
+
+        def arrive(*args, **kwargs):
+            universe.write_bytes(recording)
+            return actions(*args, **kwargs)
+
+        with mock.patch.object(tidata.history, "record_actions", arrive):
+            result = job.main(tidata.quiet_until(LAST), *BACKFILL)
+        self.assert_refused(result, "without_universe")
+        self.assertIn(universe.name, result[2])
+        self.assertEqual(universe.read_bytes(), recording)
+        self.assertFalse(job.path(LAST).exists())
+        self.assertFalse((job.stream_dir() / tidata.MANIFEST).exists())
+
     def test_disappearing_universe_refuses_before_linking_or_listing_the_stream(self):
         job = self.job()
         (job.data / "universe_2026-11-30.json").unlink()
@@ -251,7 +354,7 @@ class StreamAssemblyTest(unittest.TestCase):
         self.assert_refused(result, "without_universe")
         self.assertFalse(job.path(LAST).exists())
         self.assertFalse(list(job.stream_dir().glob("*.part")))
-        self.assertEqual(json.loads((job.stream_dir() / tidata.MANIFEST).read_text())["files"], [])
+        self.assertFalse((job.stream_dir() / tidata.MANIFEST).exists())
 
     def test_unlisted_stream_still_refuses_a_corrupt_sector_recording_after_settlement_advances(self):
         job = self.job()
