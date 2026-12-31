@@ -777,8 +777,8 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 // at is when the failure was read (for the hook, under the record's lock,
 // before its wait): it orders the page against a firing's sample of systemd.
 // The hook's own run is routed and delivered at the clock after its wait for
-// the run's late line, and that delivery is each channel's first reminder
-// baseline.
+// the run's late line, and each channel's own delivery, read on the hook's
+// clock as it is recorded, is that channel's first reminder baseline.
 func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
 	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
@@ -832,19 +832,25 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	// never the delivery's time after a wait, which deliver keeps only for a
 	// repeating alert: a firing resolves no page stamped at or after its own
 	// sample of systemd, so a sample taken during the wait still resolves it.
-	// A page delivered after the wait also records that delivery as the
-	// channel's reminder baseline (remindedKey), so its first reminder is
-	// a full unitReminderInterval after it was sent, not after the reading.
+	// A page delivered after the wait also records, as the channel's
+	// reminder baseline (remindedKey), the hook's clock read when that
+	// channel's delivery is recorded, so each channel's first reminder is a
+	// full unitReminderInterval after its own delivery, not after the
+	// reading or an earlier channel's delivery.
 	// A channel that had taken it before is sent nothing here and gets no
 	// time: one without a time keeps an earlier episode's incident and is
 	// still to be reminded (remindRun).
 	before := maps.Clone(u.seen)
 	record := func() error {
+		var now time.Time
 		for _, s := range senders {
 			if ck := channelKey(s.name(), key); u.seen[ck] && !before[ck] && u.sent[ck].IsZero() {
 				u.sent[ck] = at
 				if deliverAt.After(at) {
-					u.sent[remindedKey(s.name(), key)] = deliverAt
+					if now.IsZero() {
+						now = u.settleNow()
+					}
+					u.sent[remindedKey(s.name(), key)] = now
 				}
 			}
 		}

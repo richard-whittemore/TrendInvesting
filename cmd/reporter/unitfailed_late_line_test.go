@@ -601,3 +601,52 @@ func TestTheHooksPageAfterItsWaitIsRemindedAnIntervalAfterItsDelivery(t *testing
 		}
 	}
 }
+
+// Each channel's first reminder counts from its own delivery of the hook's
+// page, so a channel that takes the page after a slower one is not reminded
+// early, while every channel's taking keeps the hook's first reading, which
+// orders the page against a recovery (docs/manual/server.md, "A failed
+// unit"; ADR 0019, "Alerting").
+func TestTheHooksPageAfterItsWaitIsRemindedFromEachChannelsOwnDelivery(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	systemd.invoke(firstRun)
+	systemd.systemdSays(unit + ": Failed with result 'exit-code'.")
+	systemd.sayLate("marker-S")
+	observed := t0.Add(time.Hour)
+	clock := observed
+	r := &relay{sent: map[string][]string{}}
+	// ntfy answers at once; the incidents channel takes a minute, so it is
+	// delivered later than ntfy by the hook's own clock.
+	delivered := map[string]time.Time{}
+	slow := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case ntfyHost:
+			delivered["ntfy"] = clock
+		case pdHost:
+			clock = clock.Add(time.Minute)
+			delivered["incidents"] = clock
+		}
+		return r.RoundTrip(req)
+	})
+	if err := hookOnClock(t, slow, dir, systemd, monitored(unit, firstRun), &clock, unit); err != nil {
+		t.Fatal(err)
+	}
+	if !delivered["ntfy"].After(observed) || !delivered["incidents"].After(delivered["ntfy"]) {
+		t.Fatalf("the deliveries were not after the wait and apart: observed %v, delivered %v", observed, delivered)
+	}
+	_, sent, _, _, err := loadState(filepath.Join(dir, "unit-failures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := report.UnitFailedKey(unit, firstRun)
+	for channel, want := range delivered {
+		if got := sent[channelKey(channel, key)]; !got.Equal(observed) {
+			t.Errorf("%s's taking is stamped %v, not the hook's first reading %v", channel, got, observed)
+		}
+		if got := sent[remindedKey(channel, key)]; !got.Equal(want) {
+			t.Errorf("%s's first reminder counts from %v, not its own delivery at %v", channel, got, want)
+		}
+	}
+}

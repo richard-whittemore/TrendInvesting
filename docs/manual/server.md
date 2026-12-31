@@ -3239,9 +3239,10 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   cancellation already tried before the wait is not tried again. The page
   counts as taken when the hook read the failure under the record's lock,
   before the wait, not when the wait ended, so a firing that saw the unit
-  well during the wait ends the failure, and the next one pages afresh. Its
-  first reminder still falls due an hour after the page was sent, not an
-  hour after that reading. The page is sent either way. A reporter firing
+  well during the wait ends the failure, and the next one pages afresh. Each
+  channel's first reminder still falls due an hour after that channel was
+  sent the page, not an hour after that reading or after a faster channel's
+  delivery. The page is sent either way. A reporter firing
   that pages a run the hook did not reads the reason without this wait: up
   to two journal commands of up to 15 seconds each (the run's own output,
   then systemd's lines for a run with none).
