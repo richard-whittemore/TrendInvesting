@@ -630,7 +630,7 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 		inner, outer error
 		want         string
 	}{
-		{"fanOut", nil, tree, "inspection limit"},
+		{"fanOut", nil, tree, "identity is unknown"},
 		{"recorder_limit", errors.Join(children...), plain, ""},
 		{"handler_panic", nil, panicAs{plain, new(*journal.ResumeDivergenceError)}, "cannot be inspected"},
 		{"recorder_panic", &repeatAs{error: plain}, plain, "cannot be inspected"},

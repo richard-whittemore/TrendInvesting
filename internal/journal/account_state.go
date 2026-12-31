@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -391,8 +390,8 @@ func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe err
 	return walk.inspectOnce(in, err, false)
 }
 
-// Before committing a resumed group, require identity even to unwrap
-// a node. The outer walk inherits failed origins only for comparison
+// Every resume walk, and Apply before committing a resumed group,
+// requires identity even to unwrap a node. A slice has none. The outer walk inherits failed origins only for comparison
 // (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
 func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCommit bool) (safe error, failures []*event.ProcessingFailedError, invalid error) {
 	prior := len(walk.diagnostics)
@@ -402,12 +401,12 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCom
 		if walk.target != nil && sameError(node, walk.target) {
 			walk.occurrences++
 		}
-		if (beforeResumeCommit || walk.met) && !sameOrigin(node, node) {
+		if (beforeResumeCommit || walk.met || walk.allowance != 0) && !sameError(node, node) {
 			return walk.unknownIdentity(node)
 		}
 		if walk.met {
 			for _, d := range walk.diagnostics {
-				if sameOrigin(node, d.origin) {
+				if sameError(node, d.origin) {
 					return errors.New(d.message)
 				}
 			}
@@ -530,9 +529,6 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if problem != nil {
 		return errors.Join(causes...), nil, problem
 	}
-	if walk.allowance != 0 && !sameOrigin(node, node) {
-		return nil, nil, walk.unknownIdentity(node)
-	}
 	// Probe the methods used for classification and refusal text only
 	// after the children are safe to keep without their parent (ADR 0027 §6).
 	defer func() {
@@ -586,19 +582,6 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		return errors.Join(causes...), failures, nil
 	}
 	return node, failures, nil
-}
-
-// sameOrigin also recognizes a slice by its type, bounds and first
-// element. Empty slices and zero-size elements can share an address
-// without sharing an origin (docs/manual/engine.md, "Apply error inspection").
-func sameOrigin(a, b error) bool {
-	x := reflect.ValueOf(a)
-	if x.Kind() != reflect.Slice {
-		return sameError(a, b)
-	}
-	y := reflect.ValueOf(b)
-	return x.Type() == reflect.TypeOf(b) && x.Len() > 0 && x.Type().Elem().Size() > 0 &&
-		x.Len() == y.Len() && x.Cap() == y.Cap() && x.Pointer() == y.Pointer()
 }
 
 func (walk *errorWalk) unknownIdentity(node error) error {

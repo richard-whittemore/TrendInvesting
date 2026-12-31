@@ -235,7 +235,7 @@ func (reported *inspectionDiagnostics) include(walk *errorWalk) error {
 	var extra []error
 	for _, d := range walk.diagnostics {
 		if !slices.ContainsFunc(*reported, func(other inspectionDiagnostic) bool {
-			return d.message == other.message && sameOrigin(d.origin, other.origin)
+			return d.message == other.message && sameError(d.origin, other.origin)
 		}) {
 			*reported = append(*reported, d)
 			extra = append(extra, errors.New(d.message))

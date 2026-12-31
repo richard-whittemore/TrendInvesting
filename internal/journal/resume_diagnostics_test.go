@@ -331,13 +331,15 @@ func (m sliceMatcher) Is(error) bool {
 	panic("Is")
 }
 
-func TestResumeCountsSliceMatcherOrigins(t *testing.T) {
+// A slice has no identity, so resume refuses it before calling Is,
+// once per message (ADR 0027 §6, docs/manual/engine.md, "Apply error
+// inspection").
+func TestResumeRefusesSliceMatchersBeforeIs(t *testing.T) {
 	for _, shared := range []bool{true, false} {
 		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
 			inner, outer := sliceMatcher{0}, sliceMatcher{0}
-			want := 2
 			if shared {
-				outer, want = inner, 1
+				outer = inner
 			}
 			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 				return nil, inner
@@ -348,9 +350,9 @@ func TestResumeCountsSliceMatcherOrigins(t *testing.T) {
 			})
 			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
 			if _, committed := r.Committed("evt-1"); committed || !r.Failed() || err == nil ||
-				strings.Count(err.Error(), "sliceMatcher in the Apply error cannot be inspected") != want ||
-				inner[0] != 1 || outer[0] != 1 {
-				t.Fatalf("calls=%d/%d want %d diagnostics, got %v", inner[0], outer[0], want, err)
+				strings.Count(err.Error(), "sliceMatcher in the Apply error cannot be inspected because its identity is unknown") != 1 ||
+				inner[0] != 0 || outer[0] != 0 {
+				t.Fatalf("calls=%d/%d, want one diagnostic, got %v", inner[0], outer[0], err)
 			}
 		})
 	}
@@ -376,5 +378,64 @@ func TestResumeRefusesUnknownErrorIdentity(t *testing.T) {
 		if _, committed := r.Committed("evt-1"); committed || !r.Failed() || err == nil || strings.Count(err.Error(), "identity") != 1 || calls != 0 {
 			t.Fatalf("%T: committed=%t failed=%t calls=%d err=%v", bad, committed, r.Failed(), calls, err)
 		}
+	}
+}
+
+type selfUnwrapSlice []int
+
+func (selfUnwrapSlice) Error() string { return "self-unwrapping slice" }
+func (s selfUnwrapSlice) Unwrap() error {
+	s[0]++
+	if s[0] == 1 {
+		return s
+	}
+	return nil
+}
+
+// A slice has no identity a cycle check can use, so resume refuses it
+// before calling any of its methods (ADR 0027 §6, docs/manual/engine.md,
+// "Apply error inspection").
+func TestResumeRefusesSelfUnwrappingSlice(t *testing.T) {
+	bad := selfUnwrapSlice{0}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, bad
+	}), &disk{})
+	err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	if _, committed := r.Committed("evt-1"); committed || !r.Failed() || err == nil ||
+		strings.Count(err.Error(), "identity is unknown") != 1 || bad[0] != 0 {
+		t.Fatalf("unwraps=%d committed=%t err=%v", bad[0], committed, err)
+	}
+}
+
+// Every resume walk refuses an error of unknown identity before
+// unwrapping it: the outer handler's error and a writer's cause too
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func TestResumeRefusesUnknownIdentityBeforeUnwrap(t *testing.T) {
+	for _, path := range []string{"outer", "writer"} {
+		t.Run(path, func(t *testing.T) {
+			var calls int
+			d := &failingSync{}
+			log, err := journal.CreateLog(d, testLogHeader())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path == "writer" {
+				d.cause = unknownWrapper{calls: &calls}
+			}
+			r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), log, journal.DefaultMaxRecords)
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, err := r.Apply(ctx, in)
+				if path == "outer" {
+					return nil, unknownWrapper{calls: &calls}
+				}
+				return nil, fmt.Errorf("apply: %w", err)
+			})
+			err = journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if err == nil || calls != 0 || !strings.Contains(err.Error(), "identity is unknown") {
+				t.Fatalf("unwraps=%d err=%v", calls, err)
+			}
+		})
 	}
 }

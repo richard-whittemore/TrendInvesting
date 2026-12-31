@@ -513,11 +513,15 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 // appendDiagnostic keeps the log's write or flush message for a failed
 // inspection (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
 // Append's fmt wrapper has already captured the text. Only a plain
-// errors.New cause can be retained without trusting writer methods.
+// errors.New cause can be retained without trusting writer methods, and
+// any cause but that wrapper gets a fixed message.
 func appendDiagnostic(err error) error {
 	failure, ok := any(err).(*LogFailedError)
 	if !ok {
 		return err
+	}
+	if failure == nil || reflect.TypeOf(failure.Err) != reflect.TypeOf(fmt.Errorf("%w", errors.New(""))) {
+		return &LogFailedError{Err: errors.New("journal: log write failed")}
 	}
 	cause := failure.Err
 	if reflect.TypeOf(errors.Unwrap(cause)) != reflect.TypeOf(errors.New("")) {

@@ -1706,10 +1706,11 @@ Replay reports a recorder failure once even if the outer handler
 wraps it several times. It also reports independent problems. For
 example, a nil processing failure still appears alongside a matcher
 that panicked. To recognize shared errors, replay uses Go equality
-or, for nonempty slices with nonzero-sized elements, the same slice
-type, first element address, length and capacity. If it cannot establish
-identity, replay stops. The recorder refuses such an input before
-committing its group.
+only. An error that equality cannot compare, such as a slice, has no
+known identity. Replay stops on it before calling any of its methods,
+in the recorder's Apply, the outer handler's error and the writer's
+cause alike. The recorder refuses such an input before committing its
+group.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

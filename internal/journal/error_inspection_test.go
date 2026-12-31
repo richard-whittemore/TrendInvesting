@@ -406,3 +406,41 @@ func TestAppendDiagnosticKeepsAValidationRefusal(t *testing.T) {
 		t.Fatalf("appendDiagnostic(%v) = %v, want the refusal itself", refusal, got)
 	}
 }
+
+type panicErrorText struct{}
+
+func (panicErrorText) Error() string { panic("Error") }
+
+// Only fmt's wrapper from Append has already captured its text. Any
+// other cause gets a fixed message, so no writer method runs again
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func TestAppendDiagnosticTrustsOnlyAppendsWrapper(t *testing.T) {
+	plain := &LogFailedError{Err: fmt.Errorf("flush: %w", errors.New("disk full"))}
+	wrapped := &LogFailedError{Err: fmt.Errorf("flush: %w", fmt.Errorf("sync: %w", errors.New("disk full")))}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"typed nil", (*LogFailedError)(nil), "journal: log write failed"},
+		{"nil cause", &LogFailedError{}, "journal: log write failed"},
+		{"writer cause", &LogFailedError{Err: panicErrorText{}}, "journal: log write failed"},
+		{"plain cause", plain, "flush: disk full"},
+		{"wrapped chain", wrapped, "flush: sync: disk full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := appendDiagnostic(tc.err)
+			if tc.err == nil {
+				if got != nil {
+					t.Fatalf("got %v, want nil", got)
+				}
+				return
+			}
+			var failure *LogFailedError
+			if !errors.As(got, &failure) || failure == nil || failure.Err == nil || failure.Err.Error() != tc.want {
+				t.Fatalf("got %#v, want a LogFailedError with %q", got, tc.want)
+			}
+		})
+	}
+}
