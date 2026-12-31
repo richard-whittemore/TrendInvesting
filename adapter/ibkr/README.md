@@ -58,8 +58,9 @@ Startup reads it when checking saved inputs, identifying settled orders
 Reconciliation and a search of earlier logs also read it. The replay
 check reads it again just before the exchange. The drain's separate
 outbox check runs only if the drain reaches a nonempty outbox.
-Only the order-due check that runs with each account read treats a
-rejected settlement file differently: there the adapter counts an order
+Only the order-due check, run after an incomplete account read or a
+cut-off of an owed reconciliation, treats a rejected settlement file
+differently: there the adapter counts an order
 as due instead of stopping. A lone surrogate in an ID passes this reader
 and does not by itself make an order due. The adapter stops after three
 consecutive incomplete reads with an order due (`SNAPSHOT_ATTEMPTS`).
