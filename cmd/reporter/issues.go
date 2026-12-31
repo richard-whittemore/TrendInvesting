@@ -568,9 +568,68 @@ func fitIssueText(text, evidence, tail string) string {
 	return cut + issueCutNote + tail
 }
 
+// issueCloses lists this firing's Flex and summary notices to close after
+// every page and the account save and flush (alerts-and-dashboard.md,
+// "How an issue closes"). The GitHub delivery itself survives a stop.
+type issueCloses struct {
+	keys []string
+}
+
+// forget cancels receipts and forgets phone deliveries now so a recurrence
+// pages afresh. A set-aside tracker keeps its delivery for a later firing.
+func (c *issueCloses) forget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
+	paging, trackers := splitTrackers(senders)
+	failed, err := resolveAll(paging, key, seen, at)
+	keep := awaitingResolve(setAside)
+	for _, name := range failed {
+		keep[name] = true
+	}
+	if seen[channelKey(issuesChannel, key)] && hasIssuesSender(trackers) {
+		keep[issuesChannel] = true
+		c.keys = append(c.keys, key)
+	}
+	forgetAlert(key, keep, seen, sent, repeats)
+	return err
+}
+
+// close drops only successful GitHub deliveries. A failed close is tried
+// again when the step next finds the alert over ("How an issue closes").
+func (c *issueCloses) close(senders []sender, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) []error {
+	var failures []error
+	for _, s := range senders {
+		r, ok := s.(*issuesSender)
+		if !ok {
+			continue
+		}
+		for _, key := range c.keys {
+			if err := r.resolve(key); err != nil {
+				failures = append(failures, fmt.Errorf("%s: resolve %s: %w", s.name(), key, err))
+				continue
+			}
+			k := channelKey(issuesChannel, key)
+			delete(seen, k)
+			delete(sent, k)
+			delete(repeats, k)
+		}
+	}
+	return failures
+}
+
+func hasIssuesSender(senders []sender) bool {
+	return slices.ContainsFunc(senders, func(s sender) bool { _, ok := s.(*issuesSender); return ok })
+}
+
 // resolvedKey is the state-file key recording that a channel has closed the
 // issue of an acknowledged alert, so the close is made once.
 func resolvedKey(key string) string { return "resolved:" + key }
+
+// acknowledgedCloseDue selects the same deliveries for the pre-close save
+// and the close (alerts-and-dashboard.md, "How an issue closes").
+func acknowledgedCloseDue(a report.Alert, seen map[string]bool) bool {
+	information := a.Attention() == report.ForInformation && a.Standing
+	over := a.Acknowledged && (a.Repeat || information) || a.Ended && information
+	return over && seen[channelKey(issuesChannel, a.Key)] && !seen[channelKey(issuesChannel, resolvedKey(a.Key))]
+}
 
 // closeAcknowledged closes, on every channel that can close what it opened,
 // the issue of each repeating alert the owner has acknowledged (ADR 0019,
@@ -583,14 +642,12 @@ func resolvedKey(key string) string { return "resolved:" + key }
 func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]bool) error {
 	var failures []error
 	for _, a := range alerts {
-		information := a.Attention() == report.ForInformation && a.Standing
-		over := a.Acknowledged && (a.Repeat || information) || a.Ended && information
-		if !over {
+		if !acknowledgedCloseDue(a, seen) {
 			continue
 		}
 		for _, s := range senders {
 			r, ok := s.(*issuesSender)
-			if !ok || !seen[channelKey(s.name(), a.Key)] || seen[channelKey(s.name(), resolvedKey(a.Key))] {
+			if !ok {
 				continue
 			}
 			if err := r.resolve(a.Key); err != nil {
@@ -622,7 +679,7 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 // log names held-back closes only when there are some
 // (alerts-and-dashboard.md, "How an issue closes").
 func closesDue(senders []sender, prefixes, exact []string, seen map[string]bool, repeats map[string]int) bool {
-	if !slices.ContainsFunc(senders, func(s sender) bool { _, ok := s.(*issuesSender); return ok }) {
+	if !hasIssuesSender(senders) {
 		return false
 	}
 	due, _ := closeWork(prefixes, exact, seen, repeats)

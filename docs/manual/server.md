@@ -2572,9 +2572,10 @@ What can still undo a correction:
 - A folder flush that fails, followed by a power cut, can still undo the
   zero.
 - The same limit of a disk that misreports a flush applies to the flush
-  made before a forgotten alert's issue is closed (alerts-and-dashboard.md,
-  "How an issue closes"): such a disk can lose the rename the flush
-  vouched for, after the issue is closed.
+  before the reporter closes account issues for forgotten or acknowledged
+  alerts, ended information alerts, Flex and the summary-channel notice
+  (alerts-and-dashboard.md, "How an issue closes"). Such a disk can lose
+  the rename after the issue is closed.
 - A flush that hangs (a stalled disk) holds every page, at every firing
   while a zero is on record, until the unit's 4-minute stop, the same as
   the reporter's other writes before delivery. The failure hook's record is

@@ -1506,7 +1506,9 @@ Run `sudo systemctl start ti-flex@<instance>` and check
 `journalctl -u ti-flex@<instance>` for a successful reading from that file
 ([deployment runbook](../runbooks/lightsail-deployment.md), “The Flex reader”).
 Only then update that login's expiry in `reporter.env`. The next reporter
-firing picks up the new date and clears the old alert.
+firing picks up the new date and clears the old alert. The warning or
+page's GitHub issue waits for the account save and folder flush after all
+deliveries (alerts-and-dashboard.md, "How an issue closes").
 
 If either query returns IBKR error **1012**, the reader records the cause
 in the cash status or executions proof for that query. Its last log line
@@ -1561,7 +1563,9 @@ and a morning that no channel took (the reporter down, or both channels
 failing) can first page the next day, a Saturday included. It is not repeated
 while no reading begins. Any reading that begins, even one set aside (whose
 failed unit then pages), resolves it; a later trading morning with no reading
-is a new page.
+is a new page. The GitHub issue closes only after the reporter saves the
+recovery and flushes the state folder after all deliveries
+(alerts-and-dashboard.md, "How an issue closes").
 
 A reader that fails before it writes its status file (a token or account
 file it refuses, or a missing `run.env`) fails its unit too, so this page can

@@ -32,7 +32,7 @@ func flexExpiryDates(getenv func(string) string) map[string]string {
 // setting is missing or invalid. Only a new valid date resolves the urgent
 // alert; its outstanding emergency still follows the operational paging
 // policy, such as a quiet IBKR window (alerts-and-dashboard.md, "Paging invariant").
-func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error, unsavedCorrections ...string) []error {
+func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, setAside []channelFault, closes *issueCloses, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, record func() error, unsavedCorrections ...string) []error {
 	date, enabled := p.flexExpiry[instance]
 	if !enabled {
 		return nil
@@ -62,16 +62,15 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		}
 	}
 	resolve := func(key string) {
-		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
+		if err := closes.forget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 			failures = append(failures, err)
 		}
 	}
 
 	prefix := string(report.KindFlexExpiry) + ":" + instance + ":"
 	// keys holds every recorded alert, active only those still open. A
-	// resolution forgets every record but a closing channel's own (one set
-	// aside, or whose close failed) and a page's receipt and its
-	// cancellation, kept to retry them (resolveAndForget); those prove no
+	// resolution forgets every record but a pending close, a page's
+	// receipt and its cancellation (issueCloses.forget). Those prove no
 	// open alert, so they never restore a stage or a page.
 	keys, active := map[string]bool{}, map[string]bool{}
 	collect := func(k string) {

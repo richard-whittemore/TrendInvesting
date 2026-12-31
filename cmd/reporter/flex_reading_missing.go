@@ -19,7 +19,7 @@ import (
 // fault cannot hide capital-safety alerts). at is the firing's clock, for
 // the due morning and delivery; now is read again after the status file, as
 // the clock its checked_at must not be ahead of.
-func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, now func() time.Time, record func() error) []error {
+func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, closes *issueCloses, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, now func() time.Time, record func() error) []error {
 	if !slices.Contains(flexReaders, instance) || ledger == "" {
 		return nil
 	}
@@ -44,7 +44,7 @@ func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender
 	if !recorded {
 		return nil
 	}
-	if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
+	if err := closes.forget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 		return []error{err}
 	}
 	return nil
