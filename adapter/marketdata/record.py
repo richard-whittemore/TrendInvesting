@@ -137,12 +137,109 @@ def write(directory, record):
     for chunk in _CANONICAL.iterencode(record):
         digest.update(chunk.encode())
     doc = {"sha256": digest.hexdigest(), "record": record}
+
+    def produce(f):
+        json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
+    return _install(directory, record, produce)
+
+
+# The encoder of the file's text, as json.dump(doc, f, sort_keys=True) in
+# write gives it: json.dumps's defaults with sorted keys.
+_FILE = json.JSONEncoder(sort_keys=True)
+
+
+class RowSpool:
+    """Rows of one recording held in an anonymous temporary file as they
+    arrive, for write_spooled, so a whole-market answer is never held in
+    memory (docs/manual/market-data.md, "Memory the data job needs"). Each
+    row is kept as its canonical text, one per line (canonical's text holds
+    no newline). The file is in ``directory`` when it exists, on the
+    recordings' own disk, else in the system's temporary directory; it has no
+    name there once created (POSIX), so nothing is left behind if the job
+    dies. Use it as a context manager: on leaving, the file is closed, and
+    if that fails while another exception is leaving, that exception is
+    raised with a note, never the close failure."""
+
+    def __init__(self, directory):
+        self._file = tempfile.TemporaryFile(dir=directory if os.path.isdir(directory) else None)
+
+    def add(self, row):
+        """Spools one row; a row JSON cannot encode fails here, before anything is installed."""
+        self._file.write(canonical(row).encode())
+        self._file.write(b"\n")
+
+    def lines(self):
+        """The spooled rows' canonical text, as bytes, in the order added."""
+        self._file.flush()
+        self._file.seek(0)
+        for line in self._file:
+            yield line[:-1]
+
+    def close(self):
+        self._file.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, failure, trace):
+        try:
+            self.close()
+        except OSError as e:
+            if failure is None:
+                raise
+            failure.add_note("the row spool could not be closed: {}".format(e.strerror or e))
+        return False
+
+
+def write_spooled(directory, header, key, spool):
+    """Install the record ``header`` with ``spool``'s rows (a RowSpool) as
+    its ``key`` list, byte for byte the file write would install for that
+    record, digest included, and return its path (ADR 0018, as write). The
+    rows are re-read from the spool a line at a time: the canonical text
+    feeds the digest and each row is decoded once to write it in the file's
+    form. The spool is closed before the link, so a failure to close it
+    installs nothing."""
+    if key in header:
+        raise ValueError("the header holds the {} the spool supplies".format(key))
+    names = sorted([*header, key])
+    fields = {name: (_CANONICAL.encode(header[name]), _FILE.encode(header[name])) for name in header}
+
+    def produce(f):
+        digest = hashlib.sha256(b"{")
+        f.write('{"record": {')
+        for n, name in enumerate(names):
+            digest.update(("," if n else "").encode() + _CANONICAL.encode(name).encode() + b":")
+            f.write((", " if n else "") + _FILE.encode(name) + ": ")
+            if name != key:
+                digest.update(fields[name][0].encode())
+                f.write(fields[name][1])
+                continue
+            digest.update(b"[")
+            f.write("[")
+            for i, line in enumerate(spool.lines()):
+                if i:
+                    digest.update(b",")
+                    f.write(", ")
+                digest.update(line)
+                f.write(_FILE.encode(json.loads(line)))
+            digest.update(b"]")
+            f.write("]")
+        digest.update(b"}")
+        f.write('}, "sha256": ' + _FILE.encode(digest.hexdigest()) + "}")
+        spool.close()
+    return _install(directory, header, produce)
+
+
+def _install(directory, record, produce):
+    """write's installation: ``produce(f)`` writes the document to the
+    temporary file, which is checked and installed (ADR 0018). ``record``
+    names the file and its kind; it need not hold the rows."""
     created = make_dirs(directory)
     final = os.path.join(directory, filename(record))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
         with os.fdopen(fd, "w+") as f:
-            json.dump(doc, f, sort_keys=True)   # written as encoded: the same text json.dumps gives
+            produce(f)
             # Check the serialized document before the ADR 0018 commit point.
             # Escapes, separators and the enclosing objects count toward the limits.
             f.seek(0)

@@ -8,6 +8,7 @@ followed only to Massive itself over HTTPS: urllib copies the Authorization
 header onto a redirected request, so a redirect anywhere else would hand
 the key to that host.
 """
+import collections.abc
 import contextlib
 import datetime as dt
 import http.client
@@ -354,19 +355,38 @@ def invalid_action_field(kind, row):
 
 def page_rows(path, pages, adjusted=None):
     """Require a complete chain before using a client's rows (manual, Market data, Recording)."""
+    if not isinstance(pages, list):
+        raise MarketDataError("missing pages from {}".format(_endpoint(path)))
+    return list(iter_page_rows(path, pages, adjusted))
+
+
+def iter_page_rows(path, pages, adjusted=None):
+    """page_rows's rows a page at a time, from a list of pages or an iterator
+    over them (Client.iter_pages), so a long answer is never held whole
+    (manual, Market data, "Memory the data job needs"). The checks and their
+    order are page_rows's: each page's rows are yielded only once it and
+    the page after it (or the end of the chain) are checked, but a refusal can
+    still follow rows already yielded, so the caller uses none of them until
+    the iteration ends without one."""
     endpoint = _endpoint(path)
-    if not isinstance(pages, list) or not pages:
+    if isinstance(pages, list):
+        pages = iter(pages)
+    elif not isinstance(pages, collections.abc.Iterator):
         raise MarketDataError("missing pages from {}".format(endpoint))
-    rows, seen = [], set()
-    for index, page in enumerate(pages):
+    end = object()
+    page, seen = next(pages, end), set()
+    if page is end:
+        raise MarketDataError("missing pages from {}".format(endpoint))
+    while page is not end:
+        following = next(pages, end)
         cursor = check_page(path, page)
-        if (cursor is None) != (index == len(pages) - 1) or cursor in seen:
+        if (cursor is None) != (following is end) or cursor in seen:
             raise MarketDataError("invalid pagination from {}".format(endpoint))
         seen.add(cursor)
         if adjusted is not None and page.get("adjusted") is not adjusted:
             raise MarketDataError("unexpected adjustment from {}".format(endpoint))
-        rows.extend(page.get("results", []))
-    return rows
+        yield from page.get("results", [])
+        page = following
 
 
 class Client:
@@ -433,30 +453,36 @@ class Client:
         return self.get_url(_request_url(path, params))
 
     def pages(self, path, params):
-        """Every page of one paged answer. Refuses the whole answer, before
-        requesting another page, once its pages' summed raw size passes
-        MAX_PAGED_BYTES or it reaches MAX_PAGES and still points onward. The
-        cap counts downloaded bytes; the parsed pages held are a few times
-        larger (manual, Market data, Recording)."""
+        """Every page of one paged answer, as a list (iter_pages)."""
+        return list(self.iter_pages(path, params))
+
+    def iter_pages(self, path, params):
+        """The pages of one paged answer, each requested once the one before
+        it is consumed. Refuses the whole answer, before yielding the page
+        that crosses it and before requesting another, once its pages'
+        summed raw size passes MAX_PAGED_BYTES or it reaches MAX_PAGES and
+        still points onward. The cap counts downloaded bytes; a caller that
+        keeps the parsed pages holds a few times more (manual, Market data,
+        Recording)."""
         endpoint = _endpoint(path)
-        first, total = self._fetch(_request_url(path, params))
-        out, seen = [first], set()
+        page, total = self._fetch(_request_url(path, params))
+        count, seen = 1, set()
         while True:
             if total > MAX_PAGED_BYTES:
                 raise MarketDataError("pagination of {} exceeded {} bytes".format(endpoint, MAX_PAGED_BYTES))
-            if "next_url" not in out[-1]:
-                break
-            if len(out) >= MAX_PAGES:
+            yield page
+            if "next_url" not in page:
+                return
+            if count >= MAX_PAGES:
                 raise MarketDataError("pagination of {} exceeded {} pages".format(endpoint, MAX_PAGES))
-            url = out[-1]["next_url"]
+            url = page["next_url"]
             cursor = _cursor(path, url)
             if cursor in seen:
                 raise MarketDataError("pagination of {} repeated a cursor".format(endpoint))
             seen.add(cursor)
-            body, size = self._fetch(url)
-            out.append(body)
+            page, size = self._fetch(url)
+            count += 1
             total += size
-        return out
 
     def grouped(self, day):
         """Every US stock's unadjusted daily bar for ``day``; one request."""
@@ -476,11 +502,14 @@ class Client:
                                       "ex_dividend_date.lte": last.isoformat()})
 
     def splits(self, first, last):
-        """Every split with an execution date in first..last (all tickers)."""
-        return self.pages(SPLITS, {"limit": 1000, "execution_date.gte": first.isoformat(),
+        """Every split with an execution date in first..last (all tickers),
+        page by page (iter_pages): the whole market's answer is spooled, not
+        held (history.record_actions)."""
+        return self.iter_pages(SPLITS, {"limit": 1000, "execution_date.gte": first.isoformat(),
                                    "execution_date.lte": last.isoformat()})
 
     def all_dividends(self, first, last):
-        """Every cash dividend with an ex-dividend date in first..last (all tickers)."""
-        return self.pages(DIVIDENDS, {"limit": 1000, "ex_dividend_date.gte": first.isoformat(),
+        """Every cash dividend with an ex-dividend date in first..last (all
+        tickers), page by page, as splits."""
+        return self.iter_pages(DIVIDENDS, {"limit": 1000, "ex_dividend_date.gte": first.isoformat(),
                                       "ex_dividend_date.lte": last.isoformat()})

@@ -951,6 +951,98 @@ class ActionsTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(d, "splits_2026-03-01_2026-03-27.json")))
 
 
+def spool_pages(path, *pages):
+    """A synthetic paged answer: each list of rows is one page, chained by cursors."""
+    out = []
+    for n, rows in enumerate(pages):
+        page = {"status": "OK", "results": rows}
+        if n + 1 < len(pages):
+            page["next_url"] = massive.BASE + path + "?cursor=" + str(n + 1)
+        out.append(page)
+    return out
+
+
+# Rows with what can change the text between encodings: unicode and escapes,
+# floats, negative zero, a large integer, nesting, booleans and null.
+SPOOL_SPLITS = [[dict(id="S1", ticker="A", execution_date="2026-03-10", split_from=1, split_to=2)],
+                [dict(id="S2", ticker="B\u00e9", execution_date="2026-03-11", split_from=0.1, split_to=1e-7)]]
+SPOOL_DIVIDENDS = [[dict(id="D{}".format(n), ticker="X\u2028\"{}\\".format(n), ex_dividend_date="2026-03-12",
+                         cash_amount=n / 3, currency="USD", frequency=-0.0, big=2 ** 70,
+                         nested={"z": [1, {"b": None, "a": True}], "a": "\u00e9"}) for n in range(40)],
+                   [dict(id="DZ", ticker="Z", ex_dividend_date="2026-03-13", cash_amount=1e300)]]
+
+
+class SpooledActionsTest(unittest.TestCase):
+    """record_actions spools each page's rows as it arrives (docs/manual/market-data.md,
+    "Memory the data job needs") and installs the same recording record.write gives."""
+
+    def test_a_spooled_window_has_the_bytes_and_digest_of_the_written_record(self):
+        for name, splits, dividends in (("rows", SPOOL_SPLITS, SPOOL_DIVIDENDS), ("empty", [[]], [[]])):
+            with self.subTest(answer=name), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as expected:
+                client, _, _ = make_client(*spool_pages(massive.SPLITS, *splits),
+                                           *spool_pages(massive.DIVIDENDS, *dividends))
+                paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                for path, kind, pages in zip(paths, history.KINDS, (splits, dividends)):
+                    want = record.write(expected, {"kind": kind, "source": steps.SOURCE, "session": "2026-03-27",
+                                                   "from": "2026-03-01", "fetched_at": steps._stamp(lambda: NOW),
+                                                   "rows": [row for page in pages for row in page]})
+                    self.assertEqual(os.path.basename(path), os.path.basename(want))
+                    self.assertEqual(slurp(path), slurp(want))
+                self.assertEqual(sorted(os.listdir(d)), sorted(os.listdir(expected)))
+
+    def spools(self):
+        """Patches the spool's temporary file and returns the list of those opened."""
+        opened = []
+
+        def temporary(*args, **kwargs):
+            f = real(*args, **kwargs)
+            opened.append(f)
+            return f
+        real = record.tempfile.TemporaryFile
+        patcher = mock.patch.object(record.tempfile, "TemporaryFile", side_effect=temporary)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return opened
+
+    def test_a_failure_mid_answer_publishes_nothing_and_closes_its_spools(self):
+        dividends = spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS)
+        for name, answers, message in (
+                ("bad page", [dividends[0], {"status": "ERROR"}], "unusable response from dividends"),
+                ("http error", [dividends[0], 500], "HTTP 500 from dividends")):
+            with self.subTest(failure=name), tempfile.TemporaryDirectory() as d:
+                opened = self.spools()
+                client, opener, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS), *answers)
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(str(caught.exception), message)
+                self.assertEqual(len(opener.requests), 4)
+                self.assertEqual(os.listdir(d), [])
+                self.assertEqual(len(opened), 2)
+                self.assertTrue(all(f.closed for f in opened))
+
+    def test_a_failed_install_closes_its_spools(self):
+        with tempfile.TemporaryDirectory() as d:
+            opened = self.spools()
+            client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS),
+                                       *spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+            with mock.patch.object(os, "link", side_effect=OSError("synthetic link failure")), \
+                    self.assertRaisesRegex(OSError, "synthetic link failure"):
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(os.listdir(d), [])
+            self.assertTrue(opened and all(f.closed for f in opened))
+
+    def test_a_spool_that_cannot_be_closed_still_raises_the_original_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS), {"status": "ERROR"})
+            with mock.patch.object(record.RowSpool, "close", side_effect=OSError("synthetic close failure")), \
+                    self.assertRaises(massive.MarketDataError) as caught:
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(str(caught.exception), "unusable response from dividends")
+            self.assertTrue(any("synthetic close failure" in note for note in caught.exception.__notes__))
+            self.assertEqual(os.listdir(d), [])
+
+
 class SettleTest(unittest.TestCase):
     def test_backfill_refuses_a_session_that_has_not_settled(self):
         day = D(2026, 3, 27)

@@ -222,9 +222,13 @@ that has not appeared before. Only the last page omits `next_url`. If
 page 300 still points to another page, the job refuses the whole answer.
 It refuses it the same way, before asking for another page, once the pages
 of one request add up to more than 256 MiB as downloaded ("exceeded
-268435456 bytes"). That bounds one answer's downloads; the pages kept in
-memory once read are a few times larger, so the bound is on the order of a
-gigabyte, not 256 MiB.
+268435456 bytes"). That bounds one answer's downloads. The whole market's
+splits and dividends are not kept in memory as they arrive: each page's rows
+are written to a temporary file and the recording is written from it
+("Memory the data job needs", below). For the other paged requests (one
+instrument's bars and dividends, the listings) the pages are kept in memory
+once read, and those are a few times larger, so their bound is on the order
+of a gigabyte, not 256 MiB.
 It checks ticker symbols and types on listings and the requested adjustment
 on each instrument's daily bars.
 
@@ -1007,6 +1011,21 @@ stream at about 93 MB at the real market's size (the same as without them),
 and a test holds the extra memory that 40,000 other listings' action rows
 may add under 2 MiB on Boost's daily firing, its rerun and the momentum
 stream.
+
+Fetching a window's splits and dividends holds about two pages of the
+answer at a time, whatever its length. As each page arrives and passes its
+checks, its rows are written to a temporary file in the data directory (the
+system's temporary directory if the data directory does not exist yet), one
+row per line, which has no name on disk, so a job that dies leaves nothing
+behind. Once the whole answer has arrived the recording is written from that
+file, the same bytes and digest as before, and installed as every recording
+is ("When a file is installed", above). A refusal at any page installs
+nothing, as before, and the temporary file goes with it. Fetching and
+recording a synthetic 20-page answer of 390,000 dividends (a 50.3 MB
+recording) peaks at about 24 MB, with or without a 429 retry in the middle;
+holding every page until the write, as before 2026-12-31, peaked at about
+190 MB. The temporary file is about the size of the recording, so the data
+directory's disk briefly holds both.
 
 **Time spent reading actions.** Each stream encoding makes two passes over
 each action recording, one to find the ids it needs and one to read their

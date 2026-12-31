@@ -559,14 +559,17 @@ def traced(call):
 
 
 # Fetch through write (manual, Market data, "Memory the data job needs").
-# The runs peaked at 189.52 MB (plain) and 189.50 MB (one 429) for 390,000
-# synthetic dividends. The parsed
-# rows of all pages stay in memory until the write, so the peak grows with
-# the answer. About 40% headroom pins that cost while catching another
-# whole parsed copy. A retry may add at most about one page (189.52 MB / 20).
+# Each page's rows are spooled to an anonymous temporary file as the page
+# arrives and the recording is written from that file, so the peak is about
+# two parsed pages, whatever the number of pages: the runs peaked at
+# 23.80 MB (plain) and 23.78 MB (one 429) for these 390,000 synthetic
+# dividends (a 50.3 MB recording). Holding every parsed page until the
+# write, as before 2026-12-31, peaked at 189.52 MB. About 40% headroom pins
+# the spooled cost while catching any return to holding the answer, which
+# grows with every page. A retry may add at most about one page.
 ACQUISITION_PAGES = 20
 DIVIDENDS_PER_PAGE = 19500
-ACQUISITION_BUDGET = 256 * 1024 * 1024
+ACQUISITION_BUDGET = 32 * 1024 * 1024
 RETRY_ALLOWANCE = 10 * 1024 * 1024
 
 

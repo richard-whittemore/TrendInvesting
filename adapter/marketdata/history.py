@@ -17,6 +17,7 @@ response: an empty response on a trading day is MissingData, records nothing
 and is retried on the next run. A trading day with no recording is a Gap and
 fails the read.
 """
+import contextlib
 import datetime as dt
 import glob
 import os
@@ -168,24 +169,34 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
     if all(present):
         raise record.AlreadyRecorded(paths[0])
     fetch = {"splits": (massive.SPLITS, client.splits), "dividends": (massive.DIVIDENDS, client.all_dividends)}
-    fetched = {}
-    for kind, there in zip(KINDS, present):
-        if not there:
-            path, request = fetch[kind]
-            fetched[kind] = massive.page_rows(path, request(first, last))
-    stamp = _stamp(now)
     written = {}
-    for kind, rows in fetched.items():
-        try:
-            written[kind] = record.write(directory, {"kind": kind, "source": SOURCE, "session": last.isoformat(),
-                                                     "from": first.isoformat(), "fetched_at": stamp, "rows": rows})
-        except record.AlreadyRecorded as e:
-            # Another job recorded this kind's window first (Boost's and the
-            # IRAs' data jobs may run at once): that recording stands, is
-            # checked as one found on disk is, and the other kind is still
-            # written.
-            record.verify(str(e))
-            written[kind] = str(e)
+    # Each page's rows go to a spool as the page arrives, so the whole
+    # market's answer is never held in memory; a refusal at any page leaves
+    # both spools unused, and they are closed on the way out, so nothing is
+    # installed and nothing is left (docs/manual/market-data.md, "Memory the
+    # data job needs").
+    with contextlib.ExitStack() as spools:
+        fetched = {}
+        for kind, there in zip(KINDS, present):
+            if not there:
+                path, request = fetch[kind]
+                spool = fetched[kind] = spools.enter_context(record.RowSpool(directory))
+                for row in massive.iter_page_rows(path, request(first, last)):
+                    spool.add(row)
+        stamp = _stamp(now)
+        for kind, spool in fetched.items():
+            try:
+                written[kind] = record.write_spooled(directory, {"kind": kind, "source": SOURCE,
+                                                                 "session": last.isoformat(),
+                                                                 "from": first.isoformat(), "fetched_at": stamp},
+                                                     "rows", spool)
+            except record.AlreadyRecorded as e:
+                # Another job recorded this kind's window first (Boost's and the
+                # IRAs' data jobs may run at once): that recording stands, is
+                # checked as one found on disk is, and the other kind is still
+                # written.
+                record.verify(str(e))
+                written[kind] = str(e)
     return [written.get(k, p) for k, p in zip(KINDS, paths)]
 
 
