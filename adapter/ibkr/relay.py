@@ -169,6 +169,7 @@ import fcntl
 import json
 import math
 import os
+import shlex
 import stat
 import re
 import sys
@@ -585,6 +586,27 @@ class SettledNotCleared(ResolveRefused):
         self.set_aside = set_aside
 
 
+def _report_retry_message(settlement, pending_path, input_id, engine_log_path=None):
+    """Lead with the retry on the failed-unit page (docs/manual/redelivery.md, "What can go wrong")."""
+    number, aside = settlement
+    # A lifecycle ID from loop._new_id fits in 64 characters only without
+    # the quotes. Keep the full ID beside the line number on the page.
+    generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
+    shown = input_id if generated else _shown_id(input_id)
+    if engine_log_path is None:
+        action = "Nothing was retired. Use the running engine's -log file for ENGINE_LOG."
+        journal = "ENGINE_LOG"
+    else:
+        action = "On this start nothing was recorded, struck or sent, and IBKR was not contacted."
+        journal = shlex.quote(str(engine_log_path))
+    return (f"line {number} of .run-ended already settles input {shown}. "
+            f"The settlement stopped part way. With the adapter stopped, rerun the same resolve --run-ended "
+            f"before another start or retire. {action} "
+            f"sudo -u ti-trader python3 adapter/ibkr/relay.py resolve --run-ended {shlex.quote(str(pending_path))} "
+            f'{shlex.quote(input_id)} --journal {journal} --reason "..."'
+            + (" --set-aside-malformed" if aside else ""))
+
+
 class EarlierRunInput(Exception):
     """The input awaiting its reply was sent to an earlier engine run, not the one now running; nothing is sent.
 
@@ -598,7 +620,11 @@ class EarlierRunInput(Exception):
     EarlierRun that names it.
     """
 
-    def __init__(self, ended, pending_path, engine_log_path):
+    def __init__(self, ended, pending_path, engine_log_path, *, settlement=None):
+        self.ended = ended
+        if settlement is not None:
+            super().__init__(_report_retry_message(settlement, pending_path, ended.input_id, engine_log_path))
+            return
         if ended.committed and ended.unsent:
             orders = ", ".join("{} ({})".format(cid, "it may have reached IBKR: it was being handed over"
                                                 if mark == HANDING_OVER else "never sent")
@@ -619,7 +645,6 @@ class EarlierRunInput(Exception):
             "--reason \"a fresh run after ...\" (docs/manual/paper-trading.md)".format(
                 ended.input_id, ended.log or "a log the adapter has no record of", engine_log_path, what,
                 pending_path))
-        self.ended = ended
 
 
 class OutboxInvalid(ValueError):
@@ -751,6 +776,14 @@ def _shown_name(name):
     masked = name if _ENGINE_ORDER_ID.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
     shown = json.dumps(masked)
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
+
+
+def _engine_safe_id(ident):
+    """A nonempty ID the engine reads unchanged on cleanup, replay or drain (docs/manual/redelivery.md, "What can go wrong").
+
+    Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
+    """
+    return _is_text(ident) and not any(0xD800 <= ord(c) <= 0xDFFF for c in ident)
 
 
 def _shown_id(ident):
@@ -1413,12 +1446,13 @@ class PendingInput:
             raise HandoverRecordInvalid("{} is not a record of the run an input was sent to".format(self.run_path))
         return entry
 
-    def run_ended(self):
+    def run_ended(self, *, numbered=False):
         """The inputs settled as left by an earlier run (resolve_run_ended), oldest first.
 
         Each holds the input, and under "outbox" the outbox entries struck
         off with it (IBKR's reports on orders an earlier run released),
-        recorded before the settlement.
+        recorded before the settlement. With numbered, return each with
+        its physical line number, counting blank lines too.
 
         Read strictly (fail closed, AGENTS.md): a line that is not exactly
         what record_run_ended writes raises HandoverRecordInvalid, and so
@@ -1459,7 +1493,28 @@ class PendingInput:
                     "(docs/manual/redelivery.md)".format(self.run_ended_path, n, entry["input"]["id"]))
             entries.append((n, entry))
         _check_settlement_ownership(self.run_ended_path, entries)
-        return [entry for _, entry in entries]
+        return entries if numbered else [entry for _, entry in entries]
+
+    def report_settlement(self, waiting):
+        """The line settling the waiting report and whether its retry needs --set-aside-malformed.
+
+        Check under the adapter's lock. Either copy can identify a report,
+        but only an input ID counts, never a listed outbox ID. Leave all
+        comparisons to resolve_run_ended (ADR 0025, docs/manual/redelivery.md).
+        """
+        if not isinstance(waiting, dict) or not _engine_safe_id(waiting.get("id")):
+            return None
+        reports = (LIFECYCLE_TYPE, FILL_TYPE)
+        first = None
+        for number, entry in self.run_ended(numbered=True):
+            saved = entry["input"]
+            if saved["id"] == waiting["id"] and (waiting.get("type") in reports or saved.get("type") in reports):
+                # An older file may name the set-aside texts on a later line.
+                if "set_aside" in entry:
+                    return number, True
+                if first is None:
+                    first = (number, False)
+        return first
 
     def record_run_ended(self, entry, text=None):
         """Append one settled input durably; never removed, so it is never sent or journalled again.
@@ -2896,7 +2951,9 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
     or as root, while an adapter holds the pending file, no input awaiting
     its reply, any order but the one the relay recorded it is refusing for
     that input, a refusal that is not of a shape IBKR can never accept, and
-    an order the record marks. now defaults to the time now, today to today
+    an order the record marks. An interrupted report settlement must
+    finish first (ADR 0025, docs/manual/redelivery.md).
+    now defaults to the time now, today to today
     in New York.
     """
     if not reason or not reason.strip():
@@ -2913,6 +2970,9 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
         if waiting is None:
             raise ResolveRefused("no input awaits its reply in {}, so no order is stopped; check the pending "
                                  "file".format(pending.path))
+        settlement = pending.report_settlement(waiting)
+        if settlement is not None:
+            raise ResolveRefused(_report_retry_message(settlement, pending.path, waiting["id"]))
         marks = pending.handovers()
         if client_order_id in marks:
             raise ResolveRefused("order {} is marked {!r}: it was handed over or settled already, so it is not "

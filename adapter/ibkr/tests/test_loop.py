@@ -75,6 +75,13 @@ def released_order():
     return {"type": RELEASED, "payload": json.loads((TESTDATA / "paper_released.json").read_text())}
 
 
+def replay_execution(fake, exec_id):
+    trade = execution(exec_id=exec_id, order_id=8, perm_id=9008, order_ref="tw-paper-2",
+                      price=401.25, avg_price=401.25, time="20261017 09:30:01 US/Eastern")
+    fake.executions = [(contract(), trade)]
+    fake.commissions[exec_id] = SimpleNamespace(execId=exec_id, commissionAndFees="1.00", currency="USD")
+
+
 class Ids:
     def __init__(self):
         self.n = 0
@@ -3441,7 +3448,17 @@ class LoopTests(unittest.TestCase):
                 with self.assertRaisesRegex(HandoverRecordInvalid, "pending input ID must be nonempty UTF-8 text"):
                     loop._settle_waiting()
 
+    def release_another_order(self, loop, session_id):
+        """An earlier release for replay_execution, independent of the reply still awaited."""
+        other = released_order()
+        other["payload"].update(client_order_id="tw-paper-2", plan_id="order-planned:tw-paper-2")
+        self.engine.decisions.setdefault(session_id, []).append(other)
+        close = dict(id=session_id, event_type="market.session.closed", schema_version=1,
+                     event_time=SESSION_CLOSED, payload=CLOSE_PAYLOAD)
+        self.engine.decide(self.envelope_of(loop, close))
+
     def test_an_interrupted_settlement_under_a_fresh_run_still_stops_as_an_earlier_runs_input(self):
+        self.release_another_order(self.loop(), "session:0")
         second = self.left_waiting_by_the_first_run("session:1", commits=True)
         pending = PendingInput(self.pending)
         received, placed = len(second.received), len(self.fake.placed)
@@ -3454,13 +3471,19 @@ class LoopTests(unittest.TestCase):
                 settle()
         self.assertEqual([s["input"]["id"] for s in pending.run_ended()], ["session:1"])
         self.assertEqual(pending.load()["id"], "session:1")
+        replay_execution(self.fake, "later.01")
         loop = self.loop(engine=second, engine_log=second.path)
-        with self.assertRaisesRegex(EarlierRunInput, "resolve --run-ended"):
+        with self.assertRaisesRegex(EarlierRunInput, "awaits its reply from an earlier engine run") as stop:
             loop.start()
+        self.assertIn("resolve --run-ended", str(stop.exception))
         loop.close()
+        [waiting, fill] = loop.outbox.load()
+        self.assertEqual(waiting["id"], "session:1")
+        self.assertEqual(fill["payload"]["fill_id"], "later.01")
         settle()
         self.assertIsNone(pending.load())
-        self.assertEqual(len(pending.run_ended()), 1)
+        self.assertEqual([line["outbox"] for line in pending.run_ended()], [[], [fill]])
+        self.assertEqual(loop.outbox.load(), [])
         self.assertEqual(len(second.received), received)
         self.assertEqual(len(self.fake.placed), placed)
 

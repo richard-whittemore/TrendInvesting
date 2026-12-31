@@ -29,6 +29,9 @@ every reconnect or restoration. It then settles the input left awaiting
 its reply by a stop, if any, before anything new: only an input of the
 run now running is asked for again, and one an earlier run left stops the
 adapter for a person (relay.EarlierRunInput) before anything is sent.
+An earlier run's report already settled as an input stops the start
+sooner, before the book basis, delivery, report journal or IBKR connection.
+Only the interrupted settlement's retry can finish it (docs/manual/redelivery.md).
 
 Each step keeps the link up (Connection.maintain), takes one callback from
 IB Gateway (Connection.pump), checks for executions whose commission report
@@ -211,7 +214,7 @@ from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
+                   _engine_safe_id, _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
                    _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
@@ -595,14 +598,6 @@ def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
 
 
-def _engine_safe_id(ident):
-    """A nonempty ID the engine reads unchanged on cleanup, replay or drain (docs/manual/redelivery.md, "What can go wrong").
-
-    Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
-    """
-    return _is_text(ident) and not any(0xD800 <= ord(c) <= 0xDFFF for c in ident)
-
-
 class CallbacksUnsettled(EngineUnavailable):
     """The callbacks queued when the engine's reply came could not all be applied in time, so the reply is not acted on.
 
@@ -851,7 +846,10 @@ class AdapterLoop:
         return LimitCheck(load, _StatCachedLog(self._engine_log_path))
 
     def start(self):
-        """Take the pending file's lock, connect, reconcile, and settle any input left awaiting its reply."""
+        """Lock, connect to the engine and check for an interrupted report settlement before contacting IBKR.
+
+        Otherwise reconcile and settle any input left awaiting its reply.
+        """
         cfg = self.config
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
                                wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event,
@@ -901,6 +899,16 @@ class AdapterLoop:
         # anything is resumed or sent (docs/manual/market-data.md, "What
         # happens to the file"; ADR 0015, fail closed).
         check_saved_keys(self.pending, self.outbox, self.delivery)
+        # Stop before even the book check can create or replace .basis.
+        # The settlement retry must see the files as the interruption left
+        # them, with no reports from a new reconcile (ADR 0025, note of
+        # 2026-12-31, docs/manual/redelivery.md). The next start after the
+        # retry still has to pass the book check.
+        settlement = self.pending.report_settlement(self.pending.load())
+        if settlement is not None:
+            ended = earlier_run(self.pending, self._engine_log_path)
+            if ended is not None:
+                raise EarlierRunInput(ended, self._pending_path, self._engine_log_path, settlement=settlement)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
         # required log, mark, cash or fill that fails stops for a person,

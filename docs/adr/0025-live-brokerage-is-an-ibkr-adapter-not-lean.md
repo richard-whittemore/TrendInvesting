@@ -710,7 +710,7 @@ money or settings:
    entry or set-aside text refuses with nothing changed.
 4. A report's input ID is the input of one `.run-ended` line at most. The
    check is in the file's reader, which every start and every relay command
-   that reads the file (today, `resolve --run-ended`) runs, so a start stops
+   that reads the file (`resolve --run-ended` and `retire`) runs, so a start stops
    even with no command run.
 
 Deploy order: before each build that adds rule 1's or rule 4's check to the
@@ -720,7 +720,14 @@ either, the install waits for the owner. So if the two rules come in
 separate builds, the files are read again before the second. Until rule 4's
 check is installed, no start or command reports such a repeat already in a
 file, and each start replays it. Whether the files should also be read
-earlier than the first such build is an open point, not decided. A retry refused under rule 3 has
-no recorded way forward; that is the owner's to decide. (Clarified
+earlier than the first such build is an open point, not decided. A retry
+refused under rule 3, for example over entries an older build left,
+still has no recorded way forward without the owner's decision. (Clarified
 2026-12-31: the reading is repeated before each such build, not only the
 first.)
+
+On 2026-12-31, before rule 3 ships, [#2499](https://github.com/richard-whittemore/TrendInvesting/issues/2499)
+moves the stop for an earlier run's waiting report already settled as a
+line's input ahead of any write to settlement evidence or contact with
+IBKR and makes `retire` refuse while that report waits, so neither can
+add entries before the retry.
