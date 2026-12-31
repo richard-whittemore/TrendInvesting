@@ -337,3 +337,48 @@ func TestLatestHeld(t *testing.T) {
 		})
 	}
 }
+
+// A run already paged and then held by two windows stays failed when a
+// healthy sample taken between the two holds arrives: the newer hold says the
+// run failed after that sample, so its episode is neither handled nor
+// resolved, and it keeps reminding, after a reload of the record too. A
+// duplicate page is acceptable, a missed one is not (alerts-and-dashboard.md,
+// "Maintenance windows"; ADR 0019, "Alerting").
+func TestAPagedRunHeldAgainAfterAHealthySampleStaysOpen(t *testing.T) {
+	b := newUnsavedBench(t, false)
+	journal := newStandInSystemd(t).journalctl()
+	start := tuesday(20, 0)
+	step := func(sample unitSample, sampled, at time.Time, window func() time.Time) {
+		t.Helper()
+		soft, hard := unitStep(b.u.path, []string{unsavedUnit}, nil, map[string]unitSample{unsavedUnit: sample},
+			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil)
+		if err := errors.Join(soft, hard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := unitSample{failed: true, invocation: firstRun}
+	step(failed, start, start, nil)
+	if n := pagesFor(b.r, ntfyHost, unsavedUnit); n != 1 {
+		t.Fatalf("the failure paged %d times, want 1", n)
+	}
+	step(failed, start.Add(time.Second), start.Add(2*time.Second), func() time.Time { return start.Add(10 * time.Second) })
+	step(failed, start.Add(8*time.Second), start.Add(8*time.Second), func() time.Time { return start.Add(20 * time.Second) })
+	// A delayed healthy sample, taken between the two holds.
+	step(unitSample{state: "active"}, start.Add(5*time.Second), start.Add(9*time.Second), nil)
+	_, sent, repeats, _, err := loadUnitRecord(b.u.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := report.UnitFailedKey(unsavedUnit, firstRun)
+	if !sent[handledKey(unsavedUnit, firstRun)].IsZero() {
+		t.Error("a healthy sample older than the run's newer hold marked the run handled")
+	}
+	if repeats[recoveredKey(key)] != 0 {
+		t.Error("a healthy sample older than the run's newer hold resolved its episode")
+	}
+	due := start.Add(unitReminderInterval)
+	step(failed, due, due, nil)
+	if n := count(b.r.to(ntfyHost), unsavedUnit+" still failing"); n != 1 {
+		t.Errorf("the run held again got %d reminders, want 1", n)
+	}
+}

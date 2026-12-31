@@ -1486,7 +1486,19 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			}
 			for invocation, recorded := range unitRecords(u, unit) {
 				key := report.UnitFailedKey(unit, invocation)
-				if !resolves && (!recorded.Before(sampledAt) || !latestRun(u, key).Before(sampledAt)) {
+				// The sample ends the episode only if it is newer than the
+				// opener's record, its later run's record, and every hold of
+				// either, from any window, read before any hold was dropped
+				// above. A run held again at or after the sample is still
+				// failed: its episode stays open and keeps paging, failing
+				// closed (alerts-and-dashboard.md, "Maintenance windows").
+				newest := latestHeld(holds, key, recorded)
+				for k := range u.sent {
+					if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
+						newest = latestHeld(holds, report.UnitFailedKey(unit, strings.TrimSuffix(run, channelKey("", key))), newest)
+					}
+				}
+				if !resolves && (!newest.Before(sampledAt) || !latestRun(u, key).Before(sampledAt)) {
 					continue
 				}
 				handleRuns(u, unit, key, invocation, at)
@@ -1559,9 +1571,9 @@ func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
 // runRecordedAt is the latest time run of unit was recorded as a failure:
 // as an episode's opener (unitRecords) or as a later failed run of any
 // episode of the unit (failedRunKey). The zero time when neither holds. A
-// healthy sample covers the run only if it is strictly newer than this
-// (ADR 0019, "Alerting": a duplicate is better than a missed failure;
-// alerts-and-dashboard.md, "Maintenance windows").
+// healthy sample covers the run only if it is strictly newer than this, as
+// a repeated page is better than a missed one (alerts-and-dashboard.md,
+// "Maintenance windows").
 func runRecordedAt(u *unitState, unit, run string) time.Time {
 	latest := unitRecords(u, unit)[run]
 	prefix := channelKey("run:"+run, report.UnitFailedKeyPrefix(unit))

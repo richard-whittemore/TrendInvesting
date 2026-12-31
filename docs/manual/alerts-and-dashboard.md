@@ -1186,7 +1186,11 @@ is not marked: it keeps the incident open and still gets its reminders,
 and the reporter never writes the "recovered" line below for it. The same
 holds for a run that a later window held again at or after the sample: an
 older window's hold of it marks nothing, and the run pages once the window
-closes if it is still failed.
+closes if it is still failed. Nor does such a sample end an incident that was
+already paged: if the run, or the later run its incident records, was held
+at or after the sample, the incident stays open, the run is not marked handled
+and its reminders keep coming until a healthy sample newer than that hold. A
+repeated page is accepted; a missed one is not.
 
 A window's close sends no message of its own. At the first firing after it,
 the reporter marks a recovered failure as handled and writes one
