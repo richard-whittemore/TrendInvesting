@@ -58,7 +58,8 @@ func newStandInSystemd(t *testing.T) standInSystemd {
 		"echo InvocationID=$(cat " + d + "/invocation)\n"
 	journalctl := "#!/bin/sh\nd=${0%/*}\necho \"$@\" >>" + d + "/journalctl-calls\nf=unit-wide\nq=\n" +
 		"for a; do case $a in -q) q=1 ;; _SYSTEMD_INVOCATION_ID=*) f=own-${a#*=} ;; INVOCATION_ID=*) f=systemd-${a#*=} ;; esac; done\n" +
-		"if test -e " + d + "/$f; then cat " + d + "/$f\nelif test -z \"$q\" || test -e " + d + "/noisy; then echo '-- No entries --'; fi\nexit 0\n"
+		"if test -e " + d + "/$f; then cat " + d + "/$f\nelif test -z \"$q\" || test -e " + d + "/noisy; then echo '-- No entries --'; fi\n" +
+		"if test -e " + d + "/late-$f; then mv " + d + "/late-$f " + d + "/$f; fi\nexit 0\n"
 	linkStandIn(t, s.dir, "systemctl", systemctl)
 	linkStandIn(t, s.dir, "journalctl", journalctl)
 	s.invoke(firstRun)
@@ -87,6 +88,13 @@ func (s standInSystemd) say(line string) {
 // systemdSays are systemd's own lines about the current invocation.
 func (s standInSystemd) systemdSays(lines ...string) {
 	_ = os.WriteFile(filepath.Join(s.dir, "systemd-"+s.current()), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+}
+
+// sayLate is a line the current invocation wrote that reaches the journal
+// only after the first read of the run's own lines, as a stderr line can land
+// after systemd's own result line.
+func (s standInSystemd) sayLate(line string) {
+	_ = os.WriteFile(filepath.Join(s.dir, "late-own-"+s.current()), []byte(line+"\n"), 0o600)
 }
 
 // earlierRunSaid is a line the unit wrote in an earlier run: what a query by

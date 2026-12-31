@@ -89,14 +89,18 @@ func unitCommand(bin string, args ...string) (string, error) {
 // it, so each failure pages once between them. unsaved is whether a save
 // under this lock failed: a page sent after it says so, since it is never
 // withheld for it (ADR 0019, "Alerting": a duplicate is better than a missed
-// failure).
+// failure). settledRun and settledLine are the hook's run and its own last
+// line as the hook saw it settle under this lock (settleOwnLines), never
+// saved: that run's page gives the line without reading the journal again.
 type unitState struct {
-	path      string
-	seen      map[string]bool
-	sent      map[string]time.Time
-	repeats   map[string]int
-	baselines map[string]time.Time
-	unsaved   bool
+	path        string
+	seen        map[string]bool
+	sent        map[string]time.Time
+	repeats     map[string]int
+	baselines   map[string]time.Time
+	unsaved     bool
+	settledRun  string
+	settledLine string
 }
 
 // unitRecordUnsavedNote ends the text of a unit-failure page or reminder sent
@@ -389,6 +393,13 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if handledRun(u, unit, run) {
 			return nil
 		}
+		// The run's own last line can reach the journal after systemd's
+		// result line, so it is waited for, boundedly, here under the lock:
+		// no firing can open the episode meanwhile, so the escalation's
+		// clock still starts at the hook's first observation, at, and the
+		// route below is decided after the wait (docs/manual/server.md, "A
+		// failed unit"; alerts-and-dashboard.md, "Paging invariant").
+		u.settledRun, u.settledLine = run, settleOwnLines(*journalctl, unit, run)
 		// The hold and the route share one classification, near when either
 		// the hook's own observation or the reading under the lock is near, as
 		// a firing's is (alerts-and-dashboard.md, "Maintenance windows" and
@@ -764,7 +775,11 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	if allTook(senders, key, u.seen) {
 		return errors.Join(policyErr, u.record())
 	}
-	full := report.UnitFailedAlert(hostName(), unit, invocation, unitReason(journalctl, unit, invocation, secrets), at)
+	reason := report.UnitFailedReason(u.settledLine, secrets)
+	if u.settledLine == "" || u.settledRun != invocation {
+		reason = unitReason(journalctl, unit, invocation, secrets)
+	}
+	full := report.UnitFailedAlert(hostName(), unit, invocation, reason, at)
 	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
 	a = withUnitRecordUnsaved(u, a)
@@ -815,6 +830,98 @@ func unitReason(journalctl, unit, invocation string, secrets []string) string {
 		}
 	}
 	return report.UnitFailedReason("", secrets)
+}
+
+// unitReasonWait and unitReasonPause bound the hook's wait for a run's own
+// last line (settleOwnLines); unitReasonQuiet is how long that line must stay
+// the same to count as the run's final one. unitReasonNow and unitReasonSleep
+// are the wait's clock and pause; tests replace them, so no test depends on
+// wall time.
+const (
+	unitReasonWait  = 3 * time.Second
+	unitReasonPause = 250 * time.Millisecond
+	unitReasonQuiet = time.Second
+)
+
+var (
+	unitReasonNow   = time.Now
+	unitReasonSleep = time.Sleep
+)
+
+// settleOwnLines is the failed run's own last journal line once it has
+// settled, or "" when the run has none. A run that executed may write its
+// reason through its output stream, which journald can take in after PID 1's
+// own result line, and the hook cannot make the journal catch up
+// (journalctl --sync needs root). So unless PID 1's lines show a start it
+// refused, the run's own last line is read again, unitReasonPause apart,
+// until it has stayed the same for unitReasonQuiet or about unitReasonWait
+// is up, plus at most one more read. A read that fails, or one that finds
+// nothing after a line was seen, ends the wait with the last line seen, so a
+// line once read is never lost (docs/manual/server.md, "A failed unit").
+func settleOwnLines(journalctl, unit, invocation string) string {
+	if !invocationShape.MatchString(invocation) {
+		return ""
+	}
+	last, err := ownLastLine(journalctl, unit, invocation)
+	if err != nil {
+		return ""
+	}
+	if refusedStart(journalctl, unit, invocation) {
+		return last
+	}
+	start := unitReasonNow()
+	changed := start
+	for unitReasonNow().Sub(start)+unitReasonPause <= unitReasonWait {
+		unitReasonSleep(unitReasonPause)
+		line, err := ownLastLine(journalctl, unit, invocation)
+		if err != nil || line == "" && last != "" {
+			return last
+		}
+		if line != last {
+			last, changed = line, unitReasonNow()
+			continue
+		}
+		if line != "" && unitReasonNow().Sub(changed) >= unitReasonQuiet {
+			return last
+		}
+	}
+	return last
+}
+
+// ownLastLine is the run's own last journal line, or "" when the journal has
+// none of its lines.
+func ownLastLine(journalctl, unit, invocation string) (string, error) {
+	own, err := unitCommand(journalctl, "-q", "_SYSTEMD_UNIT="+unit, "_SYSTEMD_INVOCATION_ID="+invocation, "-n", "1", "-o", "cat", "--no-pager")
+	if err != nil {
+		return "", err
+	}
+	if lines := journalLines(own); len(lines) > 0 {
+		return lines[0], nil
+	}
+	return "", nil
+}
+
+// refusedStarts are PID 1's lines that show a start it refused, so the run
+// never executed and wrote nothing to wait for. Any other line, such as a
+// timeout or out-of-memory result, can follow a run that executed
+// (docs/manual/server.md, "A failed unit").
+var refusedStarts = []string{"Failed to load environment files", "Failed at step ", "Failed to spawn"}
+
+// refusedStart reports whether PID 1's lines about the run positively show a
+// start it refused. A read that fails shows nothing.
+func refusedStart(journalctl, unit, invocation string) bool {
+	systemd, err := unitCommand(journalctl, "-q", "_PID=1", "UNIT="+unit, "INVOCATION_ID="+invocation, "-n", "50", "-o", "cat", "--no-pager")
+	if err != nil {
+		return false
+	}
+	for _, line := range journalLines(systemd) {
+		for _, refused := range refusedStarts {
+			if strings.Contains(line, refused) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // journalLines are the non-blank lines journalctl printed, without its own
