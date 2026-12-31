@@ -1001,8 +1001,10 @@ class UrgentInputTests(unittest.TestCase):
         box = Outbox(path + OUTBOX_SUFFIX)
         box.extend(outbox)
         pending = SimpleNamespace(load=lambda: waiting)
-        return box, urgent_snapshot.UrgentSnapshots(str(Path(held.name) / "engine.log"), path + CLAIM_SUFFIX, box,
-                                                    pending, now=lambda: ny(WEDNESDAY, 10, 0), new_id=lambda t: t)
+        engine_log = str(Path(held.name) / "engine.log")
+        LoggedEngine(engine_log)
+        return box, urgent_snapshot.UrgentSnapshots(engine_log, path + CLAIM_SUFFIX, box, pending,
+                                                    now=lambda: ny(WEDNESDAY, 10, 0), new_id=lambda t: t)
 
     def test_a_non_text_pending_id_raises_a_stop_in_drop_unsent_and_step(self):
         snap = urgent_pair()[1]

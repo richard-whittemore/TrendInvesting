@@ -491,12 +491,17 @@ def is_time(value, shape):
     return value[-1] == "Z" or (int(value[-5:-3]) <= 23 and int(value[-2:]) <= 59)
 
 
-class _Inexact(ValueError):
+class Inexact(ValueError):
     """A JSON number whose float is not the number its text states."""
 
 
+def exact_loads(text):
+    """Read log or outbox JSON, raising Inexact if a float would change the stated decimal value (ADR 0019)."""
+    return json.loads(text, parse_float=_exact_float)
+
+
 def _exact_float(text):
-    """The float of a JSON number's text, or _Inexact when the reader cannot hold the value the text states.
+    """The float of a JSON number's text, or Inexact when the reader cannot hold the value the text states.
 
     A number whose float is not the decimal its text states, such as a cash
     amount below the float's range that reads as zero, one whose whole cents
@@ -514,14 +519,14 @@ def _exact_float(text):
     except ArithmeticError:
         exact = False
     if not exact:
-        raise _Inexact(text, value)
+        raise Inexact(text, value)
     return value
 
 
 def _json(path, n, raw):
     try:
-        return json.loads(raw.decode("utf-8"), parse_float=_exact_float)
-    except _Inexact as err:
+        return exact_loads(raw.decode("utf-8"))
+    except Inexact as err:
         text, value = err.args
         raise LogUnreadable(path, n, "{}it states the number {} that the adapter cannot hold exactly: as a float it "
                                      "reads as {!r}, so the amount it states cannot be verified".format(

@@ -372,14 +372,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   reading it cannot judge, or an input whose ID ends as the extra full
   snapshot's do but which is not one of its two inputs as the adapter writes
   them (nor a retirement as the adapter queues one) stops the adapter with
-  the files intact. Every
-  turn while running checks the pending input and the outbox as saved
-  before that turn the same way, except that a zero is not refused, before
-  any cleanup or send; what the turn itself records is checked at the top
-  of the next turn. With a pending input waiting, that stop says to check
-  IBKR for orders it may already have released. At startup an unreadable
-  delivery record can stop the adapter before that warning. Check IBKR
-  for any orders a pending input may have released even then.
+  the files intact. Each turn checks the saved pending input and outbox
+  the same way before cleanup or sending, except that a zero is allowed.
+  The next turn checks what this turn records. If this check fails with
+  an input pending, the stop says to check IBKR for orders that input may
+  already have released. At startup an unreadable delivery record can stop
+  the adapter before that warning. Check IBKR for any orders a pending
+  input may have released even then.
+  Before dropping any queued margin reading or urgent snapshot input
+  during a run, the adapter checks them all against every input committed
+  under their IDs in this run's log. A disagreement (even one hidden by
+  rounding), an unreadable log or a broken record hash chain stops the
+  adapter with nothing dropped.
+  Exact repeats are dropped together. The pending ID stays for replay.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
   Before replay, it checks the pending ID and every input and outbox ID

@@ -128,11 +128,16 @@ If a page says approval from this history is blocked, the steps below are not fo
    holding.
    The adapter takes one extra full snapshot at once. The program
    can sell from it during the session. If no release alert arrived, read the adapter's
-   journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
-   `not sent` or `dropped unsent` means it failed and is not tried again for
-   this alarm. (The adapter's part is on the server since 2026-12-16; until
-   an engine on rules 1.40.0 or later is installed there too, the journal has
-   no such line.) The program then decides the sale
+   journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`).
+   If `dropped copies already committed` names the **snapshot**, the engine
+   may already have released the sale. **Do not repeat the sale.** Check
+   [IBKR's open orders and executions](#before-you-intervene) by order reference.
+   If the line names only the reconciliation, look for a separate warning
+   for the snapshot.
+   `not sent` or `dropped unsent` for the snapshot means it failed and is
+   not tried again for this alarm. (The adapter's part is on the server
+   since 2026-12-16. Until an engine on rules 1.40.0 or later is installed
+   there too, the journal has no such line.) The program then decides the sale
    again at the next full snapshot read at or after the reading that raised
    the alarm, normally after the close, if the alarm is still urgent. A full
    snapshot read before that reading is passed over, and nothing records or
