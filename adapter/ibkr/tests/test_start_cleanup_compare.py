@@ -423,6 +423,20 @@ class StartCleanupTests(unittest.TestCase):
                     self.assertEqual(guard.CHECK_PENDING in self.message, case == "pending")
                     self.assertIn(guard.STOP, self.message)
 
+    def test_duplicate_pending_financial_field_stops_before_replay_with_safe_last_value(self):
+        for index, field in ((0, "excess_liquidity"), (1, "total_cash"), (2, "excess_liquidity"),
+                             (3, "net_liquidation")):
+            with self.subTest(index=index, field=field):
+                entry = (self.prepare() + [guard.account()])[index]
+                self.waiting(entry)
+                path = Path(self.loop.pending.path)
+                key = json.dumps(field).encode() + b":"
+                original = path.read_bytes()
+                self.assertEqual(original.count(key), 1)
+                path.write_bytes(original.replace(key, key + b"0," + key))
+                self.assertEqual(self.loop.pending.load()["payload"][field], entry["payload"][field])
+                guard.StartTests.refused(self, f'states the field "{field}" twice')
+
     def test_start_cleanup_refuses_a_pending_field_stated_twice(self):
         for index, field in ((0, "excess_liquidity"), (1, "total_cash"), (2, "excess_liquidity")):
             with self.subTest(index=index, field=field):
@@ -437,7 +451,7 @@ class StartCleanupTests(unittest.TestCase):
                 path.write_bytes(original.replace(key, key + b"10," + key, 1))
                 self.assertEqual(self.loop.pending.load()["payload"][field], pending["payload"][field],
                                  "the ordinary read keeps the last")
-                self.pending_stop(entries)
+                self.observe(entries, error=relay.OutboxInvalid, reason=f'states the field "{field}" twice', early=True)
 
     def test_start_cleanup_runs_before_a_held_report_rewrites_the_outbox(self):
         entries = self.prepare()
