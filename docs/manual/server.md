@@ -3117,27 +3117,32 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 3.5 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
+usually within a minute of the stop, not after two sessions of silence.
 
-The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
-minutes). Its worst case, counted from its own bounds, is about 3.5 minutes:
-up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
-record's lock, then under it up to 30 seconds for cancelling one Pushover
-emergency of this failure (an emergency's receipt is kept 35 minutes at
-most, its 30 minutes and a 5-minute margin, and reminders are at least an
-hour apart, so there is never more than one at a time), the reason with the
-wait for the run's own late line (the run's own line and systemd's, read
-first, about 3 seconds of re-reads and one more read, then systemd's again
-for a run with no line of its own: four journal reads of up to 15 seconds
-each), then up to 30 seconds on each of the three channels in turn. The hook
-tries a cancellation once, before the journal reads if already requested
-or after the page if the route after the wait first requests it for an
-active scheduled IBKR quiet window. Closing the incidents
-of earlier failures comes after the page is sent and saved and is not counted:
-one cut off by the timeout is closed by the next reporter firing. The longer timeout
-means a slow journal or a held lock never costs a channel its attempt. It is a
-change to the unit file, so it reaches the server when the release is
-installed in the usual window (`provision.sh services`), not by itself.
+The hook unit has 4 minutes to finish (`TimeoutStartSec=4min`, formerly 2
+minutes). With at most one outstanding Pushover receipt for this failure,
+the worst-case estimate for the page is about 3.5 minutes. Allow up to
+15 seconds for `systemctl` to name the failed run and 10 seconds for the
+record's lock. Under the lock, allow four journal reads of up to 15 seconds
+each plus about 3 seconds of re-reads for the run's late line, 30 seconds
+per channel for three channels in turn and 30 seconds for one Pushover
+cancellation. The four reads cover the run's own line and systemd's line,
+one last read of the run's line and, if it still has none, systemd's line
+again. Before the reads, the hook tries pending cancellations and any
+requested by the initial route. After the page it tries only cancellations
+first requested by the route after the wait.
+
+Normally, reminders are at least an hour apart and the reporter drops a
+receipt once it is more than 35 minutes old (30 minutes for the emergency
+plus a 5-minute margin). A restored record can contain several recent
+receipts for one failure. The hook and the periodic reporter process each
+eligible cancellation in turn while Pushover is available. Each request
+can take up to 30 seconds, so several can exceed the estimate and the
+hook's 4-minute timeout can cut delivery short. The estimate excludes
+closing earlier incidents. The hook closes them after it sends and saves
+the page. A later reporter firing can retry a close cut short by the
+timeout. The longer timeout takes effect when the release installs the
+unit file in the usual window (`provision.sh services`).
 
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
 York time, on a day the NYSE trades (16:00 even on an early close). Then Pushover takes the page at once.
@@ -3230,17 +3235,20 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   to page; a later run of a failure already paged, a held failure or one
   with no working channel never waits. No firing can begin the failure
   episode during the wait, so Pushover's deadline still counts from the
-  hook's first sight of the failure, and the page's route (and, for a
-  failure already paged on some channel, its reminder's) is decided again
-  after the wait. The hook decides any explicit maintenance hold before
-  the wait. If the route after the wait finds an active scheduled IBKR
-  quiet window, the hook requests cancellation of the failure's operational
-  Pushover emergency. It saves a new request before sending the page and
-  tries it once afterwards. If the save fails, the hook still sends the
-  page with a warning. If Pushover refuses, the next reporter firing
-  retries the saved request even after the window has ended. The hook
-  never retries a cancellation it already tried before the wait. The page
-  counts as taken when the hook read the failure under the record's lock,
+  hook's first sight of the failure. The hook decides any explicit
+  maintenance hold before the wait and routes the page again after it.
+  If that route finds an active scheduled IBKR quiet window, the hook
+  requests cancellation of the failure's operational Pushover emergencies.
+  It tries to save the new requests before sending the page and attempts
+  each once afterwards. If the save fails, the hook still sends the page
+  with a warning and reports the error. If Pushover refuses, the reporter
+  retries a saved request when it next processes the incident for delivery
+  or recovery with Pushover available and the receipt still unexpired,
+  even after the window has ended. The hook never retries a cancellation
+  it already tried before the wait. It routes any reminder of that same
+  run separately, reading the clock again after the page and any new
+  cancellation attempts. The page counts as taken when the hook read
+  the failure under the record's lock,
   before the wait, not when the wait ended, so a firing that saw the unit
   well during the wait ends the failure, and the next one pages afresh. Each
   channel's first reminder falls due after the applicable reminder interval
