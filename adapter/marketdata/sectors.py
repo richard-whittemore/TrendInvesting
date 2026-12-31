@@ -23,8 +23,10 @@ concordance; the recordings keep each source's own label.
 
 Neither source needs a key. Both responses are recorded whole (the iShares
 CSV text, the screener's rows), so the labels can be re-derived. Only the
-sources not yet recorded for the session are fetched, and nothing is
-written unless every one fetched answered usably.
+sources not yet recorded for the session are fetched. No labels are
+installed unless every one fetched answered usably. A parsed source
+mapping none of its unambiguous rows leaves a write-once refusal instead
+(ADR 0026, note of 2026-12-31).
 
 Both sources serve only today's file, so a session's labels are fetched
 while that session is the latest one: after its close plus the settle delay
@@ -203,8 +205,8 @@ def _vocabulary(kind, rows):
     amendment of 2026-10-18: refused is "a session in which either source that parsed maps none of its
     labels"). Shared by the download, the check of a recording on disk and ``labels``, so a recording
     whose own vocabulary the labels would refuse is never written or passed as checked. A source whose
-    every row was ambiguous has no vocabulary to judge and is skipped; a pair whose rows are all ambiguous
-    in both sources is judged only by ``labels``, as no single recording shows it."""
+    every row was ambiguous has no vocabulary to judge and is skipped. If both sources are skipped,
+    the pair cannot clear a refusal (ADR 0026, note of 2026-12-31)."""
     name, table = {"sectors-iwv": ("iShares", GICS_SECTORS), "sectors-nasdaq": ("screener", NASDAQ_SECTORS)}[kind]
     if rows and not any(s in table for s in rows.values()):
         raise Unusable("none of the {} source's sectors map onto a Morningstar sector".format(name))
@@ -260,22 +262,87 @@ def _downloaded(get, url, now, session, until):
     return text, read_from, done
 
 
-def _download_vocabulary(kind, rows, day):
-    """A download whose own sectors all fail to map refuses the session as a recording on disk would, not as a
-    source that is down, so an earlier session's labels are not used in its place (ADR 0026 point 8,
-    amendment of 2026-10-18). Nothing is written."""
+class RefusedRecording(record.Corrupt):
+    """A failed sector evidence check or a refused vocabulary stops the firing even when older labels
+    are available (ADR 0026 point 8, amendment of 2026-10-18)."""
+
+
+class VocabularyRefusal(RefusedRecording):
+    """A refused download stops the firing even if its record cannot be installed (ADR 0026, 2026-12-31)."""
+
+
+class RecordedRefusal(VocabularyRefusal):
+    """The refused download has a record. A later good pair can clear it (ADR 0026, note of 2026-12-31)."""
+
+
+class _Unmapped(RefusedRecording):
+    """Carry the completed download to the refusal writer before installing any labels (ADR 0026 point 8)."""
+
+    def __init__(self, kind, day, reason, rows, text, url, done):
+        super().__init__("the {} download of {} is refused".format(kind, day))
+        self.kind, self.day, self.reason = kind, day, reason
+        self.rows, self.text, self.url, self.done = rows, text, url, done
+
+    def evidence(self):
+        names = set(self.rows.values())
+        return {"kind": "sector-refusal", "session": self.day,
+                "source": IWV_SOURCE if self.kind == "sectors-iwv" else NASDAQ_SOURCE,
+                "fetched_at": utc_stamp(self.done), "url": self.url, "reason": self.reason,
+                "body_sha256": hashlib.sha256(self.text.encode("utf-8")).hexdigest(),
+                "sectors": sorted(name[:100] for name in names)[:100], "sectors_total": len(names)}
+
+
+def _download_vocabulary(kind, rows, day, text, url, done):
+    """Only a vocabulary refusal after the completion-time check is recorded (ADR 0026 point 8)."""
     try:
-        return _vocabulary(kind, rows)
+        _vocabulary(kind, rows)
     except Unusable as e:
-        raise RefusedRecording("the {} download of {} is refused and nothing was written: {}".format(
-            kind, day, e)) from None
+        raise _Unmapped(kind, day, str(e), rows, text, url, done) from None
+
+
+def _record_refusal(directory, failure, now):
+    """Keep the first refusal for the session. Even a lost link race must stop this firing
+    (ADR 0018 and ADR 0026, note of 2026-12-31)."""
+    try:
+        # Never install evidence the reader would reject, such as a completion time before the close
+        # after the clock stepped back (ADR 0026, note of 2026-12-31). Any fault building or checking it
+        # is still the same refusal, never a source down (ADR 0026 point 8).
+        evidence = failure.evidence()
+        _check_refusal("the new refusal", dt.date.fromisoformat(failure.day), evidence)
+    except Exception as e:
+        raise VocabularyRefusal("{}: {}; refusal not recorded: {}".format(failure, failure.reason, e)) from None
+    try:
+        path = record.write(directory, evidence)
+    except record.AlreadyRecorded:
+        name = "sector-refusal_{}.json".format(failure.day)
+        decision = "sector-decision_{}.json".format(failure.day)
+        try:
+            names, standing = standing_refusals(directory, now=now)
+            if name not in names:
+                raise RefusedRecording("missing after the name was taken")
+            detail = "already stands" if name in standing else "is already recorded"
+            if _regular_if_present(os.path.join(directory, decision)):
+                detail += ", see " + decision
+        except Exception as e:
+            raise VocabularyRefusal("{}: {}; cannot confirm {}: {}".format(
+                failure, failure.reason, name, e)) from None
+        raise RecordedRefusal("{}: {}; refusal {} {}".format(failure, failure.reason, name, detail)) from None
+    except (record.NotDurable, record.NotCleanedUp) as e:
+        # Installed, so never reported as not recorded; still a vocabulary refusal, so its page carries the
+        # stop-every-data-timer remedy before the install fault (ADR 0019, Alerting).
+        raise RecordedRefusal("{}: {}; refusal installed, {}: {}".format(
+            failure, failure.reason, type(e).__name__, e)) from e
+    except Exception as e:
+        raise VocabularyRefusal("{}, and the refusal could not be recorded: {} ({})".format(
+            failure, e, failure.reason)) from None
+    raise RecordedRefusal("{}: {}; refusal recorded in {}".format(failure, failure.reason, path)) from None
 
 
 def _fetch_iwv(get, day, now, until):
     """(recording, moment its download completed)."""
     text, url, done = _downloaded(get, IWV_URL, now, day, until)
     as_of, rows = parse_iwv(text)
-    _download_vocabulary("sectors-iwv", rows, day)
+    _download_vocabulary("sectors-iwv", rows, day, text, url, done)
     return {"kind": "sectors-iwv", "source": IWV_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "as_of": as_of, "body": text}, done
 
@@ -290,7 +357,7 @@ def _fetch_nasdaq(get, day, now, until):
         body = json.loads(text, object_pairs_hook=massive._unique_fields)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
-    _download_vocabulary("sectors-nasdaq", parse_nasdaq(body), day)
+    _download_vocabulary("sectors-nasdaq", parse_nasdaq(body), day, text, url, done)
     return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "rows": body["data"]["rows"]}, done
 
@@ -299,13 +366,6 @@ def _window(session):
     """(from, until): a session's labels are fetched at or after its close
     and before the next session's close."""
     return nyse_calendar.session_close(session), nyse_calendar.session_close(nyse_calendar.sessions_after(session, 1)[0])
-
-
-class RefusedRecording(record.Corrupt):
-    """A sector recording already on disk that cannot be looked up, read or checked, or a download whose own
-    sectors all fail to map (ADR 0026 point 8, amendment of 2026-10-18). Unlike a source that is down, or a
-    Corrupt raised while fetching, waiting cannot clear it, so the data job stops for a person
-    (docs/manual/market-data.md, "A job for the IRAs")."""
 
 
 def recording_day(name, kind):
@@ -328,6 +388,17 @@ def _check_header(path, kind, day, rec):
     if (source is None or not isinstance(rec, dict) or rec.get("kind") != kind or rec.get("source") != source
             or rec.get("session") != day.isoformat()):
         raise RefusedRecording("{} has the wrong recording kind, source or session".format(path))
+    _check_fetch(path, day, rec)
+
+
+def _timestamp(value):
+    moment = dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    if utc_stamp(moment) != value:
+        raise ValueError("expected a whole-second UTC timestamp")
+    return moment
+
+
+def _check_fetch(path, day, rec):
     try:
         valid_url = isinstance(rec.get("url"), str) and _is_source(rec["url"])
     except ValueError:
@@ -335,9 +406,7 @@ def _check_header(path, kind, day, rec):
     if not valid_url:
         raise RefusedRecording("{} has an invalid source URL".format(path))
     try:
-        fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-        if utc_stamp(fetched) != rec["fetched_at"]:
-            raise ValueError
+        fetched = _timestamp(rec.get("fetched_at"))
     except (TypeError, ValueError):
         raise Backdated("{} has fetch time {!r}".format(path, rec.get("fetched_at"))) from None
     start, until = _window(day)
@@ -346,9 +415,28 @@ def _check_header(path, kind, day, rec):
             path, rec["fetched_at"], day, start.isoformat(), until.isoformat()))
 
 
+@contextlib.contextmanager
+def _open_regular(path):
+    """Check the descriptor used for verification even if the entry changed since lookup (ADR 0026, 2026-12-31)."""
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", buffering=0, opener=opener) as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise RefusedRecording("{} is not a regular file".format(path))
+        yield f, st
+
+
 def verify_recording(path, kind):
     """Check an existing sector file and return its identity for comparison with encode.list_recordings
     (manual, Market data, "A job for the IRAs")."""
+    identity, _ = _verify_recording(path, kind)
+    return identity
+
+
+def _verify_recording(path, kind):
+    """Return the checked identity and whether this source supplies a mapped label (ADR 0026 point 8)."""
     try:
         mode = os.stat(path).st_mode
     except OSError as e:
@@ -361,8 +449,7 @@ def verify_recording(path, kind):
     # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
     try:
         day = recording_day(os.path.basename(path), kind)
-        with open(path, "rb", buffering=0) as f:
-            st = os.fstat(f.fileno())
+        with _open_regular(path) as (f, st):
             if kind == "sectors-nasdaq":
                 rec = {}
                 rows = _nasdaq_sectors(record.stream_checked(path, rec, key="rows", file=f))
@@ -373,8 +460,8 @@ def verify_recording(path, kind):
             if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
                 raise RefusedRecording("{} has an invalid holdings layout".format(path))
             rows = parse_iwv(rec["body"])[1]
-        _vocabulary(kind, rows)
-        return st.st_ino, st.st_size, st.st_mtime_ns
+        mapped = bool(_vocabulary(kind, rows))
+        return (st.st_ino, st.st_size, st.st_mtime_ns), mapped
     except (Unusable, Backdated, csv.Error, ValueError) as e:
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     except record.Corrupt as e:
@@ -395,13 +482,14 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     the moment its download completed, not when it was asked for: a download
     that finishes at or after the next session's close may hold a later
     session's file, so the window is checked before each source is asked and right
-    after each download, and Backdated is raised with nothing written. Writes nothing unless
-    every source fetched answered usably, within the window."""
+    after each download, and Backdated is raised with nothing written. A refused vocabulary
+    installs only its refusal record (ADR 0026, note of 2026-12-31)."""
     if not nyse_calendar.is_trading_day(session):
         raise MarketDataError("{} is not an NYSE trading day".format(session))
     require_settled(session, now, settle)
     day = session.isoformat()
     missing = []
+    labelled = False
     for kind, fetch in (("sectors-iwv", _fetch_iwv), ("sectors-nasdaq", _fetch_nasdaq)):
         path = os.path.join(directory, record.filename({"kind": kind, "session": day}))
         # Only an absent directory entry is missing. A dangling link is an unreadable recording, and a
@@ -413,13 +501,25 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
             continue
         except OSError as e:
             raise RefusedRecording("{} cannot be looked up: {}".format(path, e.strerror or e)) from None
-        verify_recording(path, kind)
+        labelled |= _verify_recording(path, kind)[1]
     # Until the next session settles, the job still checks this session's recordings even after its
     # download window closes (docs/manual/market-data.md, "A job for the IRAs").
     if not missing:
         return []
     until = _window(session)[1]
-    fetched = [fetch(get, day, now, until)[0] for fetch in missing]
+    try:
+        fetched = [fetch(get, day, now, until)[0] for fetch in missing]
+    except _Unmapped as failure:
+        _record_refusal(directory, failure, now)
+    # Write-once recordings that label nothing could never clear a refusal or be replaced. Install none
+    # (ADR 0026 point 5 and note of 2026-12-31).
+    for rec in fetched:
+        if rec["kind"] == "sectors-iwv":
+            labelled |= bool(parse_iwv(rec["body"])[1])
+        else:
+            labelled |= bool(parse_nasdaq({"data": {"rows": rec["rows"]}}))
+    if not labelled:
+        raise RefusedRecording("{}: neither source labels any stock unambiguously; nothing installed".format(day))
     return [record.write(directory, rec) for rec in fetched]
 
 
@@ -427,16 +527,31 @@ def read_iwv(path, f=None):
     """Reject repeated fields before checking the IWV digest (docs/manual/market-data.md, "Encoding").
     Use the encoder's open file when it has checked the listing."""
     with (open(path, "rb") if f is None else contextlib.nullcontext(f)) as source:
-        try:
-            doc = json.loads(source.read().decode("utf-8"), object_pairs_hook=massive._unique_fields)
-            if not isinstance(doc, dict) or "record" not in doc:
-                raise ValueError('expected an object holding a "record"')
-            digest = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
-        except (ValueError, RecursionError) as e:
-            raise RefusedRecording("{} is not a recording: {}".format(path, e)) from None
+        # Bounded by the limit every recording passed when written, read from the checked descriptor
+        # (manual, Market data, "Memory the data job needs").
+        before = os.fstat(source.fileno())
+        limit = massive.MAX_PAGED_BYTES
+        if before.st_size > limit:
+            raise RefusedRecording("{} exceeds the verification limit of {} bytes".format(path, limit))
+        data = source.read(before.st_size + 1)
+        after = os.fstat(source.fileno())
+        if len(data) != before.st_size or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise RefusedRecording("{} changed during verification".format(path))
+        return _decode_document(path, data)["record"]
+
+
+def _decode_document(path, data):
+    """Check the digest and reject duplicate fields before using any evidence (manual, Market data, "Encoding")."""
+    try:
+        doc = json.loads(data.decode("utf-8"), object_pairs_hook=massive._unique_fields)
+        if not isinstance(doc, dict) or "record" not in doc:
+            raise ValueError('expected an object holding a "record"')
+        digest = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
+    except (ValueError, RecursionError) as e:
+        raise RefusedRecording("{} is not a recording: {}".format(path, e)) from None
     if digest != doc.get("sha256"):
         raise RefusedRecording("{} fails its digest or layout check".format(path))
-    return doc["record"]
+    return doc
 
 
 def read_nasdaq(path, f=None):
@@ -477,3 +592,122 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
     rec = read(best[1])
     _check_header(best[1], kind, best[0], rec)
     return rec
+
+
+def _regular_if_present(path):
+    """Only an absent entry is missing. A link cannot clear a refusal (ADR 0026, note of 2026-12-31)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise RefusedRecording("{} cannot be looked up: {}".format(path, e)) from None
+    if not stat.S_ISREG(mode):
+        raise RefusedRecording("{} is not a regular file".format(path))
+    return True
+
+
+def _check_refusal(path, day, rec):
+    """Check the refused source, completion window and bounded sample (ADR 0026, note of 2026-12-31)."""
+    if set(rec) != {"kind", "session", "reason", "source", "fetched_at", "url", "body_sha256",
+                    "sectors", "sectors_total"}:
+        raise ValueError("invalid refusal fields")
+    if rec["source"] not in (IWV_SOURCE, NASDAQ_SOURCE):
+        raise ValueError("invalid refusal source")
+    _check_fetch(path, day, rec)
+    if not isinstance(rec["body_sha256"], str) or not re.fullmatch("[0-9a-f]{64}", rec["body_sha256"]):
+        raise ValueError("invalid body digest")
+    names, total = rec["sectors"], rec["sectors_total"]
+    if (type(total) is not int or total < 1 or not isinstance(names, list) or len(names) != min(total, 100)
+            or any(not isinstance(name, str) or len(name) > 100 for name in names) or names != sorted(names)
+            # Only truncation of distinct names can yield equal entries.
+            or any(a == b and len(a) < 100 for a, b in zip(names, names[1:]))):
+        raise ValueError("invalid sector sample")
+
+
+def _read_evidence(path, kind, day, observed):
+    """Read a listed refusal or decision, including its checked digest (ADR 0026, note of 2026-12-31)."""
+    if not _regular_if_present(path):
+        raise RefusedRecording("{} disappeared after listing".format(path))
+    try:
+        with _open_regular(path) as (f, before):
+            # One buffered value, including the digest. Scan exactly the bytes we decode
+            # (manual, Market data, "Memory the data job needs").
+            limit = min(record.MAX_VALUE_BYTES, massive.MAX_PAGED_BYTES)
+            if before.st_size > limit:
+                raise ValueError("exceeds the sector evidence limit of {} bytes".format(limit))
+            data = f.read(before.st_size + 1)
+            if len(data) != before.st_size:
+                raise ValueError("recording changed during verification")
+            if record.nested_deeper_than_stream_depth(io.BytesIO(data)):
+                raise ValueError("nesting exceeds {} levels".format(record.STREAM_DEPTH))
+            doc = _decode_document(path, data)
+            after = os.fstat(f.fileno())
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError("recording changed during verification")
+        rec = doc["record"]
+        if (set(doc) != {"record", "sha256"} or not isinstance(rec, dict) or rec.get("kind") != kind
+                or rec.get("session") != day.isoformat() or not isinstance(rec.get("reason"), str)
+                or not rec["reason"].strip()):
+            raise ValueError("invalid kind, session or reason")
+        if kind == "sector-refusal":
+            _check_refusal(path, day, rec)
+        elif (set(rec) != {"kind", "session", "reason", "decision", "decided_at", "refusal_sha256"}
+              or rec["decision"] != "earlier-labels"
+              or not _window(day)[1] <= _timestamp(rec["decided_at"]) <= observed):
+            raise ValueError("invalid decision or decision time")
+        return doc
+    except (OSError, TypeError, ValueError, Backdated, nyse_calendar.OutOfRange) as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
+
+
+def standing_refusals(directory, now=_now):
+    """Return (all refusal filenames, those still standing) from one listing of the shared recordings.
+
+    A verified pair or a bound decision clears only that session. Check even cleared evidence, keeping
+    its name for comparison across publication checks (ADR 0026, note of 2026-12-31).
+    """
+    try:
+        entries = os.listdir(directory)
+    except OSError as e:
+        raise RefusedRecording("cannot list sector refusals in {}: {}".format(directory, e)) from None
+    # Validation can finish after the next close. Judge decisions at this listing even if the download
+    # completed before the close (ADR 0026, note of 2026-12-31).
+    observed = now()
+    refusals, decisions = {}, {}
+    for name in sorted(entries):
+        if name.startswith("sector-refusal"):
+            kind = "sector-refusal"
+        elif name.startswith("sector-decision"):
+            kind = "sector-decision"
+        else:
+            continue
+        path = os.path.join(directory, name)
+        try:
+            day = recording_day(name, kind)
+        except RefusedRecording:
+            raise RefusedRecording("invalid sector recording name {}".format(path)) from None
+        doc = _read_evidence(path, kind, day, observed)
+        if kind == "sector-refusal":
+            refusals[day] = name, doc["sha256"]
+        else:
+            decisions[day] = path, doc["record"]["refusal_sha256"]
+
+    for day, (path, digest) in decisions.items():
+        if day not in refusals or digest != refusals[day][1]:
+            raise RefusedRecording("{} has no matching refusal".format(path))
+
+    standing = set()
+    for day, (name, _) in refusals.items():
+        complete = True
+        labelled = False
+        for kind in ("sectors-iwv", "sectors-nasdaq"):
+            path = os.path.join(directory, record.filename({"kind": kind, "session": day.isoformat()}))
+            if _regular_if_present(path):
+                _, mapped = _verify_recording(path, kind)
+                labelled |= mapped
+            else:
+                complete = False
+        if not (complete and labelled) and day not in decisions:
+            standing.add(name)
+    return {name for name, _ in refusals.values()}, standing
