@@ -260,6 +260,21 @@ adapter](ibkr-adapter.md), "What can go wrong").
 the settlement. A replacement or a change to the input at this check
 stops the command without changing anything.
 
+The adapter checks all of `PENDING_FILE.run-ended` before resuming delivery.
+`resolve --run-ended` checks it too, even on a rerun after the pending
+input has cleared. Each outbox ID can appear only once in the file's
+outbox lists and can never be a settled input's ID. When an input ID
+appears on several lines, the whole input must match as JSON, including
+each value's type. Field order can differ. The adapter reads every copy,
+so conflicting reports could change which orders it treats as finished.
+
+For the same input and run, each later line must add an outbox entry
+or name the exact text of a set-aside entry that no earlier line for
+that input has named under any run. Either alone is enough. For example,
+a new report from IBKR can add a second line while a report on the first
+line is still queued. The retry removes both reports and lists only the
+new one on the second line. An unchanged retry adds no line.
+
 If the final check just before removal finds a change or cannot read the
 file, the command reports **“input … is settled”** even though it exits
 with a refusal. The settlement stands in `PENDING_FILE.run-ended` and its
@@ -549,6 +564,7 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
+| The adapter stops (at startup or while running) or `resolve --run-ended` refuses, naming `.run-ended` and one or two line numbers | An outbox ID occurs twice or also names a settled input, one ID names different inputs, or a repeat for the same input and run adds no new outbox entry or set-aside text. The message counts blank lines. Delivery stays paused and the command leaves the evidence intact. | Leave the adapter stopped. Keep the files as they are. Check IBKR's open orders, executions and order history for the orders involved. Give the developer the message and the line numbers. |
 | The adapter stops with "input ... is in .run-ended: replay stopped." | A settlement names the ID awaiting the current run's reply, either as its input or in its list of outbox entries. At startup or on a later drain, the adapter stops before asking for that reply again and leaves the input pending. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. Do not run `resolve --run-ended` for this [stop](ibkr-adapter.md#every-stop-and-the-command-that-settles-it). |
 | The adapter stops with "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The replay check rejects a missing, empty or non-text pending ID. It also rejects a lone surrogate in the pending ID or any input or outbox ID in the settlement file. The engine would read it as a replacement character, so two different IDs could mean the same input. The check leaves the input pending and sends or removes nothing. Earlier startup cleanup may already have changed the outbox. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. |
 | The adapter stops with "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent" | The next outbox entry or an input or outbox entry in `.run-ended` has an ID the engine would read differently. Even with no input pending, the adapter stops before comparing IDs and leaves the chosen entry in the outbox unsent. Earlier work in the same drain still stands. | If the message says a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit none of the files it names and give the message to the developer. |

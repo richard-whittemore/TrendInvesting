@@ -697,8 +697,7 @@ for damage in fifo-list linked-list set-linked set-unreadable; do
   : >"$work/attempted"
   expect "$what" 1 "$(RELEASE_TIMEOUT=90 PATH=$work/guard:$PATH FORBIDDEN=$entry run --engine v1.2.0)"
   test ! -s "$work/attempted" || fail "$what opened $entry"
-  says "$what" "$entry"
-  says "$what" "The engine install is still unfinished"
+  says "$what" "$entry changed or could not be checked. Nothing installed. The engine install is still unfinished. Check the release state before retrying"
   test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
   expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
 done
@@ -775,8 +774,8 @@ snap_setup
 what="initial replaced during the same-tag retry"
 expect "$what" 1 "$(SWAP_INITIAL=yes PATH=$work/during-hash:$PATH run --engine v1.0.0)"
 test -d "$TI_PREFIX/original" || fail "$what missed the swap"
-says "$what" "Refusing to clear pending"
-says "$what" "The engine install is still unfinished"
+owner_check="Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry"
+says "$what" "$snap changed or could not be checked. Refusing to clear pending. The engine install is still unfinished. $owner_check"
 test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
 
 # A pending comparison must reach the operator warning and the lock even
@@ -932,7 +931,7 @@ for entry in "$before_dir" "$before_dir/initial" "$before_dir/pending"; do
   what="failed $entry lookup after download"
   expect "$what" 1 "$(PATH=$work/inspect:$PATH FAIL_ENTRY=$entry FAIL_LATE=yes run --engine v1.1.0)"
   test "$(wc -l <"$work/lookups")" -ge 2 || fail "$what skipped the second lookup"
-  says "$what" "$entry changed or could not be checked. Nothing installed."
+  says "$what" "$entry changed or could not be checked. Nothing installed. The engine install is still unfinished. $owner_check"
   expect "$what keeps the snapshot and mark" "$snap_sums" "$(tree_sums "$before_dir")"
   expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
 done
@@ -995,6 +994,7 @@ for swap in parent-link initial-link parent-dir initial-dir contents engine-set 
   expect "$what" 1 "$(TI_RELEASE_SLEEP=$work/stub/swap-snapshot SWAP=$swap FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 run --engine "$target")"
   says "$what" "swapped $swap during the wait"
   says "$what" "Nothing installed"
+  says "$what" "$owner_check"
   if test -n "$expected"; then
     expect "$what keeps the snapshot" "$snap_sums" "$(tree_sums "$snap")"
   else
@@ -1079,6 +1079,17 @@ expect "$what says the build is installed" \
   "ti-release: release v1.1.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
   "$(tail -1 "$work/out")"
 
+# A window that will not close is named before the owner line, which stays
+# last (docs/manual/server.md, "If a release fails part way").
+fresh_server
+what="pending changed during a successful install, close fails"
+expect "$what" 1 "$(FAKE_MAINT_FAIL=end TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine v1.1.0)"
+says "$what" "ALERT: the maintenance window could not be closed; it ends by itself"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "$what left the lock"
+expect "$what ends with the owner line" \
+  "ti-release: release v1.1.0 is installed and recorded, but $before_dir/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. ALERT: the maintenance window could not be closed. $owner_check" \
+  "$(tail -1 "$work/out")"
+
 fresh_server
 expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.0.0)"
 expect "pending changed during a successful rollback setup" 0 "$(run --engine v1.1.0)"
@@ -1092,6 +1103,17 @@ expect "$what says the build is installed" \
   "ti-release: the rollback to v1.0.0 is installed and recorded, but $TI_PREFIX/releases/.engine-before/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry" \
   "$(tail -1 "$work/out")"
 
+fresh_server
+expect "pending changed during a successful rollback, close fails setup" 0 "$(run --engine v1.0.0)"
+expect "pending changed during a successful rollback, close fails setup" 0 "$(run --engine v1.1.0)"
+what="pending changed during a successful rollback, close fails"
+expect "$what" 1 "$(FAKE_MAINT_FAIL=end TI_SYSTEMCTL=$work/stub/swap-on-restart SWAP=pending run --engine --rollback)"
+says "$what" "ALERT: the maintenance window could not be closed; it ends by itself"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "$what left the lock"
+expect "$what ends with the owner line" \
+  "ti-release: the rollback to v1.0.0 is installed and recorded, but $before_dir/pending changed or could not be checked, so the pending mark was kept and the engine install counts as unfinished. ALERT: the maintenance window could not be closed. $owner_check" \
+  "$(tail -1 "$work/out")"
+
 # The failed flush cannot give the old holder permission to remove the
 # new holder's mark (docs/manual/server.md, "Installing a build").
 fresh_server
@@ -1102,7 +1124,11 @@ cat >"$work/mark-flush/sync" <<'STUB'
 #!/bin/bash
 if test "$1" = --help; then echo 'Usage: sync [FILE]...'; exit 0; fi
 if test "$1" = "$TI_PREFIX/releases/.engine-before" && test -f "$1/pending"; then
-  echo 999999 >"$TI_PREFIX/releases/.lock/pid"
+  if test "${SWAP:-}" = pending; then
+    echo other >"$1/pending"
+  else
+    echo 999999 >"$TI_PREFIX/releases/.lock/pid"
+  fi
   exit 1
 fi
 STUB
@@ -1113,6 +1139,24 @@ says "$what" "lost the install lock before publishing"
 expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
 expect "$what keeps the new holder" 999999 "$(state .lock/pid)"
 test -f "$before_dir/pending" || fail "$what removed pending"
+
+# A failed flush must also keep a changed mark while we still hold the
+# lock. The refusal stops the run there, and a window that will not close
+# is named before the owner line, which stays last (docs/manual/server.md,
+# "The engine snapshot").
+fresh_server
+what="pending changed during a failed engine mark flush"
+expect "$what setup" 0 "$(run --engine v1.0.0)"
+bin_was=$(tree_sums "$TI_PREFIX/bin")
+expect "$what" 1 "$(FAKE_MAINT_FAIL=end SWAP=pending PATH=$work/mark-flush:$PATH run --engine v1.1.0)"
+expect "$what ends with the owner line" \
+  "ti-release: $before_dir/pending changed or could not be checked. Refusing to clear pending. The engine install is still unfinished. ALERT: the maintenance window could not be closed. $owner_check" \
+  "$(tail -1 "$work/out")"
+says "$what" "ALERT: the maintenance window could not be closed; it ends by itself"
+if grep -Fq "could not mark the engine copy" "$work/out"; then fail "$what ran on past the refusal"; fi
+test ! -e "$TI_PREFIX/releases/.lock" || fail "$what left the lock"
+expect "$what leaves bin" "$bin_was" "$(tree_sums "$TI_PREFIX/bin")"
+expect "$what keeps the changed mark" other "$(state .engine-before/pending)"
 
 for damage in operator-deleted operator-changed set-deleted set-short set-malformed set-extra \
   build-deleted build-retagged build-unrecorded build-linked engine-gone-no-operator operator-unlisted engine-unlisted \

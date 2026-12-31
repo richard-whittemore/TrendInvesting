@@ -64,6 +64,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. For whole-market bars it checks the raw
   adjustment flag and each bar's New York date at fetch and replay.
+  Before publishing a [Momentum stream](docs/manual/market-data.md#a-job-for-the-iras),
+  the job checks sector recordings across the full seven-day look-back.
+  It applies the same Nasdaq row checks at download, verification and replay.
+  Verification and replay also reject duplicate IWV fields, URLs outside
+  the two HTTPS sources and fetch times outside the writer's UTC format.
+  A failed recording lookup or incomplete directory read stops publication.
   One-day recovery is built and awaits a `ti-data` install. After quarantine,
   with both jobs idle and no retraction in progress,
   [`ti-data --data DATA --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
@@ -350,6 +356,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   then verifies its version, fields, account and execution ID before
   resuming delivery or replaying the fill
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
+- **Before delivery resumes, the adapter checks past settlements** in
+  `PENDING_FILE.run-ended`. It stops if an ID appears twice in the recorded
+  outbox entries, appears as both an input and an outbox entry, or names
+  different inputs. Each later line for the same input and run must add an
+  outbox entry or name a set-aside text new to that input.
+  [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
+  why the same checks can also stop `resolve --run-ended`.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

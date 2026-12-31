@@ -3892,6 +3892,141 @@ class RunLogsTests(unittest.TestCase):
             pending.run_ended()
         self.assertIn("{} line 4 is not JSON".format(pending.run_ended_path), str(raised.exception))
 
+    def settlement(self, ident="session:9", **changes):
+        line = dict(input={"id": ident}, refused="run ended", reason="a fresh run", run="run-0",
+                    unsent=[], outbox=[], at="2026-10-16T12:00:00+00:00", session_date="2026-10-16")
+        return dict(line, **changes)
+
+    def assert_settlement_refused(self, lines, ident, *words):
+        pending = PendingInput(str(Path(self.dir.name) / "settlement.json"))
+        text = "\n" + "\n\n".join(json.dumps(line) for line in lines) + "\n"
+        Path(pending.run_ended_path).write_text(text, encoding="utf-8")
+        with self.assertRaises(HandoverRecordInvalid) as raised:
+            pending.run_ended()
+        message = str(raised.exception)
+        for part in (pending.run_ended_path, relay_module._shown_id(ident), "line 2", f"line {2 * len(lines)}", *words):
+            self.assertIn(part, message)
+        self.assertNotIn("1234567", message)
+        self.assertNotIn("\n", message)
+
+    def test_run_ended_refuses_settlement_lines_that_claim_one_id_twice(self):
+        ident = "report:DU1234567\nlate"
+        report = _row_entry(ident)
+        struck = self.settlement(outbox=[report])
+        settled = self.settlement(ident)
+        for case, first, second in (
+                ("outbox twice for one input", struck, struck),
+                ("outbox twice for two inputs", struck, self.settlement("other", outbox=[report])),
+                ("input then outbox", settled, struck),
+                ("outbox then input", struck, settled)):
+            with self.subTest(case):
+                self.assert_settlement_refused([first, second], ident, "outbox")
+
+        # The run never makes a claim its own: an outbox ID is unique in
+        # the whole file, and never an input ID, across all runs.
+        unrelated = self.settlement("unrelated", run="run-2", outbox=[_row_entry("unrelated-report")])
+        for case, lines in (
+                ("outbox under two runs for one input", [struck, dict(struck, run="run-1")]),
+                ("outbox under two runs for two inputs",
+                 [struck, self.settlement("other", run="run-1", outbox=[report])]),
+                ("input then outbox under another run", [settled, dict(struck, run="run-1")]),
+                ("outbox then input under another run", [struck, dict(settled, run="run-1")]),
+                ("input, unrelated line, outbox under another run", [settled, unrelated, dict(struck, run="run-1")]),
+                ("outbox, unrelated line, input under another run", [struck, unrelated, dict(settled, run="run-1")])):
+            with self.subTest(case):
+                self.assert_settlement_refused(lines, ident, "outbox")
+
+        for run in ("run-0", "run-1"):
+            for changed in (False, 1):
+                with self.subTest(run=run, changed=changed):
+                    first = self.settlement(input=dict(id=ident, payload={"flag": True}))
+                    second = self.settlement(input=dict(id=ident, payload={"flag": changed}), run=run,
+                                             outbox=[_row_entry("new")])
+                    self.assert_settlement_refused([first, second], ident, "different inputs")
+
+        # The whole input is compared, not only its payload: an envelope
+        # field that differs, or one missing on one line and null on the
+        # other, is a different input.
+        payload = {"flag": True}
+        base = dict(id=ident, type="session", source="engine", sequence=7, payload=payload)
+        no_source = {k: v for k, v in base.items() if k != "source"}
+        for case, original, changed in (
+                ("type", base, dict(base, type="report")),
+                ("source", base, dict(base, source="ibkr")),
+                ("sequence", base, dict(base, sequence=8)),
+                ("sequence as text", base, dict(base, sequence="7")),
+                ("missing field against null", no_source, dict(base, source=None))):
+            for run in ("run-0", "run-1"):
+                with self.subTest(case, run=run):
+                    first = self.settlement(input=original)
+                    second = self.settlement(input=changed, run=run, outbox=[_row_entry("new")])
+                    self.assert_settlement_refused([first, second], ident, "different inputs")
+
+    def test_run_ended_accepts_one_input_saved_with_its_fields_in_another_order(self):
+        # Inputs on several lines are compared as JSON (docs/manual/
+        # redelivery.md, "Who runs the commands"): field order can differ.
+        pending = PendingInput(str(Path(self.dir.name) / "reordered.json"))
+        first = self.settlement(input={"id": "session:9", "type": "session", "payload": {"a": 1, "b": [1, 2]}})
+        second = self.settlement(input={"payload": {"b": [1, 2], "a": 1}, "type": "session", "id": "session:9"},
+                                 outbox=[_row_entry("new")])
+        Path(pending.run_ended_path).write_text(
+            json.dumps(first) + "\n" + json.dumps(second, indent=1).replace("\n", " ") + "\n", encoding="utf-8")
+        self.assertEqual(pending.run_ended(), [first, second])
+
+    def test_run_ended_refuses_a_line_that_lists_one_id_twice(self):
+        ident = "report:DU1234567\nlate"
+        report = _row_entry(ident)
+        for case, line in (("own input", self.settlement(ident, outbox=[report])),
+                           ("duplicate outbox entry", self.settlement(outbox=[report, report]))):
+            with self.subTest(case):
+                self.assert_settlement_refused([line], ident, "outbox")
+
+    def test_run_ended_refuses_a_same_run_repeat_that_adds_nothing(self):
+        run = "run:DU1234567\n" + "x" * 100
+        first = self.settlement(run=run)
+        empty = dict(first, unsent=["tw-unsupported"])
+        named = dict(first, set_aside=[json.dumps(_row_entry("aside"))])
+        addition = dict(first, outbox=[_row_entry("new")])
+        for case, lines in (
+                ("empty", [first, first]),
+                ("only unsent", [first, empty]),
+                ("same text", [named, named]),
+                ("intervening run", [first, self.settlement(run="run-1"), empty]),
+                ("intervening addition", [named, addition, named]),
+                ("text named under another run", [first, dict(named, run="run-1"), named])):
+            with self.subTest(case):
+                self.assert_settlement_refused(lines, first["input"]["id"], relay_module._shown_id(run),
+                                               "adds no outbox entry", "set-aside")
+
+    def test_run_ended_accepts_a_new_set_aside_text_alone_on_retry(self):
+        pending = PendingInput(str(Path(self.dir.name) / "set-aside.json"))
+        first = self.settlement(set_aside=[json.dumps(_row_entry("first"))])
+        second = self.settlement(set_aside=[json.dumps(_row_entry("second"))])
+        pending.record_run_ended(first)
+        pending.record_run_ended(second)
+        self.assertEqual(pending.run_ended(), [first, second])
+
+    def test_run_ended_compares_set_aside_texts_as_exact_text(self):
+        # A set-aside text is named by its exact text (docs/manual/
+        # redelivery.md, "Who runs the commands"): the same entry written
+        # with other spacing or field order is a new text, so a retry
+        # naming it reads; the identical text is still refused.
+        entry = _row_entry("aside")
+        compact = json.dumps(entry, separators=(",", ":"))
+        respaced = json.dumps(entry, indent=1)
+        reordered = json.dumps(dict(reversed(list(entry.items()))))
+        self.assertEqual(json.loads(compact), json.loads(reordered))
+        for case, text in (("other whitespace", respaced), ("other field order", reordered)):
+            with self.subTest(case):
+                pending = PendingInput(str(Path(self.dir.name) / (case.replace(" ", "-") + ".json")))
+                first = self.settlement(set_aside=[compact])
+                second = self.settlement(set_aside=[text])
+                pending.record_run_ended(first)
+                pending.record_run_ended(second)
+                self.assertEqual(pending.run_ended(), [first, second])
+        named = self.settlement(set_aside=[compact])
+        self.assert_settlement_refused([named, named], "session:9", "adds no outbox entry", "set-aside")
+
     def test_a_settlement_with_no_recorded_run_is_refused_naming_its_line(self):
         # The adapter records the run an input is sent to before it saves
         # the input, so a settlement naming no run is not one resolve
