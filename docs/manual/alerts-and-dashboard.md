@@ -2032,17 +2032,28 @@ the alert resolves:
   that notifies you. A save whose folder flush failed has already replaced
   the state file, so a close a later firing finds pending in that file is
   trusted only after the flush. The flush comes after every delivery
-  attempt of the firing, so it delays none. If it fails, no issue of these
-  four kinds is closed at that firing (the reporter's log says "no
-  forgotten issue closed"), no close try is spent, every page has still
-  been sent, the firing fails, and a later firing closes them. Only these
-  four kinds wait for this flush; the other closes in this section do not
-  yet. A known limit, not a guarantee: when the power is cut after a
-  failed flush, or when every save fails before the rename, the ended
-  fault's phone records survive, and the same alert coming back before a
-  firing sees the fault end may get only the old incident's reminders, or
-  nothing for an alert sent once ("may": whether the new incident takes
-  the old one's key varies by kind). Its issue stays open, since no close
+  attempt of the firing, so it delays none of the pages that firing sends.
+  If it fails, no issue of these four kinds is closed at that firing (the
+  reporter's log says "no forgotten issue closed"; with no GitHub channel,
+  or nothing to close, it says only that the state folder could not be
+  flushed to disk), no close try is spent, the firing fails, and a later
+  firing closes them. A known gap: a folder that cannot be flushed also
+  fails the save of the host clock record (`host-clock.json` sits beside
+  the state file by default), and today a clock check whose save fails
+  sends no clock-drift page at that firing, so on such a disk a failing
+  clock may not page; the reporter's own failure page and the missing
+  heartbeat ping still show that something is wrong. Only these four kinds
+  wait for this flush; the other closes in this section do not yet. A
+  known limit, not a guarantee: when the power is cut after a failed
+  flush, or when every save fails before the rename, the ended fault's
+  delivery records may survive (a later firing's save that works can still
+  make the forget stick before the cut). The same alert coming back before
+  a firing sees the fault end may then get no new message from the
+  reporter at all: these four kinds are sent once and not repeated, so a
+  return under the old key counts as already delivered ("may": whether the
+  new incident takes the old one's key varies by kind). Any emergency
+  still sounding on the phone is the old incident's, not a reminder from
+  the reporter. Its issue stays open, since no close
   was made. A disk that misreports a flush can still lose the rename
   (server.md, "What can still undo a correction"). The reporter saves
   each such close as pending, without spending a try, before it saves

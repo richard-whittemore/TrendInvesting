@@ -760,7 +760,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
 	} else if err := syncDir(*statePath); err != nil {
 		failures = append(failures, err)
-		_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
+		if closesDue(senders, forgotten, superseded, seen, repeats) {
+			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
+		} else {
+			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk at the end of the firing")
+		}
 	} else if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
 		failures = append(failures, err)
 	}

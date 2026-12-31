@@ -116,7 +116,7 @@ func (p pageSpy) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // flushBench is a firing of the joint journal with an incomplete-read record,
 // GitHub and ntfy, whose flushes, pages and closes are logged by one spy.
-func flushBench(t *testing.T, clock bool) (b *asideBench, spy *flushSpy, record string, fire func(n int) (string, error), check standInCheck) {
+func flushBench(t *testing.T, clock bool) (b *asideBench, spy *flushSpy, record string, fire func(n int, extra ...string) (string, error), check standInCheck) {
 	t.Helper()
 	dir := t.TempDir()
 	record, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
@@ -128,10 +128,10 @@ func flushBench(t *testing.T, clock bool) (b *asideBench, spy *flushSpy, record 
 		check = newStandInCheck(t)
 		args = append(args, "-clock-check", check.path())
 	}
-	fire = func(n int) (string, error) {
+	fire = func(n int, extra ...string) (string, error) {
 		at := t0.Add(time.Hour + time.Duration(n)*5*time.Minute)
 		var out bytes.Buffer
-		err := run(args, env(b.settings(false)), func() time.Time { return at }, &out, &http.Client{Transport: pageSpy{inner: b, spy: spy}})
+		err := run(append(slices.Clone(args), extra...), env(b.settings(false)), func() time.Time { return at }, &out, &http.Client{Transport: pageSpy{inner: b, spy: spy}})
 		return out.String(), err
 	}
 	return b, spy, record, fire, check
@@ -211,11 +211,15 @@ func TestAQuietFiringFlushesALoadedPendingCloseBeforeClosingIt(t *testing.T) {
 	}
 }
 
-// A page is still sent in the firing whose pre-close flush fails, and before
-// that flush. Only the gate's flush fails, at two firings in a row whose clock
-// checks fail, so the second pages while a close is pending; the issue closes
-// only once the flush works.
-func TestAPageIsSentWhileThePreCloseFlushFails(t *testing.T) {
+// The pre-close gate's own folder flush failing withholds no page and closes
+// nothing, and that flush comes after the firing's last page. Only the
+// gate's flush fails, at two firings in a row whose clock checks fail, so the
+// second pages while a close is pending; that firing also sends its first
+// daily summary, a delivery made after the clock step, so a gate moved
+// before any later delivery is caught. Out of scope: a folder failure shared
+// with the saves, which also fails the host clock save (alerts-and-
+// dashboard.md, "How an issue closes", names what that withholds today).
+func TestThePreCloseGatesOwnFlushFailingWithholdsNoPageAndClosesNothing(t *testing.T) {
 	b, spy, record, fire, check := flushBench(t, true)
 	writeFileT(t, record, "[]")
 	if _, err := fire(0); err != nil {
@@ -230,14 +234,20 @@ func TestAPageIsSentWhileThePreCloseFlushFails(t *testing.T) {
 		t.Fatal("a firing whose pre-close flush failed did not fail")
 	}
 	b.want(t, "the first pre-close flush failing", unreadableNotice, true)
-	before := ntfyClockPages(b.relay)
+	before, summaries := ntfyClockPages(b.relay), ntfySummaries(b.relay)
 	spy.take()
-	out, err := fire(2)
+	out, err := fire(2, "-summary")
 	if err == nil {
 		t.Fatal("a firing whose pre-close flush failed did not fail")
 	}
-	if got := ntfyClockPages(b.relay); got != before+1 {
-		t.Fatalf("ntfy took %d clock pages at the second failed check, want 1", got-before)
+	sums := ntfySummaries(b.relay) - summaries
+	if sums != 1 {
+		t.Fatalf("ntfy took %d daily summaries after the clock step, want 1", sums)
+	}
+	// The summary carries the failed check's line too, so it is not counted
+	// as a clock page.
+	if got := ntfyClockPages(b.relay) - before - sums; got != 1 {
+		t.Fatalf("ntfy took %d clock pages at the second failed check, want 1", got)
 	}
 	b.want(t, "the second pre-close flush failing", unreadableNotice, true)
 	if !strings.Contains(out, noForgottenClose) {
@@ -251,8 +261,8 @@ func TestAPageIsSentWhileThePreCloseFlushFails(t *testing.T) {
 			lastPage = i
 		}
 	}
-	if len(gates) == 0 || lastPage < 0 || gates[len(gates)-1] < lastPage {
-		t.Fatalf("the pre-close flush did not come after every page: %v", events)
+	if len(gates) != 1 || lastPage < 0 || gates[0] < lastPage {
+		t.Fatalf("want one pre-close flush, after the firing's last page: %v", events)
 	}
 	spy.setGateFailing(false)
 	check.pass()
@@ -260,4 +270,38 @@ func TestAPageIsSentWhileThePreCloseFlushFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.want(t, "the flush working", unreadableNotice, false)
+}
+
+// ntfySummaries counts the daily summaries ntfy took.
+func ntfySummaries(r *relay) int {
+	n := 0
+	for _, m := range r.to("ntfy.private.test") {
+		if strings.Contains(m, "daily summary") {
+			n++
+		}
+	}
+	return n
+}
+
+// A failed pre-close flush with no issue tracker named closes nothing that
+// was pending, so the log says only that the flush failed, and the firing
+// still fails (fail closed).
+func TestAFailedPreCloseFlushWithNoTrackerClaimsNoDeferredClose(t *testing.T) {
+	dir := t.TempDir()
+	spy := &flushSpy{dir: dir}
+	spy.install(t)
+	b := closeBench(t, filepath.Join(dir, "state.json"), nil)
+	spy.setGateFailing(true)
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", filepath.Join(dir, "state.json"), "-channel", "ntfy"}
+	var out bytes.Buffer
+	err := run(args, env(b.settings(false)), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: b})
+	if err == nil {
+		t.Fatal("a firing whose pre-close flush failed did not fail")
+	}
+	if strings.Contains(out.String(), noForgottenClose) {
+		t.Errorf("with no tracker the log claims closes were held back: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "the state folder could not be flushed to disk") {
+		t.Errorf("the log does not say the flush failed: %q", out.String())
+	}
 }

@@ -617,6 +617,25 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 	return due
 }
 
+// closesDue reports whether closeForgotten has anything to close at this
+// firing: a GitHub channel, and a forgotten delivery or a pending close on
+// it. The reporter's log names held-back closes only when there are some
+// (alerts-and-dashboard.md, "How an issue closes").
+func closesDue(senders []sender, prefixes, exact []string, seen map[string]bool, repeats map[string]int) bool {
+	if !slices.ContainsFunc(senders, func(s sender) bool { _, ok := s.(*issuesSender); return ok }) {
+		return false
+	}
+	if len(forgottenIssues(prefixes, exact, seen)) > 0 {
+		return true
+	}
+	for k := range repeats {
+		if strings.HasPrefix(k, closeTriesKey("")) {
+			return true
+		}
+	}
+	return false
+}
+
 // keepClosesPending records, with no try spent, the close of each GitHub
 // delivery whose key begins with one of prefixes or is one of exact, before
 // any save of the forget that makes it due. A firing that cannot close it
