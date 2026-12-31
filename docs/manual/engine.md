@@ -1145,12 +1145,18 @@ On conflicting content in a running account,
 After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
-Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
+[The operator resume test](../../cmd/engine/operator_test.go)
 (`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
 both ends of that range and rejects numbers outside it.
 [The Boost resume test](../../cmd/engine/redelivery_test.go)
 (`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
 the same order comes back without another release.
+
+With the writer enabled, [`TestAccountStateResumeRedeliversCommittedRelease`](../../cmd/engine/state_redelivery_test.go)
+resumes a Boost log with no clean stop marker. Repeating the request
+reproduces the original adapter reply byte for byte. The durable log
+keeps its full decision numbering, including account states. After replay,
+only the next new observation reaches the handler and adds a group to the log.
 
 [The crash replay tests](../../cmd/engine/state_crash_replay_test.go)
 run with the account state writer off and on. They copy the log just
@@ -1527,14 +1533,30 @@ If a stopping refusal is known or suspected, keep both programs stopped
 and preserve the log, pending input, outbox and journals unchanged.
 Follow the [restart instructions](restart.md).
 
-On resume, the new recorder uses the checks it was created with. If it
-opts in, then in every group that needs a final state it reads each
-account state using the version on that decision, even when replay
-matches the source exactly. A null `orders` list, an
+On both a fresh start and a resume, the strategy composition declares one
+of two durable recorders. Boost and Momentum use the plain recorder.
+Only tests select the account state recorder. Before creating the log,
+the engine refuses an unset or unknown choice, a missing handler (including
+a typed nil), or a mismatch between the recorder and the handler's
+`WritesAccountState` declaration. It binds either recorder to the run's
+own log so every decision is flushed before delivery (ADR 0027 §4).
+If construction fails, resume reports the cause even when the log is missing.
+
+`NewAccountStateRecorder` enables the account state
+and refusal mark checks. The outer handler must declare `WritesAccountState`.
+`NewDurableRecorder` refuses that handler before the first input, even if
+it inherited the declaration by embedding the writer's concrete type.
+A wrapper that embeds the writer only as `replay.Handler` hides the
+declaration. `NewDurableRecorder` records that wrapper plainly, without
+the account state or refusal mark checks.
+
+With the checks enabled, the recorder reads each account state in every
+group that needs a final state using the version on that decision, even
+when replay matches the source exactly. A null `orders` list, an
 omitted `report` field (even when its value would be `null`) or a version 2
-decision carrying valid version 1 data stops replay. If the recorder opts
-out, it can reproduce the same log byte for byte without decoding the
-account state payload.
+decision carrying valid version 1 data stops replay. With a plain handler,
+`NewDurableRecorder` can reproduce the same log byte for byte without
+decoding the account state payload.
 
 For example, suppose the source records `"input_sequence": 4` and
 `account-state:4` together on input 3. Even if replay reproduces the
