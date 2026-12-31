@@ -6060,7 +6060,7 @@ expect "$what: the mark" marked "$(marked)"
 # The copy is left without its checksum, so the finishing command stops for
 # the owner until that copy is gone: the message puts the removal first
 # (docs/manual/server.md, "After an install or rollback that died").
-says "$what" "Check the disk, remove that copy by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
+says "$what" "Check the disk, remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
 expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
 says "$what: the finishing command before the removal" "no checksum was recorded for that copy"
 expect "$what: the mark before the removal" marked "$(marked)"

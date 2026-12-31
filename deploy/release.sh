@@ -3086,13 +3086,13 @@ if ! flush "$releases/$prev"; then
     at_fresh_run=" at the approved fresh run"
     engine_note=", and the engine install stays unfinished too"
   fi
-  # The hand-installed build has no tag to install again. A copy left behind
-  # stops the finishing run for the owner (restored_kept) until it is removed,
-  # so its removal comes first.
+  # The hand-installed build has no tag to install again. A copy or checksum
+  # left behind can stop the finishing run (restored_kept, drop_kept) until it
+  # is removed, so its removal comes first.
   how="finish it: sudo ti-release$(finish_flag) $prev$at_fresh_run, which records it and finishes the rollback"
   if test "$prev" = initial; then how="there is no tag to finish it with: stop and ask the owner"; fi
   first=
-  if test "$prev_left" = 1; then first="remove that copy by hand once the installed programs are known good, "; fi
+  if test "$prev_left" = 1; then first="remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, "; fi
   die "ALERT: the folder $releases/$prev could not be forced to disk$after, so previous names $cur, current is still $cur on disk, and $releases/installing is kept: sudo ti-release --status shows $prev as current: and the rollback counts as unfinished$engine_note. Check the disk, ${first}then $how (docs/manual/server.md, After an install or rollback that died)"
 fi
 write_state current "$prev" || exit 1
