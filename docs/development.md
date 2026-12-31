@@ -496,23 +496,24 @@ durability sections start their own count of parked originals.
 
 | Target | Runs | Step time | Expected job time |
 |---|---|---|---|
-| `deploy-test-1` | release section `engine-snapshots` | estimated 7.1 min | estimated 8.4 min |
+| `deploy-test-1` | release section `engine-snapshots` | about 7 min | about 8 min |
 | `deploy-test-2` | release section `maintenance` | 9.0 min | about 10 min |
 | `deploy-test-3` | the other shell tests and Python modules (3.5 min), including `test-build.sh`, the only deploy test that builds Go, then release section `verification` | about 6 min | about 7.5 min, an estimate that includes `test-build.sh`'s Go build, not yet measured in this shard |
 | `deploy-test-4` | release sections `rollback` and `confirm` (1.6 min) | about 7.5 min | about 8.5 min |
 | `deploy-test-5` | release section `classes` | about 4.5 min | about 6 min |
 | `deploy-test-6` | release section `state` | about 6.5 min | about 8 min |
-| `deploy-test-7` | release section `durability-records` | estimated 7.9 min | estimated 9.2 min |
-| `deploy-test-8` | release section `engine-recovery` | estimated 7.1 min | estimated 8.4 min |
-| `deploy-test-9` | release section `durability-copies` | estimated 7.9 min | estimated 9.2 min |
+| `deploy-test-7` | release section `durability-records` | about 8 min | about 9 min |
+| `deploy-test-8` | release section `engine-recovery` | about 7 min | about 8 min |
+| `deploy-test-9` | release section `durability-copies` | about 8 min | about 9 min |
 
 Step times come from the `make` log of main CI run 52979975170
 (2026-12-31) where available. Other step times use job medians from the six
 main runs 52961844652 to 52986717777 that day, less about 1.3 minutes of
-setup. The four new sections have not been timed yet. Their estimates split
-the former `engine` step (14.2 minutes) and `durability` step (15.7 minutes)
-in half and add setup to each job. Check the job medians against the budget
-once CI has run the new split.
+setup. Shards 1, 7, 8 and 9 have only rough estimates. Each uses the average
+per section from the former `engine` (14.2 minutes total) or `durability`
+(15.7 minutes total) step, plus setup for the job. The two sections in each
+pair may take different amounts of time. Once CI has timed them, replace
+the estimates with measured medians and check each job against the budget.
 
 The budget for one deploy shard's job is 12 minutes of wall time, as the jobs
 API reports it. After all nine shards pass, the `deploy-amd64` summary

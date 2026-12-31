@@ -452,10 +452,17 @@ engine_setup() {
 # and engine-set), marked pending as if that install had not finished.
 snap_setup() {
   fresh_server
-  run --engine v1.0.0 >/dev/null
-  snap=$TI_PREFIX/releases/.engine-before/initial
-  test -f "$snap/engine-set" || fail 'a completed --engine install kept no engine-set'
-  : >"$TI_PREFIX/releases/.engine-before/pending"
+  if test "$(run --engine v1.0.0)" != 0; then
+    fail "snap_setup: --engine v1.0.0 failed: $(cat "$work/out")"
+    exit 1
+  fi
+  snap=$before_dir/initial
+  test -f "$snap/engine-set" || { fail 'a completed --engine install kept no engine-set'; exit 1; }
+  if test -e "$before_dir/pending" || test -L "$before_dir/pending"; then
+    fail 'snap_setup: --engine v1.0.0 left pending'
+    exit 1
+  fi
+  : >"$before_dir/pending"
 }
 # refused DESCRIPTION [ARGS...]: the run fails, says recovery failed, keeps
 # pending and leaves the engine, operator and BUILD as the failed install left
