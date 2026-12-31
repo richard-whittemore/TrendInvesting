@@ -4201,6 +4201,32 @@ expect "same tag over a program with other bytes: journal-query" "echo journal-q
 expect "same tag over a program with other bytes: current" v1.1.0 "$(state current)"
 expect "same tag with every program right" 0 "$(run v1.1.0)"
 says "same tag with every program right" "already installed; nothing to do"
+# With --engine the engine and operator are checked too, and an unfinished
+# engine install stays unfinished: the engine goes back only at the approved
+# fresh run.
+fresh_server
+run --engine v1.1.0 >/dev/null
+: >"$TI_PREFIX/releases/.engine-before/pending"
+chmod 0644 "$TI_PREFIX/bin/ti-engine"
+on_disk >"$work/disk.before"
+expect "same tag --engine over an engine with mode 0644" 1 "$(run --engine v1.1.0)"
+says "same tag --engine over an engine with mode 0644" "the installed ti-engine ($TI_PREFIX/bin/ti-engine) has mode 0644, not 0755"
+says "same tag --engine over an engine with mode 0644" "from the kept build in $TI_PREFIX/releases/v1.1.0, only at the approved fresh run"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag --engine over an engine with mode 0644: nothing to do"; fi
+on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag --engine over an engine with mode 0644 changed the disk"
+test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "same tag --engine over an engine with mode 0644 dropped pending"
+# Without --engine, operator is held to the engine's own build, which the
+# refusal names.
+fresh_server
+run --engine v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+chmod 0644 "$TI_PREFIX/bin/operator"
+on_disk >"$work/disk.before"
+expect "same tag over an operator with mode 0644" 1 "$(run v1.1.0)"
+says "same tag over an operator with mode 0644" "the installed operator ($TI_PREFIX/bin/operator) has mode 0644, not 0755"
+says "same tag over an operator with mode 0644" "from the kept build in $TI_PREFIX/releases/v1.0.0,"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag over an operator with mode 0644: nothing to do"; fi
+on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over an operator with mode 0644 changed the disk"
 
 fi
 

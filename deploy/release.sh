@@ -2791,7 +2791,10 @@ if test "$mode" = release; then
     if test "$engine" = 1; then checked="$checked ti-engine operator"; fi
     for p in $checked; do
       why=$(installed_wrong "$p" "$(awk -v f="$p" '$2 == f { print $1 }' "$sums")")
-      test -z "$why" || die "$tag is recorded as installed, but the installed $p ($bin/$p) $why; nothing was changed. Put $p back by hand from the kept build in $releases/$cur, then run the same command again (docs/manual/server.md, Installing by class)"
+      # The engine goes back only at the approved fresh run, like every
+      # engine install (docs/manual/server.md, "Installing by class").
+      when=; if test "$p" = ti-engine; then when=", only at the approved fresh run"; fi
+      test -z "$why" || die "$tag is recorded as installed, but the installed $p ($bin/$p) $why; nothing was changed. Put $p back by hand from the kept build in $releases/$cur$when, then run the same command again (docs/manual/server.md, Installing by class)"
     done
     if test "$engine" = 0 && test -n "$src"; then
       why=$(installed_wrong operator "$(awk '$2 == "operator" { print $1 }' "$src/checksums.txt")")
