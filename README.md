@@ -507,7 +507,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   delivery times restores the reminder interval immediately, even for
   channels still waiting to send in that check.
   Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
-  by hand. For Boost's automatic sale back to 98%, a
+  by hand. A damaged count in the clock or Gateway record still lets the
+  check run and page; the count is kept and the firing fails afterwards
+  ([what to do](docs/manual/alerts-and-dashboard.md#the-reporter-itself)).
+  For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed when
   the reporter has the engine's verdicts. Without them, a marked
   cancellation still raises a failure alert with no remaining quantity. The

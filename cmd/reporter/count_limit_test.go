@@ -26,10 +26,8 @@ func TestNextCountNeverWritesACountTheDecoderRefuses(t *testing.T) {
 		{0, 1},
 		{math.MaxInt - 2, math.MaxInt - 1},
 		{math.MaxInt - 1, math.MaxInt - 1},
-		// The per-account decoder refuses these, but the host clock and
-		// Gateway states are read without refusedCount, so a damaged count
-		// can reach a writer there: below the cap it advances as it always
-		// has, and at or above it the result is the cap.
+		// These inputs exercise nextCount directly beyond the range
+		// accepted by refusedCount.
 		{-1, 0},
 		{math.MinInt, math.MinInt + 1},
 		{math.MaxInt, math.MaxInt - 1},
