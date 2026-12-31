@@ -64,6 +64,27 @@ func RepeatsKey(e *ChainError) bool {
 	return e != nil && e.Previous != "" && e.Cause == CauseUnreadable && strings.HasPrefix(e.Reason, RepeatedKeyReason)
 }
 
+// ErrReconciliationAsInput is the refusal of a log that records a
+// reconciliation result as an input (ADR 0019, "Reconciliation evidence is
+// an input; its consequence is a decision"). A reader that refuses an earlier
+// log for it wraps this error, so the chain tells that break by
+// RecordsReconciliationAsInput.
+var ErrReconciliationAsInput = errors.New("a reconciliation result is recorded as an input")
+
+// ReconciliationInputReason begins the reason of a break at an earlier log
+// refused for ErrReconciliationAsInput. Its cause is CauseUnreadable, but the
+// engine wrote that log that way, so no backup mends it: the log is left
+// exactly as it is and never restored over (AGENTS.md rule 6;
+// docs/manual/alerts-and-dashboard.md, "The history across restarts").
+const ReconciliationInputReason = "that log records a reconciliation result as an input"
+
+// RecordsReconciliationAsInput reports whether e is a break at an earlier
+// log refused for a reconciliation result recorded as an input
+// (ReconciliationInputReason).
+func RecordsReconciliationAsInput(e *ChainError) bool {
+	return e != nil && e.Previous != "" && e.Cause == CauseUnreadable && strings.HasPrefix(e.Reason, ReconciliationInputReason)
+}
+
 // ChainError is a chain of runs that cannot be followed back to its first
 // run. Run is the log whose approval names the broken link, and Previous the
 // log it names: the link a person looks at. Cause is the kind of break.
@@ -162,6 +183,15 @@ func FollowChain(current string, read LogReader) ([]Link, error) {
 			// (AGENTS.md rule 6; ADR 0027, "How it is read";
 			// docs/runbooks/durable-log.md, "A log that repeats a key").
 			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("%s (line %d, at %s): it must be left exactly as it is, not restored over, edited, moved or quarantined, and this is a stop for a person (docs/runbooks/durable-log.md, \"A log that repeats a key\")", RepeatedKeyReason, repeated.Line, repeated.Path)})
+		}
+		if errors.Is(err, ErrReconciliationAsInput) {
+			// The engine wrote that log that way, so a backup holds the
+			// same input: it is evidence, left exactly as it is and never
+			// restored over (AGENTS.md rule 6; ADR 0019, "Reconciliation
+			// evidence is an input; its consequence is a decision";
+			// docs/manual/alerts-and-dashboard.md, "The history across
+			// restarts").
+			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("%s (%v): no backup mends it, so it must be left exactly as it is, not restored over, edited, moved or quarantined, and this is a stop for a person (AGENTS.md rule 6; docs/manual/alerts-and-dashboard.md, \"The history across restarts\")", ReconciliationInputReason, err)})
 		}
 		if err != nil {
 			return refuse(&ChainError{Run: name, Previous: previous, Cause: CauseUnreadable, Reason: fmt.Sprintf("that log cannot be read (%v): restore it from a backup of the log as the engine wrote it, keeping its modification time (cp -p or rsync -a) so it stays older than the current log, owned by the engine's user; if it cannot be recovered, the history starts at the first intact run, and a log moved into quarantine is never put back", err)})

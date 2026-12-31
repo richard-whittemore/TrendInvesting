@@ -75,14 +75,38 @@ func RefuseInputReconciliation(records []journal.Record) error {
 	return nil
 }
 
+// RefuseEntryReconciliation is RefuseInputReconciliation over a log's
+// entries, as JournalAlerts refuses the current log and EarlierRunsOfRecovery
+// and the dashboard refuse an earlier run's log before its history is read (ADR 0019,
+// "Reconciliation evidence is an input; its consequence is a decision").
+func RefuseEntryReconciliation(entries []journal.Entry) error {
+	for i := range entries {
+		if err := refuseInputReconciliation(entries[i].Kind, &entries[i].Envelope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // refuseInputReconciliation is RefuseInputReconciliation's rule for one
 // record or entry, by its journal kind and envelope.
 func refuseInputReconciliation(kind string, envelope *event.Envelope) error {
 	if kind == journal.KindInput && envelope.Type == event.ReconciliationResultEventType {
-		return fmt.Errorf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)
+		return reconciliationInputError{fmt.Sprintf("report: %s %q is recorded as an input", envelope.Type, envelope.ID)}
 	}
 	return nil
 }
+
+// reconciliationInputError is refuseInputReconciliation's refusal. It wraps
+// restart.ErrReconciliationAsInput, so the chain of runs tells an earlier log
+// refused for it from one that cannot be read and never advises restoring
+// over it (AGENTS.md rule 6; docs/manual/alerts-and-dashboard.md, "The
+// history across restarts").
+type reconciliationInputError struct{ message string }
+
+func (e reconciliationInputError) Error() string { return e.message }
+
+func (e reconciliationInputError) Unwrap() error { return restart.ErrReconciliationAsInput }
 
 // journalAlerts builds the shared list in delivery order (ADR 0019,
 // "Alerting"). The reporter refuses unreadable orders. The dashboard
@@ -92,10 +116,8 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 	if err != nil {
 		return nil, nil, err
 	}
-	for i := range entries {
-		if err := refuseInputReconciliation(entries[i].Kind, &entries[i].Envelope); err != nil {
-			return nil, nil, err
-		}
+	if err := RefuseEntryReconciliation(entries); err != nil {
+		return nil, nil, err
 	}
 	// Both refuse an approval acceptance the engine cannot read back by its
 	// place in the log, which only entries show (acceptancePlaced).

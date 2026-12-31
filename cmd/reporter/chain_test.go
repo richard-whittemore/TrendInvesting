@@ -17,16 +17,18 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // writeChainedLog writes haltedEntries as a durable log with a run approval
 // recorded straight after the configuration, and returns its final hash.
-func writeChainedLog(t *testing.T, path string, approval event.OperatorRunApprovedPayload) string {
+// Any extra entries are written after them, each sequenced next.
+func writeChainedLog(t *testing.T, path string, approval event.OperatorRunApprovedPayload, extra ...journal.Entry) string {
 	t.Helper()
-	return writeAccountChainedLog(t, path, "joint", approval)
+	return writeAccountChainedLog(t, path, "joint", approval, extra...)
 }
 
-func writeAccountChainedLog(t *testing.T, path, account string, approval event.OperatorRunApprovedPayload) string {
+func writeAccountChainedLog(t *testing.T, path, account string, approval event.OperatorRunApprovedPayload, extra ...journal.Entry) string {
 	t.Helper()
 	entries := haltedEntries(t)
 	for i := range entries {
@@ -40,6 +42,10 @@ func writeAccountChainedLog(t *testing.T, path, account string, approval event.O
 	// input carries its source (ADR 0025, point 3).
 	entries[0].Envelope.Source, approved.Envelope.Source = "engine", "engine"
 	entries = append(entries[:1], append([]journal.Entry{approved}, entries[1:]...)...)
+	for _, e := range extra {
+		e.Envelope.Sequence = uint64(len(entries) + 1)
+		entries = append(entries, e)
+	}
 	var buf syncBuffer
 	log, err := journal.CreateLog(&buf, journal.NewLogHeader("h", "v"))
 	if err != nil {
@@ -666,6 +672,82 @@ func TestASupersededForgetThatCannotBeSavedStillPages(t *testing.T) {
 	// also says the state could not be saved.
 	if marked := strings.Count(out.String(), report.StateNotSavedTitle); marked == 0 || strings.Count(out.String(), stateNotWritten) != marked {
 		t.Errorf("want each marked page to hold the fixed note once, got %d titles and %d notes:\n%s", marked, strings.Count(out.String(), stateNotWritten), out.String())
+	}
+}
+
+// TestABreakThatBecomesAReconciliationInputClosesOnlyTheEarlierKind: an
+// unreadable earlier log, found once it reads again to record a
+// reconciliation result as an input, is a new incident under its own key,
+// whose issue gives only the leave-it advice and withdraws the earlier
+// restore advice, and the unreadable kind's issue closes; the same kind is
+// not told again, and a break back to unreadable is told afresh, across
+// firings that keep their delivery state (AGENTS.md rule 6; ADR 0019,
+// "Alerting"; alerts-and-dashboard.md, "The history across restarts").
+func TestABreakThatBecomesAReconciliationInputClosesOnlyTheEarlierKind(t *testing.T) {
+	gh := &fakeGitHub{}
+	url := fakeGitHubServer(t, gh)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "run1.log")
+	result := event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "close-snapshot:snap", InputID: "snap",
+		Classification: event.ReconciliationMatched, Action: event.ReconciliationActionContinue, Detail: "matched",
+	}
+	hash := writeChainedLog(t, first, approvalNaming("", ""), journal.Entry{Kind: journal.KindInput,
+		Envelope: envelope(t, 0, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "result:run1", t0, result)})
+	backup, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	args := []string{"-journal", current, "-state", filepath.Join(dir, "s.json"), "-channel", "github-issues"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	fire := func() (open, closed []fakeIssue) {
+		t.Helper()
+		if err := run(args, env(issuesEnv(url)), now, &bytes.Buffer{}, http.DefaultClient); err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return historyIssues(gh)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	if open, closed := fire(); len(open) != 1 || len(closed) != 0 || !strings.Contains(open[0].body, "otherwise restore the named earlier log from a backup") {
+		t.Fatalf("unreadable: %d open, %d closed history issues, want 1 with the restore advice and 0: %v", len(open), len(closed), open)
+	}
+	if err := os.WriteFile(first, backup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, first, current)
+	open, closed := fire()
+	if len(open) != 1 || len(closed) != 1 || !strings.Contains(open[0].body, restart.ReconciliationInputReason) {
+		t.Fatalf("reconciliation input: %d open, %d closed history issues, want its own open and the unreadable one closed: %v", len(open), len(closed), open)
+	}
+	for _, w := range []string{"leave it exactly as it is and stop for a person", "If an earlier alert for this link gave restore advice, that advice no longer applies: do not restore over this log"} {
+		if !strings.Contains(open[0].body, w) {
+			t.Errorf("the reconciliation-input issue lacks %q: %s", w, open[0].body)
+		}
+	}
+	if strings.Contains(open[0].body, "otherwise restore") {
+		t.Errorf("the reconciliation-input issue gives the restore advice: %s", open[0].body)
+	}
+	refused := open[0].number
+	for range 2 {
+		if open, closed := fire(); len(open) != 1 || len(closed) != 1 || open[0].number != refused {
+			t.Fatalf("the same kind again: %d open, %d closed history issues, want issue %d alone open and nothing new: %v %v", len(open), len(closed), refused, open, closed)
+		}
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	open, closed = fire()
+	if len(open) != 1 || len(closed) != 2 || open[0].number <= refused {
+		t.Fatalf("back to unreadable: %d open (%v), %d closed history issues, want a fresh one alone open", len(open), open, len(closed))
+	}
+	for _, i := range closed {
+		if !slices.ContainsFunc(i.comments, func(c string) bool { return strings.Contains(c, supersededLine) }) {
+			t.Fatalf("issue %d closed without saying it was superseded: %q", i.number, i.comments)
+		}
 	}
 }
 

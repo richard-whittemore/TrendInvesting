@@ -121,13 +121,30 @@ func isDurableLog(raw []byte) bool {
 
 // EarlierRunsOfRecovery is EarlierRunsOf for a caller that has recovered the
 // current durable log itself, so it is neither read nor recovered again.
+// An earlier log that records a reconciliation result as an input is
+// refused, as the current log is (ADR 0019, "Reconciliation evidence is an
+// input; its consequence is a decision"): it is the broken link, as an
+// unreadable log is, so the reporter's summary and the page add none of its
+// figures (docs/manual/alerts-and-dashboard.md, "The history across
+// restarts").
 func EarlierRunsOfRecovery(path string, currentRecovery journal.Recovery, recoverLog func(path string) (journal.Recovery, error)) History {
 	dir, current := filepath.Split(path)
 	chain, err := restart.FollowChain(current, func(name string) (journal.Recovery, error) {
 		if name == current {
 			return currentRecovery, nil
 		}
-		return recoverLog(dir + name)
+		rec, err := recoverLog(dir + name)
+		// Damage after the committed groups (an oversized final fragment)
+		// comes back beside them, so their refusal is checked too and
+		// wraps first: the chain gives the evidence-preservation stop, with
+		// the damage named beside it (AGENTS.md rule 6).
+		if refused := RefuseEntryReconciliation(rec.Entries); refused != nil {
+			if err != nil {
+				return rec, fmt.Errorf("%w; %w", refused, err)
+			}
+			return rec, refused
+		}
+		return rec, err
 	})
 	if err == nil && restart.StartInProgress(chain) {
 		return History{Starting: true, StartingMode: chain[0].Mode}

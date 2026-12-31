@@ -805,7 +805,8 @@ func TestTheHistoryUnavailablePageKeepsAWholeKeyForLongLogNames(t *testing.T) {
 		restart.CauseUnreadable: "that log cannot be read", restart.CauseHashMismatch: "it is not the log the owner approved",
 		restart.CauseIdentity: "that log is of another account", restart.CauseUnapproved: "it holds no run approval",
 		restart.CauseApproval: "its approval does not read", restart.CauseLoop: "the approvals name it twice",
-		restart.CauseUnreadable + " " + restart.RepeatedKeyReason: repeats,
+		restart.CauseUnreadable + " " + restart.RepeatedKeyReason:         repeats,
+		restart.CauseUnreadable + " " + restart.ReconciliationInputReason: restart.ReconciliationInputReason + " (result:run1)",
 	}
 	for name, reason := range cases {
 		cause, _, _ := strings.Cut(name, " ")
