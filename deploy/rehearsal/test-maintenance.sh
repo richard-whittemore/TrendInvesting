@@ -58,12 +58,29 @@ done
 reports=$work/reports
 mkdir -p "$reports"
 hk='unit-failed:ti-engine@boost.service/abc'
-printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
+printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accepted a duplicate hold member"; fi
-printf '{"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+printf '{"keys":[],"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:40:00Z >/dev/null 2>&1; then fail "held_at accepted a malformed window end"; fi
-printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
 if held_at "$hk" 2026-10-30T09:20:00Z >/dev/null 2>&1; then fail "held_at accepted another window's end"; fi
+
+# A session boundary can discard the attempt only after the reporter could
+# read the whole record (cmd/reporter/unitfailed.go, loadUnitRecord).
+boundary_class() {
+  local held
+  held=$(held_at "$hk" 2026-10-30T09:40:00Z) || return 1
+  engine_class --held "$held" 2026-10-30T05:29:59-0400 2026-10-30T05:30:00-0400
+}
+expect "boundary with a valid hold" retry "$(boundary_class)"
+for fraction in 1 12 123 1234 12345 123456 1234567 12345678 123456789; do
+  printf '{"keys":[],"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59.%sZ"}}' "$hk" "$fraction" >"$reports/unit-failures.json"
+  expect "boundary hold with ${#fraction} fractional digits" retry "$(boundary_class)"
+done
+for fields in '"baselines":{}' '"keys":["broken"]' '"keys":[],"baselines":null' '"keys":[],"repeats":{"runs|old":-1}'; do
+  printf '{%s,"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$fields" "$hk" >"$reports/unit-failures.json"
+  if boundary_class >/dev/null 2>&1; then fail "boundary retry discarded invalid record with $fields"; fi
+done
 
 # Even if the diagnostic times out, failed starts must reach the shared
 # handler and report the original failure (AGENTS.md rule 5).
@@ -386,8 +403,8 @@ expiry_case() (
     # The hook may take its whole 15-second deadline, and must hold inside the window.
     if test "$fault" = slow; then clock=$((clock + 15)); fi
     ti-maintenance is-open || fail "the window expired before the hook's deadline"
-    if test "$fault" = missing; then echo '{}' >"$reports/unit-failures.json"; return; fi
-    printf '{"sent":{"held:%s|unit-failed:ti-data.service/%s":"2026-10-28T15:06:41Z"}}' \
+    if test "$fault" = missing; then echo '{"keys":[]}' >"$reports/unit-failures.json"; return; fi
+    printf '{"keys":[],"sent":{"held:%s|unit-failed:ti-data.service/%s":"2026-10-28T15:06:41Z"}}' \
       "$(window_until "$marker")" "$invocation" >"$reports/unit-failures.json"
   }
   check_window_pages() {

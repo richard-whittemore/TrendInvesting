@@ -164,9 +164,22 @@ if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric rec
 # TestUnreadableDeliveryStateStopsTheFiring). A repeat may name bookkeeping,
 # and the alert part of a key may contain another pipe.
 with_member() { delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},$1}"; }
+# The reporter uses json/v2, which requires paired UTF-16 escapes.
+if ! (with_member '"repeats":{"runs|\ud83d\ude00":1}'); then wrong "refused a valid surrogate pair"; fi
+for escape in '\ud800' '\udc00'; do
+  if (with_member "\"repeats\":{\"runs|$escape\":1}") >/dev/null 2>&1; then wrong "accepted an unpaired surrogate in a member name"; fi
+  printf '{"keys":["ntfy|%s"]}\n' "$escape" >"$record"
+  if held_at "$key" 2026-10-30T10:00:00Z >/dev/null 2>&1; then wrong "accepted an unpaired surrogate in a delivery key"; fi
+done
 if ! (with_member '"baselines":{"ntfy":"0001-01-01T00:00:00Z"},"repeats":{"runs|old|run":1}'); then
   wrong "refused a zero baseline or a bookkeeping count"
 fi
+# Go time.Time accepts year zero and truncates fractions to nanoseconds.
+for at in 0000-01-01T00:00:00Z 0000-02-29T00:00:00Z 2026-10-30T09:55:00.1234567890Z; do
+  if ! (with_member "\"baselines\":{\"ntfy\":\"$at\"}"); then wrong "refused baseline $at"; fi
+  if ! (delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,\"observed|$key\":\"$at\"}}"); then wrong "refused bookkeeping time $at"; fi
+done
+if (with_member '"baselines":{"ntfy":"0000-02-30T00:00:00Z"}') >/dev/null 2>&1; then wrong "accepted an invalid year-zero date"; fi
 for member in '"foo":1' '"baselines":null' '"baselines":[]' '"baselines":{"ntfy":null}' '"baselines":{"ntfy":"invalid"}' \
     '"repeats":null' '"repeats":[]' '"repeats":{"receipt:pushover:fixture:1|old":1}' \
     '"repeats":{"cancel:receipt:pushover:fixture:1|old":1}' '"repeats":{"ntfy-old":1}' \
@@ -187,6 +200,23 @@ done
 duplicate="{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"sent\":{$sent}}"
 if said=$(delivery "$duplicate" 2>&1); then wrong "accepted duplicate sent members"; fi
 grep -qxF 'duplicate member in delivery record' <<<"$said" || wrong "wrong duplicate sent refusal: $said"
+
+# loadUnitRecord refuses a FIFO without waiting for a writer. Bound just
+# the reader process (docs/development.md, "Ending processes").
+rm "$record"
+mkfifo "$record"
+check_fifo_refusal() {
+  local said
+  if said=$(
+    # shellcheck disable=SC2329  # Called by the reader passed below.
+    python3() { timeout --foreground --kill-after=1 2 python3 "$@"; }
+    "$@" 2>&1
+  ); then wrong "$1 accepted a FIFO"; fi
+  grep -qxF 'delivery record is not a regular file' <<<"$said" || wrong "$1 timed out or failed for the wrong reason: $said"
+}
+check_fifo_refusal held_at "$key" 2026-10-30T10:00:00Z
+check_fifo_refusal check_window_delivery ti-data.service "$key" operational
+rm "$record"
 
 # A reporter-stage boundary retry: the hook paged a near failure just
 # before 16:00 and held nothing, then the reporter held the same run just
@@ -216,7 +246,7 @@ expect "hook timestamp" "$hook_at" "$(held_at "$key" 2026-10-30T10:00:00Z)"
 refreshed=2026-10-30T09:55:00.12345679Z
 hold "$key" "$refreshed"
 expect "nanosecond refresh" "$refreshed" "$(held_at "$key" 2026-10-30T10:00:00Z "$hook_at")"
-for at in "$hook_at" 2026-10-30T09:55:00Z invalid; do
+for at in "$hook_at" 2026-10-30T09:55:00.1234567899Z 2026-10-30T09:55:00Z invalid; do
   hold "$key" "$at"
   if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
 done
@@ -244,11 +274,13 @@ restart_case() (
   settle_now() {
     if test "$fault" = clock-error && test "$naps" = 1; then return 1; fi
     if test "$fault" = overrun && test "$naps" = 1; then echo 6750000000; return; fi
+    if test "$fault" = short-sleep && test "$naps" = 4; then echo 5650000000; return; fi
     if test "$fault" = at-limit && test -e "$reports/last-state"; then echo 5750000000; return; fi
     echo $((750000000 + naps * 950000000))
   }
   rm -f "$reports/last-state"
   sleep() {
+    if test "$fault" = short-sleep && test "$naps" = 4; then fail "slept with only 100 ms left"; fi
     naps=$((naps + 1))
     test "$naps" -le 10 || fail "the settle period is not bounded"
   }
@@ -302,6 +334,8 @@ restart_case() (
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
 restart_case budget || wrong "settle queries did not share the remaining budget"
+if said=$(restart_case short-sleep); then wrong "accepted a fifth sample with only 100 ms left"; fi
+expect "insufficient time for the fifth sleep" "REHEARSAL FAIL: cannot confirm ti-unit-failed@ti-engine@boost.service.service within 5 seconds after retry" "$said"
 for fault in overrun at-limit clock-error stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
   if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
 done

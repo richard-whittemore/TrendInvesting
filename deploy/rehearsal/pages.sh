@@ -57,8 +57,8 @@ settle_remaining() {
   now=$(settle_now) || return 1
   [[ $now =~ ^[0-9]+$ ]] || return 1
   remaining=$(($1 - now))
-  # A zero duration disables timeout. Never start a query at the deadline.
-  (( remaining > 0 && remaining <= 5000000000 )) || return 1
+  # A zero duration disables timeout. Leave time for a query after any sleep.
+  (( remaining > ${2:-0} && remaining <= 5000000000 )) || return 1
   printf '%d.%09d' "$((remaining / 1000000000))" "$((remaining % 1000000000))"
 }
 
@@ -105,7 +105,7 @@ rehearse_failed_restart() {
     state=$(settle_query "$deadline" show -p ActiveState --value "$hook") || fail "cannot query $hook state"
     test "$state" = inactive || fail "$hook is not inactive"
     test "$(instances)" -eq "$n" || fail "the already-failed $engine started another hook"
-    settle_remaining "$deadline" >/dev/null || fail "cannot confirm $hook within 5 seconds after retry"
+    settle_remaining "$deadline" "$((i == 6 ? 0 : 500000000))" >/dev/null || fail "cannot confirm $hook within 5 seconds after retry"
     test "$i" = 6 || sleep 0.5
   done
 }

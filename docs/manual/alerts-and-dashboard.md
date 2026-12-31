@@ -4153,8 +4153,10 @@ nor that nothing was analysed ("Its log", above).
   no reminder comment. For both the data job and the engine, the drill
   checks that the original issue stays open with the `alert` label and
   without `alert-resolved`, and that all three channel send times stay
-  unchanged. The drill rejects unknown fields,
-  duplicate members and nulls in the delivery record. It checks every
+  unchanged. For holds and completed deliveries alike, the drill requires
+  a regular file and checks the whole record before any session boundary
+  retry. It requires the `keys` array and rejects unknown fields, duplicate
+  members, invalid Unicode, nulls and out-of-range repeat counts. It checks every
   send time, bookkeeping time and channel baseline. Each channel send
   time needs a matching delivery key. Bookkeeping times can stand alone.
   Repeat keys need a channel or bookkeeping prefix and an alert separated
