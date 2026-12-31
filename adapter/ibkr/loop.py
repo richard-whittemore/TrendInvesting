@@ -3221,19 +3221,24 @@ class AdapterLoop:
                     raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
                                         "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                 if entry["id"] in settled_ids:
-                    # Settled as left by an earlier run, or recorded behind
-                    # an input so settled: never sent. An ordinary or batch
-                    # entry under a settled input's ID is struck only when it
-                    # is that input, under every line settling it; any other
-                    # content is neither struck nor sent: a person decides
-                    # which is right (ADR 0025 point 3; ADR 0027, the restart
-                    # model; docs/manual/redelivery.md, "What can go wrong").
-                    # Checked before the batch drop and the committed check,
-                    # so neither removes it first.
+                    # Never send an earlier run's settled entry. Under a
+                    # settled input's ID, an ordinary or batch entry must
+                    # match every line settling that input. A listed entry
+                    # must match the whole saved copy, even a stream's
+                    # envelope. The reader allows just one listing per ID
+                    # and never also as an input. Stop on disagreement before
+                    # the strike, batch drop or committed check (ADR 0025
+                    # point 3; ADR 0027, the restart model;
+                    # docs/manual/redelivery.md, "What can go wrong").
                     if "envelope" not in entry and not all(self._is_settled_copy(entry, e["input"]) for e in settled
                                                            if e["input"]["id"] == entry["id"]):
                         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
                         raise OutboxInvalid("outbox {} differs from .run-ended, kept unsent: {}{}".format(
+                            _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                    if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"]
+                               if listed["id"] == entry["id"]):
+                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                        raise OutboxInvalid("outbox {} differs from .run-ended (listed), kept unsent: {}{}".format(
                             _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
