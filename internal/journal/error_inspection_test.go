@@ -77,7 +77,7 @@ func TestInspectBranchMovesExistingAsMatchToFront(t *testing.T) {
 	last := &event.ProcessingFailedError{Err: errors.New("last")}
 	err := preferredFailure{errors.Join(first, second, third, last), third}
 
-	_, got, problem := inspectApplyError(event.Envelope{}, err)
+	_, got, problem := new(errorWalk).inspectApplyError(event.Envelope{}, err)
 	if problem != nil {
 		t.Fatal(problem)
 	}
@@ -108,13 +108,15 @@ func (panicMatcher) Is(error) bool { panic("unexpected Is") }
 func TestResumeErrorKeepsRecorderFailureOnce(t *testing.T) {
 	failure := errors.New("recording stopped")
 	wrapped := fmt.Errorf("apply: %w", failure)
+	// The recorder's failure may hold the error that panicked, so
+	// neither error is kept, only the diagnostic (ADR 0027 §6).
 	t.Run("panicking_matcher", func(t *testing.T) {
 		r := Recorder{failed: failure}
 		unsafe := errors.Join(panicMatcher{errors.New("other")}, wrapped)
 		got := r.resumeError(event.Envelope{ID: "evt-1"}, unsafe)
-		if any(got) == any(unsafe) || !errors.Is(got, failure) || errors.As(got, new(*DurabilityError)) ||
-			strings.Count(got.Error(), failure.Error()) != 1 || !strings.Contains(got.Error(), "cannot be inspected") {
-			t.Fatalf("want recorder failure once and an inspection diagnostic, got %v", got)
+		if any(got) == any(unsafe) || errors.Is(got, failure) || errors.As(got, new(*DurabilityError)) ||
+			!strings.Contains(got.Error(), "cannot be inspected") {
+			t.Fatalf("want only an inspection diagnostic, got %v", got)
 		}
 	})
 	for _, tc := range []struct {
@@ -260,7 +262,7 @@ func TestInspectApplyErrorCountsNilChildren(t *testing.T) {
 		limited bool
 	}{{maxApplyErrorNodes - 1, false}, {maxApplyErrorNodes, true}} {
 		t.Run(fmt.Sprint(tc.nils), func(t *testing.T) {
-			_, _, problem := inspectApplyError(event.Envelope{}, make(errorList, tc.nils))
+			_, _, problem := new(errorWalk).inspectApplyError(event.Envelope{}, make(errorList, tc.nils))
 			if limited := problem != nil && strings.Contains(problem.Error(), "inspection limit of 1024 errors"); limited != tc.limited {
 				t.Errorf("problem = %v, want limit diagnostic %t", problem, tc.limited)
 			}
@@ -278,7 +280,7 @@ func TestInspectApplyErrorDoesNotCopyUninspectedChildren(t *testing.T) {
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	safe, _, problem := inspectApplyError(event.Envelope{}, wide)
+	safe, _, problem := new(errorWalk).inspectApplyError(event.Envelope{}, wide)
 	runtime.ReadMemStats(&after)
 	if problem == nil || !strings.Contains(problem.Error(), "inspection limit") {
 		t.Fatalf("problem = %v, want the limit diagnostic", problem)
@@ -300,14 +302,13 @@ func (panicZeroArr) Is(error) bool { panic("Is") }
 // elsewhere in the tree, so no error is kept, only the diagnostic
 // (ADR 0027 §6).
 func TestInspectApplyErrorKeepsNothingBesideAnUnidentifiableUnsafeError(t *testing.T) {
-	safe, _, problem := inspectApplyError(event.Envelope{}, errors.Join(panicZeroArr{}, errors.New("sibling")))
+	safe, _, problem := new(errorWalk).inspectApplyError(event.Envelope{}, errors.Join(panicZeroArr{}, errors.New("sibling")))
 	if safe != nil || problem == nil || !strings.Contains(problem.Error(), "panicZeroArr in the Apply error cannot be inspected") {
 		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
 	}
 }
 
-// freshPanics unwraps to a new panicking error on every call, so each
-// walk finds an unsafe error the one before it did not.
+// freshPanics unwraps to a new panicking error on every call.
 type freshPanics struct{}
 
 func (freshPanics) Error() string { return "fresh" }
@@ -315,10 +316,10 @@ func (freshPanics) Unwrap() []error {
 	return []error{panicMatcher{errors.New("new")}, errors.New("sibling")}
 }
 
-// The second walk is the last: if it finds an unsafe error the first did
-// not, no error is kept (ADR 0027 §6).
-func TestInspectApplyErrorStopsAfterTheSecondWalk(t *testing.T) {
-	safe, _, problem := inspectApplyError(event.Envelope{}, freshPanics{})
+// An error that unwraps to a new panicking error each time is walked
+// once, and no error is kept (ADR 0027 §6).
+func TestInspectApplyErrorKeepsNothingBesideAFreshPanic(t *testing.T) {
+	safe, _, problem := new(errorWalk).inspectApplyError(event.Envelope{}, freshPanics{})
 	if safe != nil || problem == nil || !strings.Contains(problem.Error(), "cannot be inspected") {
 		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
 	}
@@ -340,28 +341,6 @@ func (e *alternatingUnwrap) Unwrap() error {
 	return nil
 }
 
-// A wrapper that once led to a panicking error is not kept anywhere,
-// even when it unwraps to nothing at its other occurrence, so a later
-// errors.Is cannot reach the panic; safe siblings stay (ADR 0027 §6).
-func TestInspectApplyErrorKeepsNoWrapperOfAPanickingError(t *testing.T) {
-	w := &alternatingUnwrap{child: panicMatcher{errors.New("matcher")}}
-	sibling := errors.New("sibling")
-	safe, _, problem := inspectApplyError(event.Envelope{}, errors.Join(w, w, sibling))
-	if problem == nil || !strings.Contains(problem.Error(), "cannot be inspected") {
-		t.Fatalf("problem=%v, want an inspection diagnostic", problem)
-	}
-	defer func() {
-		if recover() != nil {
-			t.Fatalf("errors.Is panicked on the kept error %v", safe)
-		}
-	}()
-	for range 4 {
-		if !errors.Is(safe, sibling) {
-			t.Fatalf("safe=%v, want the sibling kept", safe)
-		}
-	}
-}
-
 // An unidentifiable error that panics only in the recorder's own failure
 // could also sit in the handler's error, so resume keeps only the
 // recorder's report (ADR 0027 §6).
@@ -371,5 +350,30 @@ func TestResumeErrorDropsHandlerErrorBesideAnUnidentifiableUnsafeFailure(t *test
 	got := r.resumeError(event.Envelope{ID: "evt-1"}, other)
 	if got == nil || errors.Is(got, other) || !strings.Contains(got.Error(), "panicZeroArr in the Apply error cannot be inspected") {
 		t.Errorf("got %v, want only the recorder's inspection diagnostic", got)
+	}
+}
+
+// fromSecondIs passes its first Is call and panics on every one after.
+type fromSecondIs struct{ calls int }
+
+func (*fromSecondIs) Error() string { return "from second Is" }
+func (e *fromSecondIs) Is(error) bool {
+	e.calls++
+	if e.calls >= 2 {
+		panic("Is")
+	}
+	return false
+}
+
+// Two wrappers can share a matcher that passes once and panics after,
+// each hiding it on the next walk. Once any error in the tree panics, no
+// error is kept, only the diagnostic, so a caller's errors.Is cannot
+// reach it through either wrapper (ADR 0027 §6).
+func TestInspectApplyErrorKeepsNothingAfterAPanic(t *testing.T) {
+	m := &fromSecondIs{}
+	first, second := &alternatingUnwrap{child: m}, &alternatingUnwrap{child: m}
+	safe, _, problem := new(errorWalk).inspectApplyError(event.Envelope{}, errors.Join(first, second, errors.New("sibling")))
+	if safe != nil || problem == nil || !strings.Contains(problem.Error(), "cannot be inspected") {
+		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
 	}
 }

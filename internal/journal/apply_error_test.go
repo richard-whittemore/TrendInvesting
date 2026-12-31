@@ -142,7 +142,9 @@ func TestRecorderRejectsUnsafeErrorMethods(t *testing.T) {
 					t.Helper()
 					var failed *event.ProcessingFailedError
 					var divergence *journal.ResumeDivergenceError
-					if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, tc.err) || !errors.Is(err, sibling) ||
+					// After a panic no error is kept, the sibling included.
+					keepSibling := tc.want != "cannot be inspected"
+					if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, tc.err) || errors.Is(err, sibling) != keepSibling ||
 						errors.As(err, &divergence) || errors.As(err, &failed) && (failed == nil || failed == bad) {
 						t.Fatalf("unsafe error or missing diagnostic: %v", err)
 					}
@@ -314,8 +316,8 @@ func TestApplyErrorRejectsUnsafeSharedBranches(t *testing.T) {
 				err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("failed=%t committed=%t released=%d log calls=%d err=%.300v", r.Failed(), committed, len(out), len(d.calls)-before, err)
 			}
-			if tc.name == "wrapped_as" && !errors.Is(err, sibling) {
-				t.Fatalf("lost independent sibling: %v", err)
+			if tc.name == "wrapped_as" && errors.Is(err, sibling) {
+				t.Fatalf("kept a sibling after a panic: %v", err)
 			}
 		})
 	}
@@ -332,7 +334,7 @@ func TestApplyErrorRejectsSharedPanickingAsBeforeCommit(t *testing.T) {
 	out, err := r.Apply(t.Context(), testEnvelope(1))
 	_, committed := r.Committed("evt-1")
 	if w.calls != 2 || !r.Failed() || committed || out != nil || len(d.calls) != before ||
-		!errors.Is(err, sibling) || !strings.Contains(err.Error(), "cannot be inspected") {
+		errors.Is(err, sibling) || !strings.Contains(err.Error(), "cannot be inspected") {
 		t.Fatalf("As calls=%d failed=%t committed=%t released=%d log calls=%d err=%v", w.calls, r.Failed(), committed, len(out), len(d.calls)-before, err)
 	}
 }
@@ -546,7 +548,7 @@ func TestApplyErrorRefusesSelfUnwrappingErrorWithoutPanic(t *testing.T) {
 }
 
 // An error that passes inspection once and panics the next time is
-// removed everywhere it appears, with every wrapper leading to it, so a
+// removed everywhere it appears: after a panic no error is kept, so a
 // caller's later errors.As cannot panic (ADR 0027 §6, ADR 0030 §3).
 func TestApplyErrorDropsEveryOccurrenceOfAnUnsafeError(t *testing.T) {
 	plain := errors.New("handler")
@@ -568,13 +570,13 @@ func TestApplyErrorDropsEveryOccurrenceOfAnUnsafeError(t *testing.T) {
 		}()
 		errors.As(err, &divergence)
 	}()
-	if !errors.Is(err, sibling) || strings.Contains(err.Error(), "wrap:") {
-		t.Fatalf("want the safe causes kept and the wrapper dropped, got %v", err)
+	if errors.Is(err, sibling) || strings.Contains(err.Error(), "wrap:") {
+		t.Fatalf("want only the diagnostic, got %v", err)
 	}
 }
 
 // A wrapper can unwrap to a panicking child once and to nothing after.
-// The first walk's failure stands: the second walk cannot clear it, so
+// The failure stands although the wrapper next unwraps to nothing, so
 // the group is neither committed nor released, on Apply or on Resume
 // (ADR 0027 §6).
 func TestApplyErrorKeepsFirstWalkFailureWhenUnsafeChildDisappears(t *testing.T) {
@@ -737,5 +739,60 @@ func TestResumeReturnsNoErrorThatPanicked(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// hidingWrap unwraps to its child on odd calls and to nothing on even
+// ones.
+type hidingWrap struct {
+	child error
+	calls int
+}
+
+func (e *hidingWrap) Error() string { return "hiding" }
+func (e *hidingWrap) Unwrap() error {
+	e.calls++
+	if e.calls%2 == 1 {
+		return e.child
+	}
+	return nil
+}
+
+// When reinspecting the recorder's failure on resume meets an error that
+// panics, the handler's separate error may hold that error too, by any
+// path and however it unwraps next time. Resume keeps none of the
+// handler's error, only the recorder's report, so a caller's errors.Is
+// or errors.As cannot reach it, now or on a later Apply (ADR 0027 §6).
+func TestResumeKeepsNoHandlerErrorAfterTheRecorderFailurePanics(t *testing.T) {
+	for _, shape := range []string{"shared", "hidden"} {
+		t.Run(shape, func(t *testing.T) {
+			var panicked bool
+			var inner, outer error
+			switch shape {
+			case "shared":
+				a := &laterPanic{error: errors.New("a"), at: 2, panicked: &panicked}
+				b := &laterPanic{error: errors.New("b"), at: 5, panicked: &panicked}
+				inner, outer = errors.Join(a, b), b
+			case "hidden":
+				m := &laterPanic{error: errors.New("matcher"), at: 3, panicked: &panicked}
+				inner, outer = m, &hidingWrap{child: m}
+			}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return invalidGroup(1), inner
+			}), &disk{})
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				out, _ := r.Apply(ctx, in)
+				return out, outer
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if !r.Failed() || err == nil || !panicked {
+				t.Fatalf("failed=%t panicked=%t err=%v, want resume to stop after a panic", r.Failed(), panicked, err)
+			}
+			for range 4 {
+				inspectSafely(t, err)
+			}
+			_, again := r.Apply(t.Context(), testEnvelope(2))
+			inspectSafely(t, again)
+		})
 	}
 }

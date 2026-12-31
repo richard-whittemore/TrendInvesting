@@ -355,63 +355,22 @@ type errorWalk struct {
 	target error // recorder failure to match by identity
 	found  bool
 	stop   bool // divergence or durability failure
-	// unsafe holds each error that panicked or failed to unwrap, with
-	// every wrapper on the path to it, so a second walk drops their other
-	// occurrences even where a wrapper unwraps differently. keepNone is
-	// set when an unsafe error cannot be identified, or when the second
-	// walk does not reproduce the first walk's failure or finds a new
-	// unsafe error (ADR 0027 §6).
-	unsafe   []error
-	keepNone bool
-	met      bool // the current inspection met an unsafe error
-}
-
-// markUnsafe marks the error at the end of path and every wrapper
-// leading to it.
-func (walk *errorWalk) markUnsafe(path []error) {
-	walk.met = true
-	for _, node := range path {
-		switch {
-		case !sameError(node, node):
-			walk.keepNone = true
-		case !walk.isUnsafe(node):
-			walk.unsafe = append(walk.unsafe, node)
-		}
-	}
-}
-
-func (walk *errorWalk) isUnsafe(node error) bool {
-	return slices.ContainsFunc(walk.unsafe, func(bad error) bool { return sameError(bad, node) })
+	// met is set when the walk meets an error that panicked or failed to
+	// unwrap. An error can pass at one occurrence and panic at the next,
+	// so after one no error is kept, only the diagnostics (ADR 0027 §6).
+	met bool
 }
 
 // inspectApplyError checks every recorder's failure chain before exemptions
 // (ADR 0030 §3). Even after a violation, inspect every branch so a later
 // panic cannot reach callers through a retained wrapper.
-func inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	var walk errorWalk
-	return walk.inspectApplyError(in, err)
-}
-
-// An error can pass at one occurrence and panic at the next, leaving the
-// first kept. After a panic, walk once more dropping every occurrence of
-// each unsafe error and its wrappers. That walk only sanitises the
-// retained causes: the first walk's failure always stands. If the second
-// walk finds another unsafe error or reports no failure, or one cannot be
-// identified, keep no error at all (ADR 0027 §6, ADR 0030 §3).
+// An error can pass at one occurrence and panic at the next, so once
+// the walk meets an error that panics or fails to unwrap it keeps no
+// error at all, only the diagnostics (ADR 0027 §6, ADR 0030 §3).
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
 	walk.met = false
 	safe, failures, invalid = walk.inspectOnce(in, err)
 	if walk.met {
-		first, known := invalid, len(walk.unsafe)
-		var again error
-		safe, failures, again = walk.inspectOnce(in, err)
-		invalid = first
-		if first == nil || again == nil || len(walk.unsafe) > known {
-			walk.keepNone = true
-			invalid = errors.Join(first, again)
-		}
-	}
-	if walk.keepNone {
 		safe = nil
 	}
 	return safe, failures, invalid
@@ -466,7 +425,8 @@ func (walk *errorWalk) errApplyErrorTooLarge() error {
 
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
-// siblings for diagnosis (ADR 0027, ADR 0030 §3).
+// siblings for diagnosis. After a panic or a failed unwrap the caller
+// keeps none of them (ADR 0027 §6, ADR 0030 §3).
 func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
 	if node == nil {
 		return nil, nil, nil
@@ -492,7 +452,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	}
 	next, err := unwrapNode(node)
 	if err != nil {
-		walk.markUnsafe(path)
+		walk.met = true
 		return nil, nil, err
 	}
 	if failed, ok := any(node).(*event.ProcessingFailedError); ok {
@@ -536,17 +496,12 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	}
 	// Probe the methods used for classification and refusal text only
 	// after the children are safe to keep without their parent (ADR 0027 §6).
-	unsafe := func() (error, []*event.ProcessingFailedError, error) {
-		return errors.Join(next...), nil, fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
-	}
-	if walk.isUnsafe(node) {
-		walk.met = true
-		return unsafe()
-	}
 	defer func() {
 		if recover() != nil {
-			walk.markUnsafe(path)
-			safe, failures, problem = unsafe()
+			walk.met = true
+			safe = nil
+			failures = nil
+			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 		}
 	}()
 	if hasIs {
