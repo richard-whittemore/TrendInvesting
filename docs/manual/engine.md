@@ -1493,8 +1493,9 @@ in the journal and just the header in the log.
 Suppose the engine emits a valid mark for a stopping refusal or a
 counted input that failed. If a later decision fails to stamp, the
 recorder reports the final mark as missing alongside the stamp error.
-The journal keeps the valid mark, but only a fully stamped group can
-establish that it came last.
+For a plain stopping refusal with no typed processing failure, it also
+reports the missing final state. The journal keeps the valid mark, but
+only a fully stamped group can establish that it came last.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies

@@ -163,6 +163,15 @@ func TestStateRecordingUnmarkedFailure(t *testing.T) {
 	newStateRun(t, steps, true, intact).commit(t, steps, intact)
 }
 
+// A typed failure on the opening configuration that names that input
+// commits with neither a mark nor a state (ADR 0030 §3).
+func TestStateRecordingOpeningFailureMatching(t *testing.T) {
+	steps := stateSteps(t, "unmarked_error_with_prefix")[:1]
+	first := &steps[0]
+	first.err = stateFailure(t, event.ProcessingFailedError{InputID: first.in.ID, InputType: first.in.Type, Err: errors.New("synthetic failure")})
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+}
+
 // Even without a mark, every processing failure must describe this
 // input. The emitted decisions alone still match on resume (ADR 0030 §§1, 3–4).
 func TestStateRecordingUnmarkedFailureIdentity(t *testing.T) {
