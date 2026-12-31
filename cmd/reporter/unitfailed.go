@@ -471,8 +471,9 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // the same episode, so its incident is neither paged again nor resolved and
 // triggered again, and each channel is reminded at most once an
 // unitReminderInterval (ADR 0019, "Alerting": each incident once). An episode
-// seen well whose incident a channel could not resolve is over: it is
-// resolved again and the run pages afresh. A run systemd named no invocation
+// seen well whose recovery was marked is over (episodeOver), whether or not
+// its channels have closed its incident yet: it is resolved again and the run
+// pages afresh. A run systemd named no invocation
 // for (unnamedRun) joins the open episode uncounted, since it may be the same
 // run, or else begins one under a name of its own, so no two episodes share a
 // key. The incidents of episodes that are over, kept for a channel that has
@@ -500,6 +501,12 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 	}
 	if episode == "" && slices.Contains(over, run) {
 		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
+		// A firing observes the new failure now; the hook recorded its
+		// own observation before this (alerts-and-dashboard.md, "Paging
+		// invariant").
+		if !sampledAt.IsZero() {
+			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
+		}
 		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
 	}
 	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policy)
@@ -507,8 +514,10 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 }
 
 // episodeOver reports whether the episode begun by invocation is over: its
-// unit was seen well, and its record is kept only for a channel that has yet
-// to close its incident (recoveredKey).
+// unit was seen well and the recovery was marked (recoveredKey). Its record
+// stays until every channel that took it has closed its incident: none may
+// have been tried yet (the marker is saved before any close), and every
+// channel may have closed it already if the save after the closes failed.
 func episodeOver(u *unitState, unit, invocation string) bool {
 	return u.repeats[recoveredKey(report.UnitFailedKey(unit, invocation))] > 0
 }
@@ -530,13 +539,16 @@ func episodeOpen(u *unitState, unit string) bool {
 // (awaitingResolve). Its delivery time goes, so no reminder dates the new
 // episode from the old one, and the channel is reminded of the new one in the
 // first firing in which it works (remindRun). The reminder counts stay
-// (reminderCounts). The observation just made is the new failure's.
+// (reminderCounts). The observation is kept for the caller to make the new
+// failure's; the old escalation clock goes, so the new episode waits the full
+// escalation delay (alerts-and-dashboard.md, "Paging invariant": a recovery
+// clears the clock).
 func reopenRun(u *unitState, key string, setAside []channelFault) {
 	keep := awaitingResolve(setAside)
 	for channel := range keep {
 		delete(u.sent, channelKey(channel, key))
 	}
-	keep["observed"], keep["escalation"] = true, true
+	keep["observed"] = true
 	counts := reminderCounts(u, key)
 	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
 	maps.Copy(u.repeats, counts)
@@ -649,8 +661,11 @@ var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a
 // for.
 const unnamedRun = "unnamed"
 
-// recoveredKey marks an episode whose unit was seen well while a channel kept
-// its record because the resolve failed there: the episode is over.
+// recoveredKey marks an episode whose unit was seen well. Its channels
+// still need closing, but a new failure already starts a new episode
+// (alerts-and-dashboard.md, "Maintenance windows"). The marker counts as
+// durable only once a save of it has succeeded under the current lock, so
+// resolveKey saves it before every close (ADR 0019, "Alerting").
 func recoveredKey(key string) string { return channelKey("recovered", key) }
 
 // failedRunKey records run as the latest later failed run of the episode
@@ -1232,7 +1247,7 @@ func splitUnits(list string) []string {
 // clock: current asks systemd for its state under the lock, so no older
 // sample can page or resolve on a newer run's word. A failed run is paged
 // once (failedRun), and not again while it is among the newest resolved runs
-// (the bounded handled record, written in the same save as the removal), and an inactive or active
+// (the bounded handled record, saved with the recovery), and an inactive or active
 // unit under any run resolves its episode (ADR 0019, "Alerting": each
 // incident once). The Gateway port guard, monitored or resolve-only,
 // resolves only when active with SubState=exited (guardLoaded), and a failure
@@ -1435,16 +1450,35 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			if resolves {
 				cutoff = time.Time{}
 			}
-			for _, h := range heldOf(u.sent, report.UnitFailedKeyPrefix(unit)) {
+			stillFailing := map[string]bool{}
+			holds := heldOf(u.sent, report.UnitFailedKeyPrefix(unit))
+			for _, h := range holds {
 				if !cutoff.IsZero() && !h.at.Before(cutoff) {
 					continue
 				}
-				handleRuns(u, unit, h.alertKey, strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit)), at)
+				// The hold covers only this run, and only when the run's own
+				// record, as an opener or as a later run of an episode, is
+				// older than the sample, whatever the hold's stamp, and so is
+				// every other window's hold of it: a run recorded or held
+				// again at or after the sample still needs its reminders or
+				// its page (ADR 0019, "Alerting"; alerts-and-dashboard.md,
+				// "Maintenance windows").
+				run := strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit))
+				if !cutoff.IsZero() && !latestHeld(holds, h.alertKey, runRecordedAt(u, unit, run)).Before(cutoff) {
+					stillFailing[h.alertKey] = true
+					continue
+				}
+				markHandled(u, unit, at, run)
 				changed = true
 			}
 			if window == nil || window().IsZero() {
 				for _, h := range takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), cutoff) {
-					if note != nil {
+					// Only a run marked handled above recovered: the hold of
+					// a run the sample says nothing about is dropped without
+					// the recovered line, and the run's open episode keeps
+					// reminding (alerts-and-dashboard.md, "Maintenance
+					// windows").
+					if note != nil && !stillFailing[h.alertKey] {
 						note(recoveredLine(unit, h.until))
 					}
 					changed = true
@@ -1452,7 +1486,19 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			}
 			for invocation, recorded := range unitRecords(u, unit) {
 				key := report.UnitFailedKey(unit, invocation)
-				if !resolves && (!recorded.Before(sampledAt) || !latestRun(u, key).Before(sampledAt)) {
+				// The sample ends the episode only if it is newer than the
+				// opener's record, its later run's record, and every hold of
+				// either, from any window, read before any hold was dropped
+				// above. A run held again at or after the sample is still
+				// failed: its episode stays open and keeps paging, failing
+				// closed (alerts-and-dashboard.md, "Maintenance windows").
+				newest := latestHeld(holds, key, recorded)
+				for k := range u.sent {
+					if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
+						newest = latestHeld(holds, report.UnitFailedKey(unit, strings.TrimSuffix(run, channelKey("", key))), newest)
+					}
+				}
+				if !resolves && (!newest.Before(sampledAt) || !latestRun(u, key).Before(sampledAt)) {
 					continue
 				}
 				handleRuns(u, unit, key, invocation, at)
@@ -1507,24 +1553,58 @@ func handledRun(u *unitState, unit, invocation string) bool {
 	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
-// handleRuns records the failed runs of the episode keyed key (its first run
-// and the latest later one noteLaterRun kept; intermediate runs are not
-// remembered) as resolved, keeping the newest maxHandledRuns of unit, ties
-// in time broken toward the greater invocation ID so eviction is
-// deterministic (ADR 0019, "Alerting": each incident once, within that
-// bound). It only changes u in memory: resolveKey's save then writes the record
-// and the episode's removal together, so no stored state holds one without the
-// other (ADR 0019: delivery state is durable).
+// handleRuns marks the opener of the episode keyed key and its latest
+// later run handled; the runs in between are not recorded (failedRunKey),
+// so they are not remembered (ADR 0019, "Alerting"). The caller must know
+// the unit was seen well after every run of the episode, and saves the
+// marks: with the recovery (resolveKey) in unitStep, directly in clearUnit.
 func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
-	handle := func(invocation string) {
-		if invocation != unnamedRun {
-			u.sent[handledKey(unit, invocation)] = at
-		}
-	}
-	handle(episode)
+	runs := []string{episode}
 	for k := range u.sent {
 		if run, ok := strings.CutPrefix(k, "run:"); ok && strings.HasSuffix(run, channelKey("", key)) {
-			handle(strings.TrimSuffix(run, channelKey("", key)))
+			runs = append(runs, strings.TrimSuffix(run, channelKey("", key)))
+		}
+	}
+	markHandled(u, unit, at, runs...)
+}
+
+// runRecordedAt is the latest time run of unit was recorded as a failure:
+// as an episode's opener (unitRecords) or as a later failed run of any
+// episode of the unit (failedRunKey). The zero time when neither holds. A
+// healthy sample covers the run only if it is strictly newer than this, as
+// a repeated page is better than a missed one (alerts-and-dashboard.md,
+// "Maintenance windows").
+func runRecordedAt(u *unitState, unit, run string) time.Time {
+	latest := unitRecords(u, unit)[run]
+	prefix := channelKey("run:"+run, report.UnitFailedKeyPrefix(unit))
+	for k, at := range u.sent {
+		if strings.HasPrefix(k, prefix) && at.After(latest) {
+			latest = at
+		}
+	}
+	return latest
+}
+
+// latestHeld is the later of since and the newest stamp among holds of
+// alertKey, whichever window held it: a healthy sample covers a held run only
+// if it is newer than every hold of it (alerts-and-dashboard.md,
+// "Maintenance windows").
+func latestHeld(holds []held, alertKey string, since time.Time) time.Time {
+	for _, h := range holds {
+		if h.alertKey == alertKey && h.at.After(since) {
+			since = h.at
+		}
+	}
+	return since
+}
+
+// markHandled keeps the newest maxHandledRuns of unit, breaking ties
+// toward the greater invocation ID (ADR 0019, "Alerting": each incident
+// once, within that bound). The unnamed placeholder identifies no run.
+func markHandled(u *unitState, unit string, at time.Time, runs ...string) {
+	for _, invocation := range runs {
+		if invocation != unnamedRun {
+			u.sent[handledKey(unit, invocation)] = at
 		}
 	}
 	prefix := channelKey("handled", unit+"/")
@@ -1659,6 +1739,18 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 // only the one marker, set afresh, and the channel's reminder count
 // (reminderCounts), while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
+	// Save the recovery before closing any incident, every time: a marker
+	// already in memory or on disk is not proof it is durable (a save that
+	// failed, or a renamed file whose directory flush failed), so only a
+	// save that succeeds here lets the close go ahead. If the save after
+	// the close fails, the next failure must still page afresh and the
+	// old close can be retried (ADR 0019, "Alerting"). On a failed
+	// first save, leave the close pending and still make the final save:
+	// a transient fault must not lose the recovery or its error.
+	u.repeats[recoveredKey(key)] = 1
+	if err := u.record(); err != nil {
+		return errors.Join(err, u.record())
+	}
 	counts := reminderCounts(u, key)
 	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)
 	for k, n := range counts {
