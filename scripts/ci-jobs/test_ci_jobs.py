@@ -601,7 +601,7 @@ exit "$STATUS"
         for sha in (None, "", "HEAD", "d" * 40):
             with self.subTest(sha=sha):
                 self.check_output("false", edit, merge_sha=sha)
-        for history in ("", f"{merge} {base}", f"{merge} {head} {base}",
+        for history in ("", f"{merge} {base}", f"{merge} {head} {base}", f"{merge} {'d' * 40} {head}",
                         f"{merge} {base} {head} {merge}", f"{merge} {base} {merge}"):
             with self.subTest(history=history):
                 self.check_output("false", edit, history=history + "\n")
@@ -625,15 +625,14 @@ exit "$STATUS"
         self.check_output("true", raw_change(b"docs/image.png"), before=binary, after=binary)
         self.check_output("true", raw_change(b"notes.md", b"A", old=b"000000"), before=None, after="✓".encode())
 
-    def test_bad_prose_only_in_the_merge_diff_requires_the_full_set(self):
+    def test_bad_prose_in_either_diff_alone_requires_the_full_set(self):
         edit = raw_change(b"docs/notes.md")
         merged = raw_change(b"docs/notes.md", blobs=MERGE_BLOBS)
         self.check_output("true", edit, merged=merged)
         for blob in (b"bad\0", b"bad\xff", None):
-            with self.subTest(blob=blob, side="before"):
-                self.check_output("false", edit, merged=merged, merged_before=blob)
-            with self.subTest(blob=blob, side="after"):
-                self.check_output("false", edit, merged=merged, merged_after=blob)
+            for side in ("before", "after", "merged_before", "merged_after"):
+                with self.subTest(blob=blob, side=side):
+                    self.check_output("false", edit, merged=merged, **{side: blob})
 
     def test_only_regular_non_executable_files_on_each_side_qualify(self):
         for mode in (b"100755", b"120000", b"160000"):
@@ -676,8 +675,27 @@ exit "$STATUS"
 
     def engine_doc_paths(self, filename, text):
         """Pin standalone quoted paths and inline references (docs/development.md, "What CI runs")."""
+        def check_expression(start, end, *, joined=False):
+            # Count only Go syntax before the path. A nested join, concatenation or
+            # slice can change the file read (docs/development.md, "What CI runs").
+            code = re.sub(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                          "", text[:start], flags=re.S)
+            message = f"{filename}: unresolved documentation expression"
+            if joined:
+                self.assertEqual(code.count("("), code.count(")"), f"{filename}: nested documentation join")
+                self.assertRegex(code, r'(?:\A|(?<!\+)=|\breturn)\s*\Z', message)
+            else:
+                self.assertNotRegex(code, r'\+=?[\s(]*\Z', message)
+            self.assertRegex(text[end:], r'^[ \t)]*(?://|[\n,;{}]|\Z)', message)
+
         literal = re.compile(r'["`](?:(?:\.\.?|<root>)/)*(docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
-        names = set(literal.findall(text))
+        names = set()
+        for match in literal.finditer(text):
+            if text[match.end()] != "#":
+                check_expression(match.start(), match.end() + 1)
+            names.add(match.group(1))
+        # Only a separate "docs" component has a checked root (docs/development.md, "What CI runs").
+        self.assertNotRegex(text, r'["`][^"`\s]*/docs["`]', f"{filename}: unresolved documentation root")
         # Match a simple Join first so a docs literal in any unsupported expression
         # (including a nested call) cannot disappear from the inventory.
         docs = r'"docs"|`docs`'
@@ -700,11 +718,7 @@ exit "$STATUS"
                     and parts in (["docs", "adr"], ["docs", "adr", "0026-test.md"])):
                 continue
             self.assertIn(prefix, (["root"], ['".."', '".."']), f"{filename}: unresolved documentation root")
-            # An enclosing call can change the joined path. Count only Go syntax,
-            # ignoring parentheses in comments and literals (docs/development.md, "What CI runs").
-            code = re.sub(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
-                          "", text[:match.start()], flags=re.S)
-            self.assertEqual(code.count("("), code.count(")"), f"{filename}: nested documentation join")
+            check_expression(match.start(), match.end(), joined=True)
             names.add("/".join(parts))
         if filename == "shadow_test.go":
             names.difference_update({"docs/adr/0026-test.md", "docs/adr/0099-absent.md",
@@ -741,7 +755,10 @@ exit "$STATUS"
 
     def test_docs_literals_outside_resolved_joins_fail_the_inventory(self):
         source = 'package engine\nvar known = filepath.Join(root, "docs", "manual", "engine.md")\n'
-        for expr in ('filepath.Join(repoRoot(t), "docs", "manual", "restart.md")',
+        for expr in ('filepath.Join("../../docs", "manual", "restart.md")',
+                     'filepath.Join(root, "root/docs", "manual", "engine.md")',
+                     '"./docs"', '`<root>/docs`',
+                     'filepath.Join(repoRoot(t), "docs", "manual", "restart.md")',
                      'filepath.Join(filepath.Dir(filepath.Join(root, "docs", "manual", "engine.md")), "restart.md")',
                      'filepath.Join(\n    "archive", /* ) */\n    filepath.Join(root, "docs", "manual", "engine.md"),\n)',
                      'filepath.Join(root, "docs", manual, "restart.md")',
@@ -749,6 +766,13 @@ exit "$STATUS"
                      'other.Join(root, "docs", "manual", "restart.md")', '`docs`'):
             with self.subTest(expr=expr), self.assertRaises(AssertionError):
                 self.engine_doc_paths("example.go", source + "var path = " + expr)
+
+    def test_modified_engine_doc_paths_fail_the_inventory(self):
+        for path in ('filepath.Join(root, "docs", "manual", "engine.md")', '"../../docs/manual/engine.md"'):
+            for expr in (path + " + suffix", "prefix +\n    " + path, path + "[:n]", path + " /* trim */ [n:]",
+                         f"prefix + ({path})", f"({path})[:n]"):
+                with self.subTest(expr=expr), self.assertRaises(AssertionError):
+                    self.engine_doc_paths("example.go", "var path = " + expr)
 
     def test_every_recorded_shadow_reference_requires_the_full_set(self):
         import changed_paths
