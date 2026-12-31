@@ -857,9 +857,17 @@ def _last_real_session(data, session, retracted):
     cancelled day. Refuses a cancelled day that has bars recorded, as encode.py does, before stepping over it."""
     while session in retracted:
         for kind in ("grouped", "universe"):
-            if os.path.exists(os.path.join(data, "{}_{}.json".format(kind, session.isoformat()))):
-                raise Refused("{} is retracted, but its {} bars are recorded; this stops the job for a person "
-                              "(docs/manual/market-data.md, \"A session the exchange cancels\")".format(session, kind))
+            path = os.path.join(data, "{}_{}.json".format(kind, session.isoformat()))
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                raise Refused("{} cannot be looked up for a retracted session ({}); this stops the job for a "
+                              "person: {}".format(path, e.strerror or e, _owner_stop(
+                                  "keep the recordings as they are", section="A session the exchange cancels"))) from None
+            raise Refused("{} is retracted, but its {} bars are recorded; this stops the job for a person "
+                          "(docs/manual/market-data.md, \"A session the exchange cancels\")".format(session, kind))
         session = _session_before(session)
     return session
 
@@ -1067,9 +1075,19 @@ def _spans(existing, base):
     return out
 
 
-def _has_bars(data, day):
-    return any(os.path.exists(os.path.join(data, "{}_{}.json".format(kind, day.isoformat())))
-               for kind in ("grouped", "universe"))
+def _has_bars(data, day, kinds=("grouped", "universe")):
+    """Only a missing entry permits backfill or omission (manual, Market data, "A job for the IRAs")."""
+    for kind in kinds:
+        path = os.path.join(data, "{}_{}.json".format(kind, day.isoformat()))
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            raise Refused("{} cannot be looked up ({}); this stops the job for a person: {}".format(
+                path, e.strerror or e, _owner_stop("keep the recordings as they are"))) from None
+        return True
+    return False
 
 
 def _check_chain(spans, retracted):
@@ -1115,18 +1133,45 @@ def _session_before(day):
     return day
 
 
+# The age limit used by sectors.latest (manual, Market data, "A job for the IRAs").
+LABEL_AGE = dt.timedelta(days=7)
+
+
 def _labelled(day, kinds_dates):
     """Whether both sector sources have a recording dated within the week up to ``day``, the labels the
-    encoder reads a universe session with (encode._universe_rows, sectors.latest's 7 days); the checks of its
-    fetch time are the encoder's, here only whether one could serve."""
-    return all(any(day - dt.timedelta(days=7) <= d <= day for d in dates) for dates in kinds_dates.values())
+    encoder reads a universe session with (encode._universe_rows, sectors.latest's 7 days)."""
+    return all(any(day - LABEL_AGE <= d <= day for d in dates) for dates in kinds_dates.values())
 
 
-def _sector_dates(data):
-    out = {}
-    for kind in ("sectors-iwv", "sectors-nasdaq"):
-        out[kind] = {dt.date.fromisoformat(os.path.basename(p)[len(kind) + 1:-len(".json")])
-                     for p in glob.glob(os.path.join(data, kind + "_*.json"))}
+def _sector_refusal(session, reason):
+    return Refused("the sector recording of {} is refused: {}; this stops the job for a person: {}".format(
+        session, reason, _owner_stop("keep the sector recording as it is")))
+
+
+def _sector_dates(data, first, last):
+    """Check both sources, including lone files and the first session's full look-back,
+    before counting any label (manual, Market data, "A job for the IRAs")."""
+    out = {"sectors-iwv": set(), "sectors-nasdaq": set()}
+    try:
+        names = os.listdir(data)   # glob would silently drop a listing error
+    except OSError as e:
+        raise Refused("cannot list sector recordings in {} ({}); this stops the job for a person: {}".format(
+            data, e, _owner_stop("keep the recordings as they are"))) from None
+    for name in sorted(names):
+        kind, _, suffix = name.partition("_")
+        if kind not in out or not suffix.endswith(".json"):
+            continue
+        try:
+            day = sectors.recording_day(name, kind)
+        except sectors.RefusedRecording as e:
+            raise Refused("{}; this stops the job for a person: {}".format(
+                e, _owner_stop("keep the recordings as they are"))) from None
+        if first - LABEL_AGE <= day <= last:
+            try:
+                sectors.verify_recording(os.path.join(data, name), kind)
+            except sectors.RefusedRecording as e:
+                raise _sector_refusal(day, e) from None
+            out[kind].add(day)
     return out
 
 
@@ -1146,8 +1191,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
             # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job
             # for the IRAs").
-            raise Refused("the sector recording of {} is refused: {}; this stops the job for a person: {}".format(
-                session, e, _owner_stop("keep the sector recording as it is"))) from None
+            raise _sector_refusal(session, e) from None
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return
@@ -1158,7 +1202,7 @@ def _record_universe(client, data, day, now, settle, warn):
     the bars of its whole-market recording, so the two recordings agree. One another job records first is
     taken as recorded."""
     grouped = os.path.join(data, "grouped_{}.json".format(day.isoformat()))
-    if not os.path.exists(grouped):   # a universe recording alone holds the session's bars already
+    if not _has_bars(data, day, ("grouped",)):   # a universe recording alone holds the session's bars already
         return
     recorded = history.read_grouped(grouped, day)
     # A universe is never replaced, so a grouped file the encoder refuses (a
@@ -1536,7 +1580,9 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         if _last_session_of(path) != last:
             raise Refused("{} ends at {}, not at the session its name gives; this stops the job for a person".format(
                 path, _last_session_of(path)))
-        # ADR 0027: recovery preserves the published inputs even if another instance recorded more later.
+        # Check the unlisted span even after a later session settles. Replay alone skips the sector files
+        # of sessions published without a universe (ADR 0027 preserves those omissions).
+        _sector_dates(data, first, last)
         without = [dt.date.fromisoformat(d) for d in _stream_without_universe(path)]
         _verify_momentum([(first, last, path)], data, cfg, base, identity, engine_log, ranker,
                          without_universe=without)
@@ -1694,13 +1740,22 @@ def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
                           path, e, state)) from None
 
 
-def _without_universe(data, first, last, retracted):
-    return [d for d in nyse_calendar.sessions(first, last)
-            if d not in retracted and not os.path.exists(os.path.join(data, "universe_{}.json".format(d.isoformat())))]
+def _without_universe(data, span, labels):
+    """An omission is permanent (ADR 0027). Never instruct the encoder to omit a labelled session."""
+    without = []
+    for day in span:
+        if _has_bars(data, day, ("universe",)):
+            continue
+        if _labelled(day, labels):
+            path = os.path.join(data, "universe_{}.json".format(day.isoformat()))
+            raise Refused("{} is missing despite labels from both sources; this stops the job for a person: {}".format(
+                path, _owner_stop("keep the recordings as they are")))
+        without.append(day)
+    return without
 
 
 def _stream_without_universe(path):
-    """Missing snapshots in the SHA-256-checked stream (ADR 0027: the published inputs are authoritative).
+    """Missing snapshots in a stream before publication or on replay (ADR 0027: published inputs are authoritative).
     Read one envelope at a time to stay within lessons-2026-10.md L1's memory budget."""
     snapshots, sessions = set(), []
     with open(path) as f:
@@ -1829,10 +1884,9 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         for day in span:
             if not _has_bars(data, day):
                 history.backfill(client, data, day, 1, now=now, settle=settle)
-        labels = _sector_dates(data)
+        labels = _sector_dates(data, first, session)
         for day in span:
-            if (not os.path.exists(os.path.join(data, "universe_{}.json".format(day.isoformat())))
-                    and _labelled(day, labels)):
+            if not _has_bars(data, day, ("universe",)) and _labelled(day, labels):
                 _record_universe(client, data, day, now, settle, warn)
     except NotAvailableYet as e:
         if now() >= quiet_until(session):
@@ -1841,7 +1895,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                               session, QUIET_BEFORE.strftime("%H:%M"), e)) from None
         raise NotAvailableYet("session {} is not available yet on this plan ({}); the next firing asks again"
                               .format(session, e)) from None
-    without = _without_universe(data, first, session, retracted)
+    without = _without_universe(data, span, labels)
     if session in without and session == latest and now() < quiet_until(session):
         # The latest session's labels can still be fetched until its next close: the file is not published
         # without its universe before the last morning firing (a month-end decision would be lost for good).
@@ -1861,10 +1915,14 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     actions = _reencode_changed(manifest, spans, data, cfg, base, identity, engine_log, ranker, reencode_all)
     excluded, skipped = {}, []
     # Under the retractions of sessions up to its last only, as every later check encodes it (the rule above).
-    envelopes = encode.iter_encode(data, first, session, identity, required=list(cfg.required),
-                                   optional=[t for t in log.holdings if t not in cfg.required], base=base,
-                                   first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
-                                   retracted_through=session, without_universe=without, skipped=skipped)
+    try:
+        envelopes = encode.iter_encode(data, first, session, identity, required=list(cfg.required),
+                                       optional=[t for t in log.holdings if t not in cfg.required], base=base,
+                                       first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
+                                       retracted_through=session, without_universe=without, skipped=skipped)
+    except OSError as e:
+        raise Refused("cannot read recordings for the stream ({}); this stops the job for a person: {}".format(
+            e, _owner_stop("keep the recordings as they are"))) from None
     os.makedirs(directory, exist_ok=True)
     if manifest is None:
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
@@ -1873,9 +1931,16 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         _write_manifest(directory, manifest, first=True)
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
-    # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
-    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans),
-                        streams=streams)
+
+    def check(file):
+        # The adapter takes any file of that name it finds. Check the actual omissions before the link too:
+        # the encoder takes its own listing after the manifest's omissions were determined (ADR 0027).
+        _refuse_as_adapter(file, path, identity, spans)
+        if _stream_without_universe(file) != [d.isoformat() for d in without]:
+            raise Refused("{}: without_universe does not match the temporary stream; this stops the job for "
+                          "a person: {}".format(path, _owner_stop("keep the recordings as they are")))
+
+    encode.write_stream(path, envelopes, check=check, streams=streams)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)

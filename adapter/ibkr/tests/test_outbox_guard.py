@@ -777,6 +777,52 @@ class StartTests(unittest.TestCase):
         resume.assert_not_called()
         self.assertIn(loop.pending.run_ended_path, message.split(STOP + ": ", 1)[1].split(", "))
 
+    def test_an_ownership_conflict_in_a_settlement_stops_before_a_half_made_move_is_finished(self):
+        settled = dict(input=dict(id="session:9"), refused=relay.RUN_ENDED, reason="a fresh run", run="run-0",
+                       unsent=[], outbox=[reading("struck")], at=AT, session_date="2027-01-14")
+        for case, lines in (
+                ("two outboxes", [settled, dict(settled, input=dict(id="other"))]),
+                ("own outbox", [dict(settled, input=dict(id="struck"))]),
+                ("empty retry", [settled, dict(settled, outbox=[])])):
+            with self.subTest(case):
+                loop = self.fresh()
+                Path(loop.pending.lock_path).touch()
+                tail = snapshot("tail")
+                stage(loop, [tail], queued=0)
+                loop.outbox.append(tail)
+                for line in lines:
+                    loop.pending.record_run_ended(line)
+                with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                    self.refused(loop.pending.run_ended_path, "line 1", exception=relay.HandoverRecordInvalid)
+                resume.assert_not_called()
+                loop.close()
+
+    def test_an_ownership_conflict_in_a_settlement_stops_a_start_with_an_input_waiting(self):
+        # Read before the waiting input is judged or asked for again, so a
+        # conflicting line stops the start with the check-IBKR guidance and
+        # nothing changed or sent, whether or not it names that input
+        # (docs/manual/redelivery.md, "Who runs the commands";
+        # docs/manual/ibkr-adapter.md, "The margin ratio").
+        settled = dict(input=dict(id="session:9"), refused=relay.RUN_ENDED, reason="a fresh run", run="run-0",
+                       unsent=[], outbox=[reading("struck")], at=AT, session_date="2027-01-14")
+        for case, lines, words in (
+                ("names the waiting input", [dict(settled, input=dict(id="tick")),
+                                             dict(settled, input=dict(id="tick", type="other"), outbox=[])],
+                 ("line 1 and line 2", _shown("tick"))),
+                ("names another input", [settled, dict(settled, input=dict(id="other"))],
+                 ("line 2", _shown("struck")))):
+            with self.subTest(case):
+                loop = self.fresh()
+                Path(loop.pending.lock_path).touch()
+                self.waiting(reading())
+                loop.outbox.append(reading("beside"))
+                for line in lines:
+                    loop.pending.record_run_ended(line)
+                self.refused(loop.pending.run_ended_path, *words,
+                             'pending input "tick" was not found committed; check IBKR for any order this input '
+                             "released.\n", exception=relay.HandoverRecordInvalid)
+                loop.close()
+
     def test_real_marks_on_current_earlier_and_unrelated_stops(self):
         for source in ("current", "earlier", "unrelated"):
             with self.subTest(source=source):

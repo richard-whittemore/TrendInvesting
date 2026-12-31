@@ -98,6 +98,7 @@ import array
 import bisect
 import collections
 import datetime as dt
+import fnmatch
 import glob
 import hashlib
 import json
@@ -300,10 +301,14 @@ def list_recordings(directory):
     recording in ``directory``: the listing a multi-pass reader takes once,
     so every pass reads the same files (iter_sessions)."""
     out = {}
-    for pattern in ("grouped_*.json", "universe_*.json", "sectors-*_*.json", fx.KIND + "_*.json"):
-        for path in glob.glob(os.path.join(directory, pattern)):
-            st = os.stat(path)
-            out[os.path.basename(path)] = (st.st_ino, st.st_size, st.st_mtime_ns)
+    patterns = ("grouped_*.json", "universe_*.json", "sectors-*_*.json", fx.KIND + "_*.json")
+    # glob suppresses errors even partway through iteration, which can silently select older sector
+    # labels (manual, Market data, "A job for the IRAs").
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in patterns):
+                st = os.stat(entry.path)
+                out[entry.name] = (st.st_ino, st.st_size, st.st_mtime_ns)
     return out
 
 
@@ -316,16 +321,18 @@ def _read_listed(directory, name, listing, *, grouped_day=None):
     since the listing was taken)."""
     path = os.path.join(directory, name)
     if name.startswith("grouped_"):
-        def streamed(path, f=None):
+        def binary_reader(path, f=None):
             return history.read_grouped(path, grouped_day, f, gap=Gap)
     elif name.startswith("sectors-nasdaq_"):
-        streamed = sectors.read_nasdaq
+        binary_reader = sectors.read_nasdaq
+    elif name.startswith("sectors-iwv_"):
+        binary_reader = sectors.read_iwv
     else:
-        streamed = None
+        binary_reader = None
     if listing is None:
-        return streamed(path) if streamed else record.read(path)
+        return binary_reader(path) if binary_reader else record.read(path)
     try:
-        f = open(path, "rb", buffering=0) if streamed else open(path)
+        f = open(path, "rb", buffering=0) if binary_reader else open(path)
     except FileNotFoundError:
         raise Conflict("{} disappeared during the encode".format(name)) from None
     with f:
@@ -334,7 +341,7 @@ def _read_listed(directory, name, listing, *, grouped_day=None):
             if (st.st_ino, st.st_size, st.st_mtime_ns) != listing[name]:
                 raise Conflict("{} changed during the encode".format(name))
         check()
-        rec = streamed(path, f) if streamed else record.read_open(f, path)
+        rec = binary_reader(path, f) if binary_reader else record.read_open(f, path)
         check()
     return rec
 

@@ -64,6 +64,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The job checks individual splits and dividends when it reads the recorded
   windows for the requested tickers. For whole-market bars it checks the raw
   adjustment flag and each bar's New York date at fetch and replay.
+  Before publishing a [Momentum stream](docs/manual/market-data.md#a-job-for-the-iras),
+  the job checks sector recordings across the full seven-day look-back.
+  It applies the same Nasdaq row checks at download, verification and replay.
+  Verification and replay also reject duplicate IWV fields, URLs outside
+  the two HTTPS sources and fetch times outside the writer's UTC format.
+  A failed recording lookup or incomplete directory read stops publication.
   One-day recovery is built and awaits a `ti-data` install. After quarantine,
   with both jobs idle and no retraction in progress,
   [`ti-data --data DATA --refetch DATE`](docs/manual/market-data.md#re-fetching-one-grouped-file)
@@ -204,9 +210,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   `repeated`. For inputs that record refusals, the last decision must be
   the input's version 1 mark if a refusal stops the run, or its version
   2 mark if the engine counted the input and then failed. Neither group
-  may contain an earlier mark or account state. A typed processing
-  failure must name the same input ID and type, even when wrapped or
-  joined with another error.
+  may contain an earlier mark or account state. Every typed processing
+  failure must name the current input's ID and type, even on the opening
+  configuration or a bar. Wrapped or joined failures must also agree
+  on whether the engine refused or counted the input.
   An earlier input's mark never counts. The recorder checks every stamped
   decision, even on the opening configuration or a failed bar that needs
   no mark. The first invalid decision stops recording before any of that
@@ -349,6 +356,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   then verifies its version, fields, account and execution ID before
   resuming delivery or replaying the fill
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
+- **Before delivery resumes, the adapter checks past settlements** in
+  `PENDING_FILE.run-ended`. It stops if an ID appears twice in the recorded
+  outbox entries, appears as both an input and an outbox entry, or names
+  different inputs. Each later line for the same input and run must add an
+  outbox entry or name a set-aside text new to that input.
+  [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
+  why the same checks can also stop `resolve --run-ended`.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged
@@ -465,8 +479,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
-  reset wait ends early, the delay still counts from the end the reporter
-  saved for that hold (a known limitation).
+  reset wait ends early, the reporter moves the saved end time back to
+  the first check that finds the hold has ended, and a `TI_ESCALATE_AFTER`
+  duration counts afresh from that check. Detection grace, the default
+  `session` restriction and any later window or hold still apply.
   If the reporter cannot save the restart baseline, the check fails.
   [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
   until saves work again. A page can repeat at every eligible check
