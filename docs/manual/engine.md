@@ -1086,8 +1086,52 @@ writer. Each opening log matches its isolated run byte for byte. Both
 logs can use `account-state:2` because each start has a null predecessor
 and carries only its own strategy's fields.
 
+The Momentum opening builder reads the handler and gate after input 2.
+A dry run can start with a session calendar. The state names the configured
+account type, if any, and cash rule. Under `cash-account` it records the
+seven-day settlement window and an empty fill list. Unsettled proceeds and
+their snapshot time stay null until a reading exists. Every run starts
+with an empty release set.
+
+When Momentum accepts an approval, the recorder always stops before
+committing it or its acceptance, and only the configuration remains. The
+handler keeps no copy of the starting book it accepted, so the builder
+cannot show that the book it is given is that one (ADR 0030 §§1–2).
+Tests replay dry calendars byte for byte.
+
+The builder still checks an accepted approval in full first, so each of
+these stops gives its own reason. As for Boost, the dry calendar or
+accepted approval must match the run's configuration hash and full
+strategy version, including the build, and an accepted approval must come
+from the engine. Its acceptance must name the approval's ID, input number
+and account and the same carried rebalance. It must carry this run's
+configuration hash, strategy version and the target-weight source, the ID
+`run-approval-accepted:` followed by the approval's ID, and the approval's
+event and recording times. The approval itself must name this account,
+state Momentum's facts and carry the same rebalance as its acceptance. Its
+book must be in `USD`, and its cash cannot be IBKR's unset marker of
+either sign or a nonzero subnormal.
+Any opening input, accepted or refused, stops before commit if it repeats a
+key or uses a non-ASCII key at any depth, because recovery would refuse that
+log. So does any opening whose risk gate already holds a kill-switch
+setting, a margin or broker reading, a raised alarm or an incident, or
+whose handler already adopted an account snapshot, since the opening
+cannot name the records behind them (ADR 0030 §§2, 4).
+
+If Momentum refuses the approval, or refuses a calendar while waiting for
+approval, the writer records an unusable start with no inherited facts.
+A later approval cannot repair it. If Momentum accepts a carried rebalance
+or restores an incident, or needs a comparison book from an earlier log,
+the recorder stops before committing the approval or its acceptance. An
+incident's ID and order scope belong to the earlier run, and a reference
+across runs must name the earlier group (ADR 0030 §§2, 4). The previous log's name and
+final hash alone cannot identify the group that supplied each fact.
+Only the configuration remains. Other inputs that reach this builder
+also stop before commit. For example, after a successful opening, a failed
+build at input 3 leaves the log unchanged through `account-state:2`.
+
 Other tests still use synthetic account facts to check how the writer
-records inherited sales, Momentum and later inputs.
+records inherited sales, carried rebalances and later inputs.
 
 - **Configuration alone** is still a start cut short. The log contains
   no account state or clean stop marker. A requested stop also writes

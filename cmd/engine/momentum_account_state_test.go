@@ -1,0 +1,500 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+)
+
+type openingStream struct {
+	*fsCase
+	probe  *startProbe
+	sink   startSink
+	log    memoryLog
+	rec    *journal.Recorder
+	engine *replay.Engine
+}
+
+// Restore both overrides before any Apply. Each run, including resume,
+// owns its handler, builder, recorder and sink (ADR 0030 §§1–2).
+func newOpeningStream(t *testing.T, f startFixture, resume bool) *openingStream {
+	t.Helper()
+	s := &openingStream{}
+	restore := f.installWriter(&s.sink, true, func(comp composition) replay.Handler {
+		p := &startProbe{Handler: comp.handler.(*targetweight.Handler)}
+		s.probe = p
+		builder := targetweight.MomentumState
+		if comp.strategyID == event.TargetWeightStrategyBoost {
+			builder = targetweight.BoostState
+		}
+		build := builder(p.Handler)
+		return targetweight.WithAccountState(p, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
+			p.builds = append(p.builds, r)
+			return build(r)
+		})
+	})
+	defer restore()
+	s.fsCase = fsOpen(t, f)
+	if s.probe == nil || s.comp.recorder != accountStateRecorder {
+		t.Fatal("writer and recorder must opt in together")
+	}
+	s.sink.SyncWriter = &s.log
+	log, err := journal.CreateLog(&s.sink, logHeader(s.comp))
+	startCheck(t, err)
+	s.rec = testRecorder(t, true, s.comp.handler, log)
+	s.engine, err = replay.New(s.rec)
+	startCheck(t, err)
+	var a *event.OperatorRunApprovedPayload
+	if resume {
+		if f.opts.approvalPath != "" {
+			a = &f.approval
+		}
+	} else {
+		a, err = freshRunApproval(f.isolated(t), s.comp)
+		startCheck(t, err)
+		if (a != nil) != (f.opts.approvalPath != "") || a != nil && !reflect.DeepEqual(*a, f.approval) {
+			t.Fatal("preflight differs from supplied approval")
+		}
+	}
+	startCheck(t, armApproval(s.comp.handler, a))
+	return s
+}
+
+func (s *openingStream) apply(t *testing.T, in event.Envelope) {
+	t.Helper()
+	_, err := s.engine.Apply(t.Context(), in)
+	startCheck(t, err)
+}
+
+func (s *openingStream) calendar(t *testing.T, seq uint64) event.Envelope {
+	t.Helper()
+	raw := startJSON(t, event.SessionCalendarPayload{Source: "fixture", Sessions: []string{"2025-01-02", "2025-01-03"}})
+	in := s.envelope(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, s.last().EventTime, raw)
+	in.Sequence = seq
+	return in
+}
+
+func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
+	t.Helper()
+	crash := s.sink.flushed[len(s.sink.flushed)-1]
+	r := readStart(t, crash, false, false)
+	checkStartWrites(t, &s.sink, r)
+	if s.rec.Failed() || !bytes.Equal(s.log.Bytes(), crash) || len(s.probe.applied) != 2 || len(s.probe.builds) != 1 {
+		t.Fatal("expected a single completed opening")
+	}
+	input := s.probe.applied[1]
+	compareStartEnvelope(t, r.Entries[1].Envelope, input)
+	want := s.initialState(input)
+	want.Start = &event.StateStart{ConfigurationInputID: s.comp.configEnvelope.ID, ApprovalDisposition: disposition}
+	n := 3
+	accepted := disposition == "accepted"
+	if accepted {
+		want.Start.AcceptedApprovalID = &input.ID
+		want.Standing[0].AcceptedApprovalID = &input.ID
+		compareStartEnvelope(t, input, s.inputs[1])
+	}
+	if len(r.Entries) != n {
+		t.Fatalf("got %d records, want %d", len(r.Entries), n)
+	}
+	d := r.Entries[n-1].Envelope
+	if d.ID != "account-state:2" || d.Type != event.AccountStateEventType || d.ConfigurationHash != event.TargetWeightConfigurationHash(s.cfg) {
+		t.Fatal("wrong opening stamp")
+	}
+	state, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+	startCheck(t, err)
+	if !reflect.DeepEqual(state.Start, want.Start) || state.PreviousStateID != nil {
+		t.Fatal("opening references a different start or predecessor")
+	}
+	if s.cfg.StrategyID == "boost" {
+		checkBoostOpeningFacts(t, s.startFixture, state, want.Start.AcceptedApprovalID)
+		return crash
+	}
+	want.Strategy.Momentum = &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}
+	want.Releases = []event.StateRelease{}
+	cash := event.StateCashAccount{AccountID: s.cfg.AccountID, CashRule: s.cfg.Execution.CashRule}
+	if v := s.cfg.Execution.AccountType; v != "" {
+		cash.AccountType = &v
+	}
+	if cash.CashRule == "cash-account" {
+		cash.Settlement = &event.StateSettlement{WindowDays: 7, FillIDs: []string{}}
+	}
+	want.CashAccount = []event.StateCashAccount{cash}
+	if !reflect.DeepEqual(state, want) {
+		t.Fatalf("opening differs from stated facts: got %s, want %s", d.Payload, startJSON(t, want))
+	}
+	return crash
+}
+
+func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string) {
+	t.Helper()
+	before := bytes.Clone(s.log.Bytes())
+	flushed := len(s.sink.flushed)
+	out, err := s.engine.Apply(t.Context(), in)
+	requireText(t, err, reason, "missing final "+event.AccountStateEventType)
+	if _, ok := s.rec.Committed(in.ID); ok || !s.rec.Failed() || len(out) != 0 || !bytes.Equal(before, s.log.Bytes()) || len(s.sink.flushed) != flushed {
+		t.Fatal("failed group committed or released a prefix")
+	}
+}
+
+// Input three must leave the committed group through input two byte-identical,
+// ending in account-state:2. Record and input sequences differ (ADR 0030 §1).
+func (s *openingStream) refuseThird(t *testing.T) {
+	t.Helper()
+	var in event.Envelope
+	reason := "cannot state this input"
+	if s.cfg.StrategyID == "boost" {
+		s.bar(t)
+		in, reason = s.last(), "unsupported Boost opening state"
+	} else {
+		in = s.calendar(t, 3)
+		in.ID = "next-calendar"
+	}
+	s.noCommit(t, in, reason)
+	if s.probe.cause != nil || len(s.probe.builds) != 2 || s.probe.builds[1].Input.Sequence != 3 {
+		t.Fatalf("input three never reached construction: %v", s.probe.cause)
+	}
+}
+
+func TestMomentumStatePerRun(t *testing.T) {
+	other := dryMomentumOpening(t, true)
+	other.cfg.AccountID = "DUOTHER"
+	other.opts.configPath = writeJSON(t, "other.json", other.cfg)
+	checkOpeningStreams(t, other)
+}
+
+func TestStatePerRun(t *testing.T) {
+	t.Run("cross_strategy", func(t *testing.T) { checkOpeningStreams(t, firstFixture(t, "boost", "empty")) })
+}
+
+// A Momentum stream opens dry with a calendar: an accepted Momentum
+// opening always stops (ADR 0030 §§1–2). Boost opens accepted.
+func (s *openingStream) openingInputs(t *testing.T) string {
+	t.Helper()
+	if s.cfg.StrategyID == "boost" {
+		return "accepted"
+	}
+	s.inputs = append(s.inputs, s.calendar(t, 2))
+	return "dry"
+}
+
+func checkOpeningStreams(t *testing.T, other startFixture) {
+	t.Helper()
+	fixtures := []startFixture{dryMomentumOpening(t, false), other}
+	var isolated [2][]byte
+	for i, f := range fixtures {
+		s := newOpeningStream(t, f, false)
+		disposition := s.openingInputs(t)
+		for _, in := range s.inputs {
+			s.apply(t, in)
+		}
+		isolated[i] = s.checkOpening(t, disposition)
+		s.refuseThird(t)
+	}
+	streams := []*openingStream{newOpeningStream(t, fixtures[0], false), newOpeningStream(t, fixtures[1], false)}
+	dispositions := []string{streams[0].openingInputs(t), streams[1].openingInputs(t)}
+	for i := range 2 {
+		for _, s := range streams {
+			s.apply(t, s.inputs[i])
+		}
+	}
+	for i, s := range streams {
+		if !bytes.Equal(isolated[i], s.checkOpening(t, dispositions[i])) {
+			t.Fatalf("interleaving changed %s", s.cfg.AccountID)
+		}
+		s.refuseThird(t)
+	}
+}
+
+func dryMomentumOpening(t *testing.T, cash bool) startFixture {
+	t.Helper()
+	f := firstFixture(t, "momentum", "config")
+	f.cfg.Execution.CashRule = event.CashRuleTotal
+	if cash {
+		f.cfg.Execution.AccountType, f.cfg.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
+	}
+	f.opts.configPath = writeJSON(t, "dry.json", f.cfg)
+	return f
+}
+
+// Reuse the paper month's working buys and the mark after its last close.
+// The comparison-only case ends before the month, with no working orders.
+// Preflight checks each prior log and hash (ADR 0027, amended 2026-10-17).
+func priorMomentumOpening(t *testing.T, kind string) startFixture {
+	t.Helper()
+	f := firstFixture(t, "momentum", "empty")
+	var r journal.Recovery
+	switch kind {
+	case "halted_unscoped", "degraded_scoped":
+		p := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"}
+		if kind == "degraded_scoped" {
+			p.State, p.OrdersUnknown = event.EngineStateDegraded, true
+			p.ScopeInstrumentIDs = []string{"HHH"}
+			p.ScopeCashComponents = []string{event.ReconciliationComponentCash}
+			p.ScopeOrderIDs = []string{"tw-earlier"}
+			p.ScopeOrderInstruments = []event.OrderInstrument{{OrderID: "tw-earlier", InstrumentID: "ZZZ"}}
+		}
+		d := event.Envelope{ID: "engine-state:" + f.cfg.AccountID + ":1", Type: event.EngineStateEventType,
+			SchemaVersion: p.RecordVersion(), Payload: fsPayload(t, p.RecordVersion(), p)}
+		r = craftedLog(t, f.opts.logPath, fsOpen(t, f).comp, d)
+		f.prior = readFile(t, f.opts.logPath)
+	case "prior_basis":
+		c := fsOpen(t, f)
+		r, f.prior = c.control(t, c.inputs)
+	default:
+		c := fsPaper(t, "momentum", false)
+		if kind == "later_input" {
+			m := laterMark(t, readMonth(t, momentumMonthPath))
+			c.inputs = append(c.inputs, c.envelope(t, m.ID, m.Type, m.SchemaVersion, m.EventTime, m.Payload))
+		}
+		r, f.prior = c.control(t, c.inputs)
+	}
+	name := filepath.Base(f.opts.logPath)
+	end, err := restart.ReadEndState(r.Entries, f.cfg.AccountID, name)
+	startCheck(t, err)
+	a, err := restart.ProposeApproval(end, restart.ApprovalRequest{
+		AccountID: f.cfg.AccountID, PreviousLog: name, PreviousLogFinalHash: r.FinalRecordHash,
+		ApprovedBy: "owner", ApprovedAt: time.Date(2025, 2, 4, 13, 0, 0, 123456789, time.UTC)})
+	startCheck(t, err)
+	switch kind {
+	case "halted_unscoped", "degraded_scoped":
+		if a.IncidentInForce == nil || end.Rebalance != nil || (kind == "degraded_scoped") != a.IncidentInForce.OrdersUnknown {
+			t.Fatal("incorrect previous incident")
+		}
+		a.StartingBook = f.approval.StartingBook
+	case "prior_basis":
+		if end.Rebalance != nil || a.StartingBook != nil {
+			t.Fatal("expected only a missing comparison basis")
+		}
+	default:
+		if end.Rebalance == nil || end.Rebalance.Phase != event.RebalancePhaseBuysWorking {
+			t.Fatal("missing working buys")
+		}
+		last := r.Entries[len(r.Entries)-1].Envelope
+		if kind == "later_input" && (last.ID != "mark:SPY:after-close" || !last.EventTime.After(end.Rebalance.DecisionTime)) {
+			t.Fatal("expected a committed mark after the working buys")
+		}
+		if kind == "stated_book" {
+			a.StartingBook = f.approval.StartingBook
+		}
+	}
+	f.opts.asOf = "2025-02-03T21:00:00Z"
+	f.approval = a
+	f.opts.approvalPath = writeJSON(t, "fresh.json", a)
+	return f
+}
+
+func replayMomentumOpening(t *testing.T, f startFixture) {
+	t.Helper()
+	s := newOpeningStream(t, f, false)
+	s.apply(t, s.inputs[0])
+	s.apply(t, s.calendar(t, 2))
+	crash := bytes.Clone(s.checkOpening(t, "dry"))
+	resumed := newOpeningStream(t, f, true)
+	startCheck(t, resumeRun(t.Context(), resumed.engine, resumed.rec, readStart(t, crash, false, false)))
+	if !bytes.Equal(crash, resumed.checkOpening(t, "dry")) {
+		t.Fatal("opening changed on crash replay")
+	}
+}
+
+func checkMissingGroup(t *testing.T, kind, missing string) {
+	t.Helper()
+	checkAcceptedStops(t, priorMomentumOpening(t, kind), "earlier group undecided for "+missing)
+}
+
+// The engine accepts the approval but the opening cannot be stated, so only
+// the configuration is committed and the writer stops (ADR 0030 §§1–3).
+func checkAcceptedStops(t *testing.T, f startFixture, reason string) {
+	t.Helper()
+	s := newOpeningStream(t, f, false)
+	s.apply(t, s.inputs[0])
+	s.noCommit(t, s.inputs[1], reason)
+	if s.probe.cause != nil || len(s.probe.prefix) != 1 || s.probe.prefix[0].Type != event.RunApprovalAcceptedEventType || len(s.probe.builds) != 1 {
+		t.Fatal("approval never accepted at Apply")
+	}
+	s.configOnly(t)
+	// The recorder has already stopped. Probe the writer directly so the
+	// recorder's refusal cannot mask a later Apply (ADR 0030 §§2–3).
+	out, err := s.comp.handler.Apply(t.Context(), s.calendar(t, 3))
+	requireText(t, err, "no usable starting state")
+	if len(out) != 0 || len(s.probe.applied) != 2 || len(s.probe.builds) != 1 {
+		t.Fatal("writer continued after unusable start")
+	}
+}
+
+func (s *openingStream) configOnly(t *testing.T) {
+	t.Helper()
+	r := readStart(t, s.log.Bytes(), false, true)
+	if len(r.Entries) != 1 {
+		t.Fatal("expected configuration alone")
+	}
+	compareStartEnvelope(t, r.Entries[0].Envelope, s.comp.configEnvelope)
+}
+
+func TestMomentumFirstState(t *testing.T) {
+	for _, kind := range []string{"dry", "dry_cash_account"} {
+		t.Run(kind, func(t *testing.T) { replayMomentumOpening(t, dryMomentumOpening(t, kind == "dry_cash_account")) })
+	}
+	t.Run("accepted_first", func(t *testing.T) { checkAcceptedStops(t, firstFixture(t, "momentum", "empty"), unestablishedBook) })
+	for _, kind := range []string{"halted_unscoped", "degraded_scoped"} {
+		t.Run("incident_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "restored incident") })
+	}
+	for _, kind := range []string{"no_book", "stated_book", "later_input"} {
+		t.Run("carried_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "carried rebalance") })
+	}
+	for _, kind := range []string{"configuration", "carried_incident", "armed_then_approval"} {
+		name := "rejected/" + kind
+		if kind == "armed_then_approval" {
+			name = kind
+		}
+		t.Run(name, func(t *testing.T) { refuseMomentumStart(t, kind) })
+	}
+}
+
+func refuseMomentumStart(t *testing.T, kind string) {
+	t.Helper()
+	f := firstFixture(t, "momentum", "empty")
+	if kind == "carried_incident" {
+		f = priorMomentumOpening(t, "no_book")
+		// The prior run accepted both inherited facts. The new run must
+		// inherit neither when its own approval is refused (ADR 0030 §2).
+		f.approval.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:DUIRA:1", State: event.EngineStateHalted, SaleAttempted: new(false)}
+		r := recordedApprovalLog(t, f.opts.logPath, f.opts, f.approval, func(*event.Envelope) {})
+		f.prior = readFile(t, f.opts.logPath)
+		f.approval.PreviousLogFinalHash = r.FinalRecordHash
+		f.opts.asOf = "2025-02-05T21:00:00Z"
+		f.opts.approvalPath = writeJSON(t, "approval.json", f.approval)
+	}
+	s := newOpeningStream(t, f, false)
+	s.apply(t, s.inputs[0])
+	in := s.inputs[1]
+	s.probe.reject = kind != "armed_then_approval"
+	if !s.probe.reject {
+		in = s.calendar(t, 2)
+	}
+	out, err := s.engine.Apply(t.Context(), in)
+	if s.probe.cause == nil || !errors.Is(err, s.probe.cause) || len(out) != 1 {
+		t.Fatalf("lost approval refusal or state: %v", err)
+	}
+	s.checkOpening(t, "required-approval-not-accepted")
+	if !s.probe.reject {
+		late := s.inputs[1]
+		late.Sequence = 3
+		s.noCommit(t, late, "no usable starting state")
+		if len(s.probe.applied) != 2 || len(s.probe.builds) != 1 {
+			t.Fatal("late approval reached handler or builder")
+		}
+	}
+}
+
+func TestMomentumBookState(t *testing.T) {
+	for _, kind := range []string{"empty", "holdings_d7f"} {
+		t.Run("opening/"+kind, func(t *testing.T) {
+			f := firstFixture(t, "momentum", "empty")
+			f.approval.ApprovedAt = f.approval.ApprovedAt.Add(123456789 * time.Nanosecond)
+			if kind == "empty" {
+				f.approval.StartingBook.TotalCash = 0
+			} else {
+				f.approval.StartingBook.Positions = []event.AccountPosition{{InstrumentID: "AAA", Quantity: 2}, {InstrumentID: "CCC", Quantity: 5}}
+			}
+			f.opts.approvalPath = writeJSON(t, "book.json", f.approval)
+			checkAcceptedStops(t, f, unestablishedBook)
+		})
+	}
+	t.Run("refused/prior_basis", func(t *testing.T) { checkMissingGroup(t, "prior_basis", "comparison basis") })
+	for _, kind := range []string{"engine_state", "snapshot", "kill_switch", "input_3"} {
+		t.Run("refused/"+kind, func(t *testing.T) {
+			s := newOpeningStream(t, dryMomentumOpening(t, false), false)
+			s.apply(t, s.inputs[0])
+			if kind == "input_3" {
+				s.apply(t, s.calendar(t, 2))
+				s.checkOpening(t, "dry")
+				s.refuseThird(t)
+				return
+			}
+			in := s.comp.configEnvelope
+			in.ID, in.Sequence = kind, 2
+			switch kind {
+			case "engine_state":
+				in.Type, in.SchemaVersion = event.EngineStateEventType, event.EngineStateScopedVersion
+				in.ID = "engine-state:" + s.cfg.AccountID + ":1"
+				in.Payload = startJSON(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})
+			case "kill_switch":
+				in.Type, in.SchemaVersion = event.KillSwitchEventType, event.KillSwitchSchemaVersion
+				in.Payload = startJSON(t, event.KillSwitchPayload{AccountID: s.cfg.AccountID, AsOf: in.EventTime, Engaged: true, Operator: "owner", Detail: "test"})
+			case "snapshot":
+				in.Type, in.SchemaVersion = event.AccountSnapshotEventType, event.AccountSnapshotCashVersion
+				in.Payload = startJSON(t, event.AccountCashSnapshotPayload{
+					AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
+						AccountID: s.cfg.AccountID, AsOf: in.EventTime, NetLiquidation: 10000, Currency: "USD", Positions: []event.AccountPosition{}},
+					TotalCash: 10000, SettledCash: new(10000.0)})
+			}
+			in.PayloadHash = event.HashPayload(in.Payload)
+			s.noCommit(t, in, "cannot state this input")
+			if len(s.probe.builds) != 1 || s.probe.cause != nil {
+				t.Fatalf("input did not apply successfully: %v", s.probe.cause)
+			}
+			s.configOnly(t)
+		})
+	}
+}
+
+// unestablishedBook is the refusal of every accepted Momentum opening: the
+// handler keeps no copy of the book it accepted (ADR 0030 §§1–2).
+const unestablishedBook = "cannot establish the accepted approval's starting book"
+
+// A validly stamped opening input with an ambiguous key commits nothing past
+// the configuration and delivers nothing, because recovery would refuse the
+// log (ADR 0030 §4). That holds for a dry calendar, a calendar refused while
+// awaiting approval and a refused approval. Only the builder's key check
+// refuses: the handler's own outcome is unchanged.
+func TestMomentumOpeningRefusesAmbiguousKeys(t *testing.T) {
+	for _, c := range []struct{ name, old, replacement, reason string }{
+		{"dry/repeated_key", `{`, `{"source":"x",`, `key "source" is stated more than once`},
+		{"dry/nested_repeated_key", `{`, `{"x":{"k":1,"k":2},`, "x.k"},
+		{"dry/non_ascii_key", `{`, `{"ſource":"x",`, "outside ASCII"},
+		{"armed_calendar/repeated_key", `{`, `{"source":"x",`, `key "source" is stated more than once`},
+		{"armed_calendar/nested_repeated_key", `{`, `{"x":{"k":1,"k":2},`, "x.k"},
+		{"armed_calendar/non_ascii_key", `{`, `{"ſource":"x",`, "outside ASCII"},
+		{"refused_approval/repeated_key", `{`, `{"account_id":"DUIRA",`, `key "account_id" is stated more than once`},
+		{"refused_approval/nested_repeated_key", `"currency":"USD"`, `"currency":"USD","currency":"USD"`, "currency"},
+		{"refused_approval/non_ascii_key", `{`, `{"ſtarting_book":null,`, "outside ASCII"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			kind, _, _ := strings.Cut(c.name, "/")
+			f := dryMomentumOpening(t, false)
+			if kind != "dry" {
+				f = firstFixture(t, "momentum", "empty")
+			}
+			s := newOpeningStream(t, f, false)
+			s.apply(t, s.inputs[0])
+			in := s.calendar(t, 2)
+			if kind == "refused_approval" {
+				in, s.probe.reject = s.inputs[1], true
+			}
+			raw := strings.Replace(string(in.Payload), c.old, c.replacement, 1)
+			if raw == string(in.Payload) {
+				t.Fatalf("payload lacks %s", c.old)
+			}
+			in.Payload = []byte(raw)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			s.noCommit(t, in, c.reason)
+			if len(s.probe.builds) != 1 || (kind == "dry") != (s.probe.cause == nil) {
+				t.Fatalf("input did not reach the builder with the handler's outcome: %v", s.probe.cause)
+			}
+			if kind == "armed_calendar" {
+				requireText(t, s.probe.cause, "before the owner's approval")
+			}
+			s.configOnly(t)
+		})
+	}
+}

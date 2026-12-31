@@ -193,8 +193,10 @@ STUB
 # FAKE_RM_PLANT it plants a link to /dev/null where the removed entry was, as a
 # link made just after the removal would be; with FAKE_RM_PLANT_KIND=hard it
 # plants a hard link to releases/moved instead, a regular file that is a record.
-# It plants only at the first removal of each path and logs each entry it
-# planted to FAKE_RM_PLANT_LOG, so a test can tell a refused plant from none.
+# It tries each path once: it logs "tried <kind> <path>" before the ln and
+# "<kind> <path>" after a successful one, so a later removal never plants a
+# path whose first ln failed, and a test can tell a refused plant from a
+# failed ln or none. A failed ln makes the stand-in rm fail.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
@@ -209,9 +211,12 @@ for a in "\$@"; do
   if test "\${TAKEOVER_AT:-}" = snapshot-removed && test "\$a" = "\$TI_PREFIX/releases/.engine-before/initial"; then
     "$work/paused/takeover"
   fi
-  if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]] && ! grep -q " \$a\$" "\$FAKE_RM_PLANT_LOG"; then
+  if test -n "\${FAKE_RM_PLANT:-}" && [[ "\$a" == \$FAKE_RM_PLANT ]]; then
+    if grep -Fxq -e "tried link \$a" -e "tried hard \$a" "\$FAKE_RM_PLANT_LOG"; then continue; fi
     kind=\${FAKE_RM_PLANT_KIND:-link}
-    if test "\$kind" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi && echo "\$kind \$a" >>"\$FAKE_RM_PLANT_LOG"
+    echo "tried \$kind \$a" >>"\$FAKE_RM_PLANT_LOG" || exit 1
+    if test "\$kind" = hard; then ln "\$TI_PREFIX/releases/moved" "\$a"; else ln -s /dev/null "\$a"; fi || exit 1
+    echo "\$kind \$a" >>"\$FAKE_RM_PLANT_LOG" || exit 1
   fi
 done
 STUB
@@ -5143,11 +5148,38 @@ done
 # (docs/manual/server.md, "Release state").
 refused_plant() { # FILE KIND
   local path=$TI_PREFIX/releases/$1 what="$1 $2 planted after removal"
-  grep -Fxq "$2 $path" "$FAKE_RM_PLANT_LOG" || fail "$what: the entry was never planted"
+  expect "$what: first attempt and success" "tried $2 $path
+$2 $path" "$(grep -Fx -A1 -e "tried link $path" -e "tried hard $path" "$FAKE_RM_PLANT_LOG")"
   if grep -q "^releases/$1 " "$FAKE_SYNC_LOG"; then fail "$what: written and flushed, not refused at creation"; fi
   expect "$what: diagnostic lines" 1 "$(grep -Fc "could not write $path:" "$work/out")"
   if grep -q 'Traceback' "$work/out"; then fail "$what: printed a traceback"; fi
 }
+
+# The first hard link fails because moved does not exist yet. Once it does,
+# begin_moves' cleanup must not get a second chance to plant the entry and
+# pass off the failed ln as a refusal at creation (server.md, "Release state").
+fresh_server
+mkdir "$TI_PREFIX/releases"
+entry=$TI_PREFIX/releases/installing.new
+if FAKE_RM_PLANT=$entry FAKE_RM_PLANT_KIND=hard rm -f "$entry" 2>"$work/ln-error"; then
+  fail "planting a hard link to a missing moved succeeded"
+fi
+: >"$TI_PREFIX/releases/moved"
+FAKE_RM_PLANT=$entry FAKE_RM_PLANT_KIND=hard rm -f "$entry" "$TI_PREFIX/releases/moved.next.new"
+test ! -e "$entry" || fail "cleanup planted installing.new after the first ln failed"
+expect "failed plant log" "tried hard $entry" "$(cat "$FAKE_RM_PLANT_LOG")"
+# Even with the expected diagnostic and no flush, neither a failed attempt
+# nor a success on a second attempt proves that the first plant succeeded.
+: >"$FAKE_SYNC_LOG"
+echo "ti-release: could not write $entry: File exists" >"$work/out"
+for attempt in failed retried; do
+  if test "$attempt" = retried; then
+    printf 'tried hard %s\nhard %s\n' "$entry" "$entry" >>"$FAKE_RM_PLANT_LOG"
+  fi
+  if (before=$failures; refused_plant installing.new hard; test "$failures" -eq "$before") 2>"$work/plant-errors"; then
+    fail "refused_plant counted a $attempt ln as a plant"
+  fi
+done
 
 # An entry planted between a temporary list's removal and its creation, a link
 # to a device or a hard link to a record, is refused at creation, never written
@@ -5176,7 +5208,10 @@ for f in current.new previous.new; do
   expect "prepare $f link planted" 0 "$(run --auto-only v1.0.0)"
   cp "$TI_PREFIX/releases/current" "$TI_PREFIX/releases/previous" "$work/"
   arg=v1.1.0
-  if test "$f" = current.new; then arg=v1.0.0; fi
+  if test "$f" = current.new; then
+    arg=v1.0.0
+    cp "$TI_PREFIX/releases/$arg/.tags" "$work/auto-tags"
+  fi
   expect "$f link planted after removal" 1 "$(FAKE_RM_PLANT="*/releases/$f" synced "$arg")"
   refused_plant "$f" link
   says "$f link planted after removal" "could not record"
@@ -5184,16 +5219,33 @@ for f in current.new previous.new; do
     test ! -L "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g became a link"
     cmp -s "$work/$g" "$TI_PREFIX/releases/$g" || fail "$f link planted after removal: $g changed"
   done
-  # previous is written after the programs are replaced, so the mark must stay
-  # for the next run, which finishes the install once the entry is cleared
-  # (docs/manual/server.md, "Installing by class").
+  # Both records are written after the programs are replaced. A same-tag
+  # retry must wait for the owner to check both builds (docs/manual/server.md,
+  # "Release state" and "Installing by class").
+  test -f "$TI_PREFIX/releases/installing" || fail "$f link planted after removal: the installing mark was removed"
+  rm -f "$TI_PREFIX/releases/$f"
   if test "$f" = previous.new; then
-    test -f "$TI_PREFIX/releases/installing" || fail "$f link planted after removal: the installing mark was removed"
-    rm -f "$TI_PREFIX/releases/$f"
     expect "$f cleared: the next run" 0 "$(synced v1.1.0)"
     expect "$f cleared: current" v1.1.0 "$(cat "$TI_PREFIX/releases/current")"
     expect "$f cleared: previous" v1.0.0 "$(cat "$TI_PREFIX/releases/previous")"
     test ! -e "$TI_PREFIX/releases/installing" || fail "$f cleared: the next run left the installing mark"
+  else
+    says "$f link planted after removal" "ALERT: the original build $arg is kept at $TI_PREFIX/releases/.replaced"
+    cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "$f refusal lost the saved auto-only build"
+    # Both whole builds, programs, kept copies and checksums included, must
+    # survive the refused retry for the owner to compare.
+    for b in .replaced "$arg"; do
+      if test -L "$TI_PREFIX/releases/$b/ti-reporter" || ! cmp -s "$work/rel/$arg/ti-reporter" "$TI_PREFIX/releases/$b/ti-reporter"; then
+        fail "$f refusal: releases/$b does not hold the published ti-reporter"
+      fi
+    done
+    replaced_was=$(tree_sums "$TI_PREFIX/releases/.replaced")
+    build_was=$(tree_sums "$TI_PREFIX/releases/$arg")
+    expect "$f cleared: the next run" 1 "$(synced "$arg")"
+    says "$f cleared" "Do not move .replaced onto an existing"
+    expect "$f cleared: still unfinished" marked "$(marked)"
+    expect "$f retry keeps the saved build" "$replaced_was" "$(tree_sums "$TI_PREFIX/releases/.replaced")"
+    expect "$f retry keeps the replacement build" "$build_was" "$(tree_sums "$TI_PREFIX/releases/$arg")"
   fi
 done
 
