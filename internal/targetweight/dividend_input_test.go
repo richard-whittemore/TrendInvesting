@@ -14,7 +14,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
-const dormantDividend = "strictly decoded but not counted until slice 2"
+const dormantDividend = "strictly decoded but not counted: no rules version counts a dividend yet"
 
 // oldDividendHandler preserves the preamble and takes the former default
 // dispatch. Only the handler sees the substitution, never the recorder.
