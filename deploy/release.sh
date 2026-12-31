@@ -237,12 +237,13 @@ print("present")
 # (docs/manual/server.md, "The engine snapshot").
 dir_identity() { state_entry "$1" directory identity; }
 
-# A failed lookup cannot establish that the recovery copy or mark is ours
-# (docs/manual/server.md, "The engine snapshot").
+# A retry would accept a changed entry as its starting point, so a failed
+# recheck needs the owner's inspection (docs/manual/server.md, "The engine snapshot").
+snapshot_owner_check="Stop for the owner to check $releases/.engine-before against the installed engine before any retry"
 snapshot_changed() {
   local unfinished=''
   if test -n "$state_pending"; then unfinished=" The engine install is still unfinished."; fi
-  die "$1 changed or could not be checked. $2$unfinished Check the release state before retrying"
+  die "$1 changed or could not be checked. $2$unfinished ${3:-Check the release state before retrying}"
 }
 
 # Fail with the first changed or uninspectable path. Check the parent
@@ -2581,7 +2582,7 @@ keep_engine() {
   local keep_failed="could not keep a copy of the installed engine; nothing installed"
   local f v engine_present changed
   check_engine_entries
-  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Nothing installed."
+  changed=$(recheck_engine_snapshot) || snapshot_changed "$changed" "Nothing installed." "$snapshot_owner_check"
   if test -n "$state_pending"; then
     # A crash can leave the mark visible before either directory reached
     # disk. Make it durable before replacing any program (ADR 0027 §6).
@@ -2645,7 +2646,7 @@ with open(sys.argv[1], "xb") as mark:
     die "could not create $releases/.engine-before/pending. Stop and check the release state. Nothing installed"
   fi
   if ! flush "$releases/.engine-before" "$releases"; then
-    clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending."
+    clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending." "$snapshot_owner_check"
     die "could not mark the engine copy; nothing installed"
   fi
 }
@@ -2747,7 +2748,7 @@ if test "$mode" = release; then
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
     if test "$engine" = 1 && test -n "$state_pending"; then
       flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
-      clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending."
+      clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending." "$snapshot_owner_check"
     fi
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then say_engine_left; fi
