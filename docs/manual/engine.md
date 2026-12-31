@@ -1120,9 +1120,9 @@ checks that the mark comes from `target-weight` and matches the input's
 event time, recording time, configuration hash and full strategy version.
 A mismatch stops the recorder before commit.
 
-The builder still stops before commit for a dry-run venue report, a fill,
-a clearance, a session that emits a target, an engaged switch, a snapshot,
-a margin reading or any order history. It also refuses later inputs with
+The builder still stops before commit for an order status outside paper
+mode (dry-run or live), a fill, a clearance, a session that emits a target,
+an engaged switch, a snapshot, a margin reading or any order history. It also refuses later inputs with
 the wrong configuration hash or full strategy version, and unmarked
 inputs with repeated or non-ASCII keys at any depth. Only the previously
 committed groups replay. A stopping refusal or a processing failure

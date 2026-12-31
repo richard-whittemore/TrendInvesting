@@ -36,13 +36,35 @@ func (s laterStart) start(t *testing.T, resume []byte) *laterRun {
 		t.Fatalf("want mode %s, got %s", s.mode, h.cfg.Mode)
 	}
 	approved := s.mode != event.TradingModeDryRun
-	if !approved && !s.deciding {
+	var recovered journal.Recovery
+	if resume != nil {
 		var err error
-		h, err = New(h.strategyVersion, h.cfg, Options{DecideFrom: refusalAt.Add(time.Hour)})
+		recovered, err = journal.RecoverLog(bytes.NewReader(resume))
+		if err != nil || recovered.Torn != nil || len(recovered.Entries) == 0 {
+			t.Fatalf("recover: %v, torn %v", err, recovered.Torn)
+		}
+	}
+	if !approved && !s.deciding {
+		// The engine decides from its configuration's time, so a quiet dry
+		// close needs a configuration recorded after it; a resume reads that
+		// time back from the recovered configuration.
+		at := refusalAt.Add(time.Hour)
+		if resume != nil {
+			at = recovered.Entries[0].Envelope.EventTime
+		}
+		config.EventTime, config.RecordedAt = at, at
+		var err error
+		h, err = New(h.strategyVersion, h.cfg, Options{DecideFrom: at})
 		if err != nil {
 			t.Fatal(err)
 		}
 		w = WithAccountState(h, BoostState(h))
+	}
+	if resume != nil {
+		config = recovered.Entries[0].Envelope
+	}
+	if !config.EventTime.Equal(h.decideFrom) || !config.RecordedAt.Equal(h.decideFrom) {
+		t.Fatalf("configuration at %v/%v, handler decides from %v", config.EventTime, config.RecordedAt, h.decideFrom)
 	}
 	r := &laterRun{boostOpeningProbe: &boostOpeningProbe{Handler: h}, writer: w}
 	w.inner = r.boostOpeningProbe
@@ -55,10 +77,6 @@ func (s laterStart) start(t *testing.T, resume []byte) *laterRun {
 	}
 	r.rec = journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
 	if resume != nil {
-		recovered, err := journal.RecoverLog(bytes.NewReader(resume))
-		if err != nil || recovered.Torn != nil {
-			t.Fatalf("recover: %v, torn %v", err, recovered.Torn)
-		}
 		if err := journal.Resume(t.Context(), r.rec, r.rec, recovered); err != nil {
 			t.Fatal(err)
 		}
