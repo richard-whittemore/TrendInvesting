@@ -157,7 +157,7 @@ if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 # Go RFC3339Nano drops trailing zeroes (cmd/reporter/main.go, delivered).
 nano=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)))')
 for fraction in 1 12 123 1234 12345 123456 1234567 12345678 123456789; do
-  if ! (delivery "${valid/$sent_at/$nano.${fraction}Z}"); then wrong "refused a send time with ${#fraction} fractional digits"; fi
+  if ! (delivery "${valid//$sent_at/$nano.${fraction}Z}"); then wrong "refused a send time with ${#fraction} fractional digits"; fi
 done
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 # Add one member to an otherwise valid delivery (cmd/reporter/state_test.go,
@@ -171,7 +171,7 @@ for member in '"foo":1' '"baselines":null' '"baselines":[]' '"baselines":{"ntfy"
     '"repeats":null' '"repeats":[]' '"repeats":{"receipt:pushover:fixture:1|old":1}' \
     '"repeats":{"cancel:receipt:pushover:fixture:1|old":1}' '"repeats":{"ntfy-old":1}' \
     '"repeats":{"|old":1}' '"repeats":{"ntfy|":1}' '"repeats":{"ntfy|old":null}' \
-    '"repeats":{"ntfy|old":"1"}' '"repeats":{"ntfy|old":true}' '"repeats":{"ntfy|old":9223372036854775808}'; do
+    '"repeats":{"ntfy|old":"1"}' '"repeats":{"ntfy|old":true}' '"repeats":{"ntfy|old":9223372036854775808}' '"repeats":{"ntfy|old":-1}' '"repeats":{"ntfy|old":9223372036854775807}'; do
   if (with_member "$member") >/dev/null 2>&1; then wrong "accepted invalid delivery member $member"; fi
 done
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \

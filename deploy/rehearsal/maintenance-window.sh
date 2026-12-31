@@ -285,7 +285,9 @@ for stamp in baselines.values():
     instant(stamp, "baseline time")
 for name, count in repeats.items():
     delivery_channel(name, "repeat count")
-    if type(count) is not int or not -sys.maxsize - 1 <= count <= sys.maxsize:
+    # cmd/reporter/main.go, refusedCount: a negative count or math.MaxInt is
+    # refused, so the reporter would not use this record.
+    if type(count) is not int or not 0 <= count < sys.maxsize:
         sys.exit("invalid repeat count")
 for name, stamp in sent.items():
     at, _ = instant(stamp, "channel send time")
