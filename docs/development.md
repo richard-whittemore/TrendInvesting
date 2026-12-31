@@ -766,16 +766,17 @@ package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
 Pass `go test` flags after the runner's `--` separator. Before starting
-even `go list`, the runner rejects anything that would let a shard pass
-without running its own tests: `-args`, `--args` or a second `--`, which
+even `go list`, the runner rejects these, because each would let a shard
+pass without running its own tests: `-args`, `--args` or a second `--`, which
 would send the runner's own arguments to the test binary; `-c` and `--c`,
 which would compile the tests without running them; a package argument
-(the runner chooses the packages); `-run` and `-list`, which would replace
+or a malformed flag (the runner chooses the packages); `-run` and `-list`, which would replace
 the shard's own selection; and a count below 1. It also rejects a flag
-that requires a value if none follows. The listing drops every spelling of
-`-json` and `-v`. Without `=`, such a flag takes
+that requires a value if none follows. Without `=`, such a flag takes
 the next argument as its value even if it looks like a flag. For example,
-`-skip --` and `-skip -c` keep their literal skip patterns.
+`-skip --` and `-skip -c` keep their literal skip patterns. The listing drops every
+spelling of `-json` and `-v`; the shards keep them. A caller's `-skip`
+is allowed, and is the caller's own choice.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
 (supervisor decision 2026-12-31 12:35Z). If the tests pass but take more

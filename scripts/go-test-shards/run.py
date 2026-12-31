@@ -73,13 +73,25 @@ class ShardError(Exception):
     pass
 
 
+def count_at_least_one(value):
+    """Whether a -count value parses as Go's base-0 integer syntax (strconv.ParseInt,
+    which -count uses) and is at least 1 (docs/development.md, "Sharded Go tests")."""
+    try:
+        # A leading 0 means octal in Go's base 0, which Python spells 0o.
+        if re.fullmatch(r"[+-]?0[0-7_]+", value):
+            return int(value.replace("0", "0o", 1), 0) >= 1
+        return int(value, 0) >= 1
+    except ValueError:
+        return False
+
+
 def validate_flags(flags):
     """Check caller flags before go list and return the flags for test discovery
     (docs/development.md, "Sharded Go tests"). A separate value belongs to its
-    flag even when it looks like another flag or the separator. Anything that
-    would let a shard pass without running its own tests is refused: -args, a
-    second separator, -c, a package argument, -run or -list, and a count
-    below one."""
+    flag even when it looks like another flag or the separator. Refused here,
+    because each would let a shard pass without running its own tests: -args, a
+    second separator, -c, a package argument or malformed flag, -run or -list,
+    and a count below one. A caller's -skip is the caller's own choice."""
     listing = []
     tokens = iter(flags)
     for token in tokens:
@@ -89,6 +101,8 @@ def validate_flags(flags):
             raise ShardError(f"{token}: the runner chooses the packages; pass only flags")
         flag = token[2:] if token.startswith("--") else token[1:]
         name, equals, value = flag.partition("=")
+        if not name or name.startswith("-"):
+            raise ShardError(f"{token}: not a flag go test would parse; pass only flags")
         if flag == "args":
             raise ShardError(f"{token} would send the runner's flags to the test binary")
         if name == "c" and (not equals or value.lower() in ("1", "t", "true")):
@@ -102,8 +116,8 @@ def validate_flags(flags):
             token = [token, value]
         else:
             token = [token]
-        if name in ("count", "test.count") and not (value.isdecimal() and int(value) >= 1):
-            raise ShardError(f"{token[0]} {value} would run no tests; a count must be at least 1")
+        if name in ("count", "test.count") and not count_at_least_one(value):
+            raise ShardError(f"-{name} value {value!r} would run no tests; a count must be at least 1")
         if name in ("json", "v", "test.v"):
             continue  # These wrap or bury the listed names.
         listing.extend(token)

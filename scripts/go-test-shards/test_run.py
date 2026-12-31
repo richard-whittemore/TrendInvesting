@@ -692,7 +692,8 @@ class MainTest(unittest.TestCase):
                              (["-test.run=TestZ"], "-test.run"), (["-list", "."], "-list"),
                              (["--test.list=."], "--test.list"), (["-count=0"], "-count"),
                              (["-count", "0"], "-count"), (["-test.count=-1"], "-test.count"),
-                             (["-buildvcs", "-skip"], "-skip")):
+                             (["-buildvcs", "-skip"], "-skip"), (["-count=08"], "-count"),
+                             (["-"], "-"), (["-=x"], "-=x"), (["--=x"], "--=x"), (["---x"], "---x")):
             with self.subTest(extra=extra), mock.patch.object(run, "go") as go, \
                     mock.patch.object(signal, "signal"):
                 args = self.command(select=1, flags=[*FLAGS, *extra])[2:]
@@ -706,6 +707,15 @@ class MainTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
         self.assertEqual(listing[1:-4], ["-skip", "x"])
+        shard, = [args for args in self.invocations() if "-run" in args]
+        self.assertEqual(shard[2:9], ["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
+
+    def test_go_integer_counts_of_at_least_one_pass(self):
+        for count in ("+2", "0x2", "1_0", "03"):
+            with self.subTest(count=count):
+                self.log.unlink(missing_ok=True)
+                result = self.run_main(select=1, flags=["-count=" + count])
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_listing_keeps_flag_values_that_look_like_output_flags(self):
         result = self.run_main(select=1, flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
