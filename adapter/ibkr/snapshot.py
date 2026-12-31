@@ -789,8 +789,8 @@ def close_valuation(reading, closes):
     A holding with no official close, or a total cash that could not be
     read, gives no valuation (ValueError), and so does a valuation that
     values.is_unset_figure refuses, such as one whose whole cents change on
-    the way to the engine: it would not be the valuation the engine sizes
-    from (ADR 0019).
+    the way to the engine, or one the snapshot's float would not state
+    exactly: it would not be the valuation the engine sizes from (ADR 0019).
     """
     if CASH in reading.unread or POSITIONS in reading.unread:
         raise ValueError("the account cannot be valued at the close: its {} could not be read".format(
@@ -817,10 +817,18 @@ def close_valuation(reading, closes):
 
 
 def _sendable_valuation(net_liquidation):
-    """Raise ValueError unless net_liquidation reaches the engine as the same figure, to the cent (ADR 0019)."""
+    """Raise ValueError unless the snapshot can state the exact close valuation (ADR 0019)."""
     if is_unset_figure(net_liquidation):
         raise ValueError("the account cannot be valued at the close: its valuation {} cannot be sent to the engine "
                          "to the cent".format(net_liquidation))
+    # The snapshot states the float's shortest decimal, and readers take that
+    # figure as the valuation: it must equal the exact valuation, even below
+    # the cent (ADR 0019, "Quantities and unexplained cash residuals both
+    # have zero tolerance").
+    written = decimal.Decimal(repr(float(net_liquidation)))
+    if written != net_liquidation:
+        raise ValueError("the account cannot be valued at the close: its valuation {} would be written as {}"
+                         .format(net_liquidation, written))
 
 
 def broker_snapshot_record(reading, market_open, marks=None, close=None, why="", net_liquidation=None,
@@ -829,8 +837,8 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
 
     With close, an aware datetime before the read, the snapshot is as of
     that close, its read time beside it, valued at the close: net_liquidation
-    (close_valuation, which must be given and which values.is_unset_figure
-    must not refuse) is its net liquidation, IBKR's
+    (close_valuation, required and checked by _sendable_valuation)
+    is its net liquidation, IBKR's
     own at the read stated beside it as read_net_liquidation, cash_drift
     the cash drift the adapter accepted and unexplained_cash that drift
     added up (book_basis; each zero when not given). Otherwise why, which
@@ -891,8 +899,8 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
     (ADR 0019), so a reading without them gives no snapshot (ValueError).
     net_liquidation, for a reading as of the close, is its valuation at the
     close (close_valuation; ADR 0019, amended 2026-10-18); without it the
-    snapshot states IBKR's own at the read; a net_liquidation
-    values.is_unset_figure refuses gives no snapshot (ValueError). Version 4 (an IRA's momentum
+    snapshot states IBKR's own at the read. A supplied close valuation
+    that cannot be written exactly gives no snapshot (ValueError). Version 4 (an IRA's momentum
     engine, ADR 0026 point 2) adds IBKR's settled cash and total cash from
     the same reading, and needs both: a reading missing either gives no
     snapshot at all, never one with a zero or with only one of them. Version 6

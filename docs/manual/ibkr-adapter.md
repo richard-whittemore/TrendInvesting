@@ -320,11 +320,12 @@ summary is no longer used.
     too. So is a figure with so many digits that the engine, which receives
     it as a binary number, would count different whole cents from it than
     IBKR reported (for example `90071992547409.93`, which would arrive as
-    `90071992547409.94`). The same holds for the adapter's own valuation
-    at the close (cash plus each holding at its official close): one whose
-    whole cents would change on the way gives no valuation, and the
-    snapshots are stamped at their read time with that reason. An unset `SettledCash` row fails the read even
-    when the IRA can accept an absent row. An unset cash ledger row, or one
+    `90071992547409.94`). If recording the value at the close (cash plus
+    each holding at its official close) would change it by even a fraction
+    of a cent, the adapter refuses that valuation, stamps both snapshots
+    with the read time and gives the reason in the broker snapshot.
+    An unset `SettledCash` row fails the read even when the IRA can accept
+    an absent row. An unset cash ledger row, or one
     that names no currency, makes both total and settled cash unreadable.
 - **The margin ratio.** The adapter checks each US dollar balance even
   when the other is missing or unusable. A balance too large for the
