@@ -364,8 +364,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
   why the same checks can also stop `resolve --run-ended`. That command
   also refuses, changing nothing, a pending file that is there but holds
-  no input object (`null` included) or cannot be read as JSON, and a
-  settlement too deeply nested to write; only a missing pending file
+  no input object (`null` included) or cannot be read as JSON, a
+  pending input whose `type` is not a string or whose run record names
+  an empty run, and a settlement too deeply nested to write or read
+  back; only a missing pending file
   counts as an input already settled. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots

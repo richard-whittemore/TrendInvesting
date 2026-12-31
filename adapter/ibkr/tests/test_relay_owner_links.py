@@ -891,3 +891,73 @@ class RunEndedPendingReadTests(unittest.TestCase):
                                                     side_effect=load):
                         assert_refused_with_no_write(self, args, path, "cannot be read as JSON: ", expected)
                     self.assertEqual(len(calls), read, "refused at the read the file was damaged before")
+
+    def test_run_ended_refuses_a_pending_input_whose_type_is_not_a_string(self):
+        # A settlement whose input type is not a string is one run_ended
+        # refuses at every later start, so none is written (fail closed,
+        # AGENTS.md rule 5).
+        for kind in (None, False, 1, [], {}):
+            with self.subTest(kind=kind):
+                path, args = self.site()
+                waiting = json.loads(Path(path).read_bytes())
+                waiting["type"] = kind
+                Path(path).write_text(json.dumps(waiting), encoding="utf-8")
+                line = assert_refused_with_no_write(self, args, path, "type that is not a string")
+                self.assertIn("this command changed nothing", line)
+
+    def test_run_ended_refuses_an_input_whose_recorded_run_is_empty(self):
+        # An empty run is no run: run_ended refuses a settlement naming it
+        # (fail closed, AGENTS.md rule 5).
+        path, args = self.site()
+        pending = relay.PendingInput(path)
+        record = json.loads(Path(pending.run_path).read_bytes())
+        record["run"] = ""
+        Path(pending.run_path).write_text(json.dumps(record), encoding="utf-8")
+        assert_refused_with_no_write(self, args, pending.run_path, "no record of the run it was sent to")
+
+    def test_run_ended_refuses_a_settlement_it_cannot_read_back(self):
+        # The settlement's line is read back as run_ended reads it before
+        # anything is written: one too deeply nested to read refuses with
+        # nothing changed (fail closed, AGENTS.md rule 5).
+        path, args = self.site()
+        pending = relay.PendingInput(path)
+        real = relay._strict_loads
+        reached = []
+
+        def loads(text):
+            if '"refused":"run ended"' in text:
+                reached.append(text)
+                raise RecursionError("maximum recursion depth exceeded")
+            return real(text)
+
+        with mock.patch.object(relay, "_strict_loads", loads):
+            line = assert_refused_with_no_write(self, args, pending.run_ended_path, "too deeply nested")
+        self.assertEqual(len(reached), 1, "the settlement's own line was the one read back")
+        self.assertIn("this command changed nothing", line)
+
+    def test_run_ended_reader_names_a_settlement_too_deeply_nested_to_read(self):
+        # A settlement line the decoder cannot read for its depth stops the
+        # reader with HandoverRecordInvalid, never a traceback (fail closed,
+        # AGENTS.md rule 5).
+        path, args = self.site()
+        self.settle(args)
+        pending = relay.PendingInput(path)
+        with mock.patch.object(relay, "_strict_loads", side_effect=RecursionError("maximum recursion depth")):
+            with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                pending.run_ended()
+        self.assertIn(pending.run_ended_path + " line 1", str(caught.exception))
+        self.assertIn("too deeply nested", str(caught.exception))
+
+    def test_run_ended_pending_refusals_say_this_command_changed_nothing(self):
+        # A rerun after SettledNotCleared meets an input already settled, so
+        # the pending-file refusals never say nothing is settled.
+        path, args = self.site()
+        Path(path).write_bytes(b"null")
+        line = assert_refused_with_no_write(self, args, path, "not an input object")
+        self.assertNotIn("nothing is settled", line)
+        self.assertIn("this command changed nothing", line)
+        path, args = self.site()
+        Path(path).write_bytes(b"{bad")
+        line = assert_refused_with_no_write(self, args, path, "cannot be read as JSON: ")
+        self.assertNotIn("nothing is settled", line)
+        self.assertIn("this command changed nothing", line)

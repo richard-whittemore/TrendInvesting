@@ -264,7 +264,7 @@ class ResolveRefusalTests(unittest.TestCase):
 
         with mock.patch.object(relay, "_encoded", encode):
             line = assert_refused_with_no_write(self, args, pending.run_ended_path, "too deeply nested to encode")
-        self.assertTrue(line.startswith("refused: nothing is settled: "), line)
+        self.assertTrue(line.startswith("refused: this command changed nothing: "), line)
         self.assertEqual(len(reached), 1, "the settlement's own encode was the one that failed")
         self.assertEqual(reached[0]["input"]["id"], "session:1")
 

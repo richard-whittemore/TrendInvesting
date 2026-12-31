@@ -652,7 +652,13 @@ class _StatedTwice(ValueError):
 
 
 def _run_ended_text(entry, path):
-    """A settlement as its one line in the run-ended record: keys sorted, no spaces (PendingInput.record_run_ended)."""
+    """A settlement as its one line in the run-ended record: keys sorted, no spaces (PendingInput.record_run_ended).
+
+    resolve_run_ended encodes the line once, before it sets anything aside,
+    and appends that text, so the line written is the one it checked
+    (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+    AGENTS.md rule 5).
+    """
     return _encoded(entry, path, entry["input"].get("id"), sort_keys=True, separators=(",", ":"))
 
 
@@ -671,16 +677,21 @@ def _owner_read(read, path):
     except (OutboxInvalid, ResolveRefused):
         raise
     except (ValueError, RecursionError) as err:
-        raise ResolveRefused("{} cannot be read as JSON: {}; nothing is settled: check it against the engine's "
-                             "logs and the adapter's folder before starting".format(path, err)) from err
+        raise ResolveRefused("{} cannot be read as JSON: {}; this command changed nothing: check it against the "
+                             "engine's logs and the adapter's folder before starting".format(path, err)) from err
 
 
 _JSON_TYPE = ((type(None), "null"), (bool, "true or false"), (list, "an array"), (str, "a string"),
-              ((int, float), "a number"))
+              ((int, float), "a number"), (dict, "an object"))
 
 
 def _json_type(value):
-    """The JSON name of a decoded value that is not an object, for a refusal that never prints the value itself."""
+    """The JSON name of a decoded value, for a refusal that never prints the value itself.
+
+    The value may hold an account number, so a refusal names its kind only
+    (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+    AGENTS.md rule 5).
+    """
     return next(name for kind, name in _JSON_TYPE if isinstance(value, kind))
 
 
@@ -831,6 +842,10 @@ def _handover_json(text, location):
         raise HandoverRecordInvalid(_stated_twice(location, err)) from None
     except ValueError as err:
         raise HandoverRecordInvalid("{} is not JSON: {}".format(location, err)) from None
+    except RecursionError:
+        # A record nested past the decoder's depth is refused by name,
+        # never a traceback (fail closed, AGENTS.md rule 5).
+        raise HandoverRecordInvalid("{} is too deeply nested to read as JSON".format(location)) from None
 
 
 class Outbox:
@@ -3076,9 +3091,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # closed, AGENTS.md rule 5).
         if inspected is not None and not isinstance(waiting, dict):
             raise ResolveRefused(
-                "the pending file {} holds {}, not an input object: it is not as the adapter writes it; nothing is "
-                "settled: check it against the engine's logs and the adapter's folder before starting".format(
-                    pending.path, _json_type(waiting)))
+                "the pending file {} holds {}, not an input object: it is not as the adapter writes it; this "
+                "command changed nothing: check it against the engine's logs and the adapter's folder before "
+                "starting".format(pending.path, _json_type(waiting)))
         if waiting is None:
             # A stop after the clear and before the notice is printed: the
             # input's own settlements still name what they set aside, so each
@@ -3091,6 +3106,14 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if waiting.get("id") != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
                                  "names".format(waiting.get("id"), input_id))
+        # run_ended refuses a settlement whose input type is not a string at
+        # every later start, so none is written (fail closed, AGENTS.md
+        # rule 5).
+        if not isinstance(waiting.get("type", ""), str):
+            raise ResolveRefused(
+                "the pending input {} in {} has a type that is not a string ({}): it is not as the adapter writes "
+                "it; this command changed nothing: check it against the engine's logs and the adapter's folder "
+                "before starting".format(input_id, pending.path, _json_type(waiting["type"])))
         # Read strictly before anything is recorded or struck: a refusal
         # record the adapter cannot read is never removed when the input is
         # settled, so it refuses the settlement (ADR 0026, note of
@@ -3111,10 +3134,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
                 "from that run, never settled as run ended; start the adapter".format(input_id, engine_log_path))
-        if ended.run is None:
+        if not _is_text(ended.run):
             # The adapter records the run before it saves the input, so a
-            # settlement here would name no run, and run_ended refuses such
-            # a line at every later start (fail closed, AGENTS.md).
+            # settlement here would name no run (an empty one is none), and
+            # run_ended refuses such a line at every later start (fail
+            # closed, AGENTS.md).
             raise ResolveRefused(
                 "input {} has no record of the run it was sent to ({} is missing or names another input): the "
                 "adapter records it before it saves the input, so the pending file is not as the adapter writes "
@@ -3217,7 +3241,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             # nested to encode, refuses the settlement with nothing changed
             # (fail closed, AGENTS.md). The settlement's line is encoded here
             # once, as record_run_ended writes it, and that text is the one
-            # appended.
+            # appended; it is read back as run_ended reads it first, so a
+            # line too deeply nested to read is never written either.
             target = outbox.path
             try:
                 for report in behind:
@@ -3226,10 +3251,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 _encoded(waiting, target, input_id)
                 target = pending.run_ended_path
                 text = _run_ended_text(settlement, target)
+                _strict_loads(text)
             except RecursionError:
-                raise ResolveRefused("nothing is settled: {} would hold a value too deeply nested to encode; check "
-                                     "it against the engine's logs and the adapter's folder before starting".format(
-                                         target)) from None
+                raise ResolveRefused("this command changed nothing: {} would hold a value too deeply nested to "
+                                     "encode or read; check it against the engine's logs and the adapter's folder "
+                                     "before starting".format(target)) from None
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
