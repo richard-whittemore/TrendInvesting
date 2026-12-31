@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -495,20 +496,6 @@ func TestTheHooksWaitRestartsItsQuietSecondOnEachChange(t *testing.T) {
 	}
 }
 
-// cancelCounting is a relay that counts Pushover's cancellations and
-// acknowledges each.
-type cancelCounting struct {
-	*relay
-	cancels int
-}
-
-func (c *cancelCounting) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(req.URL.Path, "/cancel.json") {
-		c.cancels++
-	}
-	return c.relay.RoundTrip(req)
-}
-
 // A hook whose wait crosses into a quiet window requests the cancellation of
 // the episode's operational Pushover emergency, saves the request before its
 // page, and tries it once after the page. A request that fails then is kept,
@@ -522,10 +509,6 @@ func TestTheHooksWaitIntoAQuietWindowKeepsTheCancellationForAfterIt(t *testing.T
 	key := report.UnitFailedKey(unit, firstRun)
 	took := start.Add(-10 * time.Minute)
 	receipt := channelKey(receiptChannel("pushover", "R1", took)+":"+string(report.Operational), key)
-	state := filepath.Join(dir, "unit-failures.json")
-	if err := saveState(state, map[string]bool{channelKey("pushover", key): true, receipt: true}, map[string]time.Time{channelKey("pushover", key): took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
-		t.Fatal(err)
-	}
 	// A five-minute window, so the emergency is still live after it ends.
 	settings := map[string]string{"TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json")}
 	if err := os.WriteFile(settings["TI_IBKR_MAINTENANCE_FILE"], []byte(`{"windows":[{"days":["daily"],"start":"23:40","end":"23:45","zone":"America/New_York"}]}`), 0o600); err != nil {
@@ -537,34 +520,147 @@ func TestTheHooksWaitIntoAQuietWindowKeepsTheCancellationForAfterIt(t *testing.T
 		}
 		return withPushover(k)
 	})
-	systemd := newStandInSystemd(t)
-	systemd.invoke(firstRun)
-	systemd.systemdSays(unit + ": Failed with result 'exit-code'.")
-	systemd.sayLate("marker-W")
-	refusing := &cancelRefusing{relay: &relay{sent: map[string][]string{}}}
-	clock := start
-	_ = hookOnClock(t, refusing, dir, systemd, getenv, &clock, unit, "-channel", "ntfy,pushover")
-	if !clock.After(time.Date(2026, 10, 31, 23, 40, 0, 0, newYork)) {
-		t.Fatalf("the hook's wait ended at %v, before the window", clock)
+	runHook := func(t *testing.T, dir string, transport http.RoundTripper) error {
+		t.Helper()
+		state := filepath.Join(dir, "unit-failures.json")
+		if err := saveState(state, map[string]bool{channelKey("pushover", key): true, receipt: true}, map[string]time.Time{channelKey("pushover", key): took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		systemd := newStandInSystemd(t)
+		systemd.invoke(firstRun)
+		systemd.systemdSays(unit + ": Failed with result 'exit-code'.")
+		systemd.sayLate("marker-W")
+		clock := start
+		err := hookOnClock(t, transport, dir, systemd, getenv, &clock, unit, "-channel", "ntfy,pushover")
+		if !clock.After(time.Date(2026, 10, 31, 23, 40, 0, 0, newYork)) {
+			t.Fatalf("the hook's wait ended at %v, before the window", clock)
+		}
+		return err
 	}
-	if page := strings.Join(refusing.to(ntfyHost), "\n"); !strings.Contains(page, "marker-W") {
-		t.Errorf("ntfy did not take the page: %q", page)
-	}
-	if refusing.cancels != 1 {
-		t.Errorf("the hook whose wait entered the window asked Pushover to cancel %d times, want once", refusing.cancels)
-	}
-	seen, _, _, _, err := loadState(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !seen["cancel:"+receipt] {
-		t.Errorf("the refused cancellation was not kept for a later firing: %v", seen)
-	}
-	after := &cancelCounting{relay: &relay{sent: map[string][]string{}}}
-	_ = notifyAt(t, after, dir, systemd, getenv, time.Date(2026, 10, 31, 23, 50, 0, 0, newYork), unit, "-channel", "ntfy,pushover")
-	if after.cancels != 1 {
-		t.Errorf("a firing after the window asked Pushover to cancel %d times, want once", after.cancels)
-	}
+
+	t.Run("interrupted hook", func(t *testing.T) {
+		withDurableSync(t)
+		dir := t.TempDir()
+		state := filepath.Join(dir, "unit-failures.json")
+		const page, cancel = "/t", "/1/receipts/R1/cancel.json"
+		refusing := &cancelRefusing{relay: &relay{sent: map[string][]string{}}}
+		var requests []string
+		snapshots := map[string][]byte{}
+		capture := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			path := req.URL.Path
+			requests = append(requests, path)
+			if _, captured := snapshots[path]; !captured {
+				raw, err := os.ReadFile(state)
+				if err != nil {
+					return nil, err
+				}
+				snapshots[path] = raw
+			}
+			return refusing.RoundTrip(req)
+		})
+		_ = runHook(t, dir, capture)
+		if !slices.Equal(requests, []string{page, cancel}) {
+			t.Errorf("hook requests %v, want the ntfy page then one cancellation of R1", requests)
+		}
+		if body := strings.Join(refusing.to(ntfyHost), "\n"); !strings.Contains(body, "marker-W") {
+			t.Errorf("ntfy did not take the page: %q", body)
+		}
+		seen, _, _, _, err := loadState(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !seen["cancel:"+receipt] {
+			t.Errorf("the refused cancellation was not kept for a later firing: %v", seen)
+		}
+
+		at := time.Date(2026, 10, 31, 23, 50, 0, 0, newYork)
+		retry := &pagingReceiptTransport{}
+		_ = notifyAt(t, retry, dir, newStandInSystemd(t), getenv, at, unit, "-channel", "ntfy,pushover")
+		if !slices.Equal(retry.paths, []string{cancel}) {
+			t.Errorf("hook requests after refusal = %v, want only the cancellation of R1", retry.paths)
+		}
+
+		// Restart outside the window with the unit still failed. Only a
+		// saved request can cause a cancellation then. Only the page that
+		// had not yet been acknowledged should go out again.
+		policy, err := loadPagingPolicy(getenv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}}
+		for _, tc := range []struct {
+			name, path string
+			paged      bool
+			want       []string
+		}{
+			{"at page", page, false, []string{cancel, page}},
+			{"at cancellation", cancel, true, []string{cancel}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "unit-failures.json")
+				if err := os.WriteFile(path, snapshots[tc.path], 0o600); err != nil {
+					t.Fatal(err)
+				}
+				seen, _, _, _, err := loadState(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !seen[receipt] || !seen["cancel:"+receipt] {
+					t.Errorf("R1 and its cancellation were not both on disk: %v", seen)
+				}
+				if got := seen[channelKey("ntfy", key)]; got != tc.paged {
+					t.Errorf("ntfy delivery on disk = %t, want %t", got, tc.paged)
+				}
+				after := &pagingReceiptTransport{}
+				senders, setAside, err := buildSenders("ntfy,pushover", getenv, &http.Client{Transport: after}, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				soft, hard := unitStep(path, []string{unit}, nil, samples, at, newStandInSystemd(t).journalctl(), nil, senders, setAside, at, nil, false, time.Hour, nil, nil, nil, policy)
+				if err := errors.Join(soft, hard); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(after.paths, tc.want) {
+					t.Errorf("periodic requests after the window = %v, want %v", after.paths, tc.want)
+				}
+			})
+		}
+	})
+
+	// Fail only the write carrying the new request before ntfy is called.
+	// The earlier observation and later delivery saves can still succeed
+	// (ADR 0019, "Alerting": a failed save never withholds the page).
+	t.Run("failed pre-page save", func(t *testing.T) {
+		r := &relay{sent: map[string][]string{}}
+		diskFull := errors.New("disk full")
+		saved := syncFile
+		t.Cleanup(func() { syncFile = saved })
+		syncFile = func(f *os.File) error {
+			info, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.IsDir() || len(r.to(ntfyHost)) != 0 {
+				return saved(f)
+			}
+			seen, _, _, _, err := loadState(f.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen["cancel:"+receipt] {
+				return diskFull
+			}
+			return saved(f)
+		}
+		if err := runHook(t, t.TempDir(), r); !errors.Is(err, diskFull) {
+			t.Errorf("hook error = %v, want the failed cancellation save", err)
+		}
+		pages := r.to(ntfyHost)
+		if len(pages) != 1 || !strings.Contains(pages[0], "marker-W") ||
+			!strings.Contains(pages[0], report.StateNotSavedTitle) || !strings.Contains(pages[0], unitRecordUnsavedNote) {
+			t.Errorf("want one marked ntfy page with the late line and unsaved record warning, got %q", pages)
+		}
+	})
 }
 
 // A page the hook delivers after its wait is first reminded a full

@@ -850,19 +850,20 @@ instruction kept). This is decided once, before its first channel, so if a
 save fails while it is going out, the copies its later channels get are not
 marked. The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The wait is short so that
-the page's own delivery still fits both units' start timeouts: for a
-periodic firing, no wait for a late line but up to two journal commands of up
-to 15 seconds each (the run's own output, then systemd's lines for a run with
-none), then up to 30 seconds on each channel in turn, and, for a failure
-already in the record, first the retry of a Pushover cancellation it still
-has pending, up to 30 seconds; for the hook, its bounded journal rereads
-while it waits for the run's own late line (four reads of up to 15 seconds and
-about 3 seconds of re-reads), at most one Pushover cancellation of up to 30
-seconds, then up to 30 seconds on each channel in turn ([server](server.md),
-"A failed unit"). An unrecorded page sent when the lock cannot be got has no
-record, so no cancellation, and no wait for a late line: up to the same two
-journal commands of up to 15 seconds each. A
-healthy holder keeps the lock through its own sends and journal reads, so
+the page's own delivery still fits both units' start timeouts. For a failure
+already in the record, a periodic firing first tries at most one Pushover
+cancellation, either one still pending or one requested by a scheduled IBKR
+maintenance window, for up to 30 seconds. It then runs up to two journal
+commands of up to 15 seconds each (the run's own output, then systemd's lines
+for a run with none), without waiting for a late line, and spends up to 30
+seconds on each channel in turn. The hook allows four journal reads of up to
+15 seconds each and about 3 seconds of re-reads while it waits for the run's
+own late line, up to 30 seconds per channel in turn and up to 30 seconds for
+one Pushover cancellation, either before the reads or after the page
+([server](server.md), "A failed unit"). If the lock is unavailable, the
+unrecorded page skips cancellation and the wait for a late line. It uses
+up to the same two journal commands of up to 15 seconds each. A healthy
+holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
 page; that is accepted, as a repeated page is better than a missed one. If
 the lock cannot be opened, or another holder keeps it past those 10 seconds,
@@ -954,12 +955,13 @@ classification decides the hold, before any journal read, and routes the
 page. When the hook then pages its own run, it waits under the lock for the
 run's own late journal line (a few bounded rereads, [server](server.md), "A
 failed unit") and decides the route once more, with the clock read after
-that wait, under the same classification: a window or a Pushover deadline
-reached during the wait applies to the page and to any reminder the hook
-sends with it. A window reached during the wait also asks for the
-cancellation of the failure's operational Pushover emergency: the request is
-saved before the page and tried once after it, and kept for the next firing
-if it fails; one already tried before the wait is not tried again. A hook
+that wait, under the same classification. An active scheduled IBKR quiet
+window or a Pushover deadline reached by then applies to the page and to
+any reminder the hook sends with it. If that route finds an active quiet
+window, the hook also requests cancellation of the failure's operational
+Pushover emergency. It saves a new request before the page, tries it once
+afterwards and keeps it for the next firing if it fails. The hook never
+retries a cancellation it already tried before the wait. A hook
 that cannot get the lock pages unrecorded, as above, with up to two journal
 commands of up to 15 seconds each and no wait. A
 broader rule, no ping while any capital-safety incident is open on any

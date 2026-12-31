@@ -3123,15 +3123,16 @@ The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
 minutes). Its worst case, counted from its own bounds, is about 3.5 minutes:
 up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
 record's lock, then under it up to 30 seconds for cancelling one Pushover
-emergency of this failure that the route asks to cancel (an emergency's
-receipt is kept 35 minutes at most, its 30 minutes and a 5-minute margin,
-and reminders are an hour apart, so there is never more than one; it is
-tried before the page, or after it when a maintenance window begins during
-the wait, and never both), the reason with the wait for the run's own late
-line (the run's own line and systemd's, read first, about 3 seconds of
-re-reads and one more read, then systemd's again for a run with no line of
-its own: four journal reads of up to 15 seconds each), then
-up to 30 seconds on each of the three channels in turn. Closing the incidents
+emergency of this failure (an emergency's receipt is kept 35 minutes at
+most, its 30 minutes and a 5-minute margin, and reminders are at least an
+hour apart, so there is never more than one at a time), the reason with the
+wait for the run's own late line (the run's own line and systemd's, read
+first, about 3 seconds of re-reads and one more read, then systemd's again
+for a run with no line of its own: four journal reads of up to 15 seconds
+each), then up to 30 seconds on each of the three channels in turn. The hook
+tries a cancellation once, before the journal reads if already requested
+or after the page if the route after the wait first requests it for an
+active scheduled IBKR quiet window. Closing the incidents
 of earlier failures comes after the page is sent and saved and is not counted:
 one cut off by the timeout is closed by the next reporter firing. The longer timeout
 means a slow journal or a held lock never costs a channel its attempt. It is a
@@ -3231,20 +3232,22 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   episode during the wait, so Pushover's deadline still counts from the
   hook's first sight of the failure, and the page's route (and, for a
   failure already paged on some channel, its reminder's) is decided again
-  after the wait. When a maintenance window began during the wait, that
-  second decision asks for the cancellation of the failure's operational
-  Pushover emergency, saves the request before the page and tries it once
-  after the page; one Pushover refuses then stays saved and is tried again
-  by the next reporter firing, even after the window has ended. A
-  cancellation already tried before the wait is not tried again. The page
+  after the wait. The hook decides any explicit maintenance hold before
+  the wait. If the route after the wait finds an active scheduled IBKR
+  quiet window, the hook requests cancellation of the failure's operational
+  Pushover emergency. It saves a new request before sending the page and
+  tries it once afterwards. If the save fails, the hook still sends the
+  page with a warning. If Pushover refuses, the next reporter firing
+  retries the saved request even after the window has ended. The hook
+  never retries a cancellation it already tried before the wait. The page
   counts as taken when the hook read the failure under the record's lock,
   before the wait, not when the wait ended, so a firing that saw the unit
   well during the wait ends the failure, and the next one pages afresh. Each
-  channel's first reminder still falls due an hour after that channel was
-  sent the page, not an hour after that reading or after a faster channel's
-  delivery. The page is sent either way. A reporter firing
-  that pages a run the hook did not reads the reason without this wait: up
-  to two journal commands of up to 15 seconds each (the run's own output,
+  channel's first reminder falls due after the applicable reminder interval
+  from delivery, normally one hour, subject to routing. Each channel uses
+  its own delivery time. When a reporter firing sends a page the hook missed,
+  it reads the reason without this wait, using up to two journal commands
+  of up to 15 seconds each (the run's own output,
   then systemd's lines for a run with none).
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
