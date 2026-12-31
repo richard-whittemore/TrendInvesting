@@ -154,7 +154,48 @@ right >"$probe/posts.pages"
 if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted only earlier bodies"; fi
 right >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
+# Go RFC3339Nano drops trailing zeroes (cmd/reporter/main.go, delivered).
+nano=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)))')
+for fraction in 1 12 123 1234 12345 123456 1234567 12345678 123456789; do
+  if ! (delivery "${valid//$sent_at/$nano.${fraction}Z}"); then wrong "refused a send time with ${#fraction} fractional digits"; fi
+done
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
+# Add one member to an otherwise valid delivery (cmd/reporter/state_test.go,
+# TestUnreadableDeliveryStateStopsTheFiring). A repeat may name bookkeeping,
+# and the alert part of a key may contain another pipe.
+with_member() { delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},$1}"; }
+# The reporter uses json/v2, which requires paired UTF-16 escapes.
+if ! (with_member '"repeats":{"runs|\ud83d\ude00":1}'); then wrong "refused a valid surrogate pair"; fi
+for escape in '\ud800' '\udc00'; do
+  if (with_member "\"repeats\":{\"runs|$escape\":1}") >/dev/null 2>&1; then wrong "accepted an unpaired surrogate in a member name"; fi
+  printf '{"keys":["ntfy|%s"]}\n' "$escape" >"$record"
+  if held_at "$key" 2026-10-30T10:00:00Z >/dev/null 2>&1; then wrong "accepted an unpaired surrogate in a delivery key"; fi
+done
+if ! (with_member '"baselines":{"ntfy":"0001-01-01T00:00:00Z"},"repeats":{"runs|old|run":1}'); then
+  wrong "refused a zero baseline or a bookkeeping count"
+fi
+# Go time.Time accepts year zero and truncates fractions to nanoseconds.
+for at in 0000-01-01T00:00:00Z 0000-02-29T00:00:00Z 2026-10-30T09:55:00.1234567890Z; do
+  if ! (with_member "\"baselines\":{\"ntfy\":\"$at\"}"); then wrong "refused baseline $at"; fi
+  if ! (delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,\"observed|$key\":\"$at\"}}"); then wrong "refused bookkeeping time $at"; fi
+done
+if (with_member '"baselines":{"ntfy":"0000-02-30T00:00:00Z"}') >/dev/null 2>&1; then wrong "accepted an invalid year-zero date"; fi
+# Go refuses hour 24; Python 3.15 would roll it over to the next midnight.
+for at in 2026-10-30T24:00:00Z 2026-10-30T24:00:00.000000999Z; do
+  if (with_member "\"baselines\":{\"ntfy\":\"$at\"}") >/dev/null 2>&1; then wrong "accepted baseline $at"; fi
+  if (delivery "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,\"observed|$key\":\"$at\"}}") >/dev/null 2>&1; then wrong "accepted bookkeeping time $at"; fi
+done
+# refusedCount accepts zero and math.MaxInt-1.
+for count in 0 9223372036854775806; do
+  if ! (with_member "\"repeats\":{\"ntfy|old\":$count}"); then wrong "refused repeat count $count"; fi
+done
+for member in '"foo":1' '"baselines":null' '"baselines":[]' '"baselines":{"ntfy":null}' '"baselines":{"ntfy":"invalid"}' \
+    '"repeats":null' '"repeats":[]' '"repeats":{"receipt:pushover:fixture:1|old":1}' \
+    '"repeats":{"cancel:receipt:pushover:fixture:1|old":1}' '"repeats":{"ntfy-old":1}' \
+    '"repeats":{"|old":1}' '"repeats":{"ntfy|":1}' '"repeats":{"ntfy|old":null}' \
+    '"repeats":{"ntfy|old":"1"}' '"repeats":{"ntfy|old":true}' '"repeats":{"ntfy|old":9223372036854775808}' '"repeats":{"ntfy|old":-1}' '"repeats":{"ntfy|old":9223372036854775807}'; do
+  if (with_member "$member") >/dev/null 2>&1; then wrong "accepted invalid delivery member $member"; fi
+done
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
     "${valid/$sent_at/${sent_at%Z}.000000７８９Z}" \
     "${valid/keys/other}" "${valid/receipt:/cancel:receipt:}" "${valid/:-:/::}" "${valid/:-:/:bad!:}" \
@@ -162,10 +203,29 @@ for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-i
     "${valid/operational/capital-safety}" "$valid trailing" \
     "{\"keys\":[$channels,\"$receipt-other\"],\"sent\":{$sent}}" "{\"keys\":[$channels],\"other\":\"$receipt\",\"sent\":{$sent}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent,$held_entry}}" \
-    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{$sent}}" \
     "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"repeats\":{\"held:old|$key\":1}}"; do
   if (delivery "$bad") >/dev/null 2>&1; then wrong "accepted invalid delivery $bad"; fi
 done
+duplicate="{\"keys\":[$channels,\"$receipt\"],\"sent\":{$sent},\"sent\":{$sent}}"
+if said=$(delivery "$duplicate" 2>&1); then wrong "accepted duplicate sent members"; fi
+grep -qxF 'duplicate member in delivery record' <<<"$said" || wrong "wrong duplicate sent refusal: $said"
+
+# loadUnitRecord refuses a FIFO without waiting for a writer. Bound just
+# the reader process (docs/development.md, "Ending processes").
+rm "$record"
+mkfifo "$record"
+check_fifo_refusal() {
+  local said
+  if said=$(
+    # shellcheck disable=SC2329  # Called by the reader passed below.
+    python3() { timeout --foreground --kill-after=1 2 python3 "$@"; }
+    "$@" 2>&1
+  ); then wrong "$1 accepted a FIFO"; fi
+  grep -qxF 'delivery record is not a regular file' <<<"$said" || wrong "$1 timed out or failed for the wrong reason: $said"
+}
+check_fifo_refusal held_at "$key" 2026-10-30T10:00:00Z
+check_fifo_refusal check_window_delivery ti-data.service "$key" operational
+rm "$record"
 
 # A reporter-stage boundary retry: the hook paged a near failure just
 # before 16:00 and held nothing, then the reporter held the same run just
@@ -192,7 +252,10 @@ hold() {
 }
 hold "$key" "$hook_at"
 expect "hook timestamp" "$hook_at" "$(held_at "$key" 2026-10-30T10:00:00Z)"
-for at in "$hook_at" 2026-10-30T09:55:00Z invalid; do
+refreshed=2026-10-30T09:55:00.12345679Z
+hold "$key" "$refreshed"
+expect "nanosecond refresh" "$refreshed" "$(held_at "$key" 2026-10-30T10:00:00Z "$hook_at")"
+for at in "$hook_at" 2026-10-30T09:55:00.1234567899Z 2026-10-30T09:55:00Z invalid; do
   hold "$key" "$at"
   if held_at "$key" 2026-10-30T10:00:00Z "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
 done
@@ -214,15 +277,29 @@ restart_case() (
   # After the refused retry the hook is sampled over a settle period; a
   # "late-" fault shows a second hook only at the third sample.
   late() { test "$fault" = "late-$1" && test "$(awk "END {print NR}" "$reports/hook-samples")" -ge 3; }
+  # Start three quarters of a second into a tick. Five 950 ms intervals
+  # cross five whole seconds but leave 250 ms for the last two queries
+  # (lightsail-deployment.md, "What was rehearsed, and what was not").
+  settle_now() {
+    if test "$fault" = clock-error && test "$naps" = 1; then return 1; fi
+    if test "$fault" = overrun && test "$naps" = 1; then echo 6750000000; return; fi
+    if test "$fault" = short-sleep && test "$naps" = 4; then echo 5650000000; return; fi
+    if test "$fault" = at-limit && test -e "$reports/last-state"; then echo 5750000000; return; fi
+    echo $((750000000 + naps * 950000000))
+  }
+  rm -f "$reports/last-state"
   sleep() {
+    if test "$fault" = short-sleep && test "$naps" = 4; then fail "slept with only 100 ms left"; fi
     naps=$((naps + 1))
     test "$naps" -le 10 || fail "the settle period is not bounded"
-    if test "$fault" = overrun; then SECONDS=$((SECONDS + 6)); fi
-    if test "$fault" = budget && test "$naps" = 1; then SECONDS=$((SECONDS + 2)); fi
   }
   timeout() {
-    [[ $1 = --foreground && $2 = --kill-after=1 && $3 =~ ^[1-5]$ ]] || exit 2
-    if [[ $fault = budget && $naps -gt 0 && $3 -gt 3 ]]; then exit 2; fi
+    [[ $1 = --foreground && $2 = --kill-after=1 ]] || exit 2
+    [[ $3 =~ ^([0-4]\.[0-9]+|5\.0+)$ && ! $3 =~ ^0\.0+$ ]] || exit 2
+    if [[ $fault = budget && $naps = 5 && ! $3 =~ ^0\.250*$ ]]; then
+      echo "expected 0.25 seconds remaining, got $3" >&2
+      exit 2
+    fi
     shift 3
     if [[ $fault = stall-jobs && $2 = list-jobs || $fault = stall-state && $2 = show ]]; then return 124; fi
     "$@"
@@ -250,6 +327,7 @@ restart_case() (
         if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi
         test "$fault" != "query-$(awk "END {print NR}" "$reports/engine-shows")" ;;
       "show -p ActiveState --value $hook")
+        if test "$naps" = 5; then : >"$reports/last-state"; fi
         if late active; then echo activating; else echo inactive; fi
         test "$fault" != hook-query ;;
       "list-jobs --no-legend --no-pager $hook")
@@ -265,7 +343,9 @@ restart_case() (
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
 restart_case budget || wrong "settle queries did not share the remaining budget"
-for fault in overrun stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
+if said=$(restart_case short-sleep); then wrong "accepted a fifth sample with only 100 ms left"; fi
+expect "insufficient time for the fifth sleep" "REHEARSAL FAIL: cannot confirm ti-unit-failed@ti-engine@boost.service.service within 5 seconds after retry" "$said"
+for fault in overrun at-limit clock-error stall-jobs stall-state inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query late-job late-active late-instance; do
   if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
 done
 

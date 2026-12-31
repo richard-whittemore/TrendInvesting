@@ -15,13 +15,11 @@
 # would otherwise warrant a retry. The container has the calendar under /adapter.
 ny_clock() { TZ=America/New_York date +%Y-%m-%dT%H:%M:%S%z; }
 engine_class() {
-  python3 -I - "${BASH_SOURCE[0]}" "$@" <<'PY'
-from datetime import datetime, time
+  python3 -I -c "$delivery_time_py"'
+from datetime import time
 from functools import cache
 from pathlib import Path
-import re
 import runpy
-import sys
 from zoneinfo import ZoneInfo
 
 ny = ZoneInfo("America/New_York")
@@ -35,11 +33,8 @@ def load_calendar():
         sys.exit(f"NYSE calendar unavailable: {err}")
 
 def classify(reading):
-    # A Go time.Time in JSON carries up to nine fractional digits; keep six.
-    reading = re.sub(r"(\.\d{6})\d+", r"\1", reading.replace("Z", "+00:00"))
-    at = datetime.fromisoformat(reading)
-    if at.tzinfo is None:
-        sys.exit(f"missing time zone in reading {reading}")
+    # ny_clock uses %z without the colon required by Go time.Time.
+    at, _ = instant(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", reading), "clock reading")
     at = at.astimezone(ny)
     if at.weekday() >= 5 or not time(5, 30) <= at.time() < time(16):
         return "operational"
@@ -57,7 +52,7 @@ if readings[0] == "--held":
         sys.exit(f"capital-safety hold at {held}")
 classes = {classify(reading) for reading in readings}
 print(classes.pop() if len(classes) == 1 else "retry")
-PY
+' "${BASH_SOURCE[0]}" "$@"
 }
 
 # A reminder is a comment, never a substitute for a new issue
@@ -127,22 +122,36 @@ window_until() {
   python3 -I -c 'import json, sys; print(json.load(sys.stdin)["until"])' <"$1"
 }
 
-# held_at key until [previous]: the value dates the decision (cmd/reporter/maintenance.go).
-# The timestamp in the key must match this marker's end. With a
-# previous decision, require a later one for this invocation (the reporter
-# refreshed the hold). A duplicate member fails, as the reporter's strict
-# decoder does (cmd/reporter/main.go): it could hide a capital-safety hold.
-held_at() {
-  python3 -I - "$reports/unit-failures.json" "$@" <<'PY'
+# Both record readers parse Go time.Time (cmd/reporter/main.go, delivered).
+# Python 3.9 needs six fractional digits and normalises offsets like +00:99.
+# Validate first and retain sub-microsecond digits for hold comparisons.
+delivery_time_py='
 from datetime import datetime
-import json
+import re
 import sys
 
-def instant(value):
-    at = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if at.tzinfo is None:
-        sys.exit("hold time has no time zone")
-    return at
+def instant(value, field="hold time"):
+    # Go refuses hour 24, which Python 3.15 rolls over to the next midnight.
+    pattern = (r"(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d)(?:\.(\d+))?"
+               r"(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")
+    match = isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII)
+    if not match:
+        sys.exit(f"invalid {field}")
+    seconds, fraction, zone = match.groups("")
+    nanos = fraction[:9].ljust(9, "0")
+    try:
+        at = datetime.fromisoformat(seconds + "." + nanos[:6] + zone.replace("Z", "+00:00"))
+    except ValueError:
+        sys.exit(f"invalid {field}")
+    return at, nanos[6:]
+'
+
+# Both readers enforce the unit record layout before using any part of it
+# (cmd/reporter/main.go, decodeDeliveryState and stateFromRaw).
+delivery_record_py=$delivery_time_py'
+import json
+import os
+import stat
 
 def unique(pairs):
     obj = dict(pairs)
@@ -150,8 +159,70 @@ def unique(pairs):
         sys.exit("duplicate member in delivery record")
     return obj
 
-with open(sys.argv[1]) as record:
-    sent = json.load(record, object_pairs_hook=unique).get("sent", {})
+def delivery_channel(name, field):
+    channel, _, alert = name.partition("|")
+    if not channel or not alert:
+        sys.exit(f"invalid {field} key")
+    if field != "delivery" and channel.startswith(("receipt:", "cancel:")):
+        sys.exit(f"{field} for a receipt or cancellation")
+    return channel
+
+def validate_time(value, field):
+    # Go accepts year zero. Use another Gregorian leap year only to check
+    # its layout and calendar date, never for freshness or comparisons.
+    if isinstance(value, str) and value.startswith("0000-"):
+        value = "2000" + value[4:]
+    instant(value, field)
+
+def delivery_record(path):
+    # Check the open descriptor before reading (cmd/reporter/unitfailed.go, loadUnitRecord).
+    with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as record:
+        if not stat.S_ISREG(os.fstat(record.fileno()).st_mode):
+            sys.exit("delivery record is not a regular file")
+        state = json.load(record, object_pairs_hook=unique)
+    # json/v2 refuses lone surrogates even when escaped in a name or value.
+    try:
+        json.dumps(state, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        sys.exit("invalid Unicode in delivery record")
+    if not isinstance(state, dict) or state.keys() - {"keys", "sent", "repeats", "baselines"}:
+        sys.exit("invalid delivery record fields")
+    sent = state.get("sent", {})
+    repeats = state.get("repeats", {})
+    baselines = state.get("baselines", {})
+    if not all(isinstance(field, dict) for field in (sent, repeats, baselines)):
+        sys.exit("invalid delivery record map")
+    keys = state.get("keys")
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        sys.exit("invalid delivery keys")
+    for name in keys:
+        delivery_channel(name, "delivery")
+    for stamp in baselines.values():
+        validate_time(stamp, "baseline time")
+    for name, count in repeats.items():
+        delivery_channel(name, "repeat count")
+        # cmd/reporter/main.go, refusedCount: a negative count or math.MaxInt is
+        # refused, so the reporter would not use this record.
+        if type(count) is not int or not 0 <= count < sys.maxsize:
+            sys.exit("invalid repeat count")
+    for name, stamp in sent.items():
+        validate_time(stamp, "channel send time")
+        channel = delivery_channel(name, "send time")
+        if channel in ("observed", "escalation", "handled") or channel.startswith(("held:", "run:", "reminded:")):
+            continue
+        if name not in keys:
+            sys.exit("send time without a matching delivery key")
+    return state
+'
+
+# held_at key until [previous]: the value dates the decision (cmd/reporter/maintenance.go).
+# The timestamp in the key must match this marker's end. With a
+# previous decision, require a later one for this invocation (the reporter
+# refreshed the hold). A duplicate member fails, as the reporter's strict
+# decoder does (cmd/reporter/main.go): it could hide a capital-safety hold.
+held_at() {
+  python3 -I -c "$delivery_record_py"'
+sent = delivery_record(sys.argv[1]).get("sent", {})
 expected_end = sys.argv[3]
 instant(expected_end)
 holds = []
@@ -169,7 +240,7 @@ if holds:
     print(at)
 elif len(sys.argv) == 5:
     sys.exit("hold disappeared")
-PY
+' "$reports/unit-failures.json" "$@"
 }
 
 # With TI_ESCALATE_AFTER=0 both classes reach Pushover. Check the class on
@@ -184,12 +255,8 @@ PY
 check_window_delivery() {
   local unit=$1 key=$2 class=$3 record=$reports/unit-failures.json times
   check_window_pages 1 "$unit delivery"
-  times=$(python3 -I -c '
-from datetime import datetime
+  times=$(python3 -I -c "$delivery_record_py"'
 import hashlib
-import json
-import re
-import sys
 import time
 from urllib.parse import parse_qs
 
@@ -224,19 +291,14 @@ marker = prefix + hashlib.sha256(key.encode()).hexdigest() + " -->"
 if issue["body"].count(prefix) != 1 or marker not in issue["body"].splitlines():
     sys.exit(f"wrong GitHub alert marker for {unit}")
 
-def checked_object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        sys.exit("duplicate member in delivery record")
-    if any(k.startswith("held:") for k in obj):
+state = delivery_record(path)
+for field in ("sent", "repeats", "baselines"):
+    if any(k.startswith("held:") for k in state.get(field, {})):
         sys.exit("a hold remains after paging")
-    return obj
-
-with open(path) as record:
-    state = json.load(record, object_pairs_hook=checked_object)
 keys = state["keys"]
+sent = state.get("sent", {})
 expected = {channel + "|" + key for channel in ("ntfy", "pushover", "github-issues")}
-if not isinstance(keys, list) or len(keys) != 4 or len(set(keys)) != 4 or not expected.issubset(keys):
+if len(keys) != 4 or len(set(keys)) != 4 or not expected.issubset(keys):
     sys.exit("expected three channel deliveries and one receipt")
 receipt, = set(keys) - expected
 # notify.go receiptShape, or receipts.go noReceipt for the stand-in.
@@ -249,28 +311,11 @@ if not match:
 if not 0 <= time.time() - int(match.group(1)) < 3600:
     sys.exit("Pushover receipt stamp is not a send time in Unix seconds")
 
-# cmd/reporter/main.go, decodeDeliveryState (alerts-and-dashboard.md,
-# "The delivery rules"): only bookkeeping times can stand alone.
-# The drill separately refuses any hold left after paging.
-for name in state["sent"]:
-    channel, _, alert = name.partition("|")
-    if not channel or not alert:
-        sys.exit("invalid send time key")
-    if channel.startswith(("receipt:", "cancel:")):
-        sys.exit("send time for a receipt or cancellation")
-    if channel in ("observed", "escalation", "handled") or channel.startswith(("held:", "run:", "reminded:")):
-        continue
-    if name not in keys:
-        sys.exit("send time without a matching delivery key")
-
 # pageRun stamps each delivery. With no send time remindRun treats a
 # channel as due immediately (cmd/reporter/unitfailed.go).
-# The offset is bounded here: Python 3.9 normalises +00:99 to a valid instant.
-times = [state["sent"][channel] for channel in sorted(expected)]
+times = [sent[channel] for channel in sorted(expected)]
 for stamp in times:
-    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", stamp, re.ASCII):
-        sys.exit("invalid channel send time")
-    at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    at, _ = instant(stamp, "channel send time")
     if not 0 <= time.time() - at.timestamp() < 3600:
         sys.exit("channel send time outside the drill")
 print(json.dumps(times))
@@ -545,10 +590,10 @@ data_window() {
   timeout --foreground --kill-after=1 30 systemctl start ti-data.service 2>/dev/null || rc=$?
   test "$rc" -ne 0 || fail "the stand-in data job did not fail"
   test "$rc" -lt 124 || fail "systemctl start ti-data.service failed with status $rc (30-second limit)"
-  result=$(systemctl show -p Result --value ti-data.service) || fail "cannot read the data job's result"
+  result=$(timeout --foreground --kill-after=1 5 systemctl show -p Result --value ti-data.service) || fail "cannot read the data job's result"
   test "$result" = exit-code || fail "the stand-in data job ended with Result=$result, not its refusal"
   wait_hook "$((before + 1))" ti-unit-failed@ti-data.service.service
-  data_run=$(systemctl show -p InvocationID --value ti-data.service) || fail "cannot read the data job invocation"
+  data_run=$(timeout --foreground --kill-after=1 5 systemctl show -p InvocationID --value ti-data.service) || fail "cannot read the data job invocation"
   [[ $data_run =~ ^[0-9a-f]{32}$ ]] || fail "invalid data job invocation: $data_run"
   key="unit-failed:ti-data.service/$data_run"
   check_window_pages 0 "data hook inside maintenance"

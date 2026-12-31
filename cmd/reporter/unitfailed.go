@@ -868,7 +868,8 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 // newCancellations requests the cancellation of the operational receipts of
 // the alert keyed key (queueReceiptCancellations) and returns the requests
 // that were not already pending: a pending one was tried by the route that
-// found it, and is left for the next firing.
+// found it, and is left for the next firing
+// (docs/manual/alerts-and-dashboard.md, "Paging invariant").
 func newCancellations(seen map[string]bool, key string) map[string]bool {
 	pending := map[string]bool{}
 	for k := range seen {
@@ -889,7 +890,7 @@ func newCancellations(seen map[string]bool, key string) map[string]bool {
 // retryOnly tries the requested cancellations of the receipts named in only
 // (retryReceiptCancellations) and none other, and clears from seen each one
 // made or no longer needed; one that fails stays requested in seen for the
-// next firing.
+// next firing (docs/manual/alerts-and-dashboard.md, "Paging invariant").
 func retryOnly(senders []sender, key string, seen, only map[string]bool, now time.Time) error {
 	view := map[string]bool{}
 	for k := range only {

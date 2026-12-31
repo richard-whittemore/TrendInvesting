@@ -4,18 +4,51 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"reflect"
-	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
-	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
+
+// boostStateFrame carries what the assembly has already checked to each
+// section writer (ADR 0030 §2).
+type boostStateFrame struct {
+	opening  bool
+	standing event.StateStanding              // the standing this input states
+	last     event.StateStanding              // the previous state's standing (later inputs only)
+	approval event.OperatorRunApprovedPayload // opening only
+	report   *event.StateReport               // later inputs only
+}
 
 // BoostState builds this handler's linked states after Apply (ADR 0030 §§1–2).
 // Bind it to the same fresh Boost handler as WithAccountState on each replay.
 func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error) {
 	var previous string
 	var last event.StateStanding
+	writers := [...]func(StateResult, boostStateFrame, *event.AccountStatePayload) error{
+		h.boostStateStanding,
+		h.boostStateOrders,
+		h.boostStateFills,
+		h.boostStateSale,
+		h.boostStateBook,
+	}
+	writeSections := func(r StateResult, f boostStateFrame) (event.AccountStatePayload, error) {
+		in := r.Input
+		p := event.AccountStatePayload{
+			AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
+		}
+		if !f.opening {
+			p.PreviousStateID = new(previous)
+		}
+		var err error
+		for i := 0; i < len(writers) && err == nil; i++ {
+			err = writers[i](r, f, &p)
+		}
+		// Only a complete state can link to the next input (ADR 0030 §§1–2).
+		var state event.AccountStatePayload
+		if err == nil {
+			state = p
+		}
+		return state, err
+	}
 	return func(r StateResult) (event.AccountStatePayload, error) {
 		in := r.Input
 		if in.Sequence > 2 {
@@ -41,14 +74,11 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 				return event.AccountStatePayload{}, fmt.Errorf("unsupported later Boost input %s", in.Type)
 			}
 			standing.AcceptedApprovalID = last.AcceptedApprovalID
-			state := event.AccountStatePayload{
-				AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
-				PreviousStateID: new(previous), Report: report, Standing: boostChanged(last, standing), Strategy: event.StateStrategy{Boost: h.boostState()},
-				Orders: []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
-				Sales: []event.StateSale{}, Book: []event.StateBook{}, PendingCash: []event.StatePendingCash{},
+			p, err := writeSections(r, boostStateFrame{standing: standing, last: last, report: report})
+			if err == nil {
+				previous, last = fmt.Sprintf("account-state:%d", in.Sequence), standing
 			}
-			previous, last = fmt.Sprintf("account-state:%d", in.Sequence), standing
-			return state, nil
+			return p, err
 		}
 		if in.Type == event.TargetsDecidedEventType {
 			return event.AccountStatePayload{}, errors.New("cannot state the provenance of a recovered decision")
@@ -71,20 +101,15 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 		if err != nil {
 			return event.AccountStatePayload{}, err
 		}
-		if r.ApprovalDisposition == "dry" || r.ApprovalDisposition == "accepted" {
+		p, err := writeSections(r, boostStateFrame{opening: true, standing: standing, approval: approval})
+		if err == nil && (r.ApprovalDisposition == "dry" || r.ApprovalDisposition == "accepted") {
 			previous, last = "account-state:2", standing
+			// The writer sets the same reference on the opening after we return (ADR 0030 §2).
+			if r.ApprovalDisposition == "accepted" {
+				last.AcceptedApprovalID = new(in.ID)
+			}
 		}
-		// The writer sets the same reference on the opening after we return (ADR 0030 §2).
-		if r.ApprovalDisposition == "accepted" {
-			last.AcceptedApprovalID = new(in.ID)
-		}
-		return event.AccountStatePayload{
-			Book:      boostOpeningBooks(in, approval),
-			AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
-			Standing: []event.StateStanding{standing}, Strategy: event.StateStrategy{Boost: h.boostState()},
-			Orders: []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
-			Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{},
-		}, nil
+		return p, err
 	}
 }
 
@@ -130,6 +155,14 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 		return approval, errors.New("unsupported Boost opening input or disposition")
 	}
 	var missing []error
+	// Only the exact approval this handler accepted can seed the books: its
+	// ID, schema version, bytes, source, strategy version, configuration,
+	// sequence and times.
+	// Any other accepted opening fails to build, so nothing commits for
+	// input 2 (ADR 0030 §§1–2, 4).
+	if r.ApprovalDisposition == "accepted" && h.accepted != acceptedIdentity(in) {
+		missing = append(missing, errors.New("the accepted approval is not the one this Boost handler accepted"))
+	}
 	if h.approved && approval.StartingBook == nil {
 		missing = append(missing, errors.New("the Boost comparison bases require the earlier group identity"))
 	}
@@ -159,61 +192,6 @@ func startingBookRefusals(book *event.StartingBook, strategy string) []error {
 		missing = append(missing, errors.New("cannot build "+strategy+" comparison books from unreadable starting cash"))
 	}
 	return missing
-}
-
-// boostOpeningBooks preserves raw whole shares and the owner's exact cutoff.
-// Neither comparison is a gate snapshot (ADR 0030 §2).
-func boostOpeningBooks(in event.Envelope, approval event.OperatorRunApprovedPayload) []event.StateBook {
-	books := []event.StateBook{{Basis: "cumulative"}, {Basis: "daily"}, {Basis: "gate"}}
-	for i := range books {
-		b := &books[i]
-		b.Positions = []event.StatePosition{}
-		b.InterveningCashlessSnapshotIDs = []string{}
-		b.FillsThroughBasis = []event.StateFillReference{}
-		b.WindowFills = []event.StateFillReference{}
-		if book := approval.StartingBook; book != nil && b.Basis != "gate" {
-			b.SourceID, b.SourceSequence, b.Cutoff = new(in.ID), new(in.Sequence), new(approval.ApprovedAt)
-			b.Currency, b.TotalCashRead, b.TotalCash = new(book.Currency), true, new(book.TotalCash)
-			for _, p := range book.Positions {
-				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
-			}
-		}
-	}
-	return books
-}
-
-// boostOpeningStanding projects the gate before any switch or reading
-// (ADR 0030 §2). Even a cleared setting would need its evidence.
-func boostOpeningStanding(g risklimit.StandingSnapshot, hasMarginReading bool) (event.StateStanding, error) {
-	if g.KillEngaged || g.KillID != "" || g.LastKillSet || g.LastKill != "" || !g.LastKillAt.IsZero() ||
-		hasMarginReading || g.Broker != nil || g.BrokerID != "" || g.AlarmLevel != event.MarginAlarmClear || g.AlarmID != "" {
-		return event.StateStanding{}, errors.New("a Boost opening cannot state switch or reading evidence")
-	}
-	var incident *string
-	if g.IncidentID != "" {
-		incident = &g.IncidentID
-	}
-	return event.StateStanding{IncidentID: incident, AccountID: g.AccountID, State: g.State, MarginLevel: g.AlarmLevel,
-		ScopeInstrumentIDs: g.ScopeInstrumentIDs, ScopeCashComponents: g.ScopeCashComponents,
-		ScopeOrderIDs: g.ScopeOrderIDs, ScopeOrderInstruments: g.ScopeOrderInstruments, OrdersUnknown: g.OrdersUnknown}, nil
-}
-
-// boostState keeps undecided orders in release order and rejections in
-// verdict order (ADR 0030 §2, ADR 0026 point 2).
-func (h *Handler) boostState() *event.StateBoost {
-	v := &h.verdicts
-	b := &event.StateBoost{Latched: h.latched, RejectionCount: uint64(len(v.inARow)), BuyStop: v.Stopped(),
-		UndecidedOrderIDs: []string{}, RejectedOrderIDs: []string{}}
-	if h.watch != nil {
-		b.WatchedOrderID = new(h.watch.order.ClientOrderID)
-	}
-	for _, o := range v.undecided {
-		b.UndecidedOrderIDs = append(b.UndecidedOrderIDs, o.id)
-	}
-	for _, o := range v.inARow {
-		b.RejectedOrderIDs = append(b.RejectedOrderIDs, o.ClientOrderID)
-	}
-	return b
 }
 
 // boostLaterInput checks the run and the completed Apply before projecting
@@ -261,37 +239,6 @@ func (h *Handler) boostLaterInput(r StateResult) (event.StateStanding, error) {
 		return event.StateStanding{}, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
 	return standing, nil
-}
-
-// boostLaterStanding permits evidence of a disengaged switch on an
-// otherwise fresh gate (ADR 0030 §2). An engagement would need sale evidence.
-func boostLaterStanding(g risklimit.StandingSnapshot, hasMarginReading bool) (event.StateStanding, error) {
-	if g.State != risklimit.StateNormal || g.IncidentID != "" {
-		return event.StateStanding{}, errors.New("cannot state a Boost incident")
-	}
-	if g.KillEngaged || g.KillID != "" {
-		return event.StateStanding{}, errors.New("cannot state an engaged Boost switch")
-	}
-	var switchID *string
-	if g.LastKillSet && g.LastKill != "" && !g.LastKillAt.IsZero() {
-		switchID = new(g.LastKill)
-		g.LastKillSet, g.LastKill, g.LastKillAt = false, "", time.Time{}
-	}
-	standing, err := boostOpeningStanding(g, hasMarginReading)
-	if err != nil {
-		return event.StateStanding{}, errors.New("cannot state Boost switch or reading evidence on a later input")
-	}
-	standing.KillSwitchInputID = switchID
-	return standing, nil
-}
-
-// boostChanged replaces this account's entire standing only when its
-// restrictions or evidence changed (ADR 0030 §2).
-func boostChanged(last, now event.StateStanding) []event.StateStanding {
-	if reflect.DeepEqual(last, now) {
-		return []event.StateStanding{}
-	}
-	return []event.StateStanding{now}
 }
 
 // boostPlainReport credits only the refusal (ADR 0030 §§2–3). There are

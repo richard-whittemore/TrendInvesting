@@ -1,7 +1,10 @@
 package targetweight
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"reflect"
@@ -692,5 +695,399 @@ func TestBoostOpeningResult(t *testing.T) {
 				t.Fatalf("want empty state and refusal containing %q, got %v", tc.reason, err)
 			}
 		})
+	}
+}
+
+// substituteHandler applies the honest approval to the bound handler while
+// the writer and recorder receive another input (ADR 0030 §§1–2).
+type substituteHandler struct {
+	*Handler
+	honest event.Envelope
+}
+
+func (s *substituteHandler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	if in.Sequence == 2 && in.Type == event.OperatorRunApprovedEventType {
+		return s.Handler.Apply(ctx, s.honest)
+	}
+	return s.Handler.Apply(ctx, in)
+}
+
+// boostSubstitution builds an armed Boost run: the writer receives the
+// approval as changed, but only the honest approval reaches the handler.
+func boostSubstitution(t *testing.T, kind string, change func(*event.OperatorRunApprovedPayload, *event.Envelope)) (h *Handler, w *stateWriter, opening, honest, sub event.Envelope) {
+	t.Helper()
+	h, _, opening = newBoostOpening(t, event.TradingModeDryRun)
+	honest = boostApprovalInput(t, h, boostApproval(h, kind))
+	a := boostApproval(h, kind)
+	sub = boostApprovalInput(t, h, a)
+	change(&a, &sub)
+	w = WithAccountState(&substituteHandler{Handler: h, honest: honest}, BoostState(h))
+	w.AwaitApproval()
+	return h, w, opening, honest, sub
+}
+
+// reencode encodes a and recomputes the input's hash.
+func reencode(t *testing.T, a event.OperatorRunApprovedPayload, in *event.Envelope) {
+	t.Helper()
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
+}
+
+// recordBoost records the configuration and input 2 through a durable log.
+func recordBoost(t *testing.T, h *Handler, w *stateWriter, opening, in event.Envelope) (*journal.Recorder, *durableLog, []event.Envelope, error) {
+	t.Helper()
+	var buf durableLog
+	log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+	if _, err := rec.Apply(t.Context(), opening); err != nil {
+		t.Fatal(err)
+	}
+	out, err := rec.Apply(t.Context(), in)
+	return rec, &buf, out, err
+}
+
+// checkBoostCommitted requires input 2 to commit the accepted approval's
+// comparison books and to resume byte for byte through a fresh handler,
+// writer and recorder, whose identity is the recorded approval's (ADR 0030
+// §§1–2, 4).
+func checkBoostCommitted(t *testing.T, h *Handler, w *stateWriter, opening, in event.Envelope, a event.OperatorRunApprovedPayload) {
+	t.Helper()
+	rec, buf, out, err := recordBoost(t, h, w, opening, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rec.Committed(in.ID); !ok || rec.Failed() {
+		t.Fatal("input 2 did not commit")
+	}
+	checkOpeningBooks(t, checkBoostStart(t, h, in, out, "accepted"), &a)
+	logged := append([]byte(nil), buf.Bytes()...)
+	recovered, err := journal.RecoverLog(bytes.NewReader(logged))
+	if err != nil || recovered.Torn != nil {
+		t.Fatalf("recovery: %v", err)
+	}
+	// Resume replays every recovered input through a fresh handler, writer
+	// and account-state recorder, and must rewrite the log byte for byte.
+	fresh, _, _ := newBoostOpening(t, event.TradingModeDryRun)
+	fw := WithAccountState(fresh, BoostState(fresh))
+	fw.AwaitApproval()
+	var resumed durableLog
+	freshLog, err := journal.CreateLog(&resumed, journal.NewLogHeader(fresh.hash, fresh.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshRec := journal.NewAccountStateRecorder(fw, freshLog, journal.DefaultMaxRecords)
+	if err := journal.Resume(t.Context(), freshRec, freshRec, recovered); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if !bytes.Equal(resumed.Bytes(), logged) || !fresh.approved {
+		t.Fatal("resume did not reproduce the recorded log byte for byte")
+	}
+	var approval event.Envelope
+	for _, e := range recovered.Entries {
+		if e.Envelope.Type == event.OperatorRunApprovedEventType {
+			approval = e.Envelope
+		}
+	}
+	want := approvalIdentity{
+		id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload), source: in.Source,
+		strategyVersion: in.StrategyVersion, configurationHash: in.ConfigurationHash, sequence: in.Sequence,
+		eventTime: in.EventTime.UTC().Format(time.RFC3339Nano), recordedAt: in.RecordedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if fresh.accepted != want || string(approval.Payload) != string(in.Payload) {
+		t.Fatalf("replay rebuilt identity %+v, want %+v from the recorded approval bytes", fresh.accepted, want)
+	}
+}
+
+// The Boost opening states only the approval its bound handler accepted,
+// down to the exact bytes, ID and schema version (ADR 0030 §§1–2, 4).
+func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
+	const identity = "the accepted approval is not the one this Boost handler accepted"
+	t.Run("honest", func(t *testing.T) {
+		h, w, opening, honest, _ := boostSubstitution(t, "first_holdings", func(*event.OperatorRunApprovedPayload, *event.Envelope) {})
+		checkBoostCommitted(t, h, w, opening, honest, boostApproval(h, "first_holdings"))
+		s, err := BoostState(h)(StateResult{Opening: opening, Input: honest, ApprovalDisposition: "accepted"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkOpeningBooks(t, s, new(boostApproval(h, "first_holdings")))
+	})
+	for _, tc := range []struct {
+		name, kind string
+		change     func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope)
+		also       string
+	}{
+		{"substituted_cash/hash_kept", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook.TotalCash = 9000.25
+			hash := in.PayloadHash
+			reencode(t, *a, in)
+			in.PayloadHash = hash
+		}, ""},
+		{"substituted_cash/hash_recomputed", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook.TotalCash = 9000.25
+			reencode(t, *a, in)
+		}, ""},
+		{"substituted_holdings/quantity", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook.Positions[1].Quantity = 220
+			reencode(t, *a, in)
+		}, ""},
+		{"substituted_holdings/added", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook.Positions = append(a.StartingBook.Positions, event.AccountPosition{InstrumentID: "ZZZ", Quantity: 1})
+			reencode(t, *a, in)
+		}, ""},
+		{"substituted_cutoff", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.ApprovedAt = a.ApprovedAt.Add(time.Second)
+			reencode(t, *a, in)
+		}, ""},
+		{"substituted_metadata", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.ApprovedBy = "another owner"
+			reencode(t, *a, in)
+		}, ""},
+		{"reencoded_bytes", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			var keys map[string]json.RawMessage
+			if err := json.Unmarshal(in.Payload, &keys); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(keys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err1 := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
+			after, err2 := event.DecodeRecordedOperatorRunApproved(raw, in.SchemaVersion)
+			if err1 != nil || err2 != nil || !reflect.DeepEqual(before, after) || string(raw) == string(in.Payload) {
+				t.Fatalf("fixture must reorder keys of an equal approval: %v, %v", err1, err2)
+			}
+			in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
+		}, ""},
+		{"added_book", "plain_no_book", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook = &event.StartingBook{Currency: "USD", TotalCash: 4000.25, Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}}}
+			reencode(t, *a, in)
+		}, ""},
+		{"removed_book", "fresh_with_book_unlatched", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook = nil
+			reencode(t, *a, in)
+		}, "the Boost comparison bases require the earlier group identity"},
+		{"other_schema_version", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			if _, err := event.DecodeRecordedOperatorRunApproved(in.Payload, 7); err != nil {
+				t.Fatalf("fixture must decode at version 7: %v", err)
+			}
+			in.SchemaVersion = 7
+		}, ""},
+		{"other_id", "first_holdings", func(t *testing.T, a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			in.ID = "approval-other"
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, w, opening, _, sub := boostSubstitution(t, tc.kind, func(a *event.OperatorRunApprovedPayload, in *event.Envelope) { tc.change(t, a, in) })
+			checkBoostOpeningRefusal(t, h, w, opening, sub, "accepted", false, identity)
+			if !h.approved {
+				t.Fatal("the bound handler did not accept the honest approval")
+			}
+			if tc.also != "" {
+				_, err := BoostState(h)(StateResult{Opening: opening, Input: sub, ApprovalDisposition: "accepted"})
+				if err == nil || !strings.Contains(err.Error(), identity) || !strings.Contains(err.Error(), tc.also) {
+					t.Errorf("want both %q and %q, got %v", identity, tc.also, err)
+				}
+			}
+		})
+	}
+	t.Run("hash_field_only/recorder", func(t *testing.T) {
+		h, w := boostOpening(t, true)
+		in := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+		in.PayloadHash = event.HashPayload([]byte("other"))
+		// The builder hashes the bytes, so it states the accepted approval's comparison books.
+		if _, err := h.Apply(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		s, err := BoostState(h)(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkOpeningBooks(t, s, new(boostApproval(h, "first_holdings")))
+		// Through the recorder, the durable log refuses the stale hash.
+		h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+		w.AwaitApproval()
+		in = boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+		in.PayloadHash = event.HashPayload([]byte("other"))
+		var buf durableLog
+		log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+		if _, err := rec.Apply(t.Context(), opening); err != nil {
+			t.Fatal(err)
+		}
+		before := buf.Len()
+		_, err = rec.Apply(t.Context(), in)
+		var durability *journal.DurabilityError
+		if err == nil || !strings.Contains(err.Error(), "payload hash does not match payload") || !errors.As(err, &durability) {
+			t.Fatalf("want the durable log's hash refusal, got %v", err)
+		}
+		if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || buf.Len() != before {
+			t.Error("input must fail before commit")
+		}
+		recovered, err := journal.RecoverLog(&buf)
+		if err != nil || recovered.Torn != nil || len(recovered.Entries) != 1 {
+			t.Errorf("want only the configuration on recovery, got %d entries, %v", len(recovered.Entries), err)
+		}
+		next := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
+		next.Sequence = 3
+		if _, err := rec.Apply(t.Context(), next); err == nil || strings.Contains(err.Error(), "no usable starting state") {
+			t.Errorf("want the stopped recorder to refuse input 3, got %v", err)
+		}
+	})
+	t.Run("hash_field_only/handler", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		in := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+		wrong := in
+		wrong.PayloadHash = event.HashPayload([]byte("other"))
+		w := WithAccountState(&substituteHandler{Handler: h, honest: wrong}, BoostState(h))
+		w.AwaitApproval()
+		checkBoostCommitted(t, h, w, opening, in, boostApproval(h, "first_holdings"))
+	})
+	t.Run("same_instants_other_zone", func(t *testing.T) {
+		// Times compare as instants, as canonical envelope bytes render them.
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		in := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+		zoned := in
+		zone := time.FixedZone("UTC-5", -5*3600)
+		zoned.EventTime, zoned.RecordedAt = in.EventTime.In(zone), in.RecordedAt.In(zone)
+		w := WithAccountState(&substituteHandler{Handler: h, honest: zoned}, BoostState(h))
+		w.AwaitApproval()
+		checkBoostCommitted(t, h, w, opening, in, boostApproval(h, "first_holdings"))
+	})
+	t.Run("refused_leaves_empty", func(t *testing.T) {
+		h, w := boostOpening(t, true)
+		in := boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
+		in.ConfigurationHash = event.HashPayload([]byte("foreign"))
+		out, err := w.Apply(t.Context(), in)
+		if err == nil || h.approved || !w.noUsableStart {
+			t.Fatalf("want the approval refused: %v", err)
+		}
+		checkOpeningBooks(t, checkBoostStart(t, h, in, out, "required-approval-not-accepted"), nil)
+		checkNoAcceptedIdentity(t, h)
+	})
+	t.Run("second_refused_keeps_first", func(t *testing.T) {
+		h, w := boostOpening(t, true)
+		a := boostApproval(h, "first_holdings")
+		in := boostApprovalInput(t, h, a)
+		if _, err := w.Apply(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		b := boostApproval(h, "first_holdings")
+		b.StartingBook.TotalCash = 9000.25
+		second := boostApprovalInput(t, h, b)
+		second.ID = "approval-2"
+		if _, err := h.Apply(t.Context(), second); err == nil || !strings.Contains(err.Error(), "an approval comes once") {
+			t.Fatalf("want the second approval refused, got %v", err)
+		}
+		build := BoostState(h)
+		if s, err := build(StateResult{Opening: w.opening, Input: second, ApprovalDisposition: "accepted"}); err == nil || !strings.Contains(err.Error(), identity) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+			t.Fatalf("want the identity refusal for the second approval, got %v", err)
+		}
+		s, err := build(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkOpeningBooks(t, s, &a)
+	})
+	t.Run("restart_without_approval", func(t *testing.T) {
+		h, w, opening, honest, sub := boostSubstitution(t, "first_holdings", func(a *event.OperatorRunApprovedPayload, in *event.Envelope) {
+			a.StartingBook.TotalCash = 9000.25
+			reencode(t, *a, in)
+		})
+		_, buf, _, err := recordBoost(t, h, w, opening, sub)
+		if err == nil {
+			t.Fatal("the substitution must not commit")
+		}
+		recovered, err := journal.RecoverLog(buf)
+		if err != nil || recovered.Torn != nil || len(recovered.Entries) != 1 {
+			t.Fatalf("want configuration-only recovery, got %d entries, %v", len(recovered.Entries), err)
+		}
+		fresh, _, _ := newBoostOpening(t, event.TradingModeDryRun)
+		fw := WithAccountState(fresh, BoostState(fresh))
+		fw.AwaitApproval()
+		if _, err := fw.Apply(t.Context(), recovered.Entries[0].Envelope); err != nil {
+			t.Fatal(err)
+		}
+		checkNoAcceptedIdentity(t, fresh)
+		for _, in := range []event.Envelope{honest, sub} {
+			if s, err := BoostState(fresh)(StateResult{Opening: fw.opening, Input: in, ApprovalDisposition: "accepted"}); err == nil || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+				t.Fatalf("an opening built before the approval is applied again must be refused, got %v", err)
+			} else if !strings.Contains(err.Error(), "unsupported Boost opening input or disposition") {
+				t.Fatalf("want the unapproved handler's refusal, got %v", err)
+			}
+		}
+		// A handler marked approved that holds no identity still refuses
+		// the honest approval: the identity, not the flag, seeds the books.
+		fresh.approved = true
+		if s, err := BoostState(fresh)(StateResult{Opening: fw.opening, Input: honest, ApprovalDisposition: "accepted"}); err == nil || !strings.Contains(err.Error(), identity) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+			t.Fatalf("want the identity refusal with no accepted identity, got %v", err)
+		}
+	})
+	t.Run("replayed_reordered_keys", func(t *testing.T) {
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		a := boostApproval(h, "first_holdings")
+		encoded := boostApprovalInput(t, h, a)
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(encoded.Payload, &keys); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(keys)
+		if err != nil || string(raw) == string(encoded.Payload) {
+			t.Fatalf("fixture must reorder keys: %v", err)
+		}
+		reordered := encoded
+		reordered.Payload, reordered.PayloadHash = raw, event.HashPayload(raw)
+		// The handler names the bytes it was given, not a re-encoding.
+		w := WithAccountState(h, BoostState(h))
+		w.AwaitApproval()
+		checkBoostCommitted(t, h, w, opening, reordered, a)
+		h, _, opening = newBoostOpening(t, event.TradingModeDryRun)
+		w = WithAccountState(&substituteHandler{Handler: h, honest: reordered}, BoostState(h))
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h, w, opening, encoded, "accepted", false, identity)
+	})
+	// The handler accepts an approval by its configuration, schema version
+	// and payload; the envelope's source, strategy version, sequence and
+	// both times are part of what it accepted, so a copy that changes only
+	// one of those is not it.
+	for _, tc := range []struct {
+		name   string
+		change func(*event.Envelope)
+	}{
+		{"accepted_other_source", func(in *event.Envelope) { in.Source = "operator" }},
+		{"accepted_other_strategy_version", func(in *event.Envelope) { in.StrategyVersion = "other-build" }},
+		{"accepted_other_sequence", func(in *event.Envelope) { in.Sequence = 3 }},
+		{"accepted_other_event_time", func(in *event.Envelope) { in.EventTime = in.EventTime.Add(-time.Second) }},
+		{"accepted_other_recorded_at", func(in *event.Envelope) { in.RecordedAt = in.RecordedAt.Add(-time.Second) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+			sub := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+			honest := sub
+			tc.change(&honest)
+			w := WithAccountState(&substituteHandler{Handler: h, honest: honest}, BoostState(h))
+			w.AwaitApproval()
+			checkBoostOpeningRefusal(t, h, w, opening, sub, "accepted", false, identity)
+			if !h.approved {
+				t.Fatal("the bound handler did not accept the changed approval")
+			}
+		})
+	}
+}
+
+// checkNoAcceptedIdentity requires a handler that accepted nothing to hold
+// no approval identity (ADR 0030 §§1–2).
+func checkNoAcceptedIdentity(t *testing.T, h *Handler) {
+	t.Helper()
+	if h.approved || h.accepted != (approvalIdentity{}) {
+		t.Fatalf("a handler that accepted no approval holds identity %+v", h.accepted)
 	}
 }

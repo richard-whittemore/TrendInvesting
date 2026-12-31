@@ -151,18 +151,25 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		}
 		return nil
 	}
+	var missing error
 	if r.expected != nil {
 		r.expected = nil
 		// A difference the recorder already found is the report; the
 		// input is not also called missing (ADR 0027 §6).
 		if r.divergence == nil {
-			missing := &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
+			missing = &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
 			applyErr = errors.Join(missing, applyErr)
 		}
 	}
 	if r.failed == nil {
 		r.failed = applyErr
 		return r.failed
+	}
+	if problem == nil && r.panicked {
+		// The recorder's own Apply met an error that panicked, which the
+		// handler's error may hold again, so only the recorder's report
+		// is returned (ADR 0027 §6).
+		return errors.Join(r.failed, missing)
 	}
 	if problem == nil && walk.found {
 		// A safe wrapper already carries the recorder failure once.
@@ -171,19 +178,36 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 
 	// A matcher in the recorder's own failure can panic on a second
 	// call. The recorder joins an append failure first, so the safe
-	// prefix kept here holds it, and the first difference is kept
-	// apart from the prefix (ADR 0027 §6).
-	recorder := errorWalk{allowance: resumeWrapperAllowance}
+	// prefix kept here holds it. The first difference is added only
+	// when that prefix lost it, so it is reported once (ADR 0027 §6).
+	var divergence error
+	if r.divergence != nil {
+		divergence = r.divergence
+	}
+	if walk.met {
+		// An error in the handler's tree panicked, and the recorder's
+		// failure may hold it too: neither is kept, only the first
+		// difference and the diagnostics (ADR 0027 §6).
+		r.failed = errors.Join(divergence, applyErr)
+		return r.failed
+	}
+	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
-		var divergence error
-		if r.divergence != nil {
-			divergence = r.divergence
+		if recorder.found && safe != nil {
+			divergence = nil
 		}
 		r.failed = errors.Join(divergence, safe, issue)
 	}
 	if applyErr == nil {
 		return r.failed
+	}
+	if walk.found && issue != nil || problem == nil && recorder.met {
+		// The handler's error carries the recorder's failure, whose
+		// diagnostic is already reported, or may hold an error that
+		// panicked in that failure, so only the recorder's report is
+		// returned (ADR 0027 §6).
+		return errors.Join(r.failed, missing)
 	}
 	return errors.Join(r.failed, applyErr)
 }

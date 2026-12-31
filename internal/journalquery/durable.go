@@ -52,7 +52,7 @@ func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
 		if errors.As(err, &damage) {
 			message += fmt.Sprintf(" at line %d", damage.Line)
 		}
-		return Journal{}, withheldError{message, err}
+		return Journal{}, unverifiedError{withheldError{message, err}}
 	}
 	// A log's header states no span (ADR 0027), so Header stays zero.
 	loaded := Journal{Name: name, LogHeader: recovery.Header, Recovery: &recovery}
