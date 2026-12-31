@@ -670,6 +670,14 @@ screener response has no `sector` field, or in which either
 source's stocks map to no Morningstar sector at all: a renamed column or vocabulary is an
 outage to fix, not a month of unlabelled stocks.
 
+At download, verification and replay, every Nasdaq row must have a
+nonblank text `symbol`. At least one row must have a `sector` field.
+An individual row can omit it or supply `null` or empty text for no label.
+Any other value must be text. A bad row stops the download before either
+new file is installed. Verification and replay also reject duplicate JSON
+fields anywhere in the IWV file, including the outer document and its
+`record` object, even if the last values match the digest.
+
 The iShares file is read from the address the fund page's own Download link
 gives (`.../ishares-russell-3000-etf/latest-holdings.csv`). The older
 `.ajax?fileType=csv` address began answering with the fund's web page instead
@@ -692,6 +700,12 @@ latest session"). A rerun checks existing recordings and fetches only missing
 sources. If both recordings pass, the check succeeds even after the window closes.
 When it asks both and one fails, it records neither, so the other is asked
 for again too.
+
+For both sources, verification and replay require the recorded URL to use
+HTTPS on `www.ishares.com` or `api.nasdaq.com`, as for the final download
+after redirects. The fetch time must be inside the session's window and
+match the writer's whole-second UTC format exactly, for example
+`2026-03-27T22:00:00Z`.
 
 #### A recorded retraction with a bad fetch time
 
@@ -1693,7 +1707,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
   session's recording path cannot be looked up or does not resolve to a
   regular file, or the job cannot verify the digest, kind, source, session,
-  fetch window or layout of the holdings text or screener rows.
+  fetch window or layout of the holdings text or screener rows. Reasons
+  include `invalid screener row`, `the screener response has no 'sector' field`,
+  `duplicate field` or `expected an object holding a "record"` for IWV,
+  and `has an invalid source URL` or `has fetch time ...` for a bad header.
   Stop every data timer (`ti-data.timer` and each `ti-data@*.timer`) at once.
   Listing the session in the manifest does not clear the stop. Each firing
   for the latest settled session checks its recordings again. Even after
@@ -1703,6 +1720,18 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   show the owner the file and the reason for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
+- `cannot list sector recordings in ...` or `invalid sector recording name ...`
+  means the job could not read the whole directory or found a filename
+  outside the exact date format. Follow the sector recording stop above.
+- `... cannot be looked up (...)` means a grouped or universe file lookup
+  failed. `... is missing despite labels from both sources` means a session
+  that should have a universe lacks one. Stop every data timer, keep the
+  recordings unchanged and show the owner the named path.
+- `cannot read recordings for the stream` means the encoder could not read
+  its inputs. `without_universe does not match the temporary stream` means
+  the missing snapshots differ from the omissions the job would record.
+  Publication stops. Stop every data timer and show the owner the error
+  with the recordings unchanged.
 - "the sector labels of ... are not recorded yet": there is no file from
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. (A single bad morning shows

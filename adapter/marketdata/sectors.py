@@ -34,8 +34,10 @@ after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
 """
+import contextlib
 import csv
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -45,7 +47,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import nyse_calendar, record
+from . import massive, nyse_calendar, record
 from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
 from .steps import SETTLE, MissingData, _now, require_settled, utc_stamp
 
@@ -143,17 +145,29 @@ def parse_iwv(text):
     return as_of, _unambiguous(rows)
 
 
-def parse_nasdaq(body):
-    """{symbol: sector} from the screener's JSON response."""
-    rows = (body.get("data") or {}).get("rows") if isinstance(body, dict) else None
-    if not rows or not all(isinstance(r, dict) and r.get("symbol") for r in rows):
-        raise Unusable("the screener response has no rows of symbols")
-    if not any("sector" in r for r in rows):
+def _nasdaq_rows(rows):
+    """Check each screener row at fetch, verification and replay (docs/manual/market-data.md, "Encoding").
+    Exhaust the rows to check that the source still supplies a sector field."""
+    has_sector = False
+    for row in rows:
+        if (not isinstance(row, dict) or not massive._text(row.get("symbol"))
+                or (row.get("sector") is not None and not isinstance(row["sector"], str))):
+            raise Unusable("invalid screener row")
+        has_sector |= "sector" in row
+        yield row
+    if not has_sector:
         # As for the iShares column: a renamed field is refused, not read as
         # no label for every row.
         raise Unusable("the screener response has no 'sector' field")
+
+
+def parse_nasdaq(body):
+    """{symbol: sector} from the screener's JSON response."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+        raise Unusable("the screener response has no rows of symbols")
     out = {}
-    for r in rows:
+    for r in _nasdaq_rows(data["rows"]):
         _put(out, norm(r["symbol"]), (r.get("sector") or "").strip())
     return _unambiguous(out)
 
@@ -237,7 +251,8 @@ class RefusedRecording(record.Corrupt):
 
 
 def recording_day(name, kind):
-    """Require the writer's exact name so aliases cannot tie on replay (manual, Market data, "Encoding")."""
+    """Require the writer's exact name so aliases cannot tie on replay
+    (docs/manual/market-data.md, "A job for the IRAs")."""
     try:
         day = dt.date.fromisoformat(name[len(kind) + 1:-len(".json")])
     except (TypeError, ValueError):
@@ -255,10 +270,16 @@ def _check_header(path, kind, day, rec):
     if (source is None or not isinstance(rec, dict) or rec.get("kind") != kind or rec.get("source") != source
             or rec.get("session") != day.isoformat()):
         raise RefusedRecording("{} has the wrong recording kind, source or session".format(path))
-    if not isinstance(rec.get("url"), str) or not rec["url"].strip():
-        raise RefusedRecording("{} has no source URL".format(path))
+    try:
+        valid_url = isinstance(rec.get("url"), str) and _is_source(rec["url"])
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise RefusedRecording("{} has an invalid source URL".format(path))
     try:
         fetched = dt.datetime.strptime(rec.get("fetched_at"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        if utc_stamp(fetched) != rec["fetched_at"]:
+            raise ValueError
     except (TypeError, ValueError):
         raise Backdated("{} has fetch time {!r}".format(path, rec.get("fetched_at"))) from None
     start, until = _window(day)
@@ -283,16 +304,10 @@ def verify_recording(path, kind):
         day = recording_day(os.path.basename(path), kind)
         if kind == "sectors-nasdaq":
             rec = {}
-            has_sector = False
-            for row in record.stream_checked(path, rec, key="rows"):
-                if (not isinstance(row, dict) or not isinstance(row.get("symbol"), str) or not row["symbol"].strip()
-                        or (row.get("sector") is not None and not isinstance(row["sector"], str))):
-                    raise RefusedRecording("{} has an invalid screener row".format(path))
-                has_sector |= "sector" in row
-            if not has_sector:
-                raise RefusedRecording("{} has no screener rows with a sector field".format(path))
+            for _ in _nasdaq_rows(record.stream_checked(path, rec, key="rows")):
+                pass
         else:
-            rec = record.read(path)
+            rec = read_iwv(path)
         _check_header(path, kind, day, rec)
         if kind == "sectors-iwv":
             if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
@@ -352,10 +367,29 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     return [record.write(directory, rec) for rec, _ in fetched]
 
 
+def read_iwv(path, f=None):
+    """Reject repeated fields before checking the IWV digest (docs/manual/market-data.md, "Encoding").
+    Use the encoder's open file when it has checked the listing."""
+    with (open(path, "rb") if f is None else contextlib.nullcontext(f)) as source:
+        try:
+            doc = json.loads(source.read().decode("utf-8"), object_pairs_hook=massive._unique_fields)
+            if not isinstance(doc, dict) or "record" not in doc:
+                raise ValueError('expected an object holding a "record"')
+            digest = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
+        except (ValueError, RecursionError) as e:
+            raise RefusedRecording("{} is not a recording: {}".format(path, e)) from None
+    if digest != doc.get("sha256"):
+        raise RefusedRecording("{} fails its digest or layout check".format(path))
+    return doc["record"]
+
+
 def read_nasdaq(path, f=None):
     """Read the screener with the same checks as restart (manual, Market data, "Memory the data job needs")."""
     rec = {}
-    rec["rows"] = list(record.stream_checked(path, rec, key="rows", file=f))
+    try:
+        rec["rows"] = list(_nasdaq_rows(record.stream_checked(path, rec, key="rows", file=f)))
+    except Unusable as e:
+        raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     return rec
 
 
@@ -383,7 +417,7 @@ def latest(directory, kind, session, max_age_days=7, paths=None, read=None):
         raise MissingData("the latest {} recording, {}, is more than {} days before {}".format(
             kind, best[0], max_age_days, session))
     if read is None:
-        read = read_nasdaq if kind == "sectors-nasdaq" else record.read
+        read = read_nasdaq if kind == "sectors-nasdaq" else read_iwv
     rec = read(best[1])
     _check_header(best[1], kind, best[0], rec)
     return rec

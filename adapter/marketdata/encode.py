@@ -321,16 +321,18 @@ def _read_listed(directory, name, listing, *, grouped_day=None):
     since the listing was taken)."""
     path = os.path.join(directory, name)
     if name.startswith("grouped_"):
-        def streamed(path, f=None):
+        def binary_reader(path, f=None):
             return history.read_grouped(path, grouped_day, f, gap=Gap)
     elif name.startswith("sectors-nasdaq_"):
-        streamed = sectors.read_nasdaq
+        binary_reader = sectors.read_nasdaq
+    elif name.startswith("sectors-iwv_"):
+        binary_reader = sectors.read_iwv
     else:
-        streamed = None
+        binary_reader = None
     if listing is None:
-        return streamed(path) if streamed else record.read(path)
+        return binary_reader(path) if binary_reader else record.read(path)
     try:
-        f = open(path, "rb", buffering=0) if streamed else open(path)
+        f = open(path, "rb", buffering=0) if binary_reader else open(path)
     except FileNotFoundError:
         raise Conflict("{} disappeared during the encode".format(name)) from None
     with f:
@@ -339,7 +341,7 @@ def _read_listed(directory, name, listing, *, grouped_day=None):
             if (st.st_ino, st.st_size, st.st_mtime_ns) != listing[name]:
                 raise Conflict("{} changed during the encode".format(name))
         check()
-        rec = streamed(path, f) if streamed else record.read_open(f, path)
+        rec = binary_reader(path, f) if binary_reader else record.read_open(f, path)
         check()
     return rec
 
