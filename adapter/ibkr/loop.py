@@ -215,6 +215,7 @@ from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID
                    _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
+from wire import marketdata_module
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
@@ -229,6 +230,7 @@ from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SN
                       mark_unavailable_record, read_account, read_marks, reconciliation_record, resolve_contracts)
 
 log = logging.getLogger("ibkr")
+engine_log = marketdata_module("engine_log")
 
 # The adapter's name in every input it sends (event.AdapterIBKR; ADR 0025
 # point 3).
@@ -447,6 +449,20 @@ def _holdings(reading):
     reading (account.account_tags), its settled cash, which a settlement moves too (ADR 0019: one cutoff). A Boost
     reading holds no settled cash, so its comparison is unchanged."""
     return reading.positions, reading.open_orders, reading.balances.get(TOTAL_CASH), reading.balances.get(SETTLED_CASH)
+
+
+def _content_conflict(ident):
+    return OutboxInvalid(
+        "the outbox entry {} carries other content than the input the engine committed under "
+        "that ID; it is neither sent nor struck off: a person decides which is right "
+        "(docs/manual/paper-trading.md)".format(_shown_id(ident)))
+
+
+def _check_committed_content(entry, committed):
+    """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
+    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
+                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
+        raise _content_conflict(entry["id"])
 
 
 def _next_entry(entries):
@@ -1619,11 +1635,8 @@ class AdapterLoop:
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
         # records later is judged at the top of the next turn.
         check_while_running(self.pending, self.outbox, self.delivery)
-        # First, whatever the link does: a margin reading is never sent late,
-        # nor counted as a delivery waiting (_waiting_deliveries).
-        self.margin.drop_unsent()
-        self.urgent.drop_unsent()
-        # Nor does an open episode's page wait for a link or a reading
+        self._drop_unsent()
+        # An open episode's page never waits for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
         self._incomplete.judge_clock()
         self.conn.maintain()
@@ -1645,6 +1658,38 @@ class AdapterLoop:
         # committed (urgent_snapshot).
         if self.urgent.step(self._urgent_held, self._session_reading):
             self._drain()
+
+    def _drop_unsent(self):
+        """Check all leftover readings and extra snapshot inputs before striking any in this turn.
+
+        Index the outbox, which refuses repeated IDs, and walk every commit
+        under each ID. A later match cannot clear an earlier disagreement
+        (docs/manual/ibkr-adapter.md, "Never late").
+        """
+        saved = self.outbox.load_texts()
+        entries = [entry for entry, _ in saved]
+        readings = self.margin.unsent(entries)
+        snapshots = self.urgent.unsent(entries)
+        ids = {e["id"] for e in readings + snapshots}
+        if not ids:
+            return
+        candidates = {e["id"]: text for e, text in saved if e["id"] in ids}
+        matched = set()
+        for committed in read_engine_log(self._engine_log_path, verify_chain=True).inputs:
+            if committed.id in candidates:
+                # Apply the log reader's exact-number check to the original
+                # outbox text too. Rounding can hide a cash difference (ADR 0019).
+                try:
+                    entry = engine_log.exact_loads(candidates[committed.id])
+                except engine_log.Inexact:
+                    raise _content_conflict(committed.id) from None
+                _check_committed_content(entry, committed)
+                matched.add(committed.id)
+        self.outbox.strike_all(list(candidates))
+        if readings:
+            self.margin.dropped([e["id"] for e in readings], matched)
+        if snapshots:
+            self.urgent.dropped([e["id"] for e in snapshots], matched)
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""
@@ -3176,19 +3221,24 @@ class AdapterLoop:
                     raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
                                         "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                 if entry["id"] in settled_ids:
-                    # Settled as left by an earlier run, or recorded behind
-                    # an input so settled: never sent. An ordinary or batch
-                    # entry under a settled input's ID is struck only when it
-                    # is that input, under every line settling it; any other
-                    # content is neither struck nor sent: a person decides
-                    # which is right (ADR 0025 point 3; ADR 0027, the restart
-                    # model; docs/manual/redelivery.md, "What can go wrong").
-                    # Checked before the batch drop and the committed check,
-                    # so neither removes it first.
+                    # Never send an earlier run's settled entry. Under a
+                    # settled input's ID, an ordinary or batch entry must
+                    # match every line settling that input. A listed entry
+                    # must match the whole saved copy, even a stream's
+                    # envelope. The reader allows just one listing per ID
+                    # and never also as an input. Stop on disagreement before
+                    # the strike, batch drop or committed check (ADR 0025
+                    # point 3; ADR 0027, the restart model;
+                    # docs/manual/redelivery.md, "What can go wrong").
                     if "envelope" not in entry and not all(self._is_settled_copy(entry, e["input"]) for e in settled
                                                            if e["input"]["id"] == entry["id"]):
                         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
                         raise OutboxInvalid("outbox {} differs from .run-ended, kept unsent: {}{}".format(
+                            _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                    if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"]
+                               if listed["id"] == entry["id"]):
+                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                        raise OutboxInvalid("outbox {} differs from .run-ended (listed), kept unsent: {}{}".format(
                             _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
@@ -3223,14 +3273,7 @@ class AdapterLoop:
                         # sent on either; it is read again.
                         continue
                 if committed is not None:
-                    # Type for type, as JSON: a false the engine committed
-                    # as 0 is other content (docs/manual/paper-trading.md).
-                    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
-                                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
-                        raise OutboxInvalid(
-                            "the outbox entry {} carries other content than the input the engine committed under "
-                            "that ID; it is neither sent nor struck off: a person decides which is right "
-                            "(docs/manual/paper-trading.md)".format(entry["id"]))
+                    _check_committed_content(entry, committed)
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue

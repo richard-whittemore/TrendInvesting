@@ -48,8 +48,8 @@ and one still urgent then raises a new alarm there, whose sale is sized from
 that same snapshot.
 
 While anything is to go first (held) it waits, and is still owed. What it
-records is sent in the turn that read it; one still in the outbox at a later
-turn or start is dropped (drop_unsent), as a margin reading is: sent late it
+records is sent in the turn that read it. A later turn or start drops unsent
+inputs after the saved-input checks, as for a margin reading. Sent late it
 would size a sale from old figures. Only its own two inputs are dropped, known
 by type, ID and what _record writes in them together (urgent_input); anything
 else whose ID ends as theirs does stops the adapter at the outbox guard, and a
@@ -247,7 +247,14 @@ class UrgentSnapshots:
             self._judge = True
 
     def drop_unsent(self):
-        """Strike an extra snapshot an earlier turn or start left in the outbox, but an input awaiting its reply.
+        """At start, strike the leftover extra snapshot inputs before the first read."""
+        left = [e["id"] for e in self.unsent(self._outbox.load())]
+        if left:
+            self._outbox.strike_all(left)
+            self.dropped(left)
+
+    def unsent(self, entries):
+        """Every leftover extra snapshot input but the one awaiting its reply.
 
         That one was sent, so it is asked for again byte for byte as any
         input is (ADR 0027 section 4). Only an entry urgent_input finds to be
@@ -262,23 +269,32 @@ class UrgentSnapshots:
         reached only for an entry appended between the two.
         """
         left = []
-        for e in self._outbox.load():
+        for e in entries:
             try:
                 if urgent_input(e, "outbox"):
-                    left.append(e["id"])
+                    left.append(e)
             except UrgentIdentityUnclear as err:
                 raise OutboxInvalid("outbox {} entry {} cannot be judged: {}".format(
                     self._outbox.path, _shown(e.get("id")), err)) from None
         if not left:
-            return
+            return []
         waiting = self._pending.load()
         if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
             raise OutboxInvalid("the pending input has no usable ID, so no extra full snapshot is struck beside it")
-        left = [i for i in left if waiting is None or waiting["id"] != i]
-        if left:
-            self._outbox.strike_all(left)
+        return [e for e in left if waiting is None or waiting["id"] != e["id"]]
+
+    @staticmethod
+    def dropped(ids, committed=()):
+        # A long ID can lose its distinguishing suffix when shown. Only the
+        # snapshot can release the sale (ADR 0019, amended 2026-12-15).
+        repeats = ["{} {}".format("snapshot" if i.endswith(ID_SUFFIX) else "reconciliation", _shown(i))
+                   for i in ids if i in committed]
+        unsent = [_shown(i) for i in ids if i not in committed]
+        if repeats:
+            log.info("ibkr extra full snapshot dropped copies already committed: %s", ", ".join(repeats))
+        if unsent:
             log.warning("ibkr extra full snapshot dropped unsent: %s was not sent when it was read; %s",
-                        ", ".join(left), _NEXT)
+                        ", ".join(unsent), _NEXT)
 
     def step(self, held, read):
         """Take and record the extra snapshot owed, if one is; True once it is in the outbox, for the caller to send.

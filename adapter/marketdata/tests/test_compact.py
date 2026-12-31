@@ -348,6 +348,17 @@ class OneSessionAtATimeTest(unittest.TestCase):
             encode.iter_encode(self.tmp.name, FIRST, D(2026, 11, 30), IDENTITY, required=["SPY", "IEF"],
                                optional=[], ranker=FakeRanker())
 
+    def test_a_compact_only_argument_without_a_ranker_is_refused(self):
+        # Fail closed: a check or omission the caller relies on is never silently dropped.
+        checked = []
+        for kw in ({"check_listing": checked.append}, {"without_universe": [D(2026, 11, 27)]},
+                   {"retracted_through": D(2026, 11, 30)}, {"skipped": []}):
+            with self.subTest(argument=next(iter(kw))):
+                with self.assertRaises(ValueError):
+                    encode.iter_encode(self.tmp.name, FIRST, D(2026, 11, 30), IDENTITY, required=["SPY", "IEF"],
+                                       optional=[], universe_members=True, **kw)
+        self.assertEqual(checked, [])
+
 
 # A recorded fixture for the compact stream's bytes: sixteen months of
 # universe sessions (the first twenty grouped only), so the last four

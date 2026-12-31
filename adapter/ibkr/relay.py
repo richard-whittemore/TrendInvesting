@@ -164,6 +164,7 @@ reconciliation runbook's recovery settles it.
 from collections import Counter, namedtuple
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import math
@@ -650,6 +651,50 @@ class _StatedTwice(ValueError):
         self.name = name
 
 
+def _run_ended_text(entry, path):
+    """A settlement as its one line in the run-ended record: keys sorted, no spaces (PendingInput.record_run_ended).
+
+    resolve_run_ended encodes the line once, before it sets anything aside,
+    and appends that text, so the line written is the one it checked
+    (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+    AGENTS.md rule 5).
+    """
+    return _encoded(entry, path, entry["input"].get("id"), sort_keys=True, separators=(",", ":"))
+
+
+def _owner_read(read, path):
+    """read(), with a pending file JSON cannot read one way refused as ResolveRefused naming path.
+
+    The owner command refuses, before any write, a file the decoder cannot
+    read (malformed, an integer past the interpreter's digit limit, nesting
+    past its recursion limit), so no traceback escapes it (fail closed,
+    AGENTS.md rule 5; docs/manual/redelivery.md, "Who runs the commands").
+    OutboxInvalid and ResolveRefused, which are ValueErrors, already carry
+    their own reason and pass through as they are.
+    """
+    try:
+        return read()
+    except (OutboxInvalid, ResolveRefused):
+        raise
+    except (ValueError, RecursionError) as err:
+        raise ResolveRefused("{} cannot be read as JSON: {}; this command changed nothing: check it against the "
+                             "engine's logs and the adapter's folder before starting".format(path, err)) from err
+
+
+_JSON_TYPE = ((type(None), "null"), (bool, "true or false"), (list, "an array"), (str, "a string"),
+              ((int, float), "a number"), (dict, "an object"))
+
+
+def _json_type(value):
+    """The JSON name of a decoded value, for a refusal that never prints the value itself.
+
+    The value may hold an account number, so a refusal names its kind only
+    (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+    AGENTS.md rule 5).
+    """
+    return next(name for kind, name in _JSON_TYPE if isinstance(value, kind))
+
+
 def _encoded(value, path, input_id=None, ids=None, **options):
     """value as JSON text, or FileNotEncodable naming path and the input, before anything is opened or written.
 
@@ -797,6 +842,10 @@ def _handover_json(text, location):
         raise HandoverRecordInvalid(_stated_twice(location, err)) from None
     except ValueError as err:
         raise HandoverRecordInvalid("{} is not JSON: {}".format(location, err)) from None
+    except RecursionError:
+        # A record nested past the decoder's depth is refused by name,
+        # never a traceback (fail closed, AGENTS.md rule 5).
+        raise HandoverRecordInvalid("{} is too deeply nested to read as JSON".format(location)) from None
 
 
 class Outbox:
@@ -1362,10 +1411,16 @@ class PendingInput:
         _check_settlement_ownership(self.run_ended_path, entries)
         return [entry for _, entry in entries]
 
-    def record_run_ended(self, entry):
-        """Append one settled input durably; never removed, so it is never sent or journalled again."""
-        text = _encoded(entry, self.run_ended_path, entry["input"].get("id"), sort_keys=True,
-                        separators=(",", ":"))
+    def record_run_ended(self, entry, text=None):
+        """Append one settled input durably; never removed, so it is never sent or journalled again.
+
+        text, when given, is entry already encoded by _run_ended_text, and is
+        what is appended: resolve_run_ended encodes the settlement before it
+        sets anything aside, so the line written is the one it checked
+        (docs/manual/redelivery.md, "Who runs the commands").
+        """
+        if text is None:
+            text = _run_ended_text(entry, self.run_ended_path)
         with open(self.run_ended_path, "a", encoding="utf-8") as f:
             f.write(text + "\n")
             f.flush()
@@ -2985,7 +3040,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     nothing changed) when run as root or as any user but the one
     that owns the adapter's files (`sudo -u ti-trader` on the server),
     while an adapter holds the pending file, an empty
-    reason, no input awaiting its reply, another input than the one
+    reason, no input awaiting its reply, a pending file that is there but
+    holds no input object (null included: only a missing file is no input)
+    or that cannot be read as JSON at any read before the first write, a
+    pending input whose type is not a string, a settlement too deeply
+    nested to encode or read back, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
@@ -3026,7 +3085,16 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         raise ResolveRefused("a reason is required: it is kept with the settlement")
     held, inspected = _lock_for_owner(pending, "settles an earlier run's input")
     try:
-        waiting = pending.load_for_owner(inspected)
+        waiting = _owner_read(lambda: pending.load_for_owner(inspected), pending.path)
+        # Only a pending file that is absent reads as no input: one that is
+        # there and holds anything but an object (null included) is not one
+        # the adapter wrote, so it never stands for a settled input (fail
+        # closed, AGENTS.md rule 5).
+        if inspected is not None and not isinstance(waiting, dict):
+            raise ResolveRefused(
+                "the pending file {} holds {}, not an input object: it is not as the adapter writes it; this "
+                "command changed nothing: check it against the engine's logs and the adapter's folder before "
+                "starting".format(pending.path, _json_type(waiting)))
         if waiting is None:
             # A stop after the clear and before the notice is printed: the
             # input's own settlements still name what they set aside, so each
@@ -3039,6 +3107,14 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if waiting.get("id") != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
                                  "names".format(waiting.get("id"), input_id))
+        # run_ended refuses a settlement whose input type is not a string at
+        # every later start, so none is written (fail closed, AGENTS.md
+        # rule 5).
+        if not isinstance(waiting.get("type", ""), str):
+            raise ResolveRefused(
+                "the pending input {} in {} has a type that is not a string ({}): it is not as the adapter writes "
+                "it; this command changed nothing: check it against the engine's logs and the adapter's folder "
+                "before starting".format(input_id, pending.path, _json_type(waiting["type"])))
         # Read strictly before anything is recorded or struck: a refusal
         # record the adapter cannot read is never removed when the input is
         # settled, so it refuses the settlement (ADR 0026, note of
@@ -3054,15 +3130,16 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
             return checked
 
-        ended = _earlier_run(pending, engine_log_path, unchanged())
+        ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path))
         if ended is None:
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
                 "from that run, never settled as run ended; start the adapter".format(input_id, engine_log_path))
-        if ended.run is None:
+        if not _is_text(ended.run):
             # The adapter records the run before it saves the input, so a
-            # settlement here would name no run, and run_ended refuses such
-            # a line at every later start (fail closed, AGENTS.md).
+            # settlement here would name no run (an empty one is none), and
+            # run_ended refuses such a line at every later start (fail
+            # closed, AGENTS.md).
             raise ResolveRefused(
                 "input {} has no record of the run it was sent to ({} is missing or names another input): the "
                 "adapter records it before it saves the input, so the pending file is not as the adapter writes "
@@ -3151,7 +3228,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("nothing is settled: {}".format(unread))
         named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
-        settlement = None
+        settlement = text = None
         if input_id not in recorded or behind or unnamed:
             settlement = {
                 "input": waiting, "refused": RUN_ENDED, "reason": reason, "run": ended.run,
@@ -3161,20 +3238,33 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             if unnamed:
                 settlement["set_aside"] = unnamed
             # Encoded before anything is set aside, recorded or struck, so a
-            # pending file holding NaN or an infinity refuses the settlement
-            # with nothing changed (fail closed, AGENTS.md).
-            for report in behind:
-                _encoded(report, outbox.path, report["id"])
-            _encoded(waiting, pending.path, input_id)
-            _encoded(settlement, pending.run_ended_path)
+            # pending file holding NaN or an infinity, or a value too deeply
+            # nested to encode, refuses the settlement with nothing changed
+            # (fail closed, AGENTS.md). The settlement's line is encoded here
+            # once, as record_run_ended writes it, and that text is the one
+            # appended; it is read back as run_ended reads it first, so a
+            # line too deeply nested to read is never written either.
+            target = outbox.path
+            try:
+                for report in behind:
+                    _encoded(report, target, report["id"])
+                target = pending.path
+                _encoded(waiting, target, input_id)
+                target = pending.run_ended_path
+                text = _run_ended_text(settlement, target)
+                _strict_loads(text)
+            except RecursionError:
+                raise ResolveRefused("this command changed nothing: {} would hold a value too deeply nested to "
+                                     "encode or read; check it against the engine's logs and the adapter's folder "
+                                     "before starting".format(target)) from None
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
-        unchanged()
+        _owner_read(unchanged, pending.path)
         if malformed:
             outbox.set_aside(malformed_texts)
         if settlement is not None:
-            pending.record_run_ended(settlement)
+            pending.record_run_ended(settlement, text=text)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
@@ -3257,14 +3347,16 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     Refuses (ResolveRefused, nothing changed) an empty reason, no name or the
     adapter's own, a run as root or as any user but the one that owns the
     adapter's files (as retire), while an adapter holds the pending file,
-    while the engine's instance lock beside engine_log_path is held, or
-    missing (_ended_instance), an input
-    awaiting its reply sent to another run, nothing to settle from
+    an engine instance lock beside engine_log_path that is missing, busy,
+    cannot be inspected or locked, or is not the same single regular file
+    when locked and just before writing (_ended_instance, ADR 0019), an
+    input awaiting its reply sent to another run, nothing to settle from
     (no input awaiting its reply and no decision recorded), and, with no
     input awaiting its reply, a log whose run is not the run the adapter's
     decisions last record (PendingInput.record_decision), which is the run
-    that ended (fail closed, AGENTS.md). now, the clock
-    the settlement is stamped from, defaults to the time now.
+    that ended (fail closed, AGENTS.md). The two lock checks cannot detect
+    a replacement before open or after the last check. now, the clock the
+    settlement is stamped from, defaults to the time now.
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with each settlement and carried into the approval")
@@ -3284,7 +3376,8 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     try:
         ended = _ended_instance(engine_log_path)
         try:
-            return _settle_ended_run(pending, inspected, decisions, engine_log_path, by, reason, (now or _utc_now)())
+            return _settle_ended_run(pending, inspected, decisions, engine_log_path, ended, by, reason,
+                                     (now or _utc_now)())
         finally:
             os.close(ended)
     finally:
@@ -3292,47 +3385,78 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
 
 
 def _ended_instance(engine_log_path):
-    """A shared lock on the instance lock beside the durable log at engine_log_path, as an open descriptor, proving its engine no longer runs.
+    """Return the shared instance lock descriptor or refuse settlement (ADR 0019).
 
-    The engine holds an exclusive lock on ENGINE_LOCK in its state folder,
-    the folder of its -log, for as long as it runs, whatever log it writes, a
-    resume's new log included (cmd/engine lockInstance). So a lock that
-    cannot be shared is an instance whose run has not ended, and nothing is
-    settled for it (ResolveRefused; fail closed, AGENTS.md): its engine
-    could still be told of each order itself. A missing lock file is
-    refused too: every engine of this build creates it before its log, so a
-    folder without one was written by an engine that took no such lock,
-    whose end cannot be proved.
+    The engine creates ENGINE_LOCK before its log and holds it exclusively
+    across the instance's logs, including a resume's new log (cmd/engine
+    lockInstance). Without that file the run's end cannot be proved.
+    Check its identity here just after locking and again in _settle_ended_run
+    just before writing. The caller must hold the descriptor through the strike.
+    Never replace the file. Neither check detects a substitution before
+    open or after the last check.
     """
     path = os.path.join(os.path.dirname(engine_log_path), ENGINE_LOCK)
+    irregular = ("the engine's instance lock {} is not a regular file: whether the run of {} has ended cannot be "
+                 "proved, so nothing is settled".format(path, engine_log_path))
     try:
-        fd = os.open(path, os.O_RDONLY)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         raise ResolveRefused(
-            "the engine's instance lock {} does not exist: every engine of this build creates it beside its "
-            "durable logs and holds it while it runs, so without it whether the run of {} has ended cannot be "
-            "proved; nothing is settled, so each order's sale stays attempted in the fresh run: check IBKR and "
-            "sell by hand any sale still needed (docs/manual/redelivery.md)".format(path, engine_log_path)) from None
+            "the engine's instance lock {} does not exist. Without it the command cannot prove that the run of {} "
+            "has ended. This command neither creates nor withdraws a settlement, and any prior evidence that "
+            "applies still stands (docs/manual/redelivery.md).".format(path, engine_log_path)) from None
     except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise ResolveRefused(irregular) from err
         raise ResolveRefused("the engine's instance lock {} cannot be opened ({}): whether the run of {} has ended "
                              "cannot be proved, so nothing is settled".format(
                                  path, err.strerror or err, engine_log_path)) from None
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
+        try:
+            opened = os.fstat(fd)
+        except OSError as err:
+            raise ResolveRefused("the engine's instance lock {} cannot be inspected ({}): whether the run of {} has "
+                                 "ended cannot be proved, so nothing is settled".format(
+                                     path, err, engine_log_path)) from err
+        if not stat.S_ISREG(opened.st_mode):
+            raise ResolveRefused(irregular)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ResolveRefused("the engine of {} still runs (it holds the instance lock {}, in a resume's new log "
+                                 "too): that run has not ended, so nothing is settled for it; stop the engine "
+                                 "first".format(engine_log_path, path)) from None
+        except OSError as err:
+            raise ResolveRefused("the engine's instance lock {} cannot be locked ({}): whether the run of {} has ended "
+                                 "cannot be proved, so nothing is settled".format(
+                                     path, err.strerror or err, engine_log_path)) from None
+        _engine_lock_intact(fd, engine_log_path)
+    except BaseException:
         os.close(fd)
-        raise ResolveRefused("the engine of {} still runs (it holds the instance lock {}, in a resume's new log "
-                             "too): that run has not ended, so nothing is settled for it; stop the engine "
-                             "first".format(engine_log_path, path)) from None
-    except OSError as err:
-        os.close(fd)
-        raise ResolveRefused("the engine's instance lock {} cannot be locked ({}): whether the run of {} has ended "
-                             "cannot be proved, so nothing is settled".format(
-                                 path, err.strerror or err, engine_log_path)) from None
+        raise
     return fd
 
 
-def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, by, reason, now):
+def _engine_lock_intact(fd, engine_log_path):
+    """Require the shared lock to cover the one file at the engine's lock path (ADR 0019).
+
+    A refusal names the engine's state folder, not the adapter's, and says
+    nothing is settled or withdrawn (docs/manual/redelivery.md).
+    """
+    path = os.path.join(os.path.dirname(engine_log_path), ENGINE_LOCK)
+    unproved = ("whether the run of {} has ended cannot be proved, so nothing is settled or withdrawn; check the "
+                "engine's state folder {} (docs/manual/redelivery.md)".format(engine_log_path, os.path.dirname(path)))
+    try:
+        _lock_intact(fd, path)
+    except ResolveRefused as err:
+        raise ResolveRefused("the engine's instance lock {} changed, or is not a regular file with one link: "
+                             "{}".format(path, unproved)) from err
+    except OSError as err:
+        raise ResolveRefused("the engine's instance lock {} cannot be inspected ({}): {}".format(
+            path, err, unproved)) from err
+
+
+def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, ended, by, reason, now):
     log = os.path.basename(engine_log_path)
     run = run_identity(engine_log_path)
     waiting = pending.load_for_owner(inspected)
@@ -3433,6 +3557,8 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
     withdrawn = [(cid, why_not.get(cid, "its order is no longer one the ended run's records show never sent"))
                  for cid in mine if cid not in still]
     struck = {cid: _retirements_of(queued, cid) for cid in still}
+    # Even with no decisions to record, a withdrawal can rewrite the file (ADR 0019).
+    _engine_lock_intact(ended, engine_log_path)
     # The decision first: a stop before the file leaves an order settled
     # again on the next run from the same evidence, never one marked never
     # sent with no decision behind it.

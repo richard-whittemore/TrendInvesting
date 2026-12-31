@@ -1404,20 +1404,119 @@ func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
 // (alerts-and-dashboard.md, "Account numbers on the phone").
 var errCountOutOfRange = errors.New("repeat count out of range")
 
-// refusedCount reports a repeat count the next repeat cannot take: a negative
-// one would turn a due repeat into a first delivery, and the maximum int
-// would overflow on it (alerts-and-dashboard.md, "The delivery rules").
+// refusedCount rejects a negative count, which could delay a clock page or
+// turn a due repeat into a first delivery, and the maximum int, which would
+// overflow on increment (alerts-and-dashboard.md, "The delivery rules").
 func refusedCount(n int) bool { return n < 0 || n == math.MaxInt }
 
-// nextCount is the count after one more repeat, run or reminder of n. It
+// splitRepeats sets each refused count apart from those delivery uses, for
+// keepRefused to put back in every save (alerts-and-dashboard.md, "The
+// delivery rules").
+func splitRepeats(counts map[string]int) (repeats, refused map[string]int) {
+	repeats, refused = map[string]int{}, map[string]int{}
+	for k, n := range counts {
+		if refusedCount(n) {
+			refused[k] = n
+		} else {
+			repeats[k] = n
+		}
+	}
+	return repeats, refused
+}
+
+// trackerAside sets the issue tracker aside for a host record holding a
+// refused count under it, as the account's state does: a repeat counted from
+// the start finds its comment already posted and would record as delivered a
+// reminder never sent. Its records are kept, the other channels still page,
+// and the error names the channel (ADR 0019, "Alerting": fail closed;
+// alerts-and-dashboard.md, "The delivery rules").
+func trackerAside(refused map[string]int, senders []sender, setAside []channelFault) ([]sender, []channelFault, error) {
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(refused)), func(k string) bool { return deliveryChannel(k) == issuesChannel }) ||
+		!slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+		return senders, setAside, nil
+	}
+	fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf("its repeat count in the host record is refused (%w), so it is sent nothing until the count is corrected", errCountOutOfRange)}
+	senders = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == issuesChannel })
+	return senders, append(slices.Clip(setAside), fault), fmt.Errorf("reporter: the %s channel is set aside: %w", issuesChannel, fault.err)
+}
+
+// errNotAnObject is a host record that is not one well-formed JSON object.
+// The decoder's own text is not quoted, as it can quote the record's keys.
+var errNotAnObject = errors.New("not a well-formed JSON object")
+
+// countMembersValid refuses a host record with a null or duplicate count
+// member, since the decoder could read a count the record does not hold.
+// It matches names as the decoder does, case-insensitively for top-level
+// fields and exactly for map keys under "repeats". Older records may omit
+// count members (alerts-and-dashboard.md, "The delivery rules").
+func countMembersValid(raw []byte, names ...string) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return errNotAnObject
+	}
+	fields := append([]string{"repeats"}, names...)
+	members := map[string]bool{}
+	for dec.PeekKind() != '}' {
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return errNotAnObject
+		}
+		rawName := tok.String()
+		i := slices.IndexFunc(fields, func(field string) bool { return strings.EqualFold(field, rawName) })
+		if i < 0 {
+			if err := dec.SkipValue(); err != nil {
+				return errNotAnObject
+			}
+			continue
+		}
+		name := fields[i]
+		if members[name] {
+			return fmt.Errorf("count member %q named twice", name)
+		}
+		members[name] = true
+		if dec.PeekKind() == 'n' {
+			return fmt.Errorf("count member %q is null", name)
+		}
+		if name != "repeats" || dec.PeekKind() != '{' {
+			if err := dec.SkipValue(); err != nil {
+				return errNotAnObject
+			}
+			continue
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return errNotAnObject
+		}
+		counts := map[string]bool{}
+		for dec.PeekKind() != '}' {
+			tok, err := dec.ReadToken()
+			if err != nil {
+				return errNotAnObject
+			}
+			if counts[tok.String()] {
+				return errors.New("a repeat count named twice")
+			}
+			counts[tok.String()] = true
+			if dec.PeekKind() == 'n' {
+				return errors.New("a repeat count is null")
+			}
+			if err := dec.SkipValue(); err != nil {
+				return errNotAnObject
+			}
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return errNotAnObject
+		}
+	}
+	return nil
+}
+
+// nextCount advances a repeat, run, reminder or clock failure count. It
 // keeps every written count below math.MaxInt, the value refusedCount
 // refuses: a count at math.MaxInt-1, the largest accepted, stays there
 // rather than becoming one the next firing refuses, so the state stays
 // readable and a due page is still sent (ADR 0019, "Alerting": a page is
 // never withheld; alerts-and-dashboard.md, "The delivery rules"). Below the
-// cap it is n+1, a negative n included: the host clock and Gateway states
-// are read without refusedCount, so a damaged count there advances as it
-// always has.
+// cap it is n+1, a negative n included.
 func nextCount(n int) int {
 	if n >= math.MaxInt-1 {
 		return math.MaxInt - 1
@@ -1524,13 +1623,7 @@ func splitState(path string, raw []byte) (firingState, error) {
 		return firingState{}, unreadableState(path, err)
 	}
 	maps.Copy(st.sent, d.Sent)
-	for k, n := range d.Repeats {
-		if refusedCount(n) {
-			st.refused[k] = n
-			continue
-		}
-		st.repeats[k] = n
-	}
+	st.repeats, st.refused = splitRepeats(d.Repeats)
 	maps.Copy(st.baselines, d.Baselines)
 	return st, nil
 }

@@ -66,6 +66,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   adjustment flag and each bar's New York date at fetch and replay.
   Before publishing a [Momentum stream](docs/manual/market-data.md#a-job-for-the-iras),
   the job checks sector recordings across the full seven-day look-back.
+  It refuses a new stream if the encoder sees different sector files or
+  a different set of sessions without a universe.
   It applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
@@ -98,6 +100,22 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   first account state after configuration, if processing input 2 fails,
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
+  The Boost opening builder reads the handler and risk gate after a
+  successful dry bar or an approval. An accepted starting book supplies
+  both cash comparisons, even on a fresh run with a previous log. The
+  gate still has no snapshot. The bar or accepted approval must match
+  the run's configuration hash and full strategy version, including the
+  build. The builder refuses repeated or non-ASCII keys in the dry bar
+  and accepts only approvals recorded by the engine.
+  The builder stops before commit for a refused first dry bar, a recovered
+  decision or an incident still in force. It also stops if an accepted
+  approval lacks a new book with readable cash in `USD`, or if the
+  handler already tracks a watched, undecided or rejected order. Even
+  a margin reading that left the alarm clear rules out a fresh gate.
+  This builder covers input 2 only. If it cannot build the state,
+  the recorder stops without committing that input or delivering any
+  decisions, even a release triggered by a broker snapshot. Interleaved
+  runs keep separate logs even when both starts use `account-state:2`.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -362,7 +380,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   different inputs. Each later line for the same input and run must add an
   outbox entry or name a set-aside text new to that input.
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
-  why the same checks can also stop `resolve --run-ended`.
+  why the same checks can also stop `resolve --run-ended`. That command
+  also refuses, changing nothing, a pending file that is there but holds
+  no input object (`null` included) or cannot be read as JSON, a
+  pending input whose `type` is not a string or whose run record names
+  an empty run, and a settlement too deeply nested to write or read
+  back; only a missing pending file
+  counts as an input already settled. The line it appends is the one it
+  encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged
@@ -372,14 +397,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   reading it cannot judge, or an input whose ID ends as the extra full
   snapshot's do but which is not one of its two inputs as the adapter writes
   them (nor a retirement as the adapter queues one) stops the adapter with
-  the files intact. Every
-  turn while running checks the pending input and the outbox as saved
-  before that turn the same way, except that a zero is not refused, before
-  any cleanup or send; what the turn itself records is checked at the top
-  of the next turn. With a pending input waiting, that stop says to check
-  IBKR for orders it may already have released. At startup an unreadable
-  delivery record can stop the adapter before that warning. Check IBKR
-  for any orders a pending input may have released even then.
+  the files intact. Each turn checks the saved pending input and outbox
+  the same way before cleanup or sending, except that a zero is allowed.
+  The next turn checks what this turn records. If this check fails with
+  an input pending, the stop says to check IBKR for orders that input may
+  already have released. At startup an unreadable delivery record can stop
+  the adapter before that warning. Check IBKR for any orders a pending
+  input may have released even then.
+  Before dropping any queued margin reading or urgent snapshot input
+  during a run, the adapter checks them all against every input committed
+  under their IDs in this run's log. A disagreement (even one hidden by
+  rounding), an unreadable log or a broken record hash chain stops the
+  adapter with nothing dropped.
+  Exact repeats are dropped together. The pending ID stays for replay.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
   Before replay, it checks the pending ID and every input and outbox ID
@@ -490,7 +520,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   delivery times restores the reminder interval immediately, even for
   channels still waiting to send in that check.
   Acknowledge each [save warning](docs/manual/alerts-and-dashboard.md#paging-invariant)
-  by hand. For Boost's automatic sale back to 98%, a
+  by hand. A damaged count in the clock or Gateway record still lets the
+  check run and page; the count is kept and the firing fails afterwards
+  ([what to do](docs/manual/alerts-and-dashboard.md#the-reporter-itself)).
+  For Boost's automatic sale back to 98%, a
   refused venue report cannot mark the sale as filled or failed when
   the reporter has the engine's verdicts. Without them, a marked
   cancellation still raises a failure alert with no remaining quantity. The

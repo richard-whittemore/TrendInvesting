@@ -138,6 +138,7 @@ func TestFirstStateUnarmedApprovalOutcome(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := firstFixture(t, tc.strategy, "empty")
+			f.realBoost = tc.strategy == "boost"
 			at := mustAsOf(t, f.opts.asOf)
 			comp, err := compose(f.opts.configPath, f.opts.build, at)
 			startCheck(t, err)
@@ -176,6 +177,7 @@ func TestFirstStateUnarmedApprovalOutcome(t *testing.T) {
 // TestFirstState checks the startup group against a separate run without
 // the writer (ADR 0030 §1). Keep these registry and sink overrides serial.
 func TestFirstState(t *testing.T) {
+	t.Run("dry/boost", testDryBoostState)
 	for _, tc := range []struct{ name, strategy, variant string }{
 		{"rejected/boost", "boost", "empty"},
 		{"rejected/momentum", "momentum", "empty"},
@@ -198,7 +200,10 @@ func TestFirstState(t *testing.T) {
 			intact := f.drive(t, false, false)
 			control := intact
 			if reject {
+				// Inherited bases and sales still use the synthetic encoding control.
+				f.realBoost = tc.strategy == "boost" && tc.variant == "empty"
 				approved := f.drive(t, true, false)
+				f.realBoost = tc.strategy == "boost"
 				compareStartEntries(t, approved.entries[:len(intact.entries)], intact.entries)
 				control = f.drive(t, false, true)
 				compareStartEntries(t, control.entries, intact.entries[:2])
@@ -570,6 +575,7 @@ func TestFirstStateDetectsRefusedStartingCash(t *testing.T) {
 	for _, strategy := range []string{"boost", "momentum"} {
 		t.Run(strategy, func(t *testing.T) {
 			f := firstFixture(t, strategy, "empty")
+			f.realBoost = strategy == "boost"
 			got := f.drive(t, true, true)
 			d := got.entries[2].Envelope
 			s, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
@@ -595,6 +601,9 @@ func (f startFixture) checkFacts(t *testing.T, s event.AccountStatePayload, id s
 		if !emptyStartBooks(s.Book) {
 			t.Errorf("adopted a book from a refused approval: %+v", s.Book)
 		}
+	}
+	if f.realBoost {
+		checkBoostOpeningFacts(t, f, s, accepted)
 	}
 	if s.Start.ApprovalDisposition != disposition {
 		t.Errorf("approval disposition = %s, want %s", s.Start.ApprovalDisposition, disposition)

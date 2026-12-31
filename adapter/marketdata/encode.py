@@ -1027,7 +1027,8 @@ class _Runs:
 
 
 def _compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
-             max_sector_age_days, excluded, ranker, retracted_through=None, without_universe=(), skipped=None):
+             max_sector_age_days, excluded, ranker, retracted_through=None, without_universe=(), skipped=None,
+             check_listing=None):
     """The compact stream of encode, read one session at a time in three
     passes over the recordings, so memory holds one session's recordings,
     the closes of the names ranked at a decision whose window covers the
@@ -1055,12 +1056,17 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
     span (docs/manual/market-data.md, "Two recordings give different figures
     for one dividend"). Every pass reads only those recordings, so a
     recording written meanwhile is not read and one removed or replaced
-    meanwhile refuses the stream. Passes 1 and 2 run before this returns
+    meanwhile refuses the stream. ``check_listing``, when given, is called
+    on the full listing before the ``without_universe`` snapshots are
+    removed from it, so its caller can compare the universe recordings of
+    omitted days too (ADR 0027). Passes 1 and 2 run before this returns
     and raise what encode raises, in the
     order it raises them, so the generator only writes. The envelopes are
     byte for byte encode's own before it read this way (the recorded
     fixture in the compact stream's tests pins that)."""
     listing = list_recordings(directory)
+    if check_listing is not None:
+        check_listing(listing)
     # ADR 0027: replay only the snapshots published to the engine. Removing
     # these recordings before every pass also avoids reading their sector labels.
     for day in without_universe:
@@ -1333,7 +1339,7 @@ def _held_history(ticker, day, window, held, named, factors, closes, days, by_ti
 def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), optional=(),
                 universe_members=False, base=None, ahead=1, first_sequence=2, max_sector_age_days=7,
                 engine="momentum", excluded=None, ranker=None, retracted_through=None, without_universe=(),
-                skipped=None):
+                skipped=None, check_listing=None):
     """The envelopes of encode (same arguments), as an iterator for
     write_stream. A compact stream (with ``ranker``) is checked and ranked
     in full before this returns, so it fails as encode does and
@@ -1348,14 +1354,24 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
     never a change to the earlier one. ``without_universe`` (compact only)
     omits those sessions' universe recordings, including ones recorded after
     publication, so their snapshots and sector labels are never read.
+    ``check_listing`` lets the job check the compact encoder's single listing
+    before any pass (manual, Market data, "A job for the IRAs").
     ``skipped`` (compact only; a list, if given) is filled with each dividend
-    skipped for want of an exchange rate (_member_factors_from)."""
+    skipped for want of an exchange rate (_member_factors_from). Any of these
+    four without ``ranker`` raises ValueError: a check or omission the caller
+    relies on is never silently dropped (fail closed)."""
     if ranker is None:
+        given = [name for name, value in (("check_listing", check_listing), ("retracted_through", retracted_through),
+                                          ("skipped", skipped)) if value is not None]
+        if without_universe:
+            given.append("without_universe")
+        if given:
+            raise ValueError("{} applies to a compact stream only (it needs a ranker)".format(", ".join(given)))
         return iter(encode(directory, first, last, identity, required, optional, universe_members, base, ahead,
                            first_sequence, max_sector_age_days, engine, excluded))
     _, _, base = _check_request(first, last, required, optional, universe_members, base, ahead, engine, ranker)
     return _compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
-                    max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped)
+                    max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped, check_listing)
 
 
 def sync_stream(path, *, streams=None, removal=None):

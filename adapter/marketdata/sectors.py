@@ -292,7 +292,8 @@ def _check_header(path, kind, day, rec):
 
 
 def verify_recording(path, kind):
-    """Check an existing sector file without fetching missing sources (manual, Market data, "A job for the IRAs")."""
+    """Check an existing sector file and return its identity for comparison with encode.list_recordings
+    (manual, Market data, "A job for the IRAs")."""
     try:
         mode = os.stat(path).st_mode
     except OSError as e:
@@ -305,17 +306,20 @@ def verify_recording(path, kind):
     # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
     try:
         day = recording_day(os.path.basename(path), kind)
-        if kind == "sectors-nasdaq":
-            rec = {}
-            for _ in _nasdaq_rows(record.stream_checked(path, rec, key="rows")):
-                pass
-        else:
-            rec = read_iwv(path)
+        with open(path, "rb", buffering=0) as f:
+            st = os.fstat(f.fileno())
+            if kind == "sectors-nasdaq":
+                rec = {}
+                for _ in _nasdaq_rows(record.stream_checked(path, rec, key="rows", file=f)):
+                    pass
+            else:
+                rec = read_iwv(path, f)
         _check_header(path, kind, day, rec)
         if kind == "sectors-iwv":
             if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
                 raise RefusedRecording("{} has an invalid holdings layout".format(path))
             parse_iwv(rec["body"])
+        return st.st_ino, st.st_size, st.st_mtime_ns
     except (Unusable, Backdated, csv.Error, ValueError) as e:
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     except record.Corrupt as e:
