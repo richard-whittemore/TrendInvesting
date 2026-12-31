@@ -610,8 +610,13 @@ type Handler struct {
 	started    bool // a bar or session has been applied
 	recovered  bool
 	approved   bool
-	awaiting   bool // a fresh run: nothing but the approval is read until it is recorded
-	prelude    bool // an input other than the configuration and an approval has been read
+	// accepted is the identity of the exact approval applyApproval accepted,
+	// zero until then. A Boost opening states books only from those bytes
+	// (ADR 0030 §§1–2). It lives in memory: replay rebuilds it from the
+	// recorded approval (ADR 0030 §4).
+	accepted approvalIdentity
+	awaiting bool // a fresh run: nothing but the approval is read until it is recorded
+	prelude  bool // an input other than the configuration and an approval has been read
 	// recordedIncident is the incident an earlier run's recorded engine
 	// state restored, "" when none did (refuseUnstatedSale).
 	recordedIncident string
@@ -1148,8 +1153,18 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 		}
 	}
 	h.approved = true
+	h.accepted = approvalIdentity{id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload)}
 	h.latched = *p.Boost.Latched
 	return nil
+}
+
+// approvalIdentity names an approval by its input ID, schema version and
+// the hash of the exact bytes decoded, never the envelope's PayloadHash
+// field, which the handler does not validate (ADR 0030 §§1–2).
+type approvalIdentity struct {
+	id            string
+	schemaVersion uint32
+	payloadHash   string
 }
 
 // decodeApproval reads the owner's approval, refusing one that does not
