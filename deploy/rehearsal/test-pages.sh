@@ -71,5 +71,83 @@ if said=$(check_ira_data_page roth-ira "$(last_page)"); then wrong "a page witho
 reset
 if said=$(check_ira_data_page trad-ira "$(last_page)"); then wrong "a missing page was accepted"; fi
 
+# Maintenance windows (docs/manual/alerts-and-dashboard.md). The stand-in
+# logs issue creation and reminder comments separately from label changes.
+# shellcheck source=deploy/rehearsal/maintenance-window.sh
+. "$here/maintenance-window.sh"
+reports=$probe
+record=$reports/unit-failures.json
+key="unit-failed:ti-data.service/0123456789abcdef0123456789abcdef"
+issues='POST /gh/repos/owner/repo/issues'
+comment="$issues/12/comments"
+reset
+printf '%s\n' "$issues" "$comment" >"$probe/posts.github"
+window_baseline
+echo "$issues/12/labels" >>"$probe/posts.github"
+(check_window_pages 0 "label change") || wrong "counted a label change"
+echo "$comment" >>"$probe/posts.github"
+if (check_window_pages 0 "hold") >/dev/null; then wrong "missed a comment during a hold"; fi
+post /rehearsal "ti-data.service failed"
+post /1/messages.json 'priority=2'
+if (check_window_pages 1 "release") >/dev/null; then wrong "accepted a comment instead of an issue"; fi
+echo "$issues" >>"$probe/posts.github"
+if (check_window_pages 1 "repeat") >/dev/null; then wrong "missed a duplicate reminder"; fi
+printf '%s\n' "$issues" "$comment" "$issues" >"$probe/posts.github"
+
+# The stand-in omits a receipt, so keepReceipt records the noReceipt
+# sentinel (cmd/reporter/receipts.go). Only keys in the delivery list count.
+channels="\"ntfy|$key\",\"pushover|$key\",\"github-issues|$key\""
+receipt="receipt:pushover:-:1793200000:operational|$key"
+delivery() {
+  printf '%s\n' "$1" >"$record"
+  check_window_delivery ti-data.service "$key" operational
+}
+valid="{\"keys\":[$channels,\"$receipt\"]}"
+held_entry="\"held:2026-10-30T10:00:00Z|$key\":\"2026-10-30T09:55:00Z\""
+if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
+if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
+for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
+    "${valid/keys/other}" "${valid/receipt:/cancel:receipt:}" "${valid/:-:/::}" "${valid/:-:/:bad!:}" \
+    "${valid/1793200000/bad}" "${valid/operational/capital-safety}" "$valid trailing" \
+    "{\"keys\":[$channels,\"$receipt-other\"]}" "{\"keys\":[$channels],\"other\":\"$receipt\"}" \
+    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry}}" \
+    "{\"keys\":[$channels,\"$receipt\"],\"sent\":{$held_entry},\"sent\":{}}" \
+    "{\"keys\":[$channels,\"$receipt\"],\"repeats\":{\"held:old|$key\":1}}"; do
+  if (delivery "$bad") >/dev/null 2>&1; then wrong "accepted invalid delivery $bad"; fi
+done
+
+# cmd/reporter/maintenance.go dates a hold by its value. The reporter
+# must have advanced that time for the same failed invocation.
+hook_at=2026-10-30T09:55:00.123456789Z
+hold() {
+  printf '{"keys":[],"sent":{"held:2026-10-30T10:00:00Z|%s":"%s"}}\n' "$1" "$2" >"$record"
+}
+hold "$key" "$hook_at"
+expect "hook timestamp" "$hook_at" "$(held_at "$key")"
+for at in "$hook_at" 2026-10-30T09:55:00Z invalid; do
+  hold "$key" "$at"
+  if held_at "$key" "$hook_at" >/dev/null 2>&1; then wrong "accepted a stale or invalid refresh at $at"; fi
+done
+hold "$key-other" 2026-10-30T09:55:01Z
+if held_at "$key" "$hook_at" >/dev/null 2>&1; then wrong "accepted a different invocation's refresh"; fi
+hold "$key" 2026-10-30T09:55:01Z
+expect "reporter refresh" 2026-10-30T09:55:01Z "$(held_at "$key" "$hook_at")"
+
+# The oneshot can fail after writing its record (ti-unit-failed@.service).
+instances() { echo 1; }
+systemctl() {
+  case "$*" in
+    "show -p ActiveState --value test.service") echo "$stub_state" ;;
+    "show -p Result --value test.service") echo "$stub_result" ;;
+    *) return 1 ;;
+  esac
+}
+stub_state=inactive
+stub_result=success
+if ! (wait_hook 1 test.service); then wrong "refused a successful hook"; fi
+if (stub_state=failed wait_hook 1 test.service) >/dev/null; then wrong "accepted a failed hook"; fi
+stub_result=exit-code
+if (wait_hook 1 test.service) >/dev/null; then wrong "ignored a failed hook result"; fi
+
 test "$failures" = 0 || { echo "$failures failure(s)" >&2; exit 1; }
 echo "pages tests passed"

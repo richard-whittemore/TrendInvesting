@@ -4079,3 +4079,11 @@ nor that nothing was analysed ("Its log", above).
   `TestCostsAsAShareOfAverageNetLiquidation`.
 - `deploy/rehearse.sh`, which installs the programs in a clean Ubuntu
   container and runs the reporter with its unit's own command line.
+  In the systemd container, the maintenance drill checks that the failure
+  hook succeeds and the reporter refreshes the hold on the same failed
+  data job without notifying anyone. The first firing after the window
+  closes must page ntfy and Pushover and open one GitHub issue. The next
+  firing must send nothing, including no reminder comment. For an engine
+  failure the drill also checks the recorded hold time against the New York
+  session hours. A capital-safety hold fails the drill even if the clock
+  crossed a session boundary while the hook or reporter ran.
