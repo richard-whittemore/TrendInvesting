@@ -75,8 +75,14 @@ def handle(handler, method, body, log):
         elif issue is not None and sub is None and method == "GET":
             status, out = 200, _issue_json(issue)
         elif issue is not None and sub is None and method == "PATCH":
-            issue["state"] = json.loads(body or b"{}").get("state", issue["state"])
-            status, out = 200, _issue_json(issue)
+            # Only the close the reporter makes (cmd/reporter/issues.go,
+            # CloseIssue) is applied; any other field is refused, never dropped.
+            change = json.loads(body or b"{}")
+            if set(change) <= {"state", "state_reason"}:
+                issue["state"] = change.get("state", issue["state"])
+                status, out = 200, _issue_json(issue)
+            else:
+                status, out = 422, {"message": "Validation Failed: the stand-in applies only state"}
         elif issue is not None and sub == "comments" and method == "GET":
             status, out = 200, [{"body": c, "user": {"id": SELF_ID}} for c in issue["comments"]]
         elif issue is not None and sub == "comments" and method == "POST":
@@ -105,14 +111,23 @@ def record_page(stream, endpoint, body):
     stream.write(json.dumps([endpoint, body.decode()]) + "\n")
 
 
+MARKER_PREFIX = "<!-- ti-alert-key:"
+
+
 def open_alert(issue, number, key):
-    """Check the original incident by number and key (cmd/reporter/issues.go, issueMarker)."""
-    marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+    """Check the original incident by number and key (cmd/reporter/issues.go, issueMarker).
+
+    The reporter reads an issue's first marker (markerIn), so the body must
+    carry exactly one, on a line of its own, and it must be this key's.
+    """
+    marker = MARKER_PREFIX + hashlib.sha256(key.encode()).hexdigest() + " -->"
     labels = {label["name"] for label in issue["labels"]}
+    body = issue["body"]
     return (
         issue["number"] == number and issue["state"] == "open"
         and "alert" in labels and "alert-resolved" not in labels
-        and marker in issue["body"].splitlines()
+        and body.count(MARKER_PREFIX) == 1
+        and marker in body.splitlines()
     )
 
 

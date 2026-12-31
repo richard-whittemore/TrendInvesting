@@ -83,13 +83,16 @@ comment="$issues/12/comments"
 reset
 # UnitFailedAlert supplies the ntfy and GitHub bodies, and pushoverPage
 # leads with the title (internal/report/unit_failed.go, cmd/reporter/notify.go).
+# page_records ntfy-body pushover-title pushover-message github-title github-body:
+# the unit each part of the three pages names.
 page_records() {
   printf '["/rehearsal","The unit %s is failed as of now."]\n' "$1"
-  printf '["/1/messages.json","title=host:+%s+failed&message=host:+%s+failed"]\n' "$data" "$2"
-  printf '["/gh/repos/owner/repo/issues","{\\"title\\":\\"host: %s failed\\",\\"body\\":\\"The unit %s is failed as of now.\\"}"]\n' "$data" "$3"
+  printf '["/1/messages.json","title=host:+%s+failed&message=host:+%s+failed"]\n' "$2" "$3"
+  printf '["/gh/repos/owner/repo/issues","{\\"title\\":\\"host: %s failed\\",\\"body\\":\\"The unit %s is failed as of now.\\"}"]\n' "$4" "$5"
 }
 data=ti-data.service
-page_records "$data" "$data" "$data" >"$probe/posts.pages"
+right() { page_records "$data" "$data" "$data" "$data" "$data"; }
+right >"$probe/posts.pages"
 printf '%s\n' "$issues" "$comment" >"$probe/posts.github"
 window_baseline
 echo "$issues/12/labels" >>"$probe/posts.github"
@@ -115,18 +118,20 @@ delivery() {
 }
 valid="{\"keys\":[$channels,\"$receipt\"]}"
 held_entry="\"held:2026-10-30T10:00:00Z|$key\":\"2026-10-30T09:55:00Z\""
-for target in ntfy pushover github; do
-  page_records "$data" "$data" "$data" >"$probe/posts.pages"
+for target in ntfy pushover-title pushover github-title github; do
+  right >"$probe/posts.pages"
   case $target in
-    ntfy) page_records wrong.service "$data" "$data" ;;
-    pushover) page_records "$data" wrong.service "$data" ;;
-    github) page_records "$data" "$data" wrong.service ;;
+    ntfy) page_records wrong.service "$data" "$data" "$data" "$data" ;;
+    pushover-title) page_records "$data" wrong.service "$data" "$data" "$data" ;;
+    pushover) page_records "$data" "$data" wrong.service "$data" "$data" ;;
+    github-title) page_records "$data" "$data" "$data" wrong.service "$data" ;;
+    github) page_records "$data" "$data" "$data" "$data" wrong.service ;;
   esac >>"$probe/posts.pages"
   if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted a misdirected $target page"; fi
 done
-page_records "$data" "$data" "$data" >"$probe/posts.pages"
+right >"$probe/posts.pages"
 if (delivery "$valid") >/dev/null 2>&1; then wrong "accepted only earlier bodies"; fi
-page_records "$data" "$data" "$data" >>"$probe/posts.pages"
+right >>"$probe/posts.pages"
 if ! (delivery "$valid"); then wrong "refused the stand-in receipt"; fi
 if ! (delivery "${valid/:-:/:abc123:}"); then wrong "refused an alphanumeric receipt"; fi
 for bad in "${valid/ntfy|/other|}" "${valid/pushover|/other|}" "${valid/github-issues|/other|}" \
@@ -182,6 +187,7 @@ restart_case() (
   local fault=$1 engine=ti-engine@boost.service hook=ti-unit-failed@ti-engine@boost.service.service
   local starts=0 waited=no
   : >"$reports/hook-instances"
+  : >"$reports/engine-shows"
   instances() { awk "END {print NR}" "$reports/hook-instances"; }
   run_of() {
     if test "$fault" = stale; then printf '%032d\n' 1; else printf '%032d\n' "$starts"; fi
@@ -200,8 +206,13 @@ restart_case() (
         if test "$starts" = 2 && test "$fault" = accepted; then return 0; fi
         return 1 ;;
       "show -p ActiveState --value $engine")
-        if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi ;;
-      "show -p ActiveState --value $hook") echo inactive ;;
+        # A query that fails is no reading, whatever it printed.
+        echo >>"$reports/engine-shows"
+        if test "$fault" = "inactive-$starts"; then echo inactive; else echo failed; fi
+        test "$fault" != "query-$(awk "END {print NR}" "$reports/engine-shows")" ;;
+      "show -p ActiveState --value $hook")
+        echo inactive
+        test "$fault" != hook-query ;;
       "list-jobs --no-legend --no-pager $hook")
         if test "$fault" = queued; then echo "17 $hook start waiting"; fi ;;
       *) fail "unexpected systemctl $*" ;;
@@ -211,7 +222,7 @@ restart_case() (
   test "$starts $waited" = "2 yes"
 )
 restart_case ok || wrong "refused a second failed start without a new hook"
-for fault in inactive-1 inactive-2 accepted stale repeat queued; do
+for fault in inactive-1 inactive-2 accepted stale repeat queued query-1 query-2 query-3 hook-query; do
   if restart_case "$fault" >/dev/null; then wrong "accepted invalid failed restart: $fault"; fi
 done
 

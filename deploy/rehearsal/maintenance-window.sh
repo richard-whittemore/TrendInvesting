@@ -349,16 +349,31 @@ wait_hook() {
 }
 
 # A resolve-only sample error is soft (cmd/reporter/unitfailed.go, unitStep).
-# Silence counts only if this firing queried the same still-failed run.
+# Silence counts only if this firing queried the same still-failed run, got
+# an answer report.ParseSystemdShow accepts whole (each line trimmed, blank
+# lines skipped, every other line a property name, '=' and a value, no
+# property twice), and logged no sampling error for the data job.
 second_data_firing() {
-  local run=$1 sample=$reports/data-sample
+  local run=$1 sample=$reports/data-sample firing log
   rm -f "$sample" || fail "cannot clear the previous reporter sample"
   systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
-  awk -F= -v run="$run" '
-    $1 == "ActiveState" { states++; failed = ($0 == "ActiveState=failed") }
-    $1 == "InvocationID" { ids++; same = ($0 == "InvocationID=" run) }
-    END { exit !(states == 1 && failed && ids == 1 && same) }
-  ' "$sample" || fail "the second reporter firing did not sample failed ti-data.service/$run"
+  awk -v run="$run" '
+    { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
+    line == "" { next }
+    {
+      eq = index(line, "=")
+      key = substr(line, 1, eq - 1)
+      if (eq == 0 || key !~ /^[A-Za-z_][A-Za-z0-9_]*$/ || key in props) { bad = 1; next }
+      props[key] = substr(line, eq + 1)
+    }
+    END { exit !(!bad && props["ActiveState"] == "failed" && ("InvocationID" in props) && props["InvocationID"] == run) }
+  ' "$sample" || fail "the second reporter firing did not sample failed ti-data.service/$run in an answer the reporter reads whole: $(cat "$sample")"
+  firing=$(systemctl show -p InvocationID --value ti-reporter@boost.service) || fail "cannot read the second reporter firing's invocation"
+  [[ $firing =~ ^[0-9a-f]{32}$ ]] || fail "invalid reporter invocation: $firing"
+  log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+  if awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { found = 1 } END { exit !found }' <<<"$log"; then
+    fail "the second reporter firing could not sample ti-data.service: $log"
+  fi
 }
 
 # rehearse_data_hold: the data job's failure is operational at every hour
@@ -378,6 +393,8 @@ $ondata
 
 [Service]
 Type=oneshot
+# systemd disables a oneshot's start timeout by default; bound it.
+TimeoutStartSec=20s
 ExecStart=/bin/sh -c 'echo "ti-data: HTTP 403 for session 2026-10-23, marker-W" >&2; exit 1'
 UNIT
   install -D -m 0755 /deploy/rehearsal/data-sample.sh "$stand/systemctl"
@@ -396,14 +413,25 @@ UNIT
 # Exercise both ways a hold ends (docs/manual/alerts-and-dashboard.md,
 # "Maintenance windows"). Allow the expiry hook its full 15-second deadline.
 data_window() {
-  local mode=$1 marker=$2 duration=10m before until_time data_run key held left original
+  local mode=$1 marker=$2 duration=10m before until_time data_run key held left original rc=0 result
   if test "$mode" = expiry; then duration=20s; fi
   before=$(instances)
   window_baseline
   ti-maintenance start "$duration" >/dev/null || fail "ti-maintenance start failed"
-  original=$(cat "$marker") || fail "cannot read the data window"
+  # The marker's bytes as written, kept whole: a $(cat) copy drops trailing
+  # newlines and so would miss a reader that changed them.
+  original=$(mktemp) || fail "cannot make a copy of the data window"
+  cp "$marker" "$original" || fail "cannot read the data window"
   until_time=$(window_until "$marker") || fail "cannot read the data window's end"
-  if systemctl start ti-data.service 2>/dev/null; then fail "the stand-in data job did not fail"; fi
+  # The stand-in's own TimeoutStartSec= ends a stalled start inside 30 seconds;
+  # only its refusal (Result=exit-code) is the failure rehearsed.
+  timeout 30 systemctl start ti-data.service 2>/dev/null || rc=$?
+  case $rc in
+    0) fail "the stand-in data job did not fail" ;;
+    124) fail "systemctl start ti-data.service did not return within 30 seconds" ;;
+  esac
+  result=$(systemctl show -p Result --value ti-data.service) || fail "cannot read the data job's result"
+  test "$result" = exit-code || fail "the stand-in data job ended with Result=$result, not its refusal"
   wait_hook "$((before + 1))" ti-unit-failed@ti-data.service.service
   data_run=$(systemctl show -p InvocationID --value ti-data.service) || fail "cannot read the data job invocation"
   [[ $data_run =~ ^[0-9a-f]{32}$ ]] || fail "invalid data job invocation: $data_run"
@@ -422,7 +450,8 @@ data_window() {
       [[ $left =~ ^[1-9][0-9]?$ && $left -le 20 ]] || fail "no open expiry window after the hold: $left"
       sleep "$((left + 1))"
       ti-maintenance status | grep -qx 'maintenance window closed' || fail "the window did not expire"
-      check_window_pages 0 "before the first firing after expiry" ;;
+      check_window_pages 0 "before the first firing after expiry"
+      cmp -s "$marker" "$original" || fail "a reader removed or changed the expired marker before the release firing" ;;
     *) fail "unknown maintenance drill: $mode" ;;
   esac
   systemctl start ti-reporter@boost.service || fail "the reporter's firing after maintenance failed"
@@ -430,8 +459,9 @@ data_window() {
   second_data_firing "$data_run"
   check_window_pages 1 "second firing with the data job still failed"
   if test "$mode" = expiry; then
-    test "$(cat "$marker")" = "$original" || fail "a reader removed or changed the expired marker"
+    cmp -s "$marker" "$original" || fail "a reader removed or changed the expired marker"
   fi
+  rm -f "$original"
 }
 
 # rehearse_window_expiry: a window that expires on its own: nobody ends it,

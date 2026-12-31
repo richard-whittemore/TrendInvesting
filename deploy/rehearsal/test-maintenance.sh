@@ -67,24 +67,48 @@ if held_at "$hk" 2026-10-30T09:20:00Z >/dev/null 2>&1; then fail "held_at accept
 
 # Only the resolve-only query made by the second firing counts
 # (cmd/reporter/unitfailed.go, showUnit). A sample from the first is stale.
+# The answer is judged whole, as report.ParseSystemdShow judges it (a repeated
+# property or a line with no '=' voids it), and a sampling error the firing
+# logged for the data job means it decided nothing (unitStep: soft).
 sample_case() (
   local fault=$1 run=0123456789abcdef0123456789abcdef
+  local reporter_run=fedcba9876543210fedcba9876543210
   local sample=$reports/data-sample
   fail() { echo "FAIL: $*" >&2; exit 1; }
   printf 'ActiveState=failed\nInvocationID=%s\n' "$run" >"$sample"
   systemctl() {
-    test "$*" = "start ti-reporter@boost.service" || fail "unexpected start"
+    case "$*" in
+      "show -p InvocationID --value ti-reporter@boost.service")
+        if test "$fault" = no-firing; then echo; else echo "$reporter_run"; fi
+        return ;;
+      "start ti-reporter@boost.service") ;;
+      *) fail "unexpected systemctl $*" ;;
+    esac
     case $fault in
       skipped) return 0 ;;
       inactive) echo ActiveState=inactive >"$sample" ;;
       *) echo ActiveState=failed >"$sample" ;;
     esac
+    case $fault in
+      duplicate) printf 'SubState=failed\nSubState=dead\n' >>"$sample" ;;
+      malformed) echo 'SubState failed' >>"$sample" ;;
+      bad-name) echo 'Sub-State=failed' >>"$sample" ;;
+      *) echo '  SubState=failed  ' >>"$sample" ;;
+    esac
     if test "$fault" = other; then echo InvocationID=other; else echo "InvocationID=$run"; fi >>"$sample"
+  }
+  journalctl() {
+    test "$*" = "-q _SYSTEMD_INVOCATION_ID=$reporter_run -o cat --no-pager" || fail "unexpected journalctl $*"
+    echo "reporter: heartbeat sent"
+    if test "$fault" = soft; then
+      echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
+    fi
+    if test "$fault" = journal; then return 1; fi
   }
   second_data_firing "$run"
 )
 sample_case ok || fail "refused a fresh failed sample"
-for fault in skipped inactive other; do
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
 done
 
@@ -124,11 +148,15 @@ expiry_case() (
   systemctl() {
     case "$*" in
       "start ti-data.service") ti-maintenance is-open || fail "failure outside window"; return 1 ;;
+      "show -p Result --value ti-data.service")
+        if test "$fault" = timed-out; then echo timeout; else echo exit-code; fi ;;
       "show -p InvocationID --value ti-data.service") echo "$invocation" ;;
       "start ti-reporter@boost.service")
         if ti-maintenance is-open; then fail "reporter fired before expiry"; fi
         fired=$((fired + 1))
-        if test "$fault" = removed; then rm -f "$marker"; fi ;;
+        if test "$fault" = removed; then rm -f "$marker"; fi
+        # A trailing newline is a changed marker; a $(cat) snapshot hides it.
+        if test "$fault" = trailing; then printf '\n' >>"$marker"; fi ;;
       *) fail "unexpected systemctl $*" ;;
     esac
   }
@@ -147,6 +175,15 @@ expiry_case() (
   sleep() {
     test "$silent_hook" = yes || fail "no silent hook before expiry"
     if test "$fault" != early; then clock=$((clock + $1)); fi
+    if test "$fault" = touched; then printf '\n' >>"$marker"; fi
+  }
+  # The data job's start is bounded twice: the unit's TimeoutStartSec= and
+  # timeout(1) on systemctl. A stalled systemctl is status 124.
+  timeout() {
+    [[ $1 =~ ^[1-9][0-9]*$ ]] || fail "timeout without a bound: $*"
+    shift
+    if test "$fault" = hung && test "$*" = "systemctl start ti-data.service"; then return 124; fi
+    "$@"
   }
   check_window_delivery() {
     test "$fired $*" = "1 ti-data.service unit-failed:ti-data.service/$invocation operational" || fail "wrong release"
@@ -157,7 +194,7 @@ expiry_case() (
   test "$delivered" = yes
 )
 expiry_case ok || fail "refused a held data failure released at expiry"
-for fault in missing paged early removed; do
+for fault in missing paged early removed trailing touched hung timed-out; do
   if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
 done
 rm -f "$TI_MAINTENANCE_FILE"

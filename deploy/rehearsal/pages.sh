@@ -51,23 +51,28 @@ check_ira_data_page() {
 # (docs/runbooks/lightsail-deployment.md, "What was rehearsed, and what was not").
 # The caller resets the episode only before the first start.
 rehearse_failed_restart() {
-  local engine=$1 hook=$2 reports=$3 first second n jobs
+  local engine=$1 hook=$2 reports=$3 first second n jobs state
   n=$(($(instances) + 1))
   if systemctl start "$engine" 2>/dev/null; then fail "$engine started without its environment file"; fi
-  test "$(systemctl show -p ActiveState --value "$engine")" = failed || fail "$engine did not enter failed"
+  # Each state is read by a checked assignment: a failed query is no reading.
+  state=$(systemctl show -p ActiveState --value "$engine") || fail "cannot query $engine state after the first start"
+  test "$state" = failed || fail "$engine did not enter failed"
   first=$(run_of) || fail "cannot read the first refused invocation"
   [[ $first =~ ^[0-9a-f]{32}$ ]] || fail "invalid first refused invocation: $first"
   wait_hook "$n" "$hook"
   test "$(sed -n "${n}p" "$reports/hook-instances")" = "$engine $first" || fail "wrong hook for $engine $first"
-  test "$(systemctl show -p ActiveState --value "$engine")" = failed || fail "$engine was no longer failed before retry"
+  state=$(systemctl show -p ActiveState --value "$engine") || fail "cannot query $engine state before retry"
+  test "$state" = failed || fail "$engine was no longer failed before retry"
 
   if systemctl start "$engine" 2>/dev/null; then fail "the already-failed $engine started"; fi
-  test "$(systemctl show -p ActiveState --value "$engine")" = failed || fail "$engine did not stay failed"
+  state=$(systemctl show -p ActiveState --value "$engine") || fail "cannot query $engine state after retry"
+  test "$state" = failed || fail "$engine did not stay failed"
   second=$(run_of) || fail "cannot read the second refused invocation"
   [[ $second =~ ^[0-9a-f]{32}$ && $second != "$first" ]] || fail "no fresh refused invocation: $second"
   # A queued or activating hook may not yet have written its ExecStartPre line.
   jobs=$(systemctl list-jobs --no-legend --no-pager "$hook") || fail "cannot check jobs for $hook"
   test -z "$jobs" || fail "another hook was queued: $jobs"
-  test "$(systemctl show -p ActiveState --value "$hook")" = inactive || fail "$hook is not inactive"
+  state=$(systemctl show -p ActiveState --value "$hook") || fail "cannot query $hook state"
+  test "$state" = inactive || fail "$hook is not inactive"
   test "$(instances)" -eq "$n" || fail "the already-failed $engine started another hook"
 }
