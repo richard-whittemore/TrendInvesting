@@ -504,7 +504,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `refused input` for a different run, naming `configuration_hash` or `strategy_version` | The sender and engine disagree about the configuration, strategy, rules version or build. The engine stops without recording the exchange. The service journal shows the received and expected values even if the sender lost the reply. Long values are shortened for display. | Stop the sender and preserve the [pending file and outbox](redelivery.md). Check that the adapter reads the log belonging to the engine whose socket it uses. Compare the pending input with the log header and check the account, mode and build. Leave the adapter stopped if you cannot explain the difference. Follow the [restart instructions](restart.md) once the cause is clear. Never edit the pending input to make it match. |
 | `... was recorded at sequence N with incomplete decisions, so the run stops` and `emission K of event ... cannot be journalled` | The engine stops with an error even if a deadline or shutdown interrupted the reply. It releases **none** of that input's decisions and leaves no clean-stop mark. The durable log still holds the input and any valid decisions before the first invalid one. It has no separate record of the failure. | Stop the adapter, preserve the files and service output, and open an issue. Check orders and fills against IBKR before approving a [fresh run](restart.md). Do not infer delivery from that last group. Check any affected instruction or Flex input by hand. The run that failed leaves the failed input out of its delivery count and writes it no `.delivered` marker. A resume of that run does not get past the input: the same build replays it, fails the same way and refuses the resume ([restart](restart.md), `did not reproduce what the log records for it`), so the next run is a fresh one. An operator instruction is not delivered again: the fresh run finds its ID in the earlier log in the `-log` folder and then writes its `.delivered` marker, saying it is journalled in that earlier log. That marker shows the input is in a log, not that its decisions were released. A Flex ledger or cost record is delivered anew: a fresh run reads the Flex ledger and the costs file again and delivers every record in them. A Flex status is delivered as the reader's status file then stands, which is the failed input again only if the reader has not written since. Check them in the fresh run's log. A fresh run starts with its kill switch released, so check which switch is in force ([operator](operator.md#checking-the-switch)) and write a new instruction if it is not the one you want. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1`, or, when the disk failed, `engine: recording failed, so the run stops; recover the log to see where it ends` | The durable log could not be written (the disk is full, or failing), or the run reached one of its own limits (the records one run may hold, or the decisions one input may cause: ADR 0017); the text says which. It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Read [the stop sentence](restart.md#the-stop-sentence) first: it overrides this row, including its "takes precedence", when a stopping refusal is held or suspected. Free space (`df -h /var/lib/trend-investing`). After a disk failure, stop the adapter and recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)); the rest of this cell is for a limit. The adapter retries an unrecorded input with the sequence it first sent. If operator or Flex inputs were recorded before it in that exchange, that sequence is already taken: the engine's refusal to the adapter, in the adapter's log, says `recorded through sequence` and names the last one (the engine's own stop message does not). The resumed engine refuses the retry as out of order, and the adapter does not renumber it. Then stop the adapter, preserve its [pending file and outbox](redelivery.md), and open an issue. The log omits the failed input and a resumed run may stop the same way. Open an issue and approve a fresh run after reconciling the account. |
-| `the decisions committed for input ... cannot be delivered, so this engine's committed state can no longer be delivered, and no further decisions will be made` in the **adapter's** log | The engine committed an input's decisions, perhaps a release, but they break the numbering a reply needs (a decision numbered at or below the account states before it, or an account state that is not last), so it can never send them. It decides nothing more: every later input gets the same error and nothing is recorded, though the engine stays running. A different input sent under a committed ID, or a committed refusal, is refused alone and does not cause this. | Stop the adapter, then the engine, as the timeout row below says, and check every order at IBKR. Then start a fresh run you approve ([restart](restart.md)). Open an issue: the recorder should never commit such a group. |
+| `the decisions committed for input ... cannot be turned into a reply, so no further decisions will be made` in the **adapter's** log | The engine committed an input's decisions, perhaps a release, but they break the numbering a reply needs (a decision numbered at or below the account states before it, or an account state that is not last), or the reply cannot be encoded, so it can never send them. Whether this happens on the first reply or a repeat, the engine refuses every later input with the same error before applying or recording it. The engine stays running. A different input sent under a committed ID, or a committed refusal, is refused alone and does not cause this. | Stop the adapter, then the engine, as the timeout row below says, and check every order at IBKR. Then start a fresh run you approve ([restart](restart.md)). Open an issue: the recorder should never commit such a group. |
 | `the engine refused the input: timeout: ...` in the **adapter's** log (`journalctl -u ti-adapter-boost`), saying `decision abandoned` or `this decision's deadline passed while it was still running ...; no further decisions will be made` | A decision took longer than `-decision-timeout` (5 seconds). The engine can no longer vouch for its state, so it decides nothing more, though it stays running and prints nothing about it itself. The adapter stops with the input unanswered. | Read [the stop sentence](restart.md#the-stop-sentence) first: it overrides this row, including its "takes precedence", when a stopping refusal is held or suspected. Stop the adapter, then the engine, as two commands: `sudo systemctl stop ti-adapter-boost`, then `sudo systemctl stop ti-engine@boost` (for the Traditional IRA, `ti-adapter@trad-ira`, then `ti-engine@trad-ira`). If the first fails, stop there and read the adapter's log. Stopping only the engine is not enough: an order it has released waits in the adapter. Then start a fresh run you approve ([restart](restart.md)), and only then the adapter; if it stops saying the input `awaits its reply from an earlier engine run`, settle that as [paper trading](paper-trading.md), "What can go wrong", says. Open an issue: no decision should take that long. If the engine reports `with incomplete decisions`, `was given sequence N and not recorded` or `recording failed`, follow the matching row above. A recording failure still stops the run with an error during a timeout or shutdown. |
 | `ID <id> conflicts with the input in <log> at sequence <n>` | A different instruction or Flex record uses an ID already recorded. The run stops before applying it. | Stop the adapter and follow [When two inputs share an ID](#when-two-inputs-share-an-id). |
 | `a record delivered before ... took its ID at sequence N, so it is not applied and the run stops` | An instruction or Flex record took the adapter input's ID in this exchange. The engine keeps the records it made, skips the adapter input and stops. | Stop the adapter, preserve its [pending file and outbox](redelivery.md) and the source files, and open an issue. |
@@ -1115,10 +1115,10 @@ the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
 
-While the test engine is serving and has no stop pending, a request
-can repeat at the number sent or the number recorded. The close
-sent at 5 and recorded at 7 returns the same orders and client IDs at
-either number, even after a newer input. At 6 it gets only an ID
+While the test engine still remembers the number sent and has no stop
+pending, a request can repeat at that number or the number recorded.
+The close sent at 5 and recorded at 7 returns the same orders and client
+IDs at either number, even after a newer input. At 6 it gets only an ID
 conflict. For a refused order status sent at 3 and recorded at 5,
 asking at 3 returns the refusal with `sequence` set to 5 and explains
 the change. Asking at 5 omits both the explanation and the `sequence`
@@ -1138,16 +1138,29 @@ share, refuses a fill for an unknown order and accepts the remainder.
 The tests repeat and alter all three requests for buys and the final
 fill for sales, both immediately and after a later input. The recorded
 states still credit the first share and the remainder exactly once each.
-These are synthetic requests.
+In a separate buy test for each strategy, the same one-share execution
+arrives under a new input ID. The engine records a new group. The test
+builder marks the report `repeated`, names the first input and the
+released order, and adds no fill. Both strategies accept the exact
+remainder. The test then compares the strategy's books, including
+Momentum's buy budget, with a separate run that received each execution
+once. Boost refuses one more share because it would exceed the order
+quantity. Momentum refuses it because the order is already complete.
+In both cases the test builder records only that order as one the
+venue may have received.
+All these requests are synthetic.
 On conflicting content in a running account,
 [stop both programs and investigate](restart.md#the-stop-sentence).
 
 After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
-[The operator resume test](../../cmd/engine/operator_test.go)
-(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
-both ends of that range and rejects numbers outside it.
+Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
+(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) sends a
+request at 4 that the engine records at 5. Before the next restart,
+the test checks that 4 and 5 work and that 2, 3 and 6 are refused.
+After that restart it checks that 4 and 5 still work and that 1 and 6
+are refused. It does not try 2 or 3 again.
 [The Boost resume test](../../cmd/engine/redelivery_test.go)
 (`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
 the same order comes back without another release.
@@ -1157,6 +1170,18 @@ resumes a Boost log with no clean stop marker. Repeating the request
 reproduces the original adapter reply byte for byte. The durable log
 keeps its full decision numbering, including account states. After replay,
 only the next new observation reaches the handler and adds a group to the log.
+
+Also with the writer enabled, [`TestStateRedeliveryAfterResume`](../../cmd/engine/state_redelivery_test.go)
+resumes two logs through `resumeRun`. In the first, the close was sent
+and recorded at 6. Asking again at 6 returns the original reply byte
+for byte. In the second, an operator clearance and a Flex transfer
+shifted the close from 5 to 7. After resume, asking at 5, 6 or 7
+returns the original reply byte for byte. Asking at 4 or 8 gets only
+a conflict. The close's first decision is number 2 in both replies,
+stored as 6 in the first log and 7 in the second. Account state stays
+out of the reply. Changing the content under the same ID gets only a
+conflict. Neither a repeat nor a conflict applies the input again,
+builds another state, writes to the log or uses the next input number.
 
 [The crash replay tests](../../cmd/engine/state_crash_replay_test.go)
 run with the account state writer off and on. They copy the log just
@@ -1444,11 +1469,13 @@ checking that each order ID is a string. In each case the engine records
 no clearance and leaves the next instruction pending without a note.
 The log reads cleanly to its previous commit.
 
-Every processing failure in a wrapped or joined error must be non-nil,
-name the current input's ID and type, and agree on whether the engine
-refused or counted the input. The recorder uses the first processing
-failure for the mark reason. It keeps the original error and all its
-causes when it can inspect them safely.
+With account-state checks enabled, every processing failure must name
+the current input's ID and type, even on the opening configuration or
+a bar. If a wrapped or joined error contains several failures, they
+must agree on whether the engine refused or counted the input. When a
+mark is required, the first processing failure supplies its reason.
+The recorder keeps the original error and all its causes when it can
+inspect them safely.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are
@@ -1487,6 +1514,13 @@ mark fails the check, the journal keeps any earlier release and leaves
 out both the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.
+
+Suppose the engine emits a valid mark for a stopping refusal or a
+counted input that failed. If a later decision fails to stamp, the
+recorder reports the final mark as missing alongside the stamp error.
+For a plain stopping refusal with no typed processing failure, it also
+reports the missing final state. The journal keeps the valid mark, but
+only a fully stamped group can establish that it came last.
 
 If the engine applies an input successfully but cannot build the account
 state, the recorder stops and keeps the original error. This also applies

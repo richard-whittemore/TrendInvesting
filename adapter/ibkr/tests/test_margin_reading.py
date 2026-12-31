@@ -20,6 +20,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+import connection
 import margin_reading
 from engine_double import LoggedEngine, run_approval
 from engine_client import EngineRejected
@@ -34,7 +35,8 @@ from orders import NEW_YORK
 import relay
 from connection import NotConnected
 from relay import EngineUnavailable
-from snapshot import BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, AccountReading, broker_snapshot_record, read_account
+from snapshot import (BROKER_SNAPSHOT_TYPE, EXCESS, NET, OPEN_ORDERS, POSITIONS, RECONCILIATION_TYPE,
+                      AccountReading, broker_snapshot_record, read_account)
 from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, Money, SnapshotIncomplete
 
 VERSION = "boost/1.36.0+test"
@@ -278,11 +280,28 @@ class ReadingTests(unittest.TestCase):
         asked = self.asked()
         self.at(loop, 9, 40)
         self.assertEqual((self.asked(), loop.ready(), len(self.fake.called("connect"))), (asked, True, 1))
-        self.move(ny(WEDNESDAY, 9, 45))
+        self.move(ny(WEDNESDAY, 9, 44, 59))
         self.fake.callbacks.account_download_end(ACCOUNT)
         loop.step()
+        self.assertFalse(loop.conn.account_values_unended())
+        deadline = self.clock() + connection.ACCOUNT_VALUES_QUIET
+        # Judge successive ticks on either side of the late end's quiet deadline
+        # (ADR 0025 point 5). A missed tick is never tried again (ADR 0026 point 6).
+        self.wall = ny(WEDNESDAY, 9, 45)
+        self.clock.now = deadline - 0.001
+        loop.step()
+        self.assertEqual(self.asked(), asked)
         self.assertEqual(self.sent(), [], "its late end was just taken: the link is not quiet yet")
-        self.at(loop, 9, 50)
+        # Minutes pass on the wall but not on the monotonic clock: the quiet is
+        # measured on the monotonic clock alone, so this tick is refused too.
+        self.wall = ny(WEDNESDAY, 9, 50)
+        loop.step()
+        self.assertEqual((self.asked(), self.sent()), (asked, []), "the wall clock never ends the quiet")
+        self.wall = ny(WEDNESDAY, 9, 55)
+        self.clock.now = deadline + 0.001
+        loop.step()
+        self.assertEqual(self.fake.called("req_account_updates")[asked:],
+                         [("req_account_updates", True, ACCOUNT), ("req_account_updates", False, ACCOUNT)])
         self.assertEqual(len(self.sent()), 1)
 
     def test_a_download_ibkr_never_ends_stops_readings_until_the_link_is_made_again(self):
@@ -510,10 +529,7 @@ class ReadingTests(unittest.TestCase):
         loop = self.started()
         self.at(loop, 9, 35)
         loop.close()
-        again = self.loop()
-        again.start()
-        asked = self.asked()
-        self.clock.now += 5  # the start's own read is over
+        again, asked = self.restarted(self.wall)
         with self.assertLogs("ibkr", "INFO") as said:
             again.step()
         self.assertEqual(self.asked(), asked, "caught before the read")
@@ -527,7 +543,11 @@ class ReadingTests(unittest.TestCase):
         again = self.loop()
         again.start()
         asked = self.asked()
-        self.clock.now += 5
+        deadline = self.clock() + connection.ACCOUNT_VALUES_QUIET
+        self.clock.now = deadline - 0.001
+        self.assertFalse(again.conn.account_values_level())
+        self.clock.now = deadline + 0.001
+        self.assertTrue(again.conn.account_values_level())
         return again, asked
 
     def test_a_restart_inside_the_grace_minute_sends_no_second_reading_of_its_tick(self):
@@ -585,11 +605,7 @@ class ReadingTests(unittest.TestCase):
             self.assertTrue(read.called, "its released order's settlement was cut off")
             self.assertEqual(loop.pending.load()["type"], MARGIN_READING_TYPE, "settlement held, the input awaits")
             loop.close()
-            self.move(ny(WEDNESDAY, 9, 35, 20))
-            again = self.loop()
-            again.start()
-            asked = self.asked()
-            self.clock.now += 5
+            again, asked = self.restarted(ny(WEDNESDAY, 9, 35, 20))
             self.assertEqual(again.pending.load()["type"], MARGIN_READING_TYPE, "replayed at the start, still held")
             with self.assertLogs("ibkr", "INFO") as said:
                 again.step()
@@ -865,7 +881,50 @@ class ReadingTests(unittest.TestCase):
         self.assertLess(added, 100_000)
 
 
-class RealEngineTests(ScenarioTest):
+# Adapter steps a scenario keeps taking after its last expected effect.
+SETTLE_STEPS = 200
+
+
+class MarginScenarioTest(ScenarioTest):
+    def read_ticks(self, ticks, *, sale=False):
+        """Advance after the start's reconciliation and each committed reading (ADR 0025 point 5, ADR 0026 point 6)."""
+        s = self.s
+        reconciled = len(s.of(RECONCILIATION_TYPE))
+        clock = Clock()
+        settled = [0]
+
+        def sleep(seconds):
+            clock.now += seconds
+
+        def make_loop(*args, **kwargs):
+            # The CLI supplies a stop event, so Connection waits on it instead of sleeping.
+            kwargs["stop_event"].wait = sleep
+            return AdapterLoop(*args, monotonic=clock, sleep=sleep, **kwargs)
+
+        def until():
+            if not s.outbox_empty() or len(s.of(RECONCILIATION_TYPE)) == reconciled:
+                return False
+            committed = len(s.of(MARGIN_READING_TYPE))
+            self.assertLessEqual(committed, len(ticks), "a margin reading was committed beyond the expected ticks")
+            if committed == len(ticks):
+                if sale and not (s.gateway.placed and self.accepted()):
+                    return False
+                # Keep stepping after the last expected effect, so a second or a
+                # late sale in the same session is still seen by the caller.
+                settled[0] += 1
+                return settled[0] > SETTLE_STEPS
+            at, values = ticks[committed]
+            if s.clock.now() < at:
+                clock.now += connection.ACCOUNT_VALUES_QUIET + 0.001
+                s.gateway.summary = values
+                s.clock.set(at)
+            return False
+
+        with mock.patch("cli.AdapterLoop", make_loop):
+            self.assertEqual(s.adapter(until), 0, s.log_tail())
+
+
+class RealEngineTests(MarginScenarioTest):
     """The adapter's start command and the real engine, built here, on one clock (docs/manual/scenario-tests.md)."""
 
     def test_readings_move_the_real_engines_alarm_and_leave_the_sale_unspent(self):
@@ -875,18 +934,12 @@ class RealEngineTests(ScenarioTest):
         s.at(monday, 9, 59)
         healthy = list(s.gateway.summary)
         net = float(next(value for _, tag, value, _ in healthy if tag == "NetLiquidation"))
-        steps, moves = [0], [(ny(monday, 10), str(net / 10)), (ny(monday, 10, 5), str(net)),
-                             (ny(monday, 10, 10), "0.00")]
 
-        def until():
-            """Every 30 steps, by when the last read's quiet is over, move on to the next tick and its figure."""
-            steps[0] += 1
-            if steps[0] % 30 == 0 and moves:
-                at, excess = moves.pop(0)
-                s.gateway.summary = [(a, t, excess if t == "ExcessLiquidity" else v, c) for a, t, v, c in healthy]
-                s.clock.set(at)
-            return len(s.of(MARGIN_READING_TYPE)) == 3
-        self.assertEqual(s.adapter(until), 0, s.log_tail())
+        def balances(excess):
+            return [(a, t, excess if t == "ExcessLiquidity" else v, c) for a, t, v, c in healthy]
+
+        self.read_ticks([(ny(monday, 10), balances(str(net / 10))), (ny(monday, 10, 5), balances(str(net))),
+                         (ny(monday, 10, 10), balances("0.00"))])
         urgent, clear, zero = s.of(MARGIN_READING_TYPE)
         self.assertEqual(urgent["payload"]["net_liquidation"], net)
         self.assertEqual([(d["type"], d["payload"].get("level") or d["payload"].get("reason"))

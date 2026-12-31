@@ -327,8 +327,8 @@ type replyRun struct {
 // parsedLog is one durable log already recovered and matched against the
 // recorder's entries. Recovery is a pure function of the log bytes, so
 // identical bytes and identical entries need neither step again (ADR 0027
-// §§2 and 5). Its fields are never changed after they are stored: a cached
-// value stands only for the exact bytes and entries it was built from.
+// §§2 and 5). The stored bytes, entries and recovery are never mutated.
+// On a cache miss, recover replaces the whole value.
 type parsedLog struct {
 	raw      []byte
 	entries  []journal.Entry
@@ -524,7 +524,9 @@ func (r *replyRun) project(t *testing.T, req replyRequest) (event.Envelope, erro
 	if req.repeat {
 		prior = r.snapshot(t, journal.Committed{})
 	}
-	c, sent, ok, err := r.guard.answer(t.Context(), r.engine, r.rec, req.sent, r.inbox)
+	r.guard.mu.Lock()
+	defer r.guard.mu.Unlock()
+	c, sent, ok, err := r.guard.committedLocked(t.Context(), r.engine, r.rec, req.sent, r.inbox)
 	original := r.plan.original[req.at-1]
 	if !ok || !sent || c.Sent != req.sent.Sequence || c.Refusal != original.reason || (err != nil) != (original.reason != "" && !req.repeat) {
 		t.Fatalf("wrong answer for %s: %v", req.sent.ID, err)

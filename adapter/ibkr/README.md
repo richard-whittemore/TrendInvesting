@@ -41,6 +41,30 @@ At startup, with or without streams, the adapter checks the outbox first,
 then validates any [pending fill](../../docs/manual/ibkr-adapter.md#the-book-basis)
 on its own. A repeated field in the fill's payload stops the adapter
 before delivery resumes or the fill is replayed, leaving the file intact.
+At startup and on each drain, the adapter stops before replaying a pending
+input to the current run if `PENDING_FILE.run-ended` names its ID as a
+settled input or a listed outbox entry. The replay check rejects a lone
+surrogate in the pending ID or any of those settlement IDs. The drain's
+outbox check does the same for the chosen entry's ID and all those
+settlement IDs, even with no input pending. The engine reads a lone
+surrogate as the replacement character (U+FFFD), so two different IDs
+can name the same input. Check IBKR first and leave the adapter stopped
+([every stop](../../docs/manual/ibkr-adapter.md#every-stop-and-the-command-that-settles-it)).
+
+The startup and replay checks stop the adapter immediately if the
+settlement file reader (`run_ended`) rejects the file.
+Startup reads it when checking saved inputs, identifying settled orders
+(`settled_orders`) and rebuilding the report journal (`_journalled`).
+Reconciliation and a search of earlier logs also read it. The replay
+check reads it again just before the exchange. The drain's separate
+outbox check runs only if the drain reaches a nonempty outbox.
+Only the order-due check, run after an incomplete account read or a
+cut-off of an owed reconciliation, treats a rejected settlement file
+differently: there the adapter counts an order
+as due instead of stopping. A lone surrogate in an ID passes this reader
+and does not by itself make an order due. The adapter stops after three
+consecutive incomplete reads with an order due (`SNAPSHOT_ATTEMPTS`).
+
 The durable log is read by the one reader the data job shares,
 `adapter/marketdata/engine_log.py`, loaded by path (`wire.marketdata_module`).
 The whole paper day is rehearsed with the real engine

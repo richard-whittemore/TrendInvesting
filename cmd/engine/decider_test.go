@@ -412,11 +412,12 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 		return nil, nil
 	})
 	guard, engine, recorder := newTestWiring(t, handler)
+	decide := newDecider(guard, engine, recorder, "stub/1.0.0+test", "sha256:stub", nil)
 
 	abandonedCtx, cancel := context.WithCancel(context.Background())
 	firstErr := make(chan error, 1)
 	go func() {
-		_, _, _, err := guard.answer(abandonedCtx, engine, recorder, stubInputAt(t, "bar-1", 1), nil)
+		_, err := decide(abandonedCtx, stubInputAt(t, "bar-1", 1))
 		firstErr <- err
 	}()
 
@@ -441,7 +442,7 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	secondID := make(chan goroutineIDResult, 1)
 	go func() {
 		secondID <- goroutineID()
-		_, _, _, secondErr = guard.answer(context.Background(), engine, recorder, stubInputAt(t, "bar-2", 2), nil)
+		_, secondErr = decide(context.Background(), stubInputAt(t, "bar-2", 2))
 		close(secondDone)
 	}()
 
@@ -961,9 +962,10 @@ func TestWireGuardCloseWaitsForAnInFlightCall(t *testing.T) {
 		return nil, nil
 	})
 	guard, engine, recorder := newTestWiring(t, handler)
+	decide := newDecider(guard, engine, recorder, "stub/1.0.0+test", "sha256:stub", nil)
 
 	go func() {
-		_, _, _, _ = guard.answer(context.Background(), engine, recorder, stubInputAt(t, "bar-1", 1), nil)
+		_, _ = decide(context.Background(), stubInputAt(t, "bar-1", 1))
 	}()
 	select {
 	case <-entered:
