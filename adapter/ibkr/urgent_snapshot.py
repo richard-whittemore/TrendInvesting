@@ -60,8 +60,9 @@ and the sale waits for the next scheduled snapshot.
 A read that fails is logged and nothing more. It writes no incomplete-read
 record and ends none, so ADR 0025's stops and pages are judged by their own
 reads alone. An engine that refuses either input stops the adapter, as any
-refusal does (engine_client.EngineRejected): the input stays pending, and
-every start asks for it again and stops again until a person settles it.
+refusal does (engine_client.EngineRejected). The input stays pending.
+While either input remains queued, startup stops before replay
+(docs/manual/ibkr-adapter.md, "Never late").
 """
 import json
 import logging
@@ -206,6 +207,16 @@ def _shown(ident):
     return _shown_name(ident) if _is_text(ident) else "no usable ID"
 
 
+def shown_kind(ident):
+    """An extra snapshot input's ID as shown (_shown), after its kind: "snapshot" or "reconciliation".
+
+    A production ID is cut before the suffix that tells the two apart, and
+    only the snapshot can release the sale (ADR 0019, amended 2026-12-15).
+    """
+    kind = "snapshot" if _is_text(ident) and ident.endswith(ID_SUFFIX) else "reconciliation"
+    return "{} {}".format(kind, _shown(ident))
+
+
 def _is_sale(payload, trigger, found):
     """Whether a decision is on the urgent alarm's sale: fired by it, or the one withheld under another trigger."""
     return trigger == TRIGGER or found is not None and payload["client_order_id"] == found.sale
@@ -246,50 +257,29 @@ class UrgentSnapshots:
                 envelope["type"] == BROKER_SNAPSHOT_TYPE or PLANNED in kinds):
             self._judge = True
 
-    def drop_unsent(self):
-        """At start, strike the leftover extra snapshot inputs before the first read."""
-        left = [e["id"] for e in self.unsent(self._outbox.load())]
-        if left:
-            self._outbox.strike_all(left)
-            self.dropped(left)
+    def queued_ids(self, entries):
+        """The extra snapshot inputs, including any still awaiting a reply.
 
-    def unsent(self, entries):
-        """Every leftover extra snapshot input but the one awaiting its reply.
-
-        That one was sent, so it is asked for again byte for byte as any
-        input is (ADR 0027 section 4). Only an entry urgent_input finds to be
-        one is struck: a retirement named after an extra snapshot's input is
-        never struck here, since it is checked at IBKR before it is sent, as
-        any other (Relay.check_queued_retirement; ADR 0026, amended
-        2026-10-22, "The adapter", and its note of 2026-12-26), and struck
-        unsent the engine would hold a never-sent order as working. An entry
-        it cannot judge, or a pending input with no usable ID beside one it
-        would strike, raises relay.OutboxInvalid with nothing struck (fail
-        closed, AGENTS.md). The outbox guard refuses both first, so this is
-        reached only for an entry appended between the two.
+        A retirement named after one needs its own IBKR check. Striking it
+        here would leave the engine holding a never-sent order as working
+        (Relay.check_queued_retirement, ADR 0026, note of 2026-12-26).
+        Refuse an unclear identity even on an entry added after the guard
+        (docs/manual/ibkr-adapter.md, "The margin ratio").
         """
         left = []
         for e in entries:
             try:
                 if urgent_input(e, "outbox"):
-                    left.append(e)
+                    left.append(e["id"])
             except UrgentIdentityUnclear as err:
                 raise OutboxInvalid("outbox {} entry {} cannot be judged: {}".format(
                     self._outbox.path, _shown(e.get("id")), err)) from None
-        if not left:
-            return []
-        waiting = self._pending.load()
-        if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
-            raise OutboxInvalid("the pending input has no usable ID, so no extra full snapshot is struck beside it")
-        return [e for e in left if waiting is None or waiting["id"] != e["id"]]
+        return left
 
     @staticmethod
     def dropped(ids, committed=()):
-        # A long ID can lose its distinguishing suffix when shown. Only the
-        # snapshot can release the sale (ADR 0019, amended 2026-12-15).
-        repeats = ["{} {}".format("snapshot" if i.endswith(ID_SUFFIX) else "reconciliation", _shown(i))
-                   for i in ids if i in committed]
-        unsent = [_shown(i) for i in ids if i not in committed]
+        repeats = [shown_kind(i) for i in ids if i in committed]
+        unsent = [shown_kind(i) for i in ids if i not in committed]
         if repeats:
             log.info("ibkr extra full snapshot dropped copies already committed: %s", ", ".join(repeats))
         if unsent:

@@ -21,7 +21,9 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 import connection
+import loop as loop_module
 import outbox_guard
+import test_delivery
 import test_loop as loop_fixtures
 import test_margin_reading as margin
 import urgent_snapshot
@@ -91,6 +93,7 @@ class AlarmEngine(LoggedEngine):
 class ExtraSnapshotTests(unittest.TestCase):
     loop, snapshot, started = (getattr(margin.ReadingTests, n) for n in ("loop", "snapshot", "started"))
     at, move = margin.ReadingTests.at, margin.ReadingTests.move
+    refused_restart = margin.ReadingTests.refused_restart
 
     def setUp(self):
         held = tempfile.TemporaryDirectory()
@@ -612,7 +615,7 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.assertIn("already begun", lines[0])
                 self.assertEqual((self.full(), self.reads()), ([], before))
 
-    def test_a_stop_before_the_engines_reply_asks_again_and_plans_one_sale(self):
+    def test_a_stop_before_the_engines_reply_keeps_the_snapshot_for_a_person(self):
         for commits in (True, False):
             with self.subTest(commits=commits):
                 self.setUp()
@@ -628,15 +631,10 @@ class ExtraSnapshotTests(unittest.TestCase):
                     raise EngineUnavailable("synthetic")
                 with mock.patch.object(self.engine, "decide", cut), self.assertRaises(EngineUnavailable):
                     loop.step()
-                before = self.reads()
-                again = self.restarted(loop)
-                start = self.reads() - before
-                self.at(again, 10, 2, steps=3)
-                self.assertEqual((len(self.full()), len(self.planned())), (1, 1))
-                self.assertLessEqual(self.reads() - before, start + 1, "the start's own reads, and no extra one")
+                self.refused_restart(loop)
+                self.assertEqual((len(self.full()), len(self.planned())), (int(commits), int(commits)))
 
-    def test_a_stop_at_its_reconciliation_drops_the_snapshot_and_takes_no_second(self):
-        """The snapshot was not sent when it was read, so it is never sent late; the sale waits for the scheduled one."""
+    def test_a_stop_at_its_reconciliation_keeps_both_inputs_for_a_person(self):
         for commits, error in ((True, EngineUnavailable("synthetic")), (False, EngineUnavailable("synthetic")),
                                (False, EngineRejected("invalid", "synthetic refusal"))):
             with self.subTest(commits=commits, error=type(error).__name__):
@@ -654,14 +652,9 @@ class ExtraSnapshotTests(unittest.TestCase):
                 with mock.patch.object(self.engine, "decide", cut), self.assertRaises(type(error)):
                     loop.step()
                 self.assertEqual((loop.pending.load()["type"], self.full()), (RECONCILIATION_TYPE, []))
-                with self.assertLogs("ibkr", "WARNING") as said:
-                    again = self.restarted(loop)
-                    before = self.reads()
-                    self.at(again, 10, 2, steps=4)
-                self.assertIn("dropped unsent", "".join(said.output))
-                self.assertIn("already begun", "".join(said.output))
-                self.assertEqual(len(self.engine.inputs(RECONCILIATION_TYPE)), 1)
-                self.assertEqual((self.full(), self.planned(), self.reads(), again.outbox.load()), ([], [], before, []))
+                self.refused_restart(loop)
+                self.assertEqual(len(self.engine.inputs(RECONCILIATION_TYPE)), int(commits))
+                self.assertEqual((self.full(), self.planned()), ([], []))
                 self.assertTrue(self.engine.waits)
 
     def test_a_stop_asked_for_between_its_two_sends_never_sends_the_snapshot_late(self):
@@ -704,12 +697,8 @@ class ExtraSnapshotTests(unittest.TestCase):
                     with self.assertRaises(EngineRejected):
                         loop.step()
                     for _ in range(2):
-                        loop.close()
-                        loop = self.loop()
-                        with self.assertRaises(EngineRejected):
-                            loop.start()
-                self.assertEqual(len(asked), 3)
-                self.assertEqual([a["payload"] for a in asked], [asked[0]["payload"]] * 3)
+                        loop = self.refused_restart(loop)
+                self.assertEqual(len(asked), 1)
                 self.assertEqual({a["id"] for a in asked}, {loop.pending.load()["id"]})
                 self.assertEqual((self.full(), self.planned()), ([], []))
 
@@ -724,14 +713,11 @@ class ExtraSnapshotTests(unittest.TestCase):
             return decide(envelope)
         with mock.patch.object(self.engine, "decide", cut), self.assertRaises(EngineUnavailable):
             loop.step()
-        loop.close()
-        again = self.loop()
         with self.assertLogs("ibkr", "INFO") as said:
-            with mock.patch.object(again, "_settle_waiting"), mock.patch.object(again, "_drain"):
-                again.start()
-                again.step()
+            with mock.patch.object(loop, "_drain"):
+                loop.step()
             self.assertEqual(self.full(), [])
-            self.at(again, 10, 2, steps=3)
+            self.at(loop, 10, 2, steps=3)
         self.assertEqual([o for o in said.output if "extra full snapshot" in o], [])
         self.assertEqual((len(self.full()), len(self.planned())), (1, 1))
 
@@ -969,9 +955,9 @@ class UrgentInputTests(unittest.TestCase):
                     item = as_pending(entry) if where == "pending" else entry
                     self.assertEqual(self.verdict(item, where), "refused")
             with self.subTest(case=name, where="drop_unsent"):
-                box, urgent = self.snapshots(urgent_pair() + [entry], None)
+                box, adapter = self.snapshots(urgent_pair() + [entry], None)
                 with self.assertRaises(OutboxInvalid) as stop:
-                    urgent.drop_unsent()
+                    adapter._drop_unsent()
                 self.assertIn("cannot be judged", str(stop.exception))
                 self.assertEqual(box.load(), urgent_pair() + [entry], "nothing struck")
 
@@ -994,17 +980,15 @@ class UrgentInputTests(unittest.TestCase):
             urgent_snapshot.urgent_input({k: v for k, v in as_pending(snap).items() if k != "id"}, "pending")
 
     def snapshots(self, outbox, waiting):
-        """An UrgentSnapshots over an outbox of entries and a pending file holding waiting (None for none)."""
-        held = tempfile.TemporaryDirectory()
-        self.addCleanup(held.cleanup)
-        path = str(Path(held.name) / "pending.json")
-        box = Outbox(path + OUTBOX_SUFFIX)
-        box.extend(outbox)
-        pending = SimpleNamespace(load=lambda: waiting)
-        engine_log = str(Path(held.name) / "engine.log")
-        LoggedEngine(engine_log)
-        return box, urgent_snapshot.UrgentSnapshots(engine_log, path + CLAIM_SUFFIX, box, pending,
-                                                    now=lambda: ny(WEDNESDAY, 10, 0), new_id=lambda t: t)
+        """Exercise the shared cleanup and urgent step on the same saved inputs."""
+        site = test_delivery.DeliveryTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        adapter = site.loop(streams=False, now=ny(WEDNESDAY, 10, 0))
+        adapter.outbox.extend(outbox)
+        if waiting is not None:
+            adapter.pending.save(waiting)
+        return adapter.outbox, adapter
 
     def test_a_non_text_pending_id_raises_a_stop_in_drop_unsent_and_step(self):
         snap = urgent_pair()[1]
@@ -1012,51 +996,72 @@ class UrgentInputTests(unittest.TestCase):
             with self.subTest(ident=ident):
                 waiting = as_pending(snap)
                 waiting["id"] = ident
-                box, urgent = self.snapshots(urgent_pair(), waiting)
+                box, adapter = self.snapshots(urgent_pair(), waiting)
                 before = box.load()
                 with self.assertRaises(OutboxInvalid):
-                    urgent.drop_unsent()
+                    adapter._drop_unsent()
                 self.assertEqual(box.load(), before, "nothing struck")
                 with self.assertRaises(OutboxInvalid):
-                    urgent.step(lambda: "", lambda instrument: (None, "unused"))
+                    adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
         for name, waiting in (("not_an_object", ["x"]), ("no_id", {k: v for k, v in as_pending(snap).items()
                                                                     if k != "id"})):
             with self.subTest(pending=name):
-                box, urgent = self.snapshots([], waiting)
+                box, adapter = self.snapshots([], waiting)
                 with self.assertRaises(OutboxInvalid):
-                    urgent.step(lambda: "", lambda instrument: (None, "unused"))
+                    adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
 
     def test_step_holds_while_a_suffixed_pending_input_awaits_its_reply(self):
         retirement = queued_retirement(urgent_pair()[1]["id"])
         ambiguous = dict(urgent_pair()[1], event_type="execution.report")
         for name, entry in (("snapshot", urgent_pair()[1]), ("retirement", retirement), ("ambiguous", ambiguous)):
             with self.subTest(case=name):
-                box, urgent = self.snapshots([], as_pending(entry))
-                with mock.patch.object(urgent, "_look", side_effect=AssertionError("judged")):
-                    self.assertIs(urgent.step(lambda: "", lambda instrument: (None, "unused")), False)
+                box, adapter = self.snapshots([], as_pending(entry))
+                with mock.patch.object(adapter.urgent, "_look", side_effect=AssertionError("judged")):
+                    self.assertIs(adapter.urgent.step(lambda: "", lambda instrument: (None, "unused")), False)
         with self.subTest(case="ordinary"):
-            box, urgent = self.snapshots([], as_pending(dict(urgent_pair()[1], id="daily")))
-            with mock.patch.object(urgent, "_look") as looked:
-                urgent.step(lambda: "", lambda instrument: (None, "unused"))
+            box, adapter = self.snapshots([], as_pending(dict(urgent_pair()[1], id="daily")))
+            with mock.patch.object(adapter.urgent, "_look") as looked:
+                adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
             looked.assert_called_once_with()
+
+    def test_dropped_names_each_kind_of_a_production_length_pair(self):
+        snap = loop_module._new_id(BROKER_SNAPSHOT_TYPE) + urgent_snapshot.ID_SUFFIX
+        recon = snap + ":" + RECONCILIATION_TYPE
+        self.assertEqual(urgent_snapshot._shown(snap), urgent_snapshot._shown(recon), "the cut hides the suffix")
+        for committed in ((), (recon, snap)):
+            with self.subTest(committed=committed), self.assertLogs("ibkr", "INFO") as said:
+                urgent_snapshot.UrgentSnapshots.dropped([recon, snap], committed)
+                message = said.records[0].getMessage()
+                self.assertIn("reconciliation " + urgent_snapshot._shown(recon), message)
+                self.assertIn("snapshot " + urgent_snapshot._shown(snap), message)
+                self.assertTrue(urgent_snapshot._shown(snap).endswith("\u2026"), "still cut")
+
+    def test_shown_kind_labels_each_input(self):
+        snap = "x" + urgent_snapshot.ID_SUFFIX
+        for ident, shown in ((snap, "snapshot " + urgent_snapshot._shown(snap)),
+                             (snap + ":" + RECONCILIATION_TYPE,
+                              "reconciliation " + urgent_snapshot._shown(snap + ":" + RECONCILIATION_TYPE)),
+                             ("", "reconciliation no usable ID"), (None, "reconciliation no usable ID")):
+            with self.subTest(ident=ident):
+                self.assertEqual(urgent_snapshot.shown_kind(ident), shown)
 
     def test_drop_unsent_strikes_only_the_exact_pair_and_refuses_the_ambiguous(self):
         pair, retirement = urgent_pair(), queued_retirement(urgent_pair()[1]["id"])
         with self.subTest(case="pair_and_retirement"):
-            box, urgent = self.snapshots(pair + [retirement], None)
+            box, adapter = self.snapshots(pair + [retirement], None)
             with self.assertLogs("ibkr", "WARNING"):
-                urgent.drop_unsent()
+                adapter._drop_unsent()
             self.assertEqual(box.load(), [retirement])
         with self.subTest(case="pending_kept"):
-            box, urgent = self.snapshots(pair, as_pending(pair[1]))
+            box, adapter = self.snapshots(pair, as_pending(pair[1]))
             with self.assertLogs("ibkr", "WARNING"):
-                urgent.drop_unsent()
+                adapter._drop_unsent()
             self.assertEqual(box.load(), [pair[1]])
         with self.subTest(case="ambiguous"):
             ambiguous = dict(pair[1], id="x" + urgent_snapshot.ID_SUFFIX, event_type="execution.report")
-            box, urgent = self.snapshots(pair + [ambiguous], None)
+            box, adapter = self.snapshots(pair + [ambiguous], None)
             with self.assertRaises(OutboxInvalid):
-                urgent.drop_unsent()
+                adapter._drop_unsent()
             self.assertEqual(box.load(), pair + [ambiguous], "nothing struck")
 
     def test_the_guard_and_the_drop_use_one_verdict(self):
@@ -1078,14 +1083,14 @@ class UrgentInputTests(unittest.TestCase):
                     why = outbox_guard._problem(entry, "outbox")
                 spy.assert_called_with(entry, "outbox")
                 self.assertEqual(why is not None, expected == "refused", why)
-                box, urgent = self.snapshots([entry], None)
+                box, adapter = self.snapshots([entry], None)
                 with mock.patch.object(urgent_snapshot, "urgent_input", wraps=real) as spy:
                     if expected == "refused":
                         with self.assertRaises(OutboxInvalid):
-                            urgent.drop_unsent()
+                            adapter._drop_unsent()
                     else:
                         with self.assertLogs("ibkr", "DEBUG"):
-                            urgent.drop_unsent()
+                            adapter._drop_unsent()
                             urgent_snapshot.log.debug("drop done")
                 spy.assert_called_with(entry, "outbox")
                 self.assertEqual(box.load(), [] if expected is True else [entry])

@@ -81,10 +81,12 @@ class CleanupTests(unittest.TestCase):
         change(reading)
         message = self.refused([reading])
         self.assertNotIn("DU1234567", message)
-        self.assertNotIn("\n", message)
-        self.assertIn(r'"synthetic:prefix<account>suffix\n', message)
-        self.assertIn("… carries other content than the input the engine committed", message)
-        self.assertLessEqual(len(message), 300)
+        # The ID cannot add a line: the reason, then the stop's own last line.
+        reason, last = message.split("\n")
+        self.assertIn(r'"synthetic:prefix<account>suffix\n', reason)
+        self.assertIn("… carries other content than the input the engine committed", reason)
+        self.assertLessEqual(len(reason), 300)
+        self.assertTrue(last.startswith("Outbox cleanup stopped: developer intervention required"), last)
 
     def test_margin_commit_conflict(self):
         for case in ("excess", "number type only", "fill", "event type only"):
@@ -263,7 +265,8 @@ class CleanupTests(unittest.TestCase):
                     self.assertTrue(repeats[0].endswith(", ".join(names)), repeats[0])
                 if unsent:
                     self.assertTrue(warnings[0].startswith("WARNING:"))
-                    names = ", ".join(_shown_id(e["id"]) for e in unsent)
+                    names = ", ".join('{} {}'.format(kind, _shown_id(e["id"]))
+                                      for kind, e in zip(("reconciliation", "snapshot")[count:], unsent))
                     self.assertIn("dropped unsent: {} was not sent".format(names), warnings[0])
 
     def test_cleanup_keeps_the_pending_id(self):
