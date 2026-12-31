@@ -273,8 +273,11 @@ const unrecordedNote = "\nThe unit-failure record's lock could not be got, so th
 // not be read.
 const unreadableNote = "\nThe unit-failure record could not be read, so this page could not be recorded: it may repeat and no all-clear may follow; acknowledge it by hand. If the record is damaged or not the record's format, move it aside; if it cannot be read for access or I/O reasons, fix the access and leave it in place (docs/manual/alerts-and-dashboard.md, troubleshooting)."
 
-// pushoverUnrecordedWarning and pushoverUnreadableWarning are the short form
-// of unrecordedNote and unreadableNote that Pushover carries in what to do,
+// heldReleaseNote explains why the sampled unit pages without changing
+// its holds (alerts-and-dashboard.md, "Maintenance windows").
+const heldReleaseNote = "\nThe sample names a resolved run. The held failure could not be released safely, so this page could not be recorded. It may repeat and no all-clear may follow. Check the unit and acknowledge it by hand."
+
+// These are the short warnings that Pushover carries in what to do,
 // since it sends no body and what to do is never cut
 // (alerts-and-dashboard.md, "Pushover details").
 const (
@@ -293,6 +296,8 @@ func pushoverUnrecorded(a report.Alert) string {
 		return ""
 	}
 	switch {
+	case strings.HasSuffix(a.Body, heldReleaseNote):
+		return " Not recorded (held failure kept for another check). It may repeat and no all-clear may follow. Check the unit and acknowledge it by hand."
 	case strings.HasSuffix(a.Body, unreadableNote):
 		return " " + pushoverUnreadableWarning
 	case strings.HasSuffix(a.Body, unrecordedNote):
@@ -301,21 +306,11 @@ func pushoverUnrecorded(a report.Alert) string {
 	return ""
 }
 
-// pageUnrecorded pages run, a failed run of unit, when the unit-failure
-// record's lock could not be opened or got in time, or the record could not
-// be read; note says which: a page is never withheld
-// for a lock or a record (ADR 0019, "Alerting": a duplicate is better than a missed
-// failure; alerts-and-dashboard.md, "Maintenance windows"). With no record
-// there is nothing to hold it in, nor to say a channel already took it, so it
-// is not held, it is routed as near (the stricter routing: every channel), and
-// it says it could not be recorded. Its deliveries are kept in memory only:
-// the record file is never touched, and no state or record is added. The
-// caller returns the lock's error with it, so the hook or the firing shows
-// failed. systemd never runs that hook invocation again. The reporter's next
-// periodic firing, if it gets the lock, handles failed units normally through
-// the record (trading units and resolve-only jobs it samples still failed); if
-// it also cannot get the lock, it pages unrecorded only the trading units it
-// samples failed.
+// pageUnrecorded pages the sampled run when the record cannot be locked
+// or read, or a stale sample cannot safely release held failures. The note
+// says why. Route as near to reach every channel and keep deliveries in
+// memory only. The caller also reports the cause, even if all sends succeed
+// (alerts-and-dashboard.md, "Maintenance windows").
 func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy, note string) error {
 	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
 	a.Body += note
@@ -419,7 +414,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 			return nil
 		}
 		// Released for delivery: every held record of the unit is dropped and
-		// none is marked handled, as a firing's release does, so a stale held
+		// none is marked handled, as for an unhandled sample, so a stale held
 		// record never marks this run handled. A drop that cannot be saved
 		// never withholds the page: the page says so, and the save's error
 		// fails the hook after it (alerts-and-dashboard.md, "Maintenance
@@ -1424,25 +1419,33 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					changed = true
 					continue
 				}
-				// The window closed or the failure became capital-safety: every
-				// held record of the unit is dropped and none is marked handled,
-				// so the failure pages through its episode as any other. A
-				// delayed hook for a held run may then page once more: a repeat,
-				// never a lost page (ADR 0019, "Alerting": a duplicate is better
-				// than a missed failure; alerts-and-dashboard.md, "Maintenance
-				// windows").
-				if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
+				// Route with the hold decision, including a session that became
+				// near while waiting (alerts-and-dashboard.md, "Paging invariant").
+				routed := policy.classified(decided)
+				run := sample.invocation
+				if handledRun(u, unit, run) {
+					if !slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return !echo }) {
+						continue
+					}
+					released, err := staleSampleRun(u, unit, at)
+					if err != nil {
+						pageErr := pageUnrecorded(unit, run, journalctl, secrets, senders, at, every, routed, heldReleaseNote)
+						fail("page", errors.Join(err, pageErr))
+						continue
+					}
+					if released == "" {
+						continue
+					}
+					// The record supplies the run, so the stale sample's time
+					// says nothing about it. failedRun saves the observation.
+					run, pageSampledAt = released, time.Time{}
+				} else if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
+					// An unhandled sample pages through its own episode. Drop
+					// the holds without marking any run handled
+					// (alerts-and-dashboard.md, "Maintenance windows").
 					changed = true
 				}
-				// The page is routed with the same decision as the hold, so a
-				// failure decided near reaches every near channel in this
-				// firing (alerts-and-dashboard.md, "Paging invariant").
-				routed := policy.classified(decided)
-				switch {
-				case resolves && handledRun(u, unit, sample.invocation):
-				default:
-					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
-				}
+				fail("page", failedRun(u, unit, run, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
 				continue
 			}
 			// Only a sample newer than a held failure says anything about it.
@@ -1532,6 +1535,61 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 		}
 	}
 	return errors.Join(softErrs...), errors.Join(append(hardErrs, err)...)
+}
+
+// staleSampleRun selects the run to page when the sampled failure is
+// already handled (alerts-and-dashboard.md, "Maintenance windows"). Only
+// one named, unhandled hold can open a fresh episode. Replace it in memory
+// before any save, preserving a hook's later stamp across the lock wait.
+// On refusal leave the record untouched for the next check.
+func staleSampleRun(u *unitState, unit string, at time.Time) (string, error) {
+	prefix := report.UnitFailedKeyPrefix(unit)
+	holds := heldOf(u.sent, prefix)
+	records := unitRecords(u, unit)
+	if len(holds) == 0 {
+		// Retry only the single observed opener a release leaves behind.
+		// The record carries no origin flag. Never add the stale run to
+		// the episode or reopen a recovery (server.md, "A failed unit";
+		// ADR 0019, "Alerting": failed deliveries are retried).
+		if len(records) != 1 {
+			return "", nil
+		}
+		for run := range records {
+			key := report.UnitFailedKey(unit, run)
+			if run != unnamedRun && !handledRun(u, unit, run) && !episodeOver(u, unit, run) &&
+				!u.sent[channelKey("observed", key)].IsZero() && latestRun(u, key).IsZero() {
+				return run, nil
+			}
+		}
+		return "", nil
+	}
+	refused := fmt.Errorf("reporter: %s: sample names a handled run, cannot safely release held failures", unit)
+	if len(holds) != 1 || len(records) != 0 {
+		return "", refused
+	}
+	h := holds[0]
+	run := strings.TrimPrefix(h.alertKey, prefix)
+	if run == "" || run == unnamedRun || handledRun(u, unit, run) {
+		return "", refused
+	}
+	for key, n := range u.repeats {
+		if n > 0 && strings.HasPrefix(key, recoveredKey(prefix)) {
+			return "", refused
+		}
+	}
+	// A full history cannot distinguish an evicted ID from a new one.
+	handled := 0
+	for key := range u.sent {
+		if strings.HasPrefix(key, handledKey(unit, "")) {
+			handled++
+		}
+	}
+	if handled >= maxHandledRuns {
+		return "", refused
+	}
+	u.sent[channelKey("observed", h.alertKey)] = latestHeld(holds, h.alertKey, at)
+	takeHeld(u.sent, prefix, time.Time{})
+	return run, nil
 }
 
 // maxHandledRuns bounds the record of resolved failed runs kept per unit.

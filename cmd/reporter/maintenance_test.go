@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -1857,6 +1858,326 @@ func TestHoldRejudgedAfterTheRetry(t *testing.T) {
 			}
 			if c.pings == 0 && !strings.Contains(out.String(), line) {
 				t.Errorf("output %q lacks the line %q", out.String(), line)
+			}
+		})
+	}
+}
+
+// A sibling resolved the sampled run before this firing got the lock.
+// The hook then held a different failure that recovers before the next
+// check (alerts-and-dashboard.md, "Maintenance windows").
+func TestAStaleSampleOfAHandledRunStillPagesANewerHeldRun(t *testing.T) {
+	const unit = "ti-gateway.service"
+	dir := t.TempDir()
+	systemd := newStandInSystemd(t)
+	r := &relay{sent: map[string][]string{}}
+	step := func(at time.Time) {
+		t.Helper()
+		if err := firing(t, r, dir, systemd, at, unit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	systemd.fail(unit)
+	step(tuesday(17, 0))
+	systemd.fail()
+	step(tuesday(17, 5))
+	if count(r.to(pdHost), `"event_action":"resolve"`) != 1 {
+		t.Fatal("the sibling did not resolve the first run")
+	}
+
+	start, release := tuesday(17, 10), tuesday(17, 25)
+	openWindow(t, dir, start, release)
+	systemd.invoke(secondRun)
+	systemd.say("second invocation failed")
+	systemd.fail(unit)
+	if err := notifyAt(t, r, dir, systemd, monitored(unit, secondRun), start, unit); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "unit-failures.json")
+	key := report.UnitFailedKey(unit, secondRun)
+	_, sent, _, _, err := loadUnitRecord(path)
+	if err != nil || sent[handledKey(unit, firstRun)].IsZero() || sent[heldKey(release, key)].IsZero() {
+		t.Fatalf("want first run handled and second held: %v, %v", sent, err)
+	}
+
+	systemd.invoke(firstRun) // replay the stale sample
+	step(release)
+	for _, host := range []string{ntfyHost, pdHost} {
+		if n := pagesFor(r, host, unit); n != 2 || count(r.to(host), "second invocation failed") != 1 {
+			t.Errorf("%s got %d pages, want one for each run including the held failure", host, n)
+		}
+	}
+	_, sent, _, _, err = loadUnitRecord(path)
+	if err != nil || !sent[channelKey("observed", key)].Equal(release) || len(heldOf(sent, report.UnitFailedKeyPrefix(unit))) != 0 {
+		t.Errorf("want the observation at release in place of the hold: %v, %v", sent, err)
+	}
+	systemd.fail()
+	step(release.Add(5 * time.Minute))
+	if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 2 {
+		t.Errorf("got %d all-clears, want one for each run", n)
+	}
+}
+
+// staleUnitRecord starts with a resolved first run and one hold at the
+// end of a window. Each check reloads the shared record from disk
+// (alerts-and-dashboard.md, "Maintenance windows").
+func staleUnitRecord(t *testing.T, unit, run string, heldAt time.Time, setup func(*unitState)) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	err := withUnitState(path, heldAt, func(u *unitState) error {
+		markHandled(u, unit, heldAt.Add(-time.Minute), firstRun)
+		holdAlert(u.sent, heldAt.Add(time.Minute), heldAt, report.UnitFailedKey(unit, run))
+		if setup != nil {
+			setup(u)
+		}
+		return u.record()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func staleGatewayStep(path, journalctl string, at time.Time, senders ...sender) (soft, hard error) {
+	const unit = "ti-gateway.service"
+	samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}}
+	return unitStep(path, []string{unit}, nil, samples, at.Add(-time.Minute), journalctl, nil, senders, nil,
+		at, nil, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+}
+
+// A lock or read failure still pages the sampled unit on every channel,
+// even off session, without consuming the newer hold (alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestAStaleHandledSampleWithoutTheLockPagesTheUnitUnrecorded(t *testing.T) {
+	const unit = "ti-gateway.service"
+	shortUnitLockWait(t)
+	for _, tc := range []struct{ name, note string }{
+		{"locked", unrecordedNote},
+		{"unreadable", unreadableNote},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := staleUnitRecord(t, unit, secondRun, lockSaturday.Add(-5*time.Minute), nil)
+			before := readRecord(t, path)
+			if tc.name == "locked" {
+				holdUnitLock(t, path)
+			} else {
+				before = append(before, '!')
+				if err := os.WriteFile(path, before, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), lockSaturday, ntfy, phone)
+			if soft != nil || !errors.As(hard, new(lockError)) {
+				t.Errorf("want a hard lock or read error, got soft %v, hard %v", soft, hard)
+			}
+			for _, s := range []*policyRecorder{ntfy, phone} {
+				if len(s.alerts) != 1 || s.alerts[0].Key != report.UnitFailedKey(unit, firstRun) || !strings.HasSuffix(s.alerts[0].Body, tc.note) {
+					t.Errorf("%s: want one unrecorded page for the sampled run, got %v", s.name(), s.alerts)
+				}
+			}
+			if !bytes.Equal(readRecord(t, path), before) {
+				t.Error("lock or read failure changed the record")
+			}
+		})
+	}
+}
+
+// The step can start waiting before the hook writes the hold. The
+// observation must survive a restart even when no channel took the page
+// (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019, "Alerting").
+func TestARepeatedStaleHandledSampleRetriesTheOpenEpisode(t *testing.T) {
+	const unit = "ti-gateway.service"
+	key := report.UnitFailedKey(unit, secondRun)
+	for _, tc := range []struct {
+		name     string
+		missBoth bool
+	}{
+		{name: "every channel missed", missBoth: true},
+		{name: "one channel missed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := tuesday(17, 15)
+			heldAt := at.Add(2 * time.Second)
+			path := staleUnitRecord(t, unit, secondRun, heldAt, nil)
+			journalctl := newStandInSystemd(t).journalctl()
+			fault := errors.New("channel down")
+			a := &refusingSender{policyRecorder: policyRecorder{channel: "ntfy"}, err: fault}
+			b := &refusingSender{policyRecorder: policyRecorder{channel: "incidents"}}
+			if tc.missBoth {
+				b.err = fault
+			}
+			soft, hard := staleGatewayStep(path, journalctl, at, a, b)
+			if soft != nil || !errors.Is(hard, fault) {
+				t.Errorf("want a hard delivery failure, got soft %v, hard %v", soft, hard)
+			}
+			for _, s := range []*refusingSender{a, b} {
+				if len(s.alerts) != 1 || s.alerts[0].Key != key {
+					t.Errorf("%s: want one attempt for the held run, got %v", s.name(), s.alerts)
+				}
+			}
+			_, sent, repeats, _, err := loadUnitRecord(path)
+			if err != nil || !sent[channelKey("observed", key)].Equal(heldAt) || repeats[recoveredKey(key)] != 0 || len(heldOf(sent, report.UnitFailedKeyPrefix(unit))) != 0 {
+				t.Fatalf("want an open observation dated at the later hold, got %v, %v, %v", sent, repeats, err)
+			}
+			a.err, b.err = nil, nil
+			a.alerts, b.alerts = nil, nil
+			if soft, hard := staleGatewayStep(path, journalctl, at.Add(5*time.Minute), a, b); soft != nil || hard != nil {
+				t.Fatal(errors.Join(soft, hard))
+			}
+			if len(a.alerts) != 1 || a.alerts[0].Key != key {
+				t.Errorf("missing retry of the held run: %v", a.alerts)
+			}
+			if tc.missBoth {
+				if len(b.alerts) != 1 || b.alerts[0].Key != key {
+					t.Errorf("missing retry on the other channel: %v", b.alerts)
+				}
+			} else if len(b.alerts) != 0 {
+				t.Errorf("channel that took the page got a duplicate: %v", b.alerts)
+			}
+		})
+	}
+}
+
+// A delivered episode has only its usual reminder at the deadline.
+// The stale sample never joins it as a second failure (server.md,
+// "A failed unit"; alerts-and-dashboard.md, "Paging invariant").
+func TestARepeatedStaleHandledSampleRemindsOnlyWhenDue(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := tuesday(17, 15)
+	path := staleUnitRecord(t, unit, secondRun, at.Add(-5*time.Minute), nil)
+	journalctl := newStandInSystemd(t).journalctl()
+	s := &policyRecorder{channel: "ntfy"}
+	for _, after := range []time.Duration{0, unitReminderInterval - time.Second, unitReminderInterval} {
+		if soft, hard := staleGatewayStep(path, journalctl, at.Add(after), s); soft != nil || hard != nil {
+			t.Fatal(errors.Join(soft, hard))
+		}
+		pages, reminders, wantReminders := 0, 0, 0
+		for _, a := range s.alerts {
+			if a.Key != report.UnitFailedKey(unit, secondRun) || strings.Contains(a.Body, "2 failed runs") {
+				t.Errorf("stale run entered the episode: %v", a)
+			}
+			switch {
+			case strings.HasSuffix(a.Title, unit+" failed"):
+				pages++
+			case strings.HasSuffix(a.Title, unit+" still failing"):
+				reminders++
+			default:
+				t.Errorf("unexpected page %q", a.Title)
+			}
+		}
+		if after == unitReminderInterval {
+			wantReminders = 1
+		}
+		if pages != 1 || reminders != wantReminders {
+			t.Errorf("after %s got %d first pages and %d reminders, want 1 and %d", after, pages, reminders, wantReminders)
+		}
+	}
+}
+
+// A stale sample cannot safely release any of these holds. Each firing
+// pages the sampled unit unrecorded, including on Pushover off session,
+// and leaves the record untouched (alerts-and-dashboard.md, "Maintenance
+// windows").
+func TestAStaleHandledSampleRefusesAnAmbiguousRelease(t *testing.T) {
+	const unit = "ti-gateway.service"
+	const other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	at := lockSaturday
+	heldAt := at.Add(-5 * time.Minute)
+	key := report.UnitFailedKey(unit, secondRun)
+	evict := func(u *unitState) {
+		markHandled(u, unit, heldAt, secondRun)
+		for i := 1; i < maxHandledRuns; i++ {
+			markHandled(u, unit, heldAt.Add(time.Duration(i)*time.Second), fmt.Sprintf("%032x", i))
+		}
+		markHandled(u, unit, at, firstRun)
+		if handledRun(u, unit, secondRun) || !handledRun(u, unit, firstRun) {
+			t.Fatal("want the held ID evicted and sampled ID handled")
+		}
+	}
+	for _, tc := range []struct {
+		name, run string
+		setup     func(*unitState)
+	}{
+		{"multiple runs", secondRun, func(u *unitState) {
+			holdAlert(u.sent, heldAt.Add(time.Minute), heldAt, report.UnitFailedKey(unit, other))
+		}},
+		{"same run in two windows", secondRun, func(u *unitState) {
+			holdAlert(u.sent, heldAt.Add(-time.Minute), heldAt.Add(-2*time.Minute), key)
+		}},
+		{"bare unnamed", unnamedRun, nil},
+		{"held run already handled", secondRun, func(u *unitState) {
+			markHandled(u, unit, at, secondRun)
+		}},
+		{"open episode", secondRun, func(u *unitState) {
+			u.sent[channelKey("observed", report.UnitFailedKey(unit, other))] = heldAt
+		}},
+		{"recovery pending", secondRun, func(u *unitState) {
+			old := report.UnitFailedKey(unit, firstRun)
+			u.sent[channelKey("observed", old)] = heldAt.Add(-time.Hour)
+			u.repeats[recoveredKey(old)] = 1
+		}},
+		{"recovery marker alone", secondRun, func(u *unitState) {
+			u.repeats[recoveredKey(key)] = 1
+		}},
+		{"handled ID evicted", secondRun, evict},
+		{"evicted with recovery pending", secondRun, func(u *unitState) {
+			evict(u)
+			u.sent[channelKey("observed", key)] = heldAt
+			u.repeats[recoveredKey(key)] = 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := staleUnitRecord(t, unit, tc.run, heldAt, tc.setup)
+			before := readRecord(t, path)
+			journalctl := newStandInSystemd(t).journalctl()
+			for _, when := range []time.Time{at, at.Add(5 * time.Minute)} {
+				ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+				soft, hard := staleGatewayStep(path, journalctl, when, ntfy, phone)
+				if soft != nil || hard == nil || !strings.Contains(hard.Error(), unit) {
+					t.Errorf("want a hard refusal naming the unit, got soft %v, hard %v", soft, hard)
+				}
+				for _, s := range []*policyRecorder{ntfy, phone} {
+					if len(s.alerts) != 1 || s.alerts[0].Key != report.UnitFailedKey(unit, firstRun) {
+						t.Errorf("%s: want one page of the sampled unit, got %v", s.name(), s.alerts)
+						continue
+					}
+					a := s.alerts[0]
+					for _, body := range []string{a.Body, a.PublicBody} {
+						if !strings.Contains(body, "could not be recorded") || !strings.Contains(body, "held") || strings.Contains(body, "lock could not") {
+							t.Errorf("missing reason for the unrecorded page: %s", body)
+						}
+					}
+					if !strings.Contains(pushoverUnrecorded(a), "acknowledge it by hand") {
+						t.Error("missing Pushover warning")
+					}
+				}
+				if !bytes.Equal(readRecord(t, path), before) {
+					t.Fatal("refusal changed the record")
+				}
+			}
+		})
+	}
+}
+
+// With every delivery channel set aside, even a single named hold
+// must wait (alerts-and-dashboard.md, "Maintenance windows").
+func TestAStaleHandledSampleWithNoDeliveringChannelKeepsTheHolds(t *testing.T) {
+	for _, echo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stdout=%t", echo), func(t *testing.T) {
+			var out bytes.Buffer
+			var senders []sender
+			if echo {
+				senders = append(senders, stdoutSender{out: &out})
+			}
+			path := staleUnitRecord(t, "ti-gateway.service", secondRun, lockSaturday.Add(-5*time.Minute), nil)
+			before := readRecord(t, path)
+			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), lockSaturday, senders...)
+			if soft != nil || hard != nil || out.Len() != 0 {
+				t.Errorf("unexpected work without a sender: %v %v %q", soft, hard, out.String())
+			}
+			if !bytes.Equal(readRecord(t, path), before) {
+				t.Error("consumed the hold with no delivery channel")
 			}
 		})
 	}

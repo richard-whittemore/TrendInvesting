@@ -835,15 +835,17 @@ if nobody closes it; no window can last more than 30 minutes.
 **Capital-safety takes precedence over maintenance.** Capital-safety alerts
 page immediately. While a session is [near](#paging-invariant), that includes
 a failed engine, adapter or Gateway service. The unit's failure hook pages
-immediately, the periodic check delivers any missed page, and a new channel's
-state-at-start page names the failed unit. If a session becomes near during
-the window, the first check that still finds the unit failed releases the hold
-and pages. A release drops every hold the window recorded for that unit and
-marks none of their runs as handled, so the failure pages and is reminded like
-any other; a failure hook that pages drops the unit's holds the same way. A
-hook with no working channel keeps them for the next check. A drop the hook
-cannot save never stops its page: the page says the unit-failure record could
-not be saved, and the hook then fails. Neither does the record's lock. The
+immediately. The periodic check retries missed pages while the unit remains
+failed, and a new channel's state-at-start page names the failed unit.
+If a session becomes near during
+the window, the first check that still finds the unit failed tries to page.
+When the check names a run that has yet to be handled, it drops the unit's
+holds without marking those runs handled and uses the usual episode rules.
+An older sample can name a run already resolved by another reporter. The
+special rules below apply then, both at the close and when a session becomes
+near. A failure hook that pages drops the unit's holds. A hook with no
+working channel keeps them for the next check. If the hook cannot save
+the change, it still pages, reports the failed save and then fails. The
 Pushover title of a page or reminder started after a failed save of the record
 in the same firing starts "Reporter state not saved." (with the unit's
 instruction kept). This is decided once, before its first channel, so if a
@@ -936,13 +938,13 @@ firing that has otherwise finished without a fault also resolves the
 reporter's own earlier failures under the lock, and waits at most those 10
 seconds for it. If the lock is held past that wait, cannot be opened, or the
 record cannot be read, the firing fails without resolving anything and sends
-no heartbeat ping; its failure is paged by its own hook, and a later firing
+no heartbeat ping. Its own hook attempts a page, and a later firing
 that gets the lock resolves. The firing does not succeed with the recovery
 unrecorded, since that would leave the failure open and the reporter's next
 failure would be taken for the same one and not paged. A
 held failure systemd named no run for never marks a later unnamed failure
-handled when it recovers, so that failure still pages. A late hook for a run the window held may then page once more after
-the unit recovers: a repeated page, never one silently dropped.
+handled when it recovers, so that failure still pages. A late hook for a run
+the window held may page once more after the unit recovers.
 
 **The outside heartbeat.** With or without a window, a firing that finished
 without a fault pings unless it found a trading unit failed whose failure the
@@ -1162,22 +1164,61 @@ a reconciliation alert, and a cash decrease is a money signal. The reporter chec
 the alert's class and the unconditional exclusions in `NeverHeld`
 (`internal/report/maintenance.go`, `TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow`).
 
-**What happens when it closes.** Nothing held is forgotten. At the first
-reporter firing after the window ends, whether you ended it, `ti-release`
-did, or it expired, every remaining hold is judged afresh by the normal paths. A
-unit still failed pages under the normal rules and, if it supports reminders,
-is reminded hourly after that or at the longer configured interval. A Gateway
-still logged out pages as soon as its outage is 10
-minutes old: the window never moved the outage's start, so an old outage pages
-at once and a short one is given the rest of its 10 minutes. If the reporter
+**What happens when it closes.** The reporter checks for failures at the
+first firing after the window ends, whether you ended it, `ti-release`
+did, or it expired. Under the [unit episode rule](server.md#a-failed-unit),
+the first failed run gives the incident its key until the unit is seen well.
+A unit still failed pages under the usual rules and, if it supports
+reminders, is reminded hourly after that or at the longer configured
+interval. A Gateway still logged out pages as soon as its outage is 10
+minutes old. The window never moved the outage's start, so an old outage
+pages at once and a short one is given the rest of its 10 minutes. If the reporter
 still cannot save the start when the window closes, the page is due at once
 under the [paging rules](#paging-invariant). A unit that recovered inside
 the window, or a Gateway that logged in again, resolves with
 no page at all, and a recovered unit's failed run is marked handled, so a late
-repeat of the same failure does not page it. That firing is at most 5 minutes
-after the window closes. A window that expires because `ti-release` died, or
-because you forgot it, therefore cannot hide a broken install for more than its
-length plus 5 minutes.
+repeat of the same failure does not page it while its ID is remembered.
+The timer normally fires within 5 minutes of the close.
+
+**When the failed sample names a run already handled.** The reporters
+share the unit record. One can resolve a run while another still has its
+old sample. Suppose the unit has just one hold for a named, unhandled
+run, no open incident or pending recovery, and room in its handled
+history. With a delivery channel available, the check replaces the hold
+with an observation of the held run in one update. It uses the later of
+the unit check's start and the hold time. The held run opens the episode
+and the reporter tries its page on every eligible channel in that firing.
+A later healthy check resolves it.
+
+While that single run remains open with no holds, another stale failed
+check retries the first page only on channels still missing it, when
+eligible. A channel that took it gets only a due reminder. Resolve-only
+jobs such as `ti-data.service` get no reminders. A delivery error fails
+the firing for a monitored unit and is logged for a resolve-only job.
+A save error fails either firing.
+
+If the check cannot safely release a hold, it keeps **all** the unit's
+holds and pages the sampled unit **unrecorded on every channel**,
+including Pushover at any hour. This applies to multiple holds (even for
+one run), an unnamed or already handled run, an existing episode, a
+recovery marker, or a full history of 16 handled IDs where an older ID
+may have been evicted. For a monitored unit the firing fails even if
+delivery works.
+The page can repeat at each such check and may have no all-clear. Check
+the unit's journal and acknowledge the page by hand. If no delivery
+channel remains, even if stdout is available, the stale check keeps the
+holds and consumes nothing. The channel configuration error already
+fails the firing.
+
+**A delivery gap at recovery.** If every eligible send fails and the unit
+recovers before a channel takes the page, a healthy check can close the
+episode without ever delivering it. This also applies to a missed hook
+page. A hold alone can likewise be cleared as recovered without a page.
+Pushover may also have been deliberately deferred under the
+[paging rules](#paging-invariant). When a firing fails, its own hook
+attempts a page. Only Boost sends heartbeat pings. Prolonged loss of
+those pings can alert, but Healthchecks can absorb one or two missed
+firings and an IRA failure need not affect Boost's ping at all.
 
 If maintenance holds a failed run, a healthy sample taken after the hold
 marks that run handled only when the run was recorded before the sample.
@@ -1201,11 +1242,10 @@ never before; an outage a window held that is still under 10 minutes old at the
 close keeps its hold until it pages or logs in. You read these lines in the
 reporter's journal on the server: `journalctl -u ti-reporter@boost.service
 --since yesterday | grep 'held during maintenance'`. The line is
-informational and best effort: if the hold could not be recorded, or the output
-cannot be written, the line is lost, and the page for anything still failed is
-never affected. A fault in the hold
-bookkeeping is reported with the firing's errors and never delays or stops a
-page (the Gateway's bookkeeping waits at most 10 seconds for the shared record).
+informational and best effort. If the hold could not be recorded or the
+output cannot be written, the line is lost. The firing reports faults in
+hold bookkeeping with its other errors. The Gateway's bookkeeping waits
+at most 10 seconds for the shared record.
 A held failure of a unit that this reporter instance does not itself watch is
 left as it is for the instance that does.
 
@@ -4128,9 +4168,10 @@ nor that nothing was analysed ("Its log", above).
 
 ## What backs this
 
-- ADR 0019, amendment of 2026-09-24, "Alerting": what alerts, once per
-  incident, repeats until acknowledged, the outside heartbeat; its amendment
-  of 2026-10-17 (the stale episode, and the sale back to 98%).
+- [A failed unit](server.md#a-failed-unit) describes the unit episode rule.
+- [ADR 0019, "Alerting"](../adr/0019-broker-reconciliation-is-an-input-and-unexplained-differences-halt.md#alerting)
+  requires a failed delivery to be recorded and retried. Its amendment of
+  2026-10-17 covers the stale episode and the sale back to 98%.
 - ADR 0027: the durable log both programs read.
 - `docs/live-trading/plan.md` section 3 and decision D6 (the sale's steps),
   section 5 (the margin-cushion alarm) and section 7 (the channels).

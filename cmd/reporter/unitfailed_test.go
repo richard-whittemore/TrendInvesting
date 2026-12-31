@@ -2230,3 +2230,61 @@ func TestGatewayGuardActiveExitedResolvesItsFailure(t *testing.T) {
 		}
 	}
 }
+
+// A resolve-only check asks under the lock. Even if it names a handled
+// run, the held failure needs a page. Delivery errors stay soft and a
+// save error stays hard (alerts-and-dashboard.md, "Maintenance windows").
+func TestAStaleHandledDataJobSamplePagesItsNewerHeldRun(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		delivery, save bool
+	}{
+		{name: "delivered without reminders"},
+		{name: "failed delivery", delivery: true},
+		{name: "failed save", save: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := tuesday(17, 15)
+			path := staleUnitRecord(t, dataJob, secondRun, at.Add(-5*time.Minute), nil)
+			systemd := newStandInSystemd(t)
+			r := &refusingHost{relay: &relay{sent: map[string][]string{}}, host: pdHost, down: tc.delivery}
+			fault := errors.New("unit record flush failed")
+			if tc.save {
+				flushes := failingFlushes{dir: filepath.Dir(path), files: true}
+				flushes.install(t, fault)
+			}
+			step := func(when time.Time) (error, error) {
+				return dataStep(t, r, path, systemd, when, currentIs(unitSample{state: "failed", failed: true, invocation: firstRun}))
+			}
+			soft, hard := step(at)
+			if (soft != nil) != tc.delivery || (hard != nil) != tc.save || (tc.save && !errors.Is(hard, fault)) {
+				t.Errorf("soft %v, hard %v, want only delivery soft and save hard", soft, hard)
+			}
+			if pagesFor(r.relay, ntfyHost, dataJob) != 1 || !strings.Contains(systemd.calls(), "_SYSTEMD_INVOCATION_ID="+secondRun) {
+				t.Error("the held run did not page in the releasing check")
+			}
+			if tc.save {
+				return
+			}
+			if tc.delivery {
+				if pagesFor(r.relay, pdHost, dataJob) != 0 {
+					t.Fatal("the failing channel unexpectedly took a page")
+				}
+				r.down = false
+			}
+			for _, after := range []time.Duration{5 * time.Minute, unitReminderInterval - time.Second, unitReminderInterval} {
+				if soft, hard := step(at.Add(after)); soft != nil || hard != nil {
+					t.Fatal(errors.Join(soft, hard))
+				}
+				for _, host := range []string{ntfyHost, pdHost} {
+					if n := pagesFor(r.relay, host, dataJob); n != 1 {
+						t.Errorf("%s after %s got %d first pages, want one", host, after, n)
+					}
+					if n := count(r.to(host), dataJob+" still failing"); n != 0 {
+						t.Errorf("%s after %s got %d reminders for a resolve-only job", host, after, n)
+					}
+				}
+			}
+		})
+	}
+}
