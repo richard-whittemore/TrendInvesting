@@ -142,7 +142,9 @@ func TestRecorderRejectsUnsafeErrorMethods(t *testing.T) {
 					t.Helper()
 					var failed *event.ProcessingFailedError
 					var divergence *journal.ResumeDivergenceError
-					if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, tc.err) || !errors.Is(err, sibling) ||
+					// After a panic no error is kept, the sibling included.
+					keepSibling := tc.want != "cannot be inspected"
+					if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, tc.err) || errors.Is(err, sibling) != keepSibling ||
 						errors.As(err, &divergence) || errors.As(err, &failed) && (failed == nil || failed == bad) {
 						t.Fatalf("unsafe error or missing diagnostic: %v", err)
 					}
@@ -314,8 +316,8 @@ func TestApplyErrorRejectsUnsafeSharedBranches(t *testing.T) {
 				err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("failed=%t committed=%t released=%d log calls=%d err=%.300v", r.Failed(), committed, len(out), len(d.calls)-before, err)
 			}
-			if tc.name == "wrapped_as" && !errors.Is(err, sibling) {
-				t.Fatalf("lost independent sibling: %v", err)
+			if tc.name == "wrapped_as" && errors.Is(err, sibling) {
+				t.Fatalf("kept a sibling after a panic: %v", err)
 			}
 		})
 	}
@@ -332,7 +334,7 @@ func TestApplyErrorRejectsSharedPanickingAsBeforeCommit(t *testing.T) {
 	out, err := r.Apply(t.Context(), testEnvelope(1))
 	_, committed := r.Committed("evt-1")
 	if w.calls != 2 || !r.Failed() || committed || out != nil || len(d.calls) != before ||
-		!errors.Is(err, sibling) || !strings.Contains(err.Error(), "cannot be inspected") {
+		errors.Is(err, sibling) || !strings.Contains(err.Error(), "cannot be inspected") {
 		t.Fatalf("As calls=%d failed=%t committed=%t released=%d log calls=%d err=%v", w.calls, r.Failed(), committed, len(out), len(d.calls)-before, err)
 	}
 }
@@ -495,4 +497,302 @@ func TestApplyErrorRefusesUncomparableValueWithoutPanic(t *testing.T) {
 		err := journal.Resume(t.Context(), handler, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
 		check(t, err)
 	})
+}
+
+// selfZeroArr is a zeroArr whose Unwrap returns a value of its own type,
+// so a cycle check that compares it with == panics.
+type selfZeroArr [0]struct{ B []byte }
+
+func (selfZeroArr) Error() string   { return "self-unwrapping zero-length array" }
+func (e selfZeroArr) Unwrap() error { return e }
+
+type selfPointer struct{}
+
+func (*selfPointer) Error() string   { return "self-unwrapping pointer" }
+func (e *selfPointer) Unwrap() error { return e }
+
+// A self-unwrapping error stops recording with a bounded diagnostic on
+// Apply and on resume, whether == can compare it or not, and never
+// panics (ADR 0027 §6, ADR 0030 §3).
+func TestApplyErrorRefusesSelfUnwrappingErrorWithoutPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"value", selfZeroArr{}, "exceeds inspection depth"},
+		{"pointer", &selfPointer{}, "cycle through *journal_test.selfPointer"},
+	} {
+		handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return nil, tc.err
+		})
+		check := func(t *testing.T, r *journal.Recorder, err error) {
+			t.Helper()
+			if !r.Failed() || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("failed=%t, want a refusal containing %q, got %v", r.Failed(), tc.want, err)
+			}
+		}
+		t.Run(tc.name+"/apply", func(t *testing.T) {
+			r := durableRecorder(t, handler, &disk{})
+			_, err := r.Apply(t.Context(), testEnvelope(1))
+			check(t, r, err)
+		})
+		t.Run(tc.name+"/resume", func(t *testing.T) {
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), &disk{})
+			err := journal.Resume(t.Context(), handler, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			check(t, r, err)
+		})
+	}
+}
+
+// An error that passes inspection once and panics the next time is
+// removed everywhere it appears: after a panic no error is kept, so a
+// caller's later errors.As cannot panic (ADR 0027 §6, ADR 0030 §3).
+func TestApplyErrorDropsEveryOccurrenceOfAnUnsafeError(t *testing.T) {
+	plain := errors.New("handler")
+	shared := &repeatAs{error: plain}
+	sibling := errors.New("sibling")
+	r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(1, 0)}, errors.Join(fmt.Errorf("wrap: %w", error(shared)), sibling, shared)
+	}))
+	_, err := r.Apply(t.Context(), testEnvelope(1))
+	if !r.Failed() || err == nil || !strings.Contains(err.Error(), "*journal_test.repeatAs in the Apply error cannot be inspected") {
+		t.Fatalf("failed=%t err=%v, want an inspection diagnostic", r.Failed(), err)
+	}
+	var divergence *journal.ResumeDivergenceError
+	func() {
+		defer func() {
+			if recover() != nil {
+				t.Fatalf("errors.As panicked on the recorder's error %v", err)
+			}
+		}()
+		errors.As(err, &divergence)
+	}()
+	if errors.Is(err, sibling) || strings.Contains(err.Error(), "wrap:") {
+		t.Fatalf("want only the diagnostic, got %v", err)
+	}
+}
+
+// A wrapper can unwrap to a panicking child once and to nothing after.
+// The failure stands although the wrapper next unwraps to nothing, so
+// the group is neither committed nor released, on Apply or on Resume
+// (ADR 0027 §6).
+func TestApplyErrorKeepsFirstWalkFailureWhenUnsafeChildDisappears(t *testing.T) {
+	step := stateStep{in: testEnvelope(1), prefix: []event.Envelope{decisionFor(1, 0)}}
+	for _, mode := range []string{"apply", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			wrapper := &cyclicCause{next: panicIs{errors.New("child")}}
+			handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return step.prefix, wrapper
+			})
+			d := &disk{}
+			r := recorderForMode(t, handler, d, false)
+			before := len(d.calls)
+			var out []event.Envelope
+			var err error
+			if mode == "resume" {
+				err = journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: expectedGroup(step, nil, step.prefix)})
+			} else {
+				out, err = r.Apply(t.Context(), step.in)
+			}
+			_, committed := r.Committed(step.in.ID)
+			if out != nil || !r.Failed() || committed || len(d.calls) != before || err == nil || !strings.Contains(err.Error(), "cannot be inspected") {
+				t.Fatalf("released=%d failed=%t committed=%t log calls=%d err=%v", len(out), r.Failed(), committed, len(d.calls)-before, err)
+			}
+		})
+	}
+}
+
+// panicOnCall panics on exactly one Is call and passes on the others.
+type panicOnCall struct {
+	error
+	at, calls int
+}
+
+func (e *panicOnCall) Is(error) bool {
+	e.calls++
+	if e.calls == e.at {
+		panic("Is")
+	}
+	return false
+}
+
+// Resume reinspects the recorder's failure after classifying the handler
+// error. An error that panicked in the first walk is not kept by the
+// second, even if it passes there (ADR 0027 §6).
+func TestResumeDropsErrorThatPanickedInAnEarlierWalk(t *testing.T) {
+	for at := 1; at <= 8; at++ {
+		t.Run(fmt.Sprint(at), func(t *testing.T) {
+			handlerErr := &panicOnCall{error: errors.New("handler"), at: at}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return invalidGroup(1), handlerErr
+			}), &disk{})
+			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if handlerErr.calls >= at && errors.Is(err, handlerErr) {
+				t.Fatalf("calls=%d kept an error that panicked: %v", handlerErr.calls, err)
+			}
+		})
+	}
+}
+
+// laterPanic is comparable and passes its first Is calls, then panics
+// from call at onwards.
+type laterPanic struct {
+	error
+	at, calls int
+	panicked  *bool
+}
+
+func (e *laterPanic) Is(error) bool {
+	e.calls++
+	if e.calls >= e.at {
+		*e.panicked = true
+		panic("Is")
+	}
+	return false
+}
+
+// evenPanic cannot be compared with == and panics on every second Is call.
+type evenPanic struct {
+	calls    *int
+	panicked *bool
+	_        []byte
+}
+
+func (evenPanic) Error() string { return "even panic" }
+func (e evenPanic) Is(error) bool {
+	*e.calls++
+	if *e.calls%2 == 0 {
+		*e.panicked = true
+		panic("Is")
+	}
+	return false
+}
+
+// inspectSafely fails the test if errors.Is or errors.As on err panics.
+func inspectSafely(t *testing.T, err error) {
+	t.Helper()
+	defer func() {
+		if recover() != nil {
+			t.Fatalf("inspecting the returned error panicked: %.300v", err)
+		}
+	}()
+	errors.Is(err, journal.ErrProcessingFailed)
+	errors.As(err, new(*journal.ResumeDivergenceError))
+}
+
+// Once inspection meets an error that panics, resume keeps neither the
+// recorder's failure nor the handler's error that held it, whatever the
+// handler path wraps or adds: only diagnostics are returned, so a
+// caller's errors.Is or errors.As cannot reach it (ADR 0027 §6). An
+// error that never panicked during inspection is outside this check.
+func TestResumeReturnsNoErrorThatPanicked(t *testing.T) {
+	for _, shape := range []string{"recorder", "wrapped", "joined", "separate"} {
+		for _, kind := range []string{"comparable", "uncomparable"} {
+			for at := 1; at <= 6; at++ {
+				t.Run(fmt.Sprintf("%s/%s/%d", shape, kind, at), func(t *testing.T) {
+					var panicked bool
+					var bad error = &laterPanic{error: errors.New("handler"), at: at, panicked: &panicked}
+					if kind == "uncomparable" {
+						if at > 2 {
+							t.Skip("the even-call matcher has no threshold")
+						}
+						calls := at - 1
+						bad = evenPanic{calls: &calls, panicked: &panicked}
+					}
+					r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+						return invalidGroup(1), bad
+					}), &disk{})
+					var through replay.Handler = r
+					switch shape {
+					case "wrapped":
+						through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+							out, err := r.Apply(ctx, in)
+							if err != nil {
+								err = fmt.Errorf("apply: %w", err)
+							}
+							return out, err
+						})
+					case "joined":
+						through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+							out, err := r.Apply(ctx, in)
+							return out, errors.Join(err, bad)
+						})
+					case "separate":
+						through = replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+							out, _ := r.Apply(ctx, in)
+							return out, bad
+						})
+					}
+					err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+					if !r.Failed() || err == nil {
+						t.Fatalf("failed=%t err=%v, want resume to stop", r.Failed(), err)
+					}
+					if !panicked {
+						t.Skip("the error never panicked during inspection")
+					}
+					inspectSafely(t, err)
+					_, again := r.Apply(t.Context(), testEnvelope(2))
+					inspectSafely(t, again)
+				})
+			}
+		}
+	}
+}
+
+// hidingWrap unwraps to its child on odd calls and to nothing on even
+// ones.
+type hidingWrap struct {
+	child error
+	calls int
+}
+
+func (e *hidingWrap) Error() string { return "hiding" }
+func (e *hidingWrap) Unwrap() error {
+	e.calls++
+	if e.calls%2 == 1 {
+		return e.child
+	}
+	return nil
+}
+
+// When reinspecting the recorder's failure on resume meets an error that
+// panics, the handler's separate error may hold that error too, by any
+// path and however it unwraps next time. Resume keeps none of the
+// handler's error, only the recorder's report, so a caller's errors.Is
+// or errors.As cannot reach it, now or on a later Apply (ADR 0027 §6).
+func TestResumeKeepsNoHandlerErrorAfterTheRecorderFailurePanics(t *testing.T) {
+	for _, shape := range []string{"shared", "hidden"} {
+		t.Run(shape, func(t *testing.T) {
+			var panicked bool
+			var inner, outer error
+			switch shape {
+			case "shared":
+				a := &laterPanic{error: errors.New("a"), at: 2, panicked: &panicked}
+				b := &laterPanic{error: errors.New("b"), at: 5, panicked: &panicked}
+				inner, outer = errors.Join(a, b), b
+			case "hidden":
+				m := &laterPanic{error: errors.New("matcher"), at: 3, panicked: &panicked}
+				inner, outer = m, &hidingWrap{child: m}
+			}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return invalidGroup(1), inner
+			}), &disk{})
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				out, _ := r.Apply(ctx, in)
+				return out, outer
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if !r.Failed() || err == nil || !panicked {
+				t.Fatalf("failed=%t panicked=%t err=%v, want resume to stop after a panic", r.Failed(), panicked, err)
+			}
+			for range 4 {
+				inspectSafely(t, err)
+			}
+			_, again := r.Apply(t.Context(), testEnvelope(2))
+			inspectSafely(t, again)
+		})
+	}
 }

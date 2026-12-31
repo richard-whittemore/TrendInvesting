@@ -1682,8 +1682,15 @@ also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
 allows up to 1024 errors in the whole tree. If the same error appears
 more than once, the recorder inspects it each time and counts each
-occurrence toward that limit. It reports a diagnostic in place of a
-typed nil or an unsafe branch and keeps other causes it can inspect safely.
+occurrence toward that limit. Every slot in a list of causes counts,
+an empty one included. It reports a diagnostic in place of a
+typed nil, a cycle or a branch past a limit, and keeps other causes it
+can inspect safely. An error can pass once and panic the next time, so
+once any error panics or cannot be unwrapped the recorder keeps no
+error at all, only the diagnostics. On resume, once the handler's error
+or the recorder's own failure holds such an error, or the recorder's
+own Apply met one, the other is not kept either: resume returns only the
+first difference and the diagnostics, and stops for a person.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

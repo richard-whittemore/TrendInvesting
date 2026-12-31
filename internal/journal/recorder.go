@@ -127,6 +127,10 @@ type Recorder struct {
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
+	// panicked is set once inspecting a handler error met an error that
+	// panicked or failed to unwrap. A later handler error may hold it
+	// again, so resume keeps none of that error (ADR 0027 §6).
+	panicked bool
 	// committed indexes each committed group by its input's ID, first
 	// occurrence kept, so the reply to an input can be served again.
 	committed map[string]committedGroup
@@ -367,7 +371,9 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// argument nor a caller reusing its buffer alters what is recorded.
 	input = cloneEnvelope(input)
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
-	applyErr, failures, invalid := inspectApplyError(input, applyErr)
+	var walk errorWalk
+	applyErr, failures, invalid := walk.inspectApplyError(input, applyErr)
+	r.panicked = r.panicked || walk.met
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
