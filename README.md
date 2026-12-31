@@ -114,7 +114,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   build. The builder refuses repeated or non-ASCII keys in the dry bar
   and accepts only approvals recorded by the engine, and only the exact
   approval, down to its bytes, ID, schema version, source, strategy
-  version and configuration, that the handler accepted.
+  version, configuration, input number and times, that the handler
+  accepted.
   The builder stops before commit for a refused first dry bar, a recovered
   decision or an incident still in force. It also stops if an accepted
   approval lacks a new book with readable cash in `USD`, or if the

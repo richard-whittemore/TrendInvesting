@@ -1161,8 +1161,10 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 // approvalIdentity names an approval by its input ID, schema version, the
 // hash of the exact bytes decoded, never the envelope's PayloadHash field,
 // which the handler does not validate, and the envelope's source, strategy
-// version and configuration hash, so a start belongs to this run down to
-// the build (ADR 0030 §§1–2, 4).
+// version, configuration hash, input sequence and both times, so a start
+// belongs to this run down to the build and the declared start (ADR 0030
+// §§1–2, 4). The times are held as canonical envelope bytes render them,
+// UTC RFC 3339 with nanoseconds, so one instant in two zones is one time.
 type approvalIdentity struct {
 	id                string
 	schemaVersion     uint32
@@ -1170,6 +1172,9 @@ type approvalIdentity struct {
 	source            string
 	strategyVersion   string
 	configurationHash string
+	sequence          uint64
+	eventTime         string
+	recordedAt        string
 }
 
 // acceptedIdentity is the identity of the approval input in.
@@ -1177,6 +1182,8 @@ func acceptedIdentity(in event.Envelope) approvalIdentity {
 	return approvalIdentity{
 		id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload),
 		source: in.Source, strategyVersion: in.StrategyVersion, configurationHash: in.ConfigurationHash,
+		sequence: in.Sequence, eventTime: in.EventTime.UTC().Format(time.RFC3339Nano),
+		recordedAt: in.RecordedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 

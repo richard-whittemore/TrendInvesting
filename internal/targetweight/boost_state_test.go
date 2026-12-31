@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -752,8 +753,9 @@ func recordBoost(t *testing.T, h *Handler, w *stateWriter, opening, in event.Env
 }
 
 // checkBoostCommitted requires input 2 to commit the accepted approval's
-// comparison books and to be rebuilt byte for byte by a fresh handler and
-// builder, whose identity is the recorded approval's (ADR 0030 §§1–2, 4).
+// comparison books and to resume byte for byte through a fresh handler,
+// writer and recorder, whose identity is the recorded approval's (ADR 0030
+// §§1–2, 4).
 func checkBoostCommitted(t *testing.T, h *Handler, w *stateWriter, opening, in event.Envelope, a event.OperatorRunApprovedPayload) {
 	t.Helper()
 	rec, buf, out, err := recordBoost(t, h, w, opening, in)
@@ -764,29 +766,27 @@ func checkBoostCommitted(t *testing.T, h *Handler, w *stateWriter, opening, in e
 		t.Fatal("input 2 did not commit")
 	}
 	checkOpeningBooks(t, checkBoostStart(t, h, in, out, "accepted"), &a)
-	recovered, err := journal.RecoverLog(buf)
+	logged := append([]byte(nil), buf.Bytes()...)
+	recovered, err := journal.RecoverLog(bytes.NewReader(logged))
 	if err != nil || recovered.Torn != nil {
 		t.Fatalf("recovery: %v", err)
 	}
-	fresh, fw := boostOpening(t, true)
-	var replayed []event.Envelope
-	var recorded []event.Envelope
-	for _, e := range recovered.Entries {
-		if e.Kind == journal.KindDecision {
-			recorded = append(recorded, e.Envelope)
-			continue
-		}
-		if e.Envelope.Sequence == 1 {
-			continue
-		}
-		got, err := fw.Apply(t.Context(), e.Envelope)
-		if err != nil {
-			t.Fatalf("replay %s: %v", e.Envelope.ID, err)
-		}
-		replayed = append(replayed, got...)
+	// Resume replays every recovered input through a fresh handler, writer
+	// and account-state recorder, and must rewrite the log byte for byte.
+	fresh, _, _ := newBoostOpening(t, event.TradingModeDryRun)
+	fw := WithAccountState(fresh, BoostState(fresh))
+	fw.AwaitApproval()
+	var resumed durableLog
+	freshLog, err := journal.CreateLog(&resumed, journal.NewLogHeader(fresh.hash, fresh.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(recorded) != 1 || len(replayed) != 1 || !reflect.DeepEqual(replayed[0].Payload, recorded[0].Payload) || !fresh.approved {
-		t.Fatalf("replayed state %v differs from recorded %v", replayed, recorded)
+	freshRec := journal.NewAccountStateRecorder(fw, freshLog, journal.DefaultMaxRecords)
+	if err := journal.Resume(t.Context(), freshRec, freshRec, recovered); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if !bytes.Equal(resumed.Bytes(), logged) || !fresh.approved {
+		t.Fatal("resume did not reproduce the recorded log byte for byte")
 	}
 	var approval event.Envelope
 	for _, e := range recovered.Entries {
@@ -794,7 +794,11 @@ func checkBoostCommitted(t *testing.T, h *Handler, w *stateWriter, opening, in e
 			approval = e.Envelope
 		}
 	}
-	want := approvalIdentity{id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload), source: in.Source, strategyVersion: in.StrategyVersion, configurationHash: in.ConfigurationHash}
+	want := approvalIdentity{
+		id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload), source: in.Source,
+		strategyVersion: in.StrategyVersion, configurationHash: in.ConfigurationHash, sequence: in.Sequence,
+		eventTime: in.EventTime.UTC().Format(time.RFC3339Nano), recordedAt: in.RecordedAt.UTC().Format(time.RFC3339Nano),
+	}
 	if fresh.accepted != want || string(approval.Payload) != string(in.Payload) {
 		t.Fatalf("replay rebuilt identity %+v, want %+v from the recorded approval bytes", fresh.accepted, want)
 	}
@@ -947,6 +951,17 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		w.AwaitApproval()
 		checkBoostCommitted(t, h, w, opening, in, boostApproval(h, "first_holdings"))
 	})
+	t.Run("same_instants_other_zone", func(t *testing.T) {
+		// Times compare as instants, as canonical envelope bytes render them.
+		h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		in := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+		zoned := in
+		zone := time.FixedZone("UTC-5", -5*3600)
+		zoned.EventTime, zoned.RecordedAt = in.EventTime.In(zone), in.RecordedAt.In(zone)
+		w := WithAccountState(&substituteHandler{Handler: h, honest: zoned}, BoostState(h))
+		w.AwaitApproval()
+		checkBoostCommitted(t, h, w, opening, in, boostApproval(h, "first_holdings"))
+	})
 	t.Run("refused_leaves_empty", func(t *testing.T) {
 		h, w := boostOpening(t, true)
 		in := boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
@@ -1040,14 +1055,18 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		checkBoostOpeningRefusal(t, h, w, opening, encoded, "accepted", false, identity)
 	})
 	// The handler accepts an approval by its configuration, schema version
-	// and payload; the envelope's source and strategy version are part of
-	// what it accepted, so a copy that changes only those is not it.
+	// and payload; the envelope's source, strategy version, sequence and
+	// both times are part of what it accepted, so a copy that changes only
+	// one of those is not it.
 	for _, tc := range []struct {
 		name   string
 		change func(*event.Envelope)
 	}{
 		{"accepted_other_source", func(in *event.Envelope) { in.Source = "operator" }},
 		{"accepted_other_strategy_version", func(in *event.Envelope) { in.StrategyVersion = "other-build" }},
+		{"accepted_other_sequence", func(in *event.Envelope) { in.Sequence = 3 }},
+		{"accepted_other_event_time", func(in *event.Envelope) { in.EventTime = in.EventTime.Add(-time.Second) }},
+		{"accepted_other_recorded_at", func(in *event.Envelope) { in.RecordedAt = in.RecordedAt.Add(-time.Second) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, opening := newBoostOpening(t, event.TradingModeDryRun)

@@ -131,7 +131,8 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 	}
 	var missing []error
 	// Only the exact approval this handler accepted can seed the books: its
-	// ID, schema version, bytes, source, strategy version and configuration.
+	// ID, schema version, bytes, source, strategy version, configuration,
+	// sequence and times.
 	// Any other accepted opening fails to build, so nothing commits for
 	// input 2 (ADR 0030 §§1–2, 4).
 	if r.ApprovalDisposition == "accepted" && h.accepted != acceptedIdentity(in) {

@@ -1045,7 +1045,9 @@ when the owner supplies the book. Tests replay these starts byte for byte.
 The handler keeps, in memory only, the identity of the approval it
 accepted: the input ID, the schema version, the SHA-256 of the exact
 payload bytes it decoded (never the envelope's own hash field), and the
-envelope's source, strategy version and configuration hash. A refused
+envelope's source, strategy version, configuration hash, input number
+and both times. The times are compared as instants in UTC, as the
+log's canonical bytes render them. A refused
 approval sets nothing. The opening builder states the books only when
 the accepted input it is given has that same identity. The builder first
 runs its other checks: the source, decoding, run, account and latch. If
@@ -1053,12 +1055,17 @@ those pass and the identity differs, it stops before commit with "the
 accepted approval is not the one this Boost handler accepted", alongside
 any missing-book or incident reason. Tests check a changed cash amount,
 holding, cutoff, owner name, book added or removed, reordered keys,
-schema version, input ID, source and strategy version, and a second
-approval given to the builder directly. A restart that recovers only the
-configuration starts with no identity and refuses the opening. A handler
-marked approved with no identity refuses it too. Replaying a committed
-opening rebuilds the identity from the recorded approval bytes, including
-an approval whose keys arrived in another order.
+schema version, input ID, source, strategy version, input number, event
+time and recorded time, and a second approval given to the builder
+directly. The same times given in another time zone still match. A
+restart that recovers only the configuration restores no identity: the
+builder refuses an accepted opening until the fresh handler has applied
+the approval again, and then builds it as on a first start. A handler
+marked approved with no identity refuses it too. Resuming a committed
+opening from its log through a fresh handler, writer and recorder
+rewrites the log byte for byte and rebuilds the identity from the
+recorded approval bytes, including an approval whose keys arrived in
+another order.
 
 A refused approval leaves both comparisons empty.
 
