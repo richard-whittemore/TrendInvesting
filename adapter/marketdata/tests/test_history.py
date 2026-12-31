@@ -643,8 +643,10 @@ class ActionsTest(unittest.TestCase):
                 split = dict(id="S", ticker="A", execution_date=str(REUSED), split_from=1, split_to=2, extra=extra)
                 client, _, _ = make_client(dict(status="OK", results=[split]), dict(status="OK", results=[]))
                 if depth == 65:
+                    # The row's 62 containers are refused as it is spooled,
+                    # before the install's own depth check would see the file.
                     with mock.patch.object(os, "link", wraps=os.link) as link, self.assertRaisesRegex(
-                            record.Corrupt, "64"):
+                            ValueError, "row nesting exceeds {} containers".format(record.MAX_DEPTH)):
                         history.record_actions(client, REUSED, REUSED, d, now=lambda: NOW)
                     link.assert_not_called()
                     self.assertEqual(os.listdir(d), [])
@@ -953,6 +955,39 @@ class ActionsTest(unittest.TestCase):
             self.assertIn("sha256 digest mismatch", str(cm.exception))
             self.assertTrue(os.path.exists(os.path.join(d, "splits_2026-03-01_2026-03-27.json")))
 
+    def test_a_window_another_job_records_first_must_be_that_kind_and_window(self):
+        sp = {"status": "OK", "results": [dict(id="SA", ticker="A", execution_date="2026-03-10",
+                                               split_from=1, split_to=2)]}
+        dv = {"status": "OK", "results": [dict(id="DA", ticker="A", ex_dividend_date="2026-03-12",
+                                               currency="USD", cash_amount=0.5)]}
+        for field, kind, first, last in (("matching", "dividends", "2026-03-01", "2026-03-27"),
+                                         ("kind", "splits", "2026-03-01", "2026-03-27"),
+                                         ("from", "dividends", "2026-02-01", "2026-03-27"),
+                                         ("session", "dividends", "2026-03-01", "2026-03-20")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as elsewhere:
+                client, _, _ = make_client(sp, dv)
+                fetch = client.all_dividends
+                destination = os.path.join(d, "dividends_2026-03-01_2026-03-27.json")
+
+                def racing_fetch(start, end):
+                    # A digest-valid recording, installed at this window's name first.
+                    pages = fetch(start, end)
+                    other = write_window(elsewhere, kind, first, last, [{"id": "DB", "ticker": "B"}])
+                    os.link(other, destination)
+                    return pages
+                client.all_dividends = racing_fetch
+                if field == "matching":
+                    paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                    self.assertEqual(paths[1], destination)
+                    self.assertEqual(record.read(destination)["rows"], [{"id": "DB", "ticker": "B"}])
+                    continue
+                with self.assertRaises(record.Corrupt) as cm:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertIn(destination, str(cm.exception))
+                self.assertIn("its {} is".format(field), str(cm.exception))
+                self.assertTrue(os.path.exists(os.path.join(d, "splits_2026-03-01_2026-03-27.json")))
+
 
 def spool_pages(path, *pages):
     """A synthetic paged answer: each list of rows is one page, chained by cursors."""
@@ -1031,10 +1066,45 @@ class SpooledActionsTest(unittest.TestCase):
         row = dict(SPOOL_SPLITS[0][0], extra=value)
         client, opener, _ = make_client({"status": "OK", "results": [row]}, 500)
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaisesRegex(ValueError, "64"):
+            with self.assertRaisesRegex(ValueError, "exceeds {} containers".format(record.MAX_DEPTH)):
                 history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
             self.assertEqual(len(opener.requests), 1)
             self.assertEqual(os.listdir(d), [])
+
+    def test_a_split_at_the_install_depth_limit_installs_and_one_past_it_stops_at_once(self):
+        # The recording file adds three containers around a row (document,
+        # record, row list), so the deepest row it can install has
+        # STREAM_DEPTH - 3 containers, the row included.
+        limit = record.STREAM_DEPTH - 3
+        for depth in (limit, limit + 1):
+            value = 1
+            for _ in range(depth - 1):
+                value = [value]
+            row = dict(SPOOL_SPLITS[0][0], extra=value)
+            dv = {"status": "OK", "results": []}
+            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as d:
+                client, opener, _ = make_client({"status": "OK", "results": [row]}, dv)
+                if depth == limit:
+                    paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                    self.assertEqual(record.read(paths[0])["rows"], [row])
+                    continue
+                with self.assertRaisesRegex(ValueError, "row nesting exceeds"):
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(len(opener.requests), 1)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_a_page_whose_results_are_not_a_list_is_refused(self):
+        # Pages are decoded by json.loads, so results is a plain list or the
+        # page is refused (massive.check_page); a dict, even an empty one,
+        # or a string is never read as rows.
+        for results in ({}, {"S1": SPOOL_SPLITS[0][0]}, "", "S1"):
+            with self.subTest(results=results), tempfile.TemporaryDirectory() as d:
+                client, opener, _ = make_client({"status": "OK", "results": results}, 500)
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(str(caught.exception), "invalid results from splits")
+                self.assertEqual(len(opener.requests), 1)
+                self.assertEqual(os.listdir(d), [])
 
     def test_a_failed_install_closes_its_spools(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1308,17 +1378,17 @@ class SpooledOversizedRowTest(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "Key"):
             "".join(record._canonical_pieces({Key(2): "b", Key(1): "a"}))
 
-    def test_spooling_counts_up_to_64_containers_including_the_row(self):
+    def test_spooling_counts_up_to_max_depth_containers_including_the_row(self):
         long = "x" * (record.CHUNK + 1)
         for name, leaf in (("short", "x"), ("long", long), ("list", [long]), ("empty", []), ("number", 1)):
             with self.subTest(leaf=name):
                 value = leaf
                 # The row and any list at the leaf each count as one container.
-                for _ in range(63 - isinstance(leaf, list)):
+                for _ in range(record.MAX_DEPTH - 1 - isinstance(leaf, list)):
                     value = [value]
                 row = {"extra": value}
                 self.assertEqual("".join(record._canonical_pieces(row)).encode(), record.canonical(row).encode())
-                with self.assertRaisesRegex(ValueError, "64"):
+                with self.assertRaisesRegex(ValueError, "exceeds {} containers".format(record.MAX_DEPTH)):
                     "".join(record._canonical_pieces({"extra": [value]}))
 
     def spool_and_replay(self, row):

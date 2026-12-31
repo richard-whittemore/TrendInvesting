@@ -159,10 +159,10 @@ class RowSpool:
     dies. The spool keeps its own count and SHA-256 of the bytes it wrote,
     and write_spooled refuses (Corrupt, nothing installed) a spool whose file
     no longer holds exactly those bytes, since a lost or altered row would
-    otherwise become a complete-looking recording (AGENTS.md rules 5 and 6).
-    Use it as a context manager: on leaving, the file is closed, and if that
-    fails while another exception is leaving, that exception is raised with
-    a note, never the close failure."""
+    otherwise become a complete-looking recording (docs/manual/market-data.md,
+    "Memory the data job needs"). Use it as a context manager: on leaving,
+    the file is closed, and if that fails while another exception is
+    leaving, that exception is raised with a note, never the close failure."""
 
     def __init__(self, directory):
         self._file = tempfile.TemporaryFile(dir=directory if os.path.isdir(directory) else None)
@@ -248,8 +248,6 @@ class RowSpool:
             failure.add_note("the row spool could not be closed: {}".format(e.strerror or e))
         return False
 
-
-MAX_DEPTH = 64
 
 
 def _canonical_pieces(o):
@@ -753,6 +751,13 @@ def _stream_rows(text, key):
 
 # Count objects and arrays from the document itself, before decoding any row.
 STREAM_DEPTH = 64
+# The deepest row the encoder spools, in containers including the row: the
+# recording file wraps each row in three more (the document, its record
+# and the row list), and the install check refuses a file nested beyond
+# STREAM_DEPTH, so a deeper row is refused as it arrives, not only after
+# the whole answer is fetched (docs/manual/market-data.md, "Memory the
+# data job needs").
+MAX_DEPTH = STREAM_DEPTH - 3
 _BRACKET = re.compile(r'[\[\]{}"]')
 _STRING_STOP = re.compile(r'["\\]')   # a plain class, so skipping a string saves no state per character
 

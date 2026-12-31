@@ -193,11 +193,27 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
             except record.AlreadyRecorded as e:
                 # Another job recorded this kind's window first (Boost's and the
                 # IRAs' data jobs may run at once): that recording stands, is
-                # checked as one found on disk is, and the other kind is still
+                # checked as one found on disk is and must be this kind's
+                # recording of this window, and the other kind is still
                 # written.
-                record.verify(str(e))
+                _verify_window(str(e), kind, first, last)
                 written[kind] = str(e)
     return [written.get(k, p) for k, p in zip(KINDS, paths)]
+
+
+def _verify_window(path, kind, first, last):
+    """Check the recording at ``path`` as record.verify does, then refuse it
+    (Corrupt, for a person) unless its header names ``kind`` and the window
+    first..last its file name stands for: a digest-valid recording of another
+    kind or window would otherwise stand in for this one
+    (docs/manual/market-data.md, "The daily data job")."""
+    header = {}
+    for _ in record.stream_checked(path, header):
+        pass
+    for field, expected in (("kind", kind), ("from", first.isoformat()), ("session", last.isoformat())):
+        if header.get(field) != expected:
+            raise record.Corrupt("{} is not the {} recording of {} to {}: its {} is {!r}; this stops the job "
+                                 "for a person".format(path, kind, first, last, field, header.get(field)))
 
 
 def load_actions(directory, kind, first, last, tickers=None, *, members=frozenset()):

@@ -1039,7 +1039,11 @@ dividends. A different window can require both requests.
 
 When writing the temporary file, the job refuses a row if any key or value
 has a non-built-in type, including a subclass of a built-in type. It also
-refuses more than 64 nested containers, counting the row itself as the first.
+refuses more than 61 nested containers, counting the row itself as the first:
+the recording file puts each row inside three more (the file's object, its
+`record` and the row list), and a file nested more than 64 levels deep is
+refused (below), so a deeper row is refused as it arrives rather than after
+the whole answer has been fetched.
 
 A single row larger than the 1 MiB value limit (below) is refused with the
 same message as without the temporary file. The job writes and copies its
@@ -1106,7 +1110,11 @@ recording is one text with no list of rows, so it is always read whole). A
 backfill that finds a session's grouped bars already recorded, on disk or
 written first by another job, checks them a bar at a time too: checking a
 synthetic 26.5 MB grouped recording peaks at about 0.5 MB (read whole, about
-148 MB).
+148 MB). A window recording another job wrote first must also be that
+kind's recording of that window: one whose `kind`, `from` or `session`
+differs from the window its file name stands for is refused as corrupt
+("is not the dividends recording of ..."), even with a valid digest, and
+the job stops for a person; the other kind's recording is still kept.
 
 **Row-by-row verification and replay use the same recording checks.**
 Before streaming action windows, screener rows or grouped bars, the job
