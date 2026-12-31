@@ -342,7 +342,7 @@ func TestTheHistoryUnavailablePageKeepsItsTitleAndKeyWhole(t *testing.T) {
 	for _, cause := range []string{restart.CauseUnreadable, restart.CauseHashMismatch, restart.CauseIdentity, restart.CauseUnapproved, restart.CauseApproval, restart.CauseLoop} {
 		reasons := []string{"a synthetic reason"}
 		if cause == restart.CauseUnreadable {
-			reasons = append(reasons, restart.RepeatedKeyReason+" (line 2, at envelope.id)")
+			reasons = append(reasons, restart.RepeatedKeyReason+" (line 2, at envelope.id)", restart.ReconciliationInputReason+" (result:run1)")
 		}
 		for _, reason := range reasons {
 			broken := &restart.ChainError{Run: run, Previous: previous, Cause: cause, Reason: reason}
@@ -369,5 +369,25 @@ func TestTheHistoryUnavailablePageKeepsItsTitleAndKeyWhole(t *testing.T) {
 	}
 	if !marked {
 		t.Error("no page carried the repeated-key marker, so its longest key went unchecked")
+	}
+}
+
+// TestAReconciliationInputHistoryPageSaysLeaveItNeverRestore: the phone's
+// line for a break at an earlier log refused for a reconciliation result
+// recorded as an input gives only the evidence-preservation stop, never the
+// restore advice, as its full text does (AGENTS.md rule 6;
+// alerts-and-dashboard.md, "The history across restarts").
+func TestAReconciliationInputHistoryPageSaysLeaveItNeverRestore(t *testing.T) {
+	broken := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.ReconciliationInputReason + " (result:run1)"}
+	msg := pushoverMessage(report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)))
+	for _, w := range []string{"leave it exactly as it is and stop for a person", "never restore over it"} {
+		if !strings.Contains(msg, w) {
+			t.Errorf("the page lacks %q:\n%s", w, msg)
+		}
+	}
+	for _, never := range []string{"otherwise restore", "from a backup", "rsync", "cp -p"} {
+		if strings.Contains(msg, never) {
+			t.Errorf("the page says %q:\n%s", never, msg)
+		}
 	}
 }

@@ -372,3 +372,37 @@ func TestFollowChainNeverAdvisesRestoringOverAnEarlierLogThatRepeatsAKey(t *test
 		t.Errorf("an ordinary unreadable earlier log is told as one that repeats a key: %v", err)
 	}
 }
+
+// An earlier log refused for a reconciliation result recorded as an input
+// is one the engine wrote that way, so no backup mends it: the break leaves
+// it exactly as it is, a stop for a person, and never advises restoring
+// over it (AGENTS.md rule 6; ADR 0019, "Reconciliation evidence is an
+// input; its consequence is a decision"; docs/manual/alerts-and-dashboard.md,
+// "The history across restarts").
+func TestFollowChainNeverAdvisesRestoringOverAnEarlierLogHoldingAReconciliationInput(t *testing.T) {
+	logs := map[string]journal.Recovery{"b.log": run(t, "b.log", "a.log"), "c.log": run(t, "c.log", "b.log")}
+	read := func(name string) (journal.Recovery, error) {
+		if name == "a.log" {
+			return journal.Recovery{}, fmt.Errorf("report: reconciliation result %q is recorded as an input: %w", "r1", restart.ErrReconciliationAsInput)
+		}
+		return reader(logs)(name)
+	}
+	_, err := restart.FollowChain("c.log", read)
+	var broken *restart.ChainError
+	if !errors.As(err, &broken) || broken.Run != "b.log" || broken.Previous != "a.log" || broken.Cause != restart.CauseUnreadable {
+		t.Fatalf("err = %v, want the b.log to a.log link refused", err)
+	}
+	for _, want := range []string{"records a reconciliation result as an input", "left exactly as it is", "not restored over", "stop for a person", "AGENTS.md rule 6", `docs/manual/alerts-and-dashboard.md, "The history across restarts"`} {
+		if !strings.Contains(broken.Reason, want) {
+			t.Errorf("reason does not say %q: %s", want, broken.Reason)
+		}
+	}
+	for _, never := range []string{"from a backup", "restore it", "cp -p", "rsync", "cannot be read"} {
+		if strings.Contains(broken.Reason, never) {
+			t.Errorf("reason says %q: %s", never, broken.Reason)
+		}
+	}
+	if !restart.RecordsReconciliationAsInput(broken) || restart.RepeatsKey(broken) {
+		t.Errorf("the break is not told as an earlier log holding a reconciliation input: %+v", broken)
+	}
+}
