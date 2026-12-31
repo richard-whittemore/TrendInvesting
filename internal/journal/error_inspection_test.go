@@ -498,3 +498,34 @@ func TestResumeKeepsWrapperOfRepeatedFailure(t *testing.T) {
 		t.Fatalf("lost wrapper or repeated the recorder failure: %v", got)
 	}
 }
+
+// Keep the explanation at each wrapper level and the other causes by
+// identity, with one copy of the recorder failure (ADR 0027 §6).
+func TestResumeKeepsContextWithSurvivingCauses(t *testing.T) {
+	failure, other := errors.New("recording stopped"), errors.New("independent cause")
+	for _, tc := range []struct {
+		name    string
+		wrapped error
+		want    []string
+	}{
+		{"multi", fmt.Errorf("handler context: %w / %w", failure, other), []string{"handler context"}},
+		{"last", fmt.Errorf("another: %w then %w", other, failure), []string{"another", "then"}},
+		{"overlap", fmt.Errorf("independent causes: %w / %w", failure, other), []string{"independent causes"}},
+		{"nested", fmt.Errorf("outer: %w", fmt.Errorf("inner: %w / %w", failure, other)), []string{"outer", "inner"}},
+		{"joined", fmt.Errorf("group: %w", errors.Join(other, failure)), []string{"group"}},
+		{"empty", fmt.Errorf("%w%w", failure, other), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := Recorder{failed: failure}
+			got := r.resumeError(event.Envelope{}, errors.Join(failure, tc.wrapped))
+			if !errors.Is(got, failure) || !errors.Is(got, other) || strings.Count(got.Error(), other.Error()) != strings.Count(tc.wrapped.Error(), other.Error()) {
+				t.Fatalf("lost cause: %v", got)
+			}
+			for _, want := range append(tc.want, failure.Error()) {
+				if strings.Count(got.Error(), want) != 1 {
+					t.Errorf("want %q once in %q", want, got)
+				}
+			}
+		})
+	}
+}

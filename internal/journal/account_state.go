@@ -355,7 +355,7 @@ type errorWalk struct {
 	// Resume classifies the error during this guarded walk (ADR 0027 §6).
 	target      error // recorder failure to match by identity
 	occurrences int
-	stop        bool // divergence or durability failure
+	stop        error // cause that forbids resume even if the group matches
 	// met includes a panic, failed unwrap or unknown identity from Apply
 	// or this walk. An error can pass once and panic at the next occurrence,
 	// so after one no error is kept, only the diagnostics (ADR 0027 §6,
@@ -410,7 +410,7 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCom
 	}
 	prior := len(walk.diagnostics)
 	walk.budget = maxApplyErrorNodes + walk.allowance
-	walk.exhausted, walk.occurrences, walk.stop = false, 0, false
+	walk.exhausted, walk.occurrences, walk.stop = false, 0, nil
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && sameError(node, walk.target) {
 			walk.occurrences++
@@ -433,7 +433,7 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCom
 		}
 		switch any(node).(type) {
 		case *ResumeDivergenceError, *DurabilityError:
-			walk.stop = true
+			walk.stop = node
 		}
 		if e, ok := any(node).(*LogReadError); ok && e.Err == nil {
 			invalid = walk.report(node, "journal: LogReadError with nil cause in Apply error")
@@ -446,6 +446,12 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCom
 	}
 	if problem != nil {
 		return safe, nil, errors.Join(problem, invalid)
+	}
+	// A refused observation stops even without a typed failure (ADR 0030 §3).
+	if len(failures) != 0 {
+		walk.stop = failures[0]
+	} else if walk.stop == nil && event.RefusalStopsRun(in.Type) {
+		walk.stop = err
 	}
 	return safe, failures, invalid
 }
@@ -535,7 +541,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		}
 		before := walk.occurrences
 		cause, matches, issue := inspectBranch(child, path, walk, visit)
-		if joined {
+		if joined || walk.target != nil {
 			texts = append(texts, walk.text)
 		}
 		failures = append(failures, matches...)
@@ -570,10 +576,10 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
 		if as.As(&divergence) && divergence != nil {
-			walk.stop = true
+			walk.stop = node
 		}
 		if as.As(&durability) && durability != nil {
-			walk.stop = true
+			walk.stop = node
 		}
 		var failed *event.ProcessingFailedError
 		if as.As(&failed) {
@@ -607,20 +613,32 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		return nil, failures, nil
 	}
 	if causes != nil {
-		if kept := errors.Join(causes...); kept != nil || joined {
+		kept := errors.Join(causes...)
+		if joined {
 			return kept, failures, nil
 		}
-		// The wrapper contributed context even if its only child was
-		// the repeated recorder failure (ADR 0027 §6).
+		// Keep each wrapper's explanation beside the surviving causes.
+		// Strip the original children using only guarded text (ADR 0027 §6).
 		if failed, ok := any(node).(*event.ProcessingFailedError); ok {
 			copyFailure := *failed
-			copyFailure.Err = errors.New("see recorder failure above")
+			copyFailure.Err = kept
+			if kept == nil {
+				copyFailure.Err = errors.New("see recorder failure above")
+			}
 			return &copyFailure, failures, nil
 		}
-		if context := strings.TrimSpace(strings.Replace(walk.text, childText, "", 1)); context != "" {
-			return errors.New(context), failures, nil
+		context := walk.text
+		// Work backwards so a cause also named in a descriptive prefix
+		// leaves that prefix intact (docs/manual/engine.md, "Apply error inspection").
+		for _, text := range slices.Backward(texts) {
+			if i := strings.LastIndex(context, text); i >= 0 {
+				context = context[:i] + context[i+len(text):]
+			}
 		}
-		return nil, failures, nil
+		if context = strings.TrimSpace(context); context != "" {
+			return errors.Join(errors.New(context), kept), failures, nil
+		}
+		return kept, failures, nil
 	}
 	return node, failures, nil
 }
@@ -630,14 +648,14 @@ var joinErrorType = reflect.TypeOf(errors.Join(errors.New("")))
 // inspectText captures the refusal and mark reasons within inspectBranch's
 // panic guard (ADR 0030 §3). Build a join or processing failure from the
 // inspected children so formatting it cannot call their Error methods again.
-func (walk *errorWalk) inspectText(node error, childText string, joined []string) string {
+func (walk *errorWalk) inspectText(node error, childText string, children []string) string {
 	if walk.priorText != nil {
 		if text, ok := walk.priorText[node]; ok {
 			return text
 		}
 	}
-	if joined != nil {
-		return strings.Join(joined, "\n")
+	if children != nil && reflect.TypeOf(node) == joinErrorType {
+		return strings.Join(children, "\n")
 	}
 	failed, ok := any(node).(*event.ProcessingFailedError)
 	if !ok {
@@ -650,6 +668,9 @@ func (walk *errorWalk) inspectText(node error, childText string, joined []string
 	text := copyFailure.Error()
 	if walk.reasons == nil {
 		walk.reasons = make(map[*event.ProcessingFailedError]string)
+	}
+	if _, seen := walk.reasons[failed]; seen {
+		return text
 	}
 	if failed.Refused {
 		walk.reasons[failed] = text

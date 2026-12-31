@@ -1671,10 +1671,15 @@ the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
 must agree on whether the engine refused or counted the input. When a
 mark is required, the first processing failure supplies its reason.
+If the same failure appears twice, the first reading of its reason
+still governs the mark.
 The recorder keeps the original error and all its causes when it can
 inspect them safely. It copies the refusal text and mark reason during
 that inspection. Checking the mark and indexing the committed reply use
-those copies, so neither step calls the handler's `Error` method again.
+those copies. On both live recording and replay, the durable recorder
+also returns the copied text for the engine to format. Callers can use
+`errors.Is` and `errors.As` to identify the original cause through the
+wrapper.
 
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
@@ -1707,7 +1712,8 @@ runs out of room for the original diagnostics, replay keeps the
 recorder's complete report in place of the partial error tree.
 
 Replay reports a recorder failure once even if the outer handler
-wraps it several times. It preserves the wrapper's own explanation.
+wraps it several times. It preserves the wrapper's own explanation
+and any independent causes alongside the repeated failure.
 It reports each depth limit once. Reaching the limit on one path
 does not hide a problem found on a shorter path. For
 example, a nil processing failure still appears alongside a matcher
@@ -1715,9 +1721,10 @@ that panicked. To recognize shared errors, replay uses Go equality
 only. An error that equality cannot compare, such as a slice, has no
 known identity. Replay stops on it before calling any of its methods,
 in the recorder's Apply, the outer handler's error and the writer's
-cause alike. The recorder refuses such an input before committing its
-group. A live durable recorder can accept an error of unknown identity,
-but the resulting log cannot be resumed if the handler returns it again.
+cause alike. An unknown identity in either handler stops replay before
+the group commits. During live recording, an error can pass inspection
+even if Go cannot compare it. If the handler returns such an error
+again on restart, replay stops for a person. Keep the source log intact.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs
@@ -1839,10 +1846,14 @@ groups. The failing input causes no write or flush, and the source
 stays unchanged.
 
 Even when a group matches, replay waits for the outer handler's result
-before writing or flushing the group or indexing its reply. If inspection
-fails or the result stops replay, the new log and journal keep only
-the preceding groups. An ordinary refusal that passes inspection still
-commits and replay continues.
+before writing or flushing the group or indexing its reply. A second
+`Apply` while that group is pending stops replay before the reducer
+runs again. Both inspections must pass. A processing failure, a
+durability failure, a divergence or a refused broker snapshot or
+reconciliation stops replay even if only one inspection sees it.
+This includes a plain error on either observation. In these cases
+the new log and journal keep only the preceding groups. An ordinary
+refusal that passes inspection still commits and replay continues.
 
 Replay compares the surviving records with the source. Only if they
 differ does the recorder report a `ResumeDivergenceError` alongside the

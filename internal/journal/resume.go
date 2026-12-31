@@ -167,17 +167,21 @@ type resumeReport struct {
 // limits. Keep the recorder's first difference ahead of a missing group
 // or a separate handler failure. Diagnostics name the recovered input in.
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
-	report := r.report
-	r.report = resumeReport{}
+	report := &r.report
+	defer func() { r.report = resumeReport{} }()
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance, priorText: report.texts}
 	if report.panicked {
 		walk.met = true
 		walk.diagnostics = slices.Clip(report.diagnostics)
 	}
-	handler, failures, problem := walk.inspectApplyError(in, applyErr)
+	handler, _, problem := walk.inspectApplyError(in, applyErr)
 	if problem == nil && r.failed == nil && r.expected == nil {
-		if walk.stop || len(failures) != 0 {
+		if walk.stop != nil {
 			r.failed = applyErr
+			return r.failed
+		}
+		if report.recording != nil {
+			r.failed = report.recording
 			return r.failed
 		}
 		if report.group != nil {
@@ -212,7 +216,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 				applyErr = problem
 			}
 		}
-		r.failed = errors.Join(missing, applyErr)
+		r.failed = errors.Join(missing, report.recording, applyErr)
 		return r.failed
 	}
 	if problem == nil && walk.occurrences > 0 && !report.panicked {

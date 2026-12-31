@@ -171,6 +171,13 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 						if !errors.As(err, &durability) || durability.Input != "evt-1" || !errors.Is(err, errSync) || !errors.Is(err, sibling) || m.calls != 1 {
 							t.Fatalf("want flush failure with handler context and no further matcher calls: calls=%d err=%v", m.calls, err)
 						}
+						out, again := r.Apply(t.Context(), testEnvelope(2))
+						for _, got := range []error{err, again} {
+							inspectSafely(t, got)
+							if out != nil || !errors.Is(got, errSync) || !errors.Is(got, sibling) || errors.Is(got, m) || m.calls != 1 {
+								t.Fatalf("lost flush failure or retained matcher: calls=%d err=%v", m.calls, got)
+							}
+						}
 						return
 					}
 					if errors.Is(err, errSync) || len(d.calls) != before {
@@ -572,14 +579,17 @@ func TestRecorderUsesInspectedText(t *testing.T) {
 // Release a blocked second call so a regression cannot hang the suite
 // (docs/manual/engine.md, "Apply error inspection").
 func TestRecorderNeverBlocksReformattingRefusal(t *testing.T) {
-	for _, mode := range []string{"live", "resume", "engine"} {
+	for _, mode := range []string{"live", "live engine", "live stamp", "resume", "engine"} {
 		t.Run(mode, func(t *testing.T) {
 			once := &onceText{text: "ordinary refusal", block: make(chan struct{})}
 			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if mode == "live stamp" {
+					return invalidGroup(1), once
+				}
 				return nil, once
 			}), &disk{})
 			var through replay.Handler = r
-			if mode == "engine" {
+			if mode != "live" && mode != "resume" {
 				engine, err := replay.New(r)
 				if err != nil {
 					t.Fatal(err)
@@ -588,8 +598,8 @@ func TestRecorderNeverBlocksReformattingRefusal(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				if mode == "live" {
-					_, err := r.Apply(t.Context(), testEnvelope(1))
+				if strings.HasPrefix(mode, "live") {
+					_, err := through.Apply(t.Context(), testEnvelope(1))
 					done <- err
 					return
 				}
@@ -602,8 +612,18 @@ func TestRecorderNeverBlocksReformattingRefusal(t *testing.T) {
 			case err := <-done:
 				c, ok := r.Committed("evt-1")
 				var want error
-				if mode == "live" {
+				if strings.HasPrefix(mode, "live") {
 					want = once
+					var cause *onceText
+					if !errors.As(err, &cause) || cause != once {
+						t.Fatalf("lost refusal cause in %T", err)
+					}
+				}
+				if mode == "live stamp" {
+					if !ok || !r.Failed() || once.calls != 1 || !strings.Contains(c.Refusal, "cannot be journalled") || !errors.Is(err, want) {
+						t.Fatalf("stamp evidence: committed=%t calls=%d refusal=%q err=%T", ok, once.calls, c.Refusal, err)
+					}
+					return
 				}
 				if !ok || once.calls != 1 || c.Refusal != once.text || r.Failed() || !errors.Is(err, want) {
 					t.Fatalf("committed=%t calls=%d refusal=%q err=%T", ok, once.calls, c.Refusal, err)
@@ -623,5 +643,162 @@ func TestRecorderUsesInspectedTextInJoin(t *testing.T) {
 	c, ok := r.Committed("evt-1")
 	if !ok || !errors.Is(err, joined) || once.calls != 1 || c.Refusal != "context\nordinary refusal" {
 		t.Fatalf("committed=%t calls=%d refusal=%q", ok, once.calls, c.Refusal)
+	}
+}
+
+// Neither suppression nor a changing Unwrap can undo a stopping result
+// observed during Apply (ADR 0027 §6, ADR 0030 §3).
+func TestResumeKeepsInnerStop(t *testing.T) {
+	in := testEnvelope(1)
+	for _, failure := range []error{
+		&event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: errors.New("unfinished")},
+		&journal.DurabilityError{Input: in.ID, Err: errSync},
+		&journal.ResumeDivergenceError{Input: in.ID, Reason: "inner mismatch"},
+	} {
+		for _, path := range []string{"suppressed", "alternating", "unsafe outer"} {
+			t.Run(fmt.Sprintf("%T/%s", failure, path), func(t *testing.T) {
+				d := &disk{}
+				calls := 0
+				changing := &hidingWrap{child: failure}
+				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					calls++
+					if path == "alternating" {
+						return nil, changing
+					}
+					return nil, failure
+				}), d)
+				before := len(d.calls)
+				through := replay.HandlerFunc(func(ctx context.Context, input event.Envelope) ([]event.Envelope, error) {
+					_, err := r.Apply(ctx, input)
+					switch path {
+					case "alternating":
+						return nil, fmt.Errorf("outer: %w", err)
+					case "unsafe outer":
+						return nil, panicIs{errors.New("unsafe")}
+					default:
+						return nil, nil
+					}
+				})
+				err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: joined(group(1), group(2))})
+				if _, ok := r.Committed(in.ID); ok || !r.Failed() || calls != 1 || len(d.calls) != before || r.Len() != 0 {
+					t.Fatalf("failed=%t committed=%t calls=%d log=%v", r.Failed(), ok, calls, d.calls)
+				}
+				_, again := r.Apply(t.Context(), testEnvelope(2))
+				for _, got := range []error{err, again} {
+					inspectSafely(t, got)
+					if got == nil || strings.Count(got.Error(), failure.Error()) != 1 ||
+						path == "unsafe outer" && !strings.Contains(got.Error(), "cannot be inspected") {
+						t.Fatalf("lost stopping diagnostic: %v", got)
+					}
+				}
+				if path == "alternating" && changing.calls != 2 {
+					t.Fatalf("unwrap calls=%d, want two guarded inspections", changing.calls)
+				}
+			})
+		}
+	}
+}
+
+// A second Apply cannot enter live recording until Resume finishes the
+// current input (ADR 0019, ADR 0027 §6).
+func TestResumeRefusesSecondApply(t *testing.T) {
+	for _, path := range []string{"nil", "wrapped", "panic", "during inspection"} {
+		t.Run(path, func(t *testing.T) {
+			d := &disk{}
+			calls := 0
+			r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				calls++
+				return []event.Envelope{decisionFor(in.Sequence, 0)}, nil
+			}), d)
+			before := len(d.calls)
+			var second error
+			applyAgain := func() {
+				var out []event.Envelope
+				out, second = r.Apply(t.Context(), testEnvelope(2))
+				if out != nil || second == nil || !r.Failed() {
+					t.Errorf("second Apply released=%d failed=%t err=%v", len(out), r.Failed(), second)
+				}
+			}
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if _, err := r.Apply(ctx, in); err != nil {
+					t.Fatal(err)
+				}
+				if path == "during inspection" {
+					return nil, &onInspect{call: applyAgain}
+				}
+				applyAgain()
+				switch path {
+				case "wrapped":
+					return nil, fmt.Errorf("outer: %w", second)
+				case "panic":
+					return nil, panicIs{errors.New("unsafe")}
+				}
+				return nil, nil
+			})
+			entries := expectedGroup(stateStep{in: testEnvelope(1)}, nil, []event.Envelope{decisionFor(1, 0)})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: entries})
+			var divergence *journal.ResumeDivergenceError
+			if !errors.As(err, &divergence) || divergence.Input != "evt-1" || second == nil || !r.Failed() ||
+				calls != 1 || len(d.calls) != before || r.Len() != 0 {
+				t.Fatalf("calls=%d log=%v held=%d err=%v", calls, d.calls, r.Len(), err)
+			}
+			for _, in := range testInputs(2) {
+				if _, ok := r.Committed(in.ID); ok {
+					t.Fatalf("committed %s", in.ID)
+				}
+			}
+		})
+	}
+}
+
+type onInspect struct{ call func() }
+
+func (*onInspect) Error() string { return "outer" }
+func (e *onInspect) Is(error) bool {
+	e.call()
+	return false
+}
+
+// A plain observation refusal stops replay even when its final mark
+// matches the durable source (ADR 0030 §3).
+func TestResumeStopsOnPlainObservationRefusal(t *testing.T) {
+	for _, kind := range []string{"snapshot", "reconciliation"} {
+		for _, path := range []string{"engine", "suppressed", "outer only"} {
+			t.Run(kind+"/"+path, func(t *testing.T) {
+				steps := fatalSteps(t, kind, "first", "plain")
+				last := steps[1]
+				if path == "outer only" {
+					steps[1] = stateStep{in: last.in}
+				}
+				source := newStateRun(t, steps, true, intact)
+				source.commit(t, steps, intact)
+				recovery := recoverLog(t, source.disk.durable)
+				next := markedInput(t, steps[0].in, "fill", "later", 3)
+				recovery.Entries = append(recovery.Entries, journal.Entry{Kind: journal.KindInput, Envelope: next})
+				dest := newStateRun(t, steps, true, intact)
+				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					if in.ID == next.ID {
+						t.Fatal("applied an input after a stopping refusal")
+					}
+					out, err := dest.through.Apply(ctx, in)
+					if in.ID == last.in.ID {
+						switch path {
+						case "suppressed":
+							return out, nil
+						case "outer only":
+							return out, fmt.Errorf("outer: %w", last.err)
+						}
+					}
+					return out, err
+				})
+				err := journal.Resume(t.Context(), through, dest.Recorder, recovery)
+				if _, ok := dest.Committed(last.in.ID); ok || !dest.Failed() || dest.calls != 2 ||
+					err == nil || !strings.Contains(err.Error(), last.err.Error()) || errors.As(err, new(*journal.ResumeDivergenceError)) {
+					t.Fatalf("committed=%t calls=%d failed=%t err=%v", ok, dest.calls, dest.Failed(), err)
+				}
+				dest.checkLog(t, recovery.Entries[:1])
+				dest.checkJournal(t, recovery.Entries[:1])
+			})
+		}
 	}
 }

@@ -357,6 +357,13 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		return nil, &DurabilityError{Input: input.ID, Err: r.failed}
 	}
+	// One recovered input must reproduce exactly one group (ADR 0027 §6).
+	if r.report.group != nil {
+		r.report.divergence = &ResumeDivergenceError{Input: r.report.group[0].Envelope.ID,
+			Reason: fmt.Sprintf("a second Apply for event %s arrived before the group was committed", input.ID)}
+		r.failed = r.report.divergence
+		return nil, r.failed
+	}
 	if r.handler == nil {
 		return nil, errNoHandler
 	}
@@ -377,6 +384,11 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
 	var walk errorWalk
 	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
+	// Live and replay wrappers format the same guarded text and can
+	// still classify the original refusal with errors.Is/As (ADR 0027 §6).
+	if r.durable && applyErr != nil && invalid == nil {
+		applyErr = &inspectedRefusal{cause: applyErr, text: walk.text}
+	}
 	if r.expected != nil && invalid != nil {
 		r.report.panicked = walk.met
 		if d := r.report.diagnostics.include(&walk); d != nil {
@@ -472,8 +484,10 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		r.expected = nil
 		r.report.group, r.report.refusal = group, walk.text
 		r.report.texts = walk.captured
-		if applyErr != nil {
-			applyErr = &inspectedRefusal{cause: applyErr, text: walk.text}
+		if walk.stop != nil {
+			// The outer handler can suppress the stop or fail inspection.
+			// Keep its diagnostic without retaining an unsafe tree (ADR 0027 §6).
+			r.report.recording = fmt.Errorf("journal: event %s stopped during Apply: %s", input.ID, walk.captured[walk.stop])
 		}
 		return decisions, applyErr
 	}

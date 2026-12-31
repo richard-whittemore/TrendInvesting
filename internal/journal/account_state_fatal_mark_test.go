@@ -501,3 +501,49 @@ func checkFatalResume(t *testing.T, steps []stateStep, sourceFault stateFault) {
 	dest.checkRejected(t, last, before, prior, out, err, dropFatalMark)
 	dest.checkLog(t, prior)
 }
+
+type changingReason struct {
+	first, later string
+	calls        int
+}
+
+func (e *changingReason) Error() string {
+	e.calls++
+	if e.calls == 1 {
+		return e.first
+	}
+	return e.later
+}
+
+// A shared failure is inspected twice, but only its first occurrence
+// supplies the reason for the final mark (ADR 0030 §3).
+func TestStateRecordingFirstSharedFailureReason(t *testing.T) {
+	for _, outcome := range []string{"counted", "stopping"} {
+		for _, matchesFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/first=%t", outcome, matchesFirst), func(t *testing.T) {
+				steps := fatalSteps(t, "fill", "first", outcome)
+				step := &steps[1]
+				var match *event.ProcessingFailedError
+				if !errors.As(step.err, &match) || match == nil {
+					t.Fatal("expected a processing failure")
+				}
+				original := *match
+				cause := &changingReason{first: original.Err.Error(), later: "different"}
+				if !matchesFirst {
+					cause.first, cause.later = cause.later, cause.first
+				}
+				original.Err = cause
+				failed := stateFailure(t, original)
+				step.err = errors.Join(failed, failed)
+				r := newStateRun(t, steps, true, intact)
+				r.commit(t, steps[:1], intact)
+				out, err := r.Apply(t.Context(), step.in)
+				_, committed := r.Committed(step.in.ID)
+				if cause.calls != 2 || !errors.Is(err, failed) || committed != matchesFirst || r.Failed() == matchesFirst ||
+					(len(out) == 1) != matchesFirst {
+					t.Fatalf("calls=%d committed=%t failed=%t decisions=%d", cause.calls, committed, r.Failed(), len(out))
+				}
+			})
+		}
+	}
+}
