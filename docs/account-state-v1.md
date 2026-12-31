@@ -113,8 +113,12 @@ Position
   engagement. The broker snapshot ID and read time appear together.
 - The original report stays in its input. A repeat names the original
   input and a refusal names the refusal decision. Possible venue naming
-  is separate from affected orders. A null end means open. A null
-  working sell quantity means unknown. Order quantities share one scale.
+  is separate from affected orders. For ordinary refusals before the first
+  release, the Boost test writer records a refused order status in paper
+  mode and a refused retirement in dry-run, paper or live mode. A retirement
+  names no venue orders (ADR 0030 §§2–3).
+- A null end means open. A null working sell quantity means unknown.
+  Order quantities share one scale.
   Filled and remaining units together cannot exceed the release. A filled
   order has zero remaining units. An applied fill records exactly one
   execution from this input. Its fill ID matches the report's execution ID
