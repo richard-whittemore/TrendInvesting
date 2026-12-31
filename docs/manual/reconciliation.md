@@ -773,7 +773,10 @@ three capital letters; and, in the cash ledger, a note or an equity before
 basis stated with no value. The engine, reporter and dashboard also refuse
 the whole cash ledger if a line's `amount` or `equity_before` differs in value
 from its shortest round-trip decimal (for example, `1.0049999999999999`
-would become `1.005`).
+would become `1.005`), and the whole costs ledger if a line's `amount` does
+(for example, `1e-400` would become `0`, which on a restatement would cancel
+the cost). A number written in more than 64 characters is refused the same
+way; the reader never writes one longer than 24.
 
 **A ledger that is not UTF-8 text (built 2026-12-16).** The Flex reader
 refuses a cash ledger, a costs ledger or a dividends file holding a byte that

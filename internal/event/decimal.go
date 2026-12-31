@@ -18,9 +18,19 @@ func DecimalRat(value float64) *big.Rat {
 	return result
 }
 
+// maxJSONDecimalLength bounds a stated number before it is parsed exactly.
+// The Flex reader writes a float's shortest repr, at most 24 bytes
+// (-2.2250738585072014e-308), so a longer token is not one it writes.
+const maxJSONDecimalLength = 64
+
 // exactJSONDecimal reports whether raw states the shortest round-trip decimal
-// of the finite value decoded from it, regardless of notation (ADR 0019).
+// of the finite value decoded from it, regardless of notation (ADR 0019,
+// "Quantities and unexplained cash residuals both have zero tolerance").
+// A token empty or longer than maxJSONDecimalLength is refused unparsed.
 func exactJSONDecimal(raw []byte, value float64) bool {
+	if len(raw) == 0 || len(raw) > maxJSONDecimalLength {
+		return false
+	}
 	exact, ok := new(big.Rat).SetString(string(raw))
 	return ok && exact.Cmp(DecimalRat(value)) == 0
 }

@@ -46,7 +46,7 @@ func TestFlexLedgerRefusesInexactDecimals(t *testing.T) {
 		{"amount", "1000.0"},
 		{"equity_before", "20000.0"},
 	} {
-		for _, token := range []string{"1.0049999999999999", "9007199254740993", "1000000000000000128"} {
+		for _, token := range []string{"1.0049999999999999", "9007199254740993", "1000000000000000128", "12345678901234567890"} {
 			t.Run(field.name+"/"+token, func(t *testing.T) {
 				line := strings.Replace(ledgerLine, field.original, token, 1)
 				record, err := event.DecodeFlexLedgerLine([]byte(line))
@@ -74,6 +74,8 @@ func TestFlexLedgerAcceptsExactDecimals(t *testing.T) {
 		{"1e+16", "1.0000000000000001e+18", 1e16, 1.0000000000000001e18},
 		{"1000000000000000100", "9007199254740992.0", 1.0000000000000001e18, 9007199254740992},
 		{"5e-324", "1e-07", 5e-324, 1e-7},
+		{"-100", "20000", -100, 20000},
+		{"12345678901234567000", "9007199254740992", 1.2345678901234567e19, 9007199254740992},
 	} {
 		t.Run(tc.amount+"/"+tc.equity, func(t *testing.T) {
 			line := strings.NewReplacer("1000.0", tc.amount, "20000.0", tc.equity).Replace(ledgerLine)
@@ -345,10 +347,47 @@ func TestACostThatStatesNoAmountRefusesTheCostsLedger(t *testing.T) {
 		})
 	}
 
-	for _, zero := range []string{"0", "0.0", "-0.0"} {
+	for _, zero := range []string{"0", "0.0", "-0.0", "-0"} {
 		records, err := event.DecodeFlexCosts([]byte(costLine + "\n" + restatedLine("1", zero) + "\n"))
 		if err != nil || len(records) != 2 || records[1].Restatement != 1 || records[1].Payload.Amount != 0 {
 			t.Errorf("a restatement to a stated %s = %+v, %v; want a reversal", zero, records, err)
+		}
+	}
+}
+
+// TestACostAmountNotExactAsWrittenRefusesTheCostsLedger holds a cost's
+// stated amount to the decimal it decodes to: 1e-400 decodes to 0, which on a
+// restatement would reverse the cost, and a large integer to a different
+// amount (ADR 0019, "Quantities and unexplained cash residuals both have
+// zero tolerance").
+func TestACostAmountNotExactAsWrittenRefusesTheCostsLedger(t *testing.T) {
+	t.Parallel()
+
+	for _, token := range []string{"1e-400", "-1e-400", "12345678901234567890", "1.0049999999999999"} {
+		for _, tc := range []struct{ name, raw, line string }{
+			{"a restatement", costLine + "\n" + restatedLine("1", token) + "\n", "line 2"},
+			{"a new cost", strings.Replace(costLine, `"amount": 12.34`, `"amount": `+token, 1) + "\n", "line 1"},
+		} {
+			t.Run(tc.name+"/"+token, func(t *testing.T) {
+				t.Parallel()
+				records, err := event.DecodeFlexCosts([]byte(tc.raw))
+				if err == nil || !strings.Contains(err.Error(), tc.line) || !strings.Contains(err.Error(), "amount") {
+					t.Fatalf("DecodeFlexCosts = %+v, %v; want an error naming %s and its amount", records, err, tc.line)
+				}
+				if records != nil {
+					t.Errorf("a refused costs ledger gave %d records, want none", len(records))
+				}
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		token string
+		want  float64
+	}{{"100", 100}, {"-100", -100}, {"12345678901234567000", 1.2345678901234567e19}} {
+		records, err := event.DecodeFlexCosts([]byte(costLine + "\n" + restatedLine("1", tc.token) + "\n"))
+		if err != nil || len(records) != 2 || records[1].Payload.Amount != tc.want {
+			t.Errorf("a restatement to %s = %+v, %v; want amount %v", tc.token, records, err, tc.want)
 		}
 	}
 }

@@ -150,7 +150,9 @@ var (
 )
 
 // decodeFlexObject decodes raw, one JSON object, into v (DecodeStrict) and
-// returns each field's raw value so its stated decimal survives decoding.
+// returns each field's raw value so its stated decimal survives decoding,
+// to be held exact as written (ADR 0019, "Quantities and unexplained cash
+// residuals both have zero tolerance").
 // encoding/json matches a name in any case and
 // keeps the last of two, so one spelled other than in fields, or stated
 // twice, is refused here, not in DecodeStrict, which also reads recorded
@@ -271,8 +273,8 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 // spelled as written and stated once (decodeFlexObject), account.cost at
 // version 1 from ibkr-flex, its currency and both times as written (flexValuesAsWritten), a
 // payload valid for its ID (CostPayload.ValidateRecord) with its amount
-// stated (a missing or null amount is never read as 0, a restatement's
-// reversal), its event time the payload's as of, and the reader's note on a
+// stated and exact as written (a missing, null or underflowing amount is
+// never read as 0, a restatement's reversal), its event time the payload's as of, and the reader's note on a
 // restatement and no other record. It cannot see the lines before this one,
 // so the caller must check that a restatement is its cost's next record, and
 // that a cost's first record is not repeated (DecodeFlexCosts). The engine
@@ -291,7 +293,8 @@ func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 		return FlexCostRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, CostEventType, CostSchemaVersion, FlexSource)
 	}
 	var p CostPayload
-	if _, err := decodeFlexObject(l.Payload, flexCostPayloadFields, &p); err != nil {
+	payloadStates, err := decodeFlexObject(l.Payload, flexCostPayloadFields, &p)
+	if err != nil {
 		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
 	}
 	if err := flexValuesAsWritten(line, l.Payload); err != nil {
@@ -301,6 +304,12 @@ func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	var stated map[string]any
 	if err := json.Unmarshal(l.Payload, &stated); err != nil || stated["amount"] == nil {
 		return FlexCostRecord{}, errors.New("its payload states no amount")
+	}
+	// 1e-400 decodes to 0, a restatement's reversal, so the stated amount
+	// must be the decimal decoded (ADR 0019, "Quantities and unexplained
+	// cash residuals both have zero tolerance").
+	if !exactJSONDecimal(payloadStates["amount"], p.Amount) {
+		return FlexCostRecord{}, errors.New("its amount cannot be represented exactly")
 	}
 	if err := p.ValidateRecord(l.ID); err != nil {
 		return FlexCostRecord{}, err
