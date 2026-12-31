@@ -152,3 +152,87 @@ func TestAnUnsavedRecoveryDoesNotCloseOrWithholdAnotherPage(t *testing.T) {
 		t.Errorf("got %d closes, want one at the next healthy firing", n)
 	}
 }
+
+// A later failure joined to the episode can be held by a delayed firing whose
+// hold is stamped before the healthy sample. Its run record is newer than
+// that sample, so the sample says nothing about it: it is not handled and is
+// still reminded (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019,
+// "Alerting").
+func TestAnOldHoldOfANewerFailureDoesNotHandleIt(t *testing.T) {
+	b := newUnsavedBench(t, false)
+	journal := newStandInSystemd(t).journalctl()
+	start := tuesday(20, 0)
+	step := func(sample unitSample, sampled, at time.Time, window func() time.Time) {
+		t.Helper()
+		soft, hard := unitStep(b.u.path, []string{unsavedUnit}, nil, map[string]unitSample{unsavedUnit: sample},
+			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil)
+		if err := errors.Join(soft, hard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := unitSample{failed: true, invocation: secondRun}
+	step(unitSample{failed: true, invocation: firstRun}, start, start, nil)
+	step(later, start.Add(7*time.Second), start.Add(7*time.Second), nil)
+	// The delayed firing holds the later run with a stamp before the sample.
+	step(later, start.Add(time.Second), start.Add(5*time.Second), func() time.Time { return start.Add(10 * time.Second) })
+	step(unitSample{state: "active"}, start.Add(6*time.Second), start.Add(11*time.Second), nil)
+	_, sent, _, _, err := loadUnitRecord(b.u.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sent[handledKey(unsavedUnit, secondRun)].IsZero() {
+		t.Error("an old hold marked a failure newer than the healthy sample handled")
+	}
+	due := start.Add(unitReminderInterval)
+	step(later, due, due, nil)
+	if n := count(b.r.to(ntfyHost), unsavedUnit+" still failing"); n != 1 {
+		t.Errorf("the newer failure got %d reminders, want 1", n)
+	}
+}
+
+// A recovery marker counts only once a save of it succeeded, directory flush
+// included: a unit named twice in one firing, or a second healthy firing
+// while the directory still cannot be flushed, closes nothing (ADR 0019,
+// "Alerting"; alerts-and-dashboard.md, "Maintenance windows").
+func TestAnUnsavedRecoveryMarkerClosesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		units   []string
+		firings int
+		flushes func(dir string) failingFlushes
+	}{
+		{"unit named twice, file flush failing", []string{unsavedUnit, unsavedUnit}, 1,
+			func(dir string) failingFlushes { return failingFlushes{dir: dir, files: true} }},
+		{"two firings, directory flush failing", []string{unsavedUnit}, 2,
+			func(dir string) failingFlushes { return failingFlushes{dir: dir, dirs: true} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &relay{sent: map[string][]string{}}
+			systemd := newStandInSystemd(t)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "unit-failures.json")
+			start := tuesday(20, 0)
+			if err := notifyAt(t, r, dir, systemd, monitored(unsavedUnit, firstRun), start, unsavedUnit); err != nil {
+				t.Fatal(err)
+			}
+			senders, aside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fault := errors.New("recovery flush failed")
+			flushes := tc.flushes(dir)
+			flushes.install(t, fault)
+			for i := range tc.firings {
+				at := start.Add(time.Duration(i+1) * time.Minute)
+				_, hard := unitStep(path, tc.units, nil, map[string]unitSample{unsavedUnit: {state: "active"}},
+					at, systemd.journalctl(), nil, senders, aside, at, nil, sessionNear(at), time.Hour, nil, nil, nil, nil)
+				if !errors.Is(hard, fault) {
+					t.Fatalf("firing %d: hard = %v, want the save failure", i+1, hard)
+				}
+			}
+			if n := count(pdEvents(r), "resolve "); n != 0 {
+				t.Errorf("got %d closes without a saved recovery, want none", n)
+			}
+		})
+	}
+}

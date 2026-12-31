@@ -471,8 +471,9 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // the same episode, so its incident is neither paged again nor resolved and
 // triggered again, and each channel is reminded at most once an
 // unitReminderInterval (ADR 0019, "Alerting": each incident once). An episode
-// seen well whose incident a channel could not resolve is over: it is
-// resolved again and the run pages afresh. A run systemd named no invocation
+// seen well whose recovery was marked is over (episodeOver), whether or not
+// its channels have closed its incident yet: it is resolved again and the run
+// pages afresh. A run systemd named no invocation
 // for (unnamedRun) joins the open episode uncounted, since it may be the same
 // run, or else begins one under a name of its own, so no two episodes share a
 // key. The incidents of episodes that are over, kept for a channel that has
@@ -507,8 +508,10 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 }
 
 // episodeOver reports whether the episode begun by invocation is over: its
-// unit was seen well, and its record is kept only for a channel that has yet
-// to close its incident (recoveredKey).
+// unit was seen well and the recovery was marked (recoveredKey). Its record
+// stays until every channel that took it has closed its incident: none may
+// have been tried yet (the marker is saved before any close), and every
+// channel may have closed it already if the save after the closes failed.
 func episodeOver(u *unitState, unit, invocation string) bool {
 	return u.repeats[recoveredKey(report.UnitFailedKey(unit, invocation))] > 0
 }
@@ -650,7 +653,10 @@ var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a
 const unnamedRun = "unnamed"
 
 // recoveredKey marks an episode whose unit was seen well. Its channels
-// still need closing, but a new failure already starts a new episode.
+// still need closing, but a new failure already starts a new episode
+// (alerts-and-dashboard.md, "Maintenance windows"). The marker counts as
+// durable only once a save of it has succeeded under the current lock, so
+// resolveKey saves it before every close (ADR 0019, "Alerting").
 func recoveredKey(key string) string { return channelKey("recovered", key) }
 
 // failedRunKey records run as the latest later failed run of the episode
@@ -1439,10 +1445,17 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				if !cutoff.IsZero() && !h.at.Before(cutoff) {
 					continue
 				}
-				// The hold covers only this run. A later failure of the
-				// same episode may be newer than the sample and still
-				// needs its reminders (ADR 0019, "Alerting").
-				markHandled(u, unit, at, strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit)))
+				// The hold covers only this run, and only when the run's own
+				// record, as an opener or as a later run of an episode, is
+				// older than the sample, whatever the hold's stamp: a run
+				// recorded at or after the sample still needs its reminders
+				// (ADR 0019, "Alerting"; alerts-and-dashboard.md,
+				// "Maintenance windows").
+				run := strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit))
+				if !cutoff.IsZero() && !runRecordedAt(u, unit, run).Before(cutoff) {
+					continue
+				}
+				markHandled(u, unit, at, run)
 				changed = true
 			}
 			if window == nil || window().IsZero() {
@@ -1510,9 +1523,11 @@ func handledRun(u *unitState, unit, invocation string) bool {
 	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
-// handleRuns marks the opener and the latest later run handled only
-// when the sample covers the whole episode. resolveKey saves them with
-// the recovery (ADR 0019, "Alerting").
+// handleRuns marks the opener of the episode keyed key and its latest
+// later run handled; the runs in between are not recorded (failedRunKey),
+// so they are not remembered (ADR 0019, "Alerting"). The caller must know
+// the unit was seen well after every run of the episode, and saves the
+// marks: with the recovery (resolveKey) in unitStep, directly in clearUnit.
 func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
 	runs := []string{episode}
 	for k := range u.sent {
@@ -1521,6 +1536,20 @@ func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
 		}
 	}
 	markHandled(u, unit, at, runs...)
+}
+
+// runRecordedAt is the latest time run of unit was recorded as a failure:
+// as an episode's opener (unitRecords) or as a later failed run of any
+// episode of the unit (failedRunKey). The zero time when neither holds.
+func runRecordedAt(u *unitState, unit, run string) time.Time {
+	latest := unitRecords(u, unit)[run]
+	prefix := channelKey("run:"+run, report.UnitFailedKeyPrefix(unit))
+	for k, at := range u.sent {
+		if strings.HasPrefix(k, prefix) && at.After(latest) {
+			latest = at
+		}
+	}
+	return latest
 }
 
 // markHandled keeps the newest maxHandledRuns of unit, breaking ties
@@ -1664,16 +1693,17 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 // only the one marker, set afresh, and the channel's reminder count
 // (reminderCounts), while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
-	// Save the recovery before closing any incident. If the save after
+	// Save the recovery before closing any incident, every time: a marker
+	// already in memory or on disk is not proof it is durable (a save that
+	// failed, or a renamed file whose directory flush failed), so only a
+	// save that succeeds here lets the close go ahead. If the save after
 	// the close fails, the next failure must still page afresh and the
 	// old close can be retried (ADR 0019, "Alerting"). On a failed
 	// first save, leave the close pending and still make the final save:
 	// a transient fault must not lose the recovery or its error.
-	if u.repeats[recoveredKey(key)] == 0 {
-		u.repeats[recoveredKey(key)] = 1
-		if err := u.record(); err != nil {
-			return errors.Join(err, u.record())
-		}
+	u.repeats[recoveredKey(key)] = 1
+	if err := u.record(); err != nil {
+		return errors.Join(err, u.record())
 	}
 	counts := reminderCounts(u, key)
 	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)

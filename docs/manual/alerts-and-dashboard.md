@@ -850,9 +850,11 @@ instruction kept). This is decided once, before its first channel, so if a
 save fails while it is going out, the copies its later channels get are not
 marked.
 
-The reporter saves a unit's recovery before closing its incident. If that
-save fails, it leaves the close pending and tries to save the recovery once
-more. The firing still fails without a heartbeat ping, even for a job that
+The reporter saves a unit's recovery before closing its incident, every
+time it tries the close: a recovery it marked earlier counts only once a
+save, including the flush of the state folder, succeeds in the check that
+closes. If that save fails, it leaves the close pending and tries to save
+the recovery once more. The firing still fails without a heartbeat ping, even for a job that
 gets no reminders. Other pages due in that check still go out with the
 warning. Once the recovery is on disk, a distinct failure pages afresh
 even if the reporter could not save the result of closing the old incident.
@@ -1177,10 +1179,10 @@ after the window closes. A window that expires because `ti-release` died, or
 because you forgot it, therefore cannot hide a broken install for more than its
 length plus 5 minutes.
 
-If maintenance holds the same run that opened an incident, a healthy
-sample taken after the hold can mark that run handled. A later failure
-recorded at or after the sample keeps the incident open and still gets
-its reminders.
+If maintenance holds a failed run, a healthy sample taken after the hold
+marks that run handled only when the run was recorded before the sample.
+A run recorded at or after the sample, even one held with an earlier time,
+is not marked: it keeps the incident open and still gets its reminders.
 
 A window's close sends no message of its own. At the first firing after it,
 the reporter marks a recovered failure as handled and writes one
