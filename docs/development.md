@@ -688,10 +688,11 @@ Use the partition from another successful shard's `engine-K.json` to find the
 slow shard's tests. Remeasure them and the largest recorded tests with the
 commands below. Update `scripts/go-test-shards/engine-times.json` in the
 same pull request and check the new shard times on both architectures.
-The file holds CI-scaled weights, so remeasured or newly added entries in
-raw local seconds are only approximate beside them. After merging any, check
-every shard's CI wall time on both architectures against the budget; if the
-shards drift apart, refresh the whole file and rescale it (below).
+The file holds fitted CI weights (below), so enter a remeasured or newly
+added test as 3.68 + 0.386 × its local seconds; that is only approximate
+beside the fitted entries. After merging any, check every shard's CI wall
+time on both architectures against the budget; if the shards drift apart,
+refit the whole file (below).
 If one test dominates a shard, split it into independent top-level tests.
 Subtests always run with their parent.
 
@@ -746,34 +747,73 @@ detector, as the full refresh below measures.
 After a successful run, merge the printed entries into `engine-times.json`
 in name order, keeping the other entries and two decimal places.
 
-The current file's weights are in CI seconds. Local measurements used
+The current file's weights are fitted CI seconds. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
 They were first rescaled from CI run `52932866356` (2026-12-31 UTC), which
 had four shards and whose shard 1 went over the budget on both
 architectures; that run is the reason CI now runs five shards. They were
 rescaled again from CI run `52938413384` (2026-12-31 UTC), the first
-five-shard run, whose shard 2 went over the budget. Both of those rescales
-corrected only the shard that went over, so the next run's shard 1 went
-over instead. They were last rescaled from CI run `52944744618`
-(2026-12-31 UTC), correcting every shard at once. These are its
-`cmd/engine` package times in seconds.
+five-shard run, whose shard 2 went over the budget, and then from CI run
+`52944744618`, whose shard 1 went over. Each rescale multiplied a shard's
+weights by its CI time over its predicted weight, and each time a different
+shard went over: in run `52950303798` every shard was predicted 504.6
+seconds but shard 4 took over 12 minutes. Multiplying a test's weight
+cannot fix a shard of many short tests, because under the race detector
+each test costs a few seconds of its own however short it is locally.
+
+The weights are now fitted from both of the last two runs together. These
+are their `cmd/engine` package times in seconds.
 
 | Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 | Shard 5 |
 |---|---|---:|---:|---:|---:|---:|
 | `52944744618` | amd64 | 796.571 | 427.870 | 339.461 | 475.613 | 451.524 |
 | `52944744618` | arm64 | 815.684 | 405.625 | 272.832 | 401.817 | 405.557 |
+| `52950303798` | amd64 | 280.750 | 149.486 | 550.748 | 738.336 | 604.782 |
+| `52950303798` | arm64 | 326.452 | 142.712 | 519.192 | 909.806 | 523.499 |
 
-That run's shard 1 held 192 tests, the other shards 77 to 79: the many
-short tests had been weighted too low for their cost under the race
-detector. Each test's weight was multiplied by its shard's larger CI time
-divided by that shard's predicted weight (2.36 for shard 1, 0.98 to 1.37
-for the others) and rounded to two decimal places, so the weights are now
-CI seconds. Five tests added to `main` after that run were timed locally
-with `-race` and added at those seconds. The new partition predicts 505
-seconds (8.4 minutes) for every shard, under the 12-minute budget. CI times vary between runs, so check
-the shard times of later runs, and when a shard goes over, rescale every
-shard from that run the same way, not only the one that went over.
+Run `52950303798`'s partition is from its `engine-1.json`. The manifest of
+run `52944744618` had expired, so its partition was recomputed with the
+runner's own `partition()` from the weights that run used and the later
+run's listing, less the five tests added to `main` after it; that gives
+192, 77, 78, 79 and 79 tests, as the run reported. The model is:
+
+> shard seconds ≈ a × (sum of its tests' base weights) + b × (its number of tests)
+
+The base weights are the ones run `52944744618` used, the last before the
+per-shard rescale; the five newer tests use their local `-race` seconds.
+`TestAmbiguousPayloadInStateLog`, the one test weighted far above the rest,
+gets a term of its own. Each of the ten shards counts once, at the larger
+of its two architectures' times, in an ordinary least-squares fit with no
+constant. The fit gives a = 0.386, b = 3.68 seconds per test and 72.9
+seconds for `TestAmbiguousPayloadInStateLog`, within the 90.0 seconds left
+for it in run `52950303798`'s shard 1 after the model's estimate of that
+shard's other 61 tests. Each test's new weight is a × its base weight + b,
+and `TestAmbiguousPayloadInStateLog` weighs 72.92, all to two decimal
+places. A maintainer can recover the base weights from the file as about
+(weight − 3.68) ÷ 0.386.
+
+| Run | Shard | Tests | Observed | Fitted | Residual |
+|---|---:|---:|---:|---:|---:|
+| `52944744618` | 1 | 192 | 815.7 | 832.8 | −17.1 |
+| `52944744618` | 2 | 77 | 427.9 | 416.6 | +11.3 |
+| `52944744618` | 3 | 78 | 339.5 | 420.3 | −80.8 |
+| `52944744618` | 4 | 79 | 475.6 | 424.0 | +51.7 |
+| `52944744618` | 5 | 79 | 451.5 | 424.0 | +27.6 |
+| `52950303798` | 1 | 62 | 326.5 | 309.3 | +17.1 |
+| `52950303798` | 2 | 82 | 149.5 | 441.0 | −291.5 |
+| `52950303798` | 3 | 83 | 550.7 | 452.7 | +98.0 |
+| `52950303798` | 4 | 200 | 909.8 | 888.5 | +21.3 |
+| `52950303798` | 5 | 83 | 604.8 | 449.4 | +155.4 |
+
+The model explains both failures, the 192-test and the 200-test shard.
+Run `52950303798`'s shard 2 ran far faster than any model of these weights
+predicts; it is kept in the fit. The new partition has 101 to 103 tests per
+shard and predicts 506 to 510 seconds (8.5 minutes) for each, under the
+12-minute budget. Refitting with any one of the ten shards left out moves
+no shard's prediction above 544 seconds. CI times vary between runs, so
+check the shard times of later runs. When a shard goes over, add that run
+to the fit and refit every weight as below; do not rescale single shards.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
@@ -788,21 +828,26 @@ so it fits in one invocation. Replace the file only if both commands succeed.
 )
 ```
 
-The refreshed file contains raw local seconds. Before merging, rescale it
+The refreshed file contains raw local seconds. Before merging, fit it
 and verify the new partition.
 
 1. Run CI on both architectures with the refreshed file. Save the partition
    from a successful shard's `engine-K.json` and record the date and each
-   shard's `cmd/engine` package time on both architectures.
-2. For each group in that partition, take the larger of its two CI times.
-   Multiply it by the ratio of shard 3's local total to shard 3's larger CI
-   time **from this run** to get the group's target weight.
-3. Subtract any fixed weights for unmeasured tests from the target. Divide
-   the remainder by the sum of the group's measured local seconds. Multiply
-   each measured time in the group by that factor and round to two decimal
-   places in `engine-times.json`.
-4. Rerun CI with the scaled weights and check each shard's wall time on
-   both architectures against the 12-minute budget.
+   shard's `cmd/engine` package time on both architectures. A second run
+   with a different partition (for example one with the first fit) makes
+   the fit firmer. Fit every run against the same base weights, the
+   refreshed file, whatever weights that run itself was partitioned with.
+2. For each shard of each run, take the larger of its two CI times, the sum
+   of its tests' base weights (the local seconds) and its number of tests.
+   A test that alone holds a large part of a shard gets a term of its own.
+3. Fit shard seconds ≈ a × weight sum + b × test count (plus the separate
+   test's seconds where it ran) by least squares with no constant, and
+   check the residual of every shard. Give the separate test no more than
+   its shard's time less the model's estimate of the shard's other tests.
+4. Write each test's weight as a × its base weight + b and the separate
+   test's fitted seconds, to two decimal places in name order. Check the
+   runner's predicted partition, then rerun CI and check each shard's wall
+   time on both architectures against the 12-minute budget.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already
@@ -811,8 +856,8 @@ package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
 whether that ranking holds under `-race`. The runner never splits a test, so
 one that dominates its shard is split into separate top-level tests. Until
-the next full refresh, the new entries share the old weight in proportion
-to their measured times.
+the next full refresh, the new entries share the old weight, less b for
+each new entry, in proportion to their measured times, and each adds b.
 
 Each shard runs in its own `go test -run '^(...)$'` process. Local runs
 start one `go test` of every other package alongside the shards.
