@@ -74,7 +74,11 @@ sample_case() (
   local fault=$1 run=0123456789abcdef0123456789abcdef
   local reporter_run=fedcba9876543210fedcba9876543210
   local sample=$reports/data-sample
+  # "id-bad": the firing records something that is no invocation ID, and the
+  # journal would answer for it, so only the drill's own check can refuse it.
+  if test "$fault" = id-bad; then reporter_run=not-an-invocation; fi
   fail() { echo "FAIL: $*" >&2; exit 1; }
+  rm -f "$reports/reporter-firing"
   printf 'ActiveState=failed\nInvocationID=%s\n' "$run" >"$sample"
   # A finished oneshot is unloaded, so systemctl show reads its InvocationID
   # back empty; the firing's own ExecStopPost= records it instead
@@ -83,7 +87,10 @@ sample_case() (
     case "$*" in
       "show -p InvocationID --value ti-reporter@boost.service") echo; return ;;
       "start ti-reporter@boost.service")
-        if test "$fault" != no-firing; then echo "$reporter_run" >"$reports/reporter-firing"; fi ;;
+        case $fault in
+          no-firing|id-late) ;;
+          *) echo "$reporter_run" >"$reports/reporter-firing" ;;
+        esac ;;
       *) fail "unexpected systemctl $*" ;;
     esac
     case $fault in
@@ -104,7 +111,11 @@ sample_case() (
   # Each read runs in a command substitution, so the count is kept in a file.
   local naps=0 reads=$reports/journal-reads
   : >"$reads"
-  sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"; }
+  # "id-late": the recorded ID appears only during the second wait.
+  sleep() {
+    naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"
+    if test "$fault" = id-late && test "$naps" -eq 2; then echo "$reporter_run" >"$reports/reporter-firing"; fi
+  }
   # "unsynced": the reporter's error is stored only once journald is synced,
   # after the end line was read. "sync-fails": the sync itself fails;
   # "reread-fails": the read after the sync fails.
@@ -133,7 +144,8 @@ sample_case() (
 )
 sample_case ok || fail "refused a fresh failed sample"
 sample_case late || fail "refused a firing whose end line reached the journal late"
-for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails; do
+sample_case id-late || fail "refused a firing whose invocation was recorded late"
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails id-bad; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
 done
 
