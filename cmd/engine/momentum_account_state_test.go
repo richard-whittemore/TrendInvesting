@@ -432,6 +432,11 @@ func TestMomentumAcceptedStopResume(t *testing.T) {
 			if !bytes.Equal(readFile(t, o.resumePath), source) || !bytes.Equal(readFile(t, o.logPath), config) || strings.Contains(trace.output.String(), "listening on ") {
 				t.Fatal("resume changed the source, committed past configuration or started serving")
 			}
+			for _, path := range []string{filepath.Dir(o.socketPath), o.outPath} {
+				if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("refused resume left %s: %v", path, statErr)
+				}
+			}
 		})
 	}
 }

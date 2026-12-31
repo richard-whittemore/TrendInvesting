@@ -318,10 +318,14 @@ func TestBoostResumeRecordedDecisionTime(t *testing.T) {
 	for _, r := range []*laterRun{live, resumed} {
 		in := laterInput(t, r.Handler, "deciding_session")
 		in.Sequence = 3
+		before := bytes.Clone(r.log.Bytes())
 		out, err := r.rec.Apply(t.Context(), in)
 		checkLaterEffect(t, r.boostOpeningProbe, in, "deciding_session")
 		if err == nil || !strings.Contains(err.Error(), "cannot state Boost decisions") || len(out) != 0 || !r.rec.Failed() {
 			t.Fatalf("deciding close: %d delivered decisions, %v", len(out), err)
+		}
+		if _, ok := r.rec.Committed(in.ID); ok || !bytes.Equal(before, r.log.Bytes()) {
+			t.Fatal("failed deciding close reached the durable log")
 		}
 	}
 	if !reflect.DeepEqual(live.prefix, resumed.prefix) {
