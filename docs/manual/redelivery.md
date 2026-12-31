@@ -374,7 +374,7 @@ line the adapter cannot read for its depth stops it with the line named,
 never a traceback.
 
 The adapter checks all of `PENDING_FILE.run-ended` before resuming delivery.
-`retire` checks it under the lock when the waiting input has a usable ID.
+`retire` checks it under the lock whenever an input awaits its reply.
 `resolve --run-ended` checks it too, even on a rerun after the pending
 input has cleared. Each outbox ID can appear only once in the file's
 outbox lists and can never be a settled input's ID. When an input ID
@@ -422,16 +422,15 @@ to get past a stop.
 
 **“line N of .run-ended already settles input …”** means that
 `resolve --run-ended` recorded the settlement but the input still waits.
-Keep the adapter stopped. If an older build started or ran `retire`
-after the interruption, do **not** retry. Follow the older-build
-instructions under “A retry for a report” below.
-
-Otherwise rerun the command in the message with your
-reason and the running engine's `-log` file for `--journal`, even if a
-further fresh run has started. Include `--set-aside-malformed` when shown.
-The retry checks the copies as described above. If it refuses, keep the
-files intact and follow the refusal message. Start the adapter only
-after the retry succeeds.
+Keep the adapter stopped and do **not** retry, start the adapter or run
+`retire`. A retry would strike the queued copies of the report before
+any start's checks of a saved fill and of a repeated execution read
+them, so the message names no retry command. Keep every file in the
+adapter's folder as it is. Have a person check the pending file, its
+outbox and `.run-ended` against the engine's logs and IBKR, and
+reconcile the account by hand (`docs/runbooks/reconciliation.md`). If an
+older build started or ran `retire` after the interruption, also follow
+the older-build instructions under “A retry for a report” below.
 
 The adapter checks for a usable pending ID **as the input** of a line.
 An ID only listed in the line's outbox does not count. Either copy can
@@ -442,15 +441,17 @@ and has not contacted IBKR. It can create the lock file and end an open
 incomplete-read episode. The next start still checks the book and any
 pending fill. The owner command `retire` has no engine log to check which
 run is running, so it refuses for either run and changes nothing. It
-also refuses when the pending ID is not usable, which startup leaves to
-its later replay refusal. A saved ID the adapter did not generate is
+also refuses, by name and changing nothing, a pending input with no
+ID, or with an ID that is not nonempty text the engine reads unchanged,
+which startup leaves to its later replay refusal. A saved ID the adapter did not generate is
 shown masked, and the command names it as `INPUT_ID`: copy it from the
 pending file and check it against the evidence.
 
-The retry also refuses, changing nothing, when the outbox's queued copy
-of the input differs from the input awaiting its reply, for example a
-fill for another account. That copy would otherwise be struck before
-any start's book check reads it.
+`resolve --run-ended` also refuses, changing nothing, when the outbox's
+queued copy of the input differs from the input awaiting its reply, for
+example a fill for another account, or carries a stream envelope, which
+it does not compare. That copy would otherwise be struck before any
+start's book check reads it.
 
 After the retry, the next start handles new reports just as it would
 after an uninterrupted settlement. If IBKR then supplies a new fill on
@@ -500,9 +501,11 @@ an order as the adapter records it: a status report
    event time and payload equal as JSON, each value's type included, and a
    market-data copy by the warm-up rule. Under a listed ID it is the whole
    entry. Any difference refuses, with nothing set aside, recorded, struck
-   or cleared. Today the first settlement and every retry strike the
-   outbox's copy of the waiting input unseen, and an entry under another settlement's ID is left
-   for the drain to stop on.
+   or cleared. Today the first settlement and every retry compare the
+   outbox's plain copy of the waiting input by its type, schema version,
+   event time and payload, and refuse an enveloped copy; they do not yet
+   check its source or apply the warm-up rule, and an entry under another
+   settlement's ID is left for the drain to stop on.
 3. **A retry for a report adds nothing.** Once `.run-ended` holds a line for
    the waiting input and that input is a report, a retry writes no new line.
    It may only finish what the stop left: strike the waiting input's copy,
@@ -847,7 +850,7 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| Startup or `retire` stops with "line N of .run-ended already settles input …" | The report settlement is on disk and its input still waits. Startup stopped before contacting IBKR. Neither action changed the settlement evidence. | Keep the adapter stopped and [finish the interrupted settlement](#finishing-an-interrupted-report-settlement) with the same `resolve --run-ended`. |
+| Startup or `retire` stops with "line N of .run-ended already settles input …" | The report settlement is on disk and its input still waits. Startup stopped before contacting IBKR. Neither action changed the settlement evidence. | Keep the adapter stopped; do not rerun `resolve --run-ended`, start the adapter or run `retire` ([finishing an interrupted report settlement](#finishing-an-interrupted-report-settlement)). Keep the files as they are, check the pending file, its outbox and `.run-ended` against the engine's logs and IBKR, and reconcile the account by hand ([reconciliation](../runbooks/reconciliation.md)). |
 | The adapter stops (at startup or while running) or `resolve --run-ended` or `retire` refuses, naming `.run-ended` and one or two line numbers | An outbox ID occurs twice or also names a settled input, one ID names different inputs, or a repeat for the same input and run adds no new outbox entry or set-aside text. The message counts blank lines. Delivery stays paused and the command leaves the evidence intact. | Leave the adapter stopped. Keep the files as they are. Check IBKR's open orders, executions and order history for the orders involved. Give the developer the message and the line numbers. |
 | The adapter stops with "input ... is in .run-ended: replay stopped." | A settlement names the ID awaiting the current run's reply, either as its input or in its list of outbox entries. At startup or on a later drain, the adapter stops before asking for that reply again and leaves the input pending. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. Do not run `resolve --run-ended` for this [stop](ibkr-adapter.md#every-stop-and-the-command-that-settles-it). |
 | The adapter stops with "pending input ID must be nonempty UTF-8 text" or "ID in .run-ended is not valid UTF-8 text" | The replay check rejects a missing, empty or non-text pending ID. It also rejects a lone surrogate in the pending ID or any input or outbox ID in the settlement file. The engine would read it as a replacement character, so two different IDs could mean the same input. The check leaves the input pending and sends or removes nothing. | Check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit nothing and give the message to the developer. |

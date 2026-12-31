@@ -587,31 +587,30 @@ class SettledNotCleared(ResolveRefused):
 
 
 def _report_retry_message(settlement, pending_path, input_id, engine_log_path=None):
-    """Lead with the retry on the failed-unit page (docs/manual/redelivery.md, "What can go wrong")."""
-    number, aside = settlement
+    """Stop for a person on the failed-unit page (docs/manual/redelivery.md, "What can go wrong").
+
+    A retry strikes the queued copies before any start's saved-fill and
+    execution checks read them, so the page names no retry command and
+    sends the owner to inspect and reconcile instead (fail closed,
+    AGENTS.md rule 5; docs/runbooks/reconciliation.md).
+    """
+    number, _ = settlement
     # A lifecycle ID from loop._new_id fits in 64 characters only without
-    # the quotes. Keep the full ID beside the line number on the page.
+    # the quotes. Any other saved ID could split the page, hide the advice
+    # or carry an account number (ADR 0028), so it is shown masked.
     generated = _is_text(input_id) and re.fullmatch(
         r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
     shown = input_id if generated else _shown_id(input_id)
-    # Any other saved ID could split the page, hide the advice or carry an
-    # account number (ADR 0028), so the command names it by placeholder.
-    argument = shlex.quote(input_id) if generated else "INPUT_ID"
-    where = "" if generated else ("INPUT_ID is the saved input's ID, not shown here: copy it from the pending "
-                                  "file and check it against the evidence. ")
     if engine_log_path is None:
-        action = "Nothing was retired. Use the running engine's -log file for ENGINE_LOG."
-        journal = "ENGINE_LOG"
+        action = "Nothing was retired."
     else:
         action = "On this start nothing was recorded, struck or sent, and IBKR was not contacted."
-        journal = shlex.quote(str(engine_log_path))
     return (f"line {number} of .run-ended already settles input {shown}. "
-            f"The settlement stopped part way. With the adapter stopped, rerun the same resolve --run-ended "
-            f"before another start or retire. {action} {where}"
-            f"sudo -u ti-trader python3 adapter/ibkr/relay.py resolve --run-ended {shlex.quote(str(pending_path))} "
-            f'{argument} --journal {journal} --reason "..."'
-            + (" --set-aside-malformed" if aside else ""))
-
+            f"The settlement stopped part way: keep the adapter stopped and do not rerun resolve --run-ended, "
+            f"start or retire, since a retry would strike the queued copies before the saved fill and its "
+            f"execution are checked. {action} Have a person check {shlex.quote(str(pending_path))}, its outbox and "
+            f".run-ended against the engine's logs and IBKR, and reconcile the account by hand "
+            f"(docs/runbooks/reconciliation.md).")
 
 class EarlierRunInput(Exception):
     """The input awaiting its reply was sent to an earlier engine run, not the one now running; nothing is sent.
@@ -1516,7 +1515,7 @@ class PendingInput:
         first = None
         for number, entry in self.run_ended(numbered=True):
             saved = entry["input"]
-            if saved["id"] == waiting["id"] and (waiting.get("type") in reports or saved.get("type") in reports):
+            if saved["id"] == waiting.get("id") and (waiting.get("type") in reports or saved.get("type") in reports):
                 # An older file may name the set-aside texts on a later line.
                 if "set_aside" in entry:
                     return number, True
@@ -2978,6 +2977,13 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
         if waiting is None:
             raise ResolveRefused("no input awaits its reply in {}, so no order is stopped; check the pending "
                                  "file".format(pending.path))
+        # Only an ID the engine reads unchanged can be matched to a refusal or
+        # a settlement line, so any other refuses by name (fail closed,
+        # AGENTS.md rule 5; docs/manual/redelivery.md, "Who runs the commands").
+        if not _engine_safe_id(waiting.get("id")):
+            raise ResolveRefused("the input awaiting its reply in {} has no ID the adapter can use ({}), so no "
+                                 "order is retired; this command changed nothing: check the pending file and the "
+                                 "engine's logs".format(pending.path, _shown_id(waiting.get("id"))))
         settlement = pending.report_settlement(waiting, usable_only=False)
         if settlement is not None:
             raise ResolveRefused(_report_retry_message(settlement, pending.path, waiting["id"]))
@@ -3338,11 +3344,18 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 unstruck.append(ident)
         # The queued copy of the input is struck unseen by the fresh run, so
         # it must be the input awaiting its reply, field for field as
-        # _envelope copies it; a changed copy is evidence for a person (fail
+        # _envelope copies it; a changed copy, or one with a stream envelope
+        # this command does not compare, is evidence for a person (fail
         # closed, AGENTS.md rule 5; docs/manual/redelivery.md).
         for entry in queued:
-            if entry["id"] != input_id or "envelope" in entry:
+            if entry["id"] != input_id:
                 continue
+            if "envelope" in entry:
+                raise ResolveRefused(
+                    "the outbox copy of input {} does not match the input awaiting its reply in {}: it carries a "
+                    "stream envelope, which this command does not compare; this command changed nothing: check "
+                    "the adapter's folder and the engine's logs before starting".format(
+                        _shown_id(input_id), pending.path))
             for field, value in (("type", entry["event_type"]), ("schema_version", entry["schema_version"]),
                                  ("event_time", entry["event_time"]), ("payload", entry["payload"])):
                 if field not in waiting or not _same_json(waiting[field], value):
