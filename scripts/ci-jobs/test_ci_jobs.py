@@ -588,6 +588,46 @@ exit "$STATUS"
             with self.subTest(path=path):
                 self.check_output("false", raw_change(path))
 
+    def engine_doc_paths(self, filename, text):
+        """Pin standalone quoted paths and inline references (docs/development.md, "What CI runs")."""
+        literal = re.compile(r'["`](?:(?:\.\.?|<root>)/)*(docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
+        names = set(literal.findall(text))
+        # writeDeclarations builds a temporary ADR tree, including deliberately
+        # invalid references (cmd/engine/shadow_test.go, TestADeclarationMustCiteAnExistingSection).
+        for args in re.findall(r'filepath\.Join\(([^()]*)\)', text):
+            parts = [part.strip().strip('"`') for part in args.rstrip().rstrip(",").split(",")]
+            if filename == "shadow_test.go" and parts == ["repo", "docs", "adr"]:
+                continue
+            if "docs" in parts:
+                names.add("/".join(parts[parts.index("docs"):]))
+        if filename == "shadow_test.go":
+            names.difference_update({"docs/adr/0026-test.md", "docs/adr/0099-absent.md",
+                                     "docs/adr/../adr/0026-test.md"})
+        references = set()
+        for name in names:
+            paths = [ROOT / name] if name.startswith("docs/") else (ROOT / "docs").rglob(name)
+            files = [path for path in paths if path.is_file()]
+            self.assertTrue(files, f"{filename}: unresolved documentation path {name!r}")
+            references.update(path.relative_to(ROOT).as_posix().encode() for path in files)
+        return references
+
+    def test_engine_doc_paths_include_relative_and_joined_paths_but_not_message_text(self):
+        for text in ('"../../docs/manual/engine.md"', '`../../docs/manual/engine.md`',
+                     '"<root>/docs/manual/engine.md"', 'filepath.Join("..", "..", "docs", "manual", "engine.md")',
+                     'filepath.Join(root, "docs", "manual", "engine.md")', '"engine.md#heading"'):
+            with self.subTest(text=text):
+                self.assertEqual(self.engine_doc_paths("example.go", text), {b"docs/manual/engine.md"})
+        self.assertEqual(self.engine_doc_paths("example.go", '"See docs/manual/restart.md"'), set())
+
+    def test_unresolved_engine_doc_paths_fail_the_inventory(self):
+        for text in ('"docs/manual/missing.md"', '"docs/manual/missing chapter.md"',
+                     '"docs/manual/%s.md"', '"docs/adr/*.md"', '"docs/manual"',
+                     '"missing.md#heading"', 'filepath.Join("..", "docs", "manual", "missing.md")'):
+            with self.subTest(text=text), self.assertRaises(AssertionError):
+                self.engine_doc_paths("example.go", text)
+        with self.assertRaises(AssertionError):
+            self.engine_doc_paths("shadow_test.go", '"docs/adr"')
+
     def test_every_recorded_shadow_reference_requires_the_full_set(self):
         import changed_paths
         engine = ROOT / "cmd/engine"
@@ -600,21 +640,20 @@ exit "$STATUS"
         references = {entry["reference"].split("#", 1)[0].encode()
                       for file in files for entry in json.loads(file.read_text())["declarations"]}
         self.assertTrue(references)
-        # Include inline declarations and quoted paths in source and tests
-        # (docs/development.md, "What CI runs"). The synthetic ADRs in
-        # shadow_test.go only belong to temporary candidate trees.
-        literal = re.compile(r'["`](docs/[^"`#\n]+\.md|[\w.-]+\.md(?=#))(?=[#"`])')
         for source in engine.glob("*.go"):
-            for name in literal.findall(source.read_text()):
-                paths = [ROOT / name] if name.startswith("docs/") else (ROOT / "docs").rglob(name)
-                references.update(path.relative_to(ROOT).as_posix().encode() for path in paths if path.is_file())
+            references.update(self.engine_doc_paths(source.name, source.read_text()))
         for path in references:
             with self.subTest(path=path):
                 self.assertIn(path, changed_paths.SHADOW_REFERENCES)
                 self.check_output("false", raw_change(path))
 
-    def test_arm64_manifest_directory_requires_the_full_set(self):
-        self.check_output("false", raw_change(b"arm64-manifests/README.md"))
+    def test_skipped_job_outputs_require_the_full_set_at_the_root(self):
+        for name in (b"arm64-manifests", b"engine-1.json", b"engine-1.out", b"engine-other.json",
+                     b"engine-a\nb.out", b"coverage.out", b"coverage.txt"):
+            with self.subTest(name=name):
+                path = name + b"/README.md"
+                self.check_output("false", raw_change(path))
+                self.check_output("true", raw_change(b"examples/" + path))
 
     def test_any_code_or_workflow_requires_the_full_set(self):
         for path in (b"main.go", b"tools/a.py", b"run.sh", b"Makefile", b"go.mod",
@@ -1256,6 +1295,15 @@ exit "$STATUS"
                     subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, env=env, check=True)
                     self.assertEqual(called.exists(), (first, last) == (base, head))
                     self.assertEqual(output.read_text(), f"docs_only={expected}\n")
+
+    def test_docs_only_runs_keep_the_documentation_audits_on_amd64(self):
+        found = jobs(self.workflow)
+        docs = dict(pull_request_event("synchronize", False), docs_only="true")
+        selected = started(found, docs)
+        self.assertIn("go-amd64", selected)
+        self.assertNotIn("go-arm64", selected)
+        self.assertIn("check-main-ci", targets_run(found["go-amd64"]))
+        self.assertIn("rest-test", checks(self.makefile, "check-main-ci"))
 
     def test_only_an_explicit_docs_only_output_allows_a_ready_skip(self):
         found = jobs(self.workflow)

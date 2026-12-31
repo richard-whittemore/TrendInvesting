@@ -277,8 +277,12 @@ default setup.
 | Deploy | Seven `deploy-amd64-shard` jobs and `deploy-amd64` | Every ready pull request and push to `main`. Deploy tests check runbook instructions in the README and manuals. |
 | Full suite additions | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine` and `marketdata-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
-On docs-only pull requests, `internal/manualaudit` checks `docs/manual/*.md`
-and `docs/runbooks/reconciliation.md` on amd64 only, through `rest-test`.
+On docs-only pull requests, CI skips `go-arm64` even when its tests read
+the changed documents. The same documentation audits run in `go-amd64`
+through `make check-main-ci` and `rest-test`. They cover the manual and
+reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
+(`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
+deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
 
 The changed-paths step in `rule-surface-append-only` uses that job's full
 checkout. It checks that both event SHAs are 40 lowercase hexadecimal
@@ -298,18 +302,25 @@ regular and non-executable (mode `100644`) on each side where it exists.
   `docs/`. A basename starting with `README` must be exactly `README.md`
   or, outside `docs/`, exactly `README`.
 - The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
-  any `testdata/` component and `arm64-manifests/`, which the arm64 summary
-  job must create in the checkout. A test checks that
-  every `go:embed` directive stays in an excluded program tree, covering
+  and any `testdata/` component. A test checks that every `go:embed`
+  directive stays in an excluded program tree, covering
   new files matched by existing directory and wildcard patterns.
+- The first path component cannot be `arm64-manifests`, `engine-*.json`,
+  `engine-*.out`, `coverage.out` or `coverage.txt`. The skipped jobs need
+  those names for their outputs at the root of the checkout.
 - Recorded and inline shadow-replay declarations name headings in
   `docs/manual/engine.md`, `docs/manual/momentum.md` and `docs/manual/shadow-replay.md`.
   Engine tests also check messages for the paths of `durable-log.md`,
   `first-dry-run-day.md` and `first-paper-order.md` under `docs/runbooks/`.
   Changing any of these six files requires the full suite on a ready pull
-  request. A test checks the exclusion list against literal paths in
-  `cmd/engine/*.go`, declarations in `cmd/engine/testdata/shadow-replay-declared/*.json`
-  and `cmd/engine/testdata/shadow-replay/expected.json` when present.
+  request. A test checks the exclusion list against declarations in
+  `cmd/engine/testdata/shadow-replay-declared/*.json` and
+  `cmd/engine/testdata/shadow-replay/expected.json` when present. In
+  `cmd/engine/*.go` it checks inline declarations, standalone quoted
+  docs paths (including relative paths) and simple `filepath.Join` calls
+  with a `"docs"` component. It ignores paths embedded in longer messages
+  and the temporary ADR fixtures in `shadow_test.go`. An unresolved
+  repository path fails the test.
 
 On a ready pull request, invalid SHAs, an unavailable base script, an
 ambiguous or incomplete diff or a missing output select the full suite.

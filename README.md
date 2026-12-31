@@ -879,12 +879,13 @@ the run while the check stays green.
 Drafts run `go-amd64` (including `manualaudit` and `coverageaudit`),
 `workflow-and-shell-lint`, `rule-surface-append-only` and `go (draft)`.
 Marking a draft ready starts a fresh [CI run](docs/development.md#what-ci-runs)
-with the required `go` check. A ready [docs-only pull request](docs/manual/ci.md)
+with the required `go` check. A ready docs-only pull request
 also runs all seven deploy shards and `deploy-amd64` to check the runbooks.
 Both drafts and docs-only runs skip the engine shards, their summaries,
-the coverage floor, `marketdata-amd64` and `go-arm64`. An uncertain diff or
-a change to a chapter cited by a recorded shadow-replay declaration triggers
-the full suite on a ready pull request. CodeQL's `Analyze (go)` runs separately.
+the coverage floor, `marketdata-amd64` and `go-arm64`. A ready pull request
+runs the full suite if the diff is uncertain or it changes any of the
+[manual chapters the engine tests read or runbooks they quote](docs/manual/ci.md).
+CodeQL's `Analyze (go)` runs separately.
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety

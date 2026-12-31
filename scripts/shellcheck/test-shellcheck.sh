@@ -9,8 +9,9 @@
 # - the install advice links the pinned release and never suggests brew;
 # - the pin is set once, at workflow level, and the job that runs make
 #   check-main-ci installs the checksum-verified release;
-# - the same workflow cancels only the jobs of a pull request's replaced head;
-#   on main it never cancels a run that has started, only a waiting one that a
+# - on a pull request, cancellation applies only to unfinished jobs that both
+#   runs start in the same concurrency group. On main the workflow never
+#   cancels a run that has started, only a waiting one that a
 #   newer one replaces (docs/development.md, "Local checks").
 set -eu
 

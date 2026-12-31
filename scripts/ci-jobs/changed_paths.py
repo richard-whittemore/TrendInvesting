@@ -7,8 +7,8 @@ import subprocess
 # Keep every go:embed package inside these excluded trees, so even a new
 # file matched by a directory or glob runs full CI (docs/development.md, "What CI runs").
 PROGRAM_TREES = (b"cmd/", b"internal/", b"adapter/")
-# Cover recorded and inline shadow declarations and other literal docs
-# paths in the engine and its tests (docs/development.md, "What CI runs").
+# Cover shadow declarations and standalone docs paths in the engine and
+# its tests (docs/development.md, "What CI runs").
 SHADOW_REFERENCES = {
     b"docs/manual/engine.md", b"docs/manual/momentum.md", b"docs/manual/shadow-replay.md",
     b"docs/runbooks/durable-log.md", b"docs/runbooks/first-dry-run-day.md", b"docs/runbooks/first-paper-order.md",
@@ -17,9 +17,14 @@ SHADOW_REFERENCES = {
 
 def documentation(path):
     """Count only known prose and images after excluding program and test inputs (docs/development.md, "What CI runs")."""
-    name = path.rsplit(b"/", 1)[-1]
-    if (path.startswith(PROGRAM_TREES) or path.startswith((b".github/workflows/", b"arm64-manifests/"))
-            or b"testdata" in path.split(b"/") or path in SHADOW_REFERENCES):
+    parts = path.split(b"/")
+    root, name = parts[0], parts[-1]
+    if (path.startswith(PROGRAM_TREES) or path.startswith(b".github/workflows/")
+            or b"testdata" in parts or path in SHADOW_REFERENCES):
+        return False
+    # A tracked directory can block a skipped job's output (docs/development.md, "What CI runs").
+    if (root in (b"arm64-manifests", b"coverage.out", b"coverage.txt")
+            or (root.startswith(b"engine-") and root.endswith((b".json", b".out")))):
         return False
     under_docs = path.startswith(b"docs/")
     if name.startswith(b"README"):

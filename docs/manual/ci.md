@@ -20,15 +20,20 @@ and remote-access safeguards.
 | `go` | Requires the first three checks and `deploy-amd64` to pass and its remaining dependencies to be skipped. |
 
 The engine shards on both architectures, their summaries (including the
-coverage floor), `marketdata-amd64` and `go-arm64` show as skipped. A draft
-also skips deploy. It runs the first three checks and `go (draft)`.
+coverage floor), `marketdata-amd64` and `go-arm64` show as skipped.
+Some tests in `go-arm64` read the manual, runbooks, glossary and development
+guide. CI skips that second run on docs-only changes because `go-amd64`
+still runs the same documentation audits. A draft also skips deploy.
+It runs the first three checks and `go (draft)`.
 
 Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
 `docs/`. A filename starting with `README` must be exactly `README.md`
 or, outside `docs/`, exactly `README`. Each file must be a regular,
 non-executable file on each side of the change where it exists.
-The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
-`arm64-manifests/` and any `testdata/` directory. It also excludes the
+The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`
+and any `testdata/` directory. It reserves the top-level names
+`arm64-manifests`, `engine-*.json`, `engine-*.out`, `coverage.out` and
+`coverage.txt` for CI outputs. It also excludes the
 [engine](engine.md), [Momentum](momentum.md) and [shadow replay](shadow-replay.md)
 chapters that engine tests read, plus three runbooks whose paths the tests
 quote (`durable-log.md`, `first-dry-run-day.md` and `first-paper-order.md`).
