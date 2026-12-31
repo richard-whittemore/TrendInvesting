@@ -175,11 +175,10 @@ write of it survives, a later page of the same outage can be classed afresh.
   applies when the clock steps back and the reporter cannot save the
   corrected start. The default `session` restriction, scheduled IBKR quiet
   periods, restart windows and explicit maintenance holds still apply.
-- If a scheduled window is removed or a reset wait ends early, the
-  escalation delay still counts from the end the reporter saved for that
-  hold, so Pushover can wait up to the delay past the old end. This is a
-  known limitation. Detection grace and each channel's reminder interval
-  still apply.
+- If a scheduled window is removed or a reset wait ends early, the reporter
+  moves the saved end time back to the first check that finds the hold has
+  ended. From that check, Pushover waits at most the configured escalation
+  delay. Detection grace and each channel's reminder interval still apply.
   After a backward clock step, a delivery time during reset night alone
   cannot waive logout grace. It may belong to an immediate reset notice.
 - If the reporter cannot save the first or replacement restart baseline,
