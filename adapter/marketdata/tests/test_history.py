@@ -633,6 +633,14 @@ class LoadTest(unittest.TestCase):
             self.assertIn("2026-04-02", str(cm.exception))
 
 
+DIVIDEND_WINDOW_CASES = (
+    ("matching", "dividends", "2026-03-01", "2026-03-27"),
+    ("kind", "splits", "2026-03-01", "2026-03-27"),
+    ("from", "dividends", "2026-02-01", "2026-03-27"),
+    ("session", "dividends", "2026-03-01", "2026-03-20"),
+)
+
+
 class ActionsTest(unittest.TestCase):
     def test_depth_includes_the_document_before_install_and_on_restart(self):
         for depth in (64, 65):
@@ -726,6 +734,34 @@ class ActionsTest(unittest.TestCase):
             with self.assertRaises(record.Corrupt) as refused:
                 history.load_actions(d, "dividends", day, day)
             self.assertIn("64", str(refused.exception))
+
+    def test_load_actions_requires_the_kind_and_window_in_the_file_name(self):
+        dividend = dict(id="DA", ticker="A", ex_dividend_date="2026-03-12", currency="USD", cash_amount=0.5)
+        split = dict(id="SA", ticker="A", execution_date="2026-03-10", split_from=1, split_to=2)
+        day = D(2026, 3, 12)
+        for field, kind, first, last in DIVIDEND_WINDOW_CASES:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as elsewhere:
+                destination = os.path.join(d, "dividends_2026-03-01_2026-03-27.json")
+                other = write_window(elsewhere, kind, first, last, [split if kind == "splits" else dividend])
+                os.link(other, destination)
+                if field == "matching":
+                    self.assertEqual(history.load_actions(d, "dividends", day, day), [dividend])
+                else:
+                    with self.assertRaises(record.Corrupt) as cm:
+                        history.load_actions(d, "dividends", day, day)
+                    self.assertIn(destination, str(cm.exception))
+
+    def test_load_actions_refuses_a_misnamed_window_before_reporting_a_row_conflict(self):
+        dividend = dict(id="DA", ticker="A", ex_dividend_date="2026-03-12", currency="USD", cash_amount=0.5)
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as elsewhere:
+            destination = os.path.join(d, "dividends_2026-03-01_2026-03-27.json")
+            other = write_window(elsewhere, "dividends", "2026-02-01", "2026-03-27",
+                                 [dividend, dict(dividend, cash_amount=1)])
+            os.link(other, destination)
+            with self.assertRaises(record.Corrupt) as cm:
+                history.load_actions(d, "dividends", D(2026, 3, 1), D(2026, 3, 27))
+            self.assertIn(destination, str(cm.exception))
 
     def test_load_actions_merges_recordings(self):
         with tempfile.TemporaryDirectory() as d:
@@ -929,6 +965,27 @@ class ActionsTest(unittest.TestCase):
                 history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
             self.assertEqual(opener.requests, [])
 
+    def test_a_window_found_on_restart_must_be_that_kind_and_window(self):
+        for field, kind, first, last in DIVIDEND_WINDOW_CASES:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as elsewhere:
+                destination = os.path.join(d, "dividends_2026-03-01_2026-03-27.json")
+                other = write_window(elsewhere, kind, first, last, [])
+                os.link(other, destination)
+                before = slurp(destination)
+                client, opener, _ = make_client({"status": "OK", "results": []})
+                if field == "matching":
+                    paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                    self.assertEqual(paths[1], destination)
+                    self.assertEqual(len(opener.requests), 1)
+                    self.assertIn(massive.SPLITS, opener.requests[0].full_url)
+                else:
+                    with self.assertRaises(record.Corrupt) as cm:
+                        history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                    self.assertIn(destination, str(cm.exception))
+                    self.assertIn("its {} is".format(field), str(cm.exception))
+                    self.assertEqual(opener.requests, [])
+                self.assertEqual(slurp(destination), before)
 
     def test_a_corrupt_window_another_job_records_first_is_refused(self):
         sp = {"status": "OK", "results": [dict(id="SA", ticker="A", execution_date="2026-03-10",
@@ -960,10 +1017,7 @@ class ActionsTest(unittest.TestCase):
                                                split_from=1, split_to=2)]}
         dv = {"status": "OK", "results": [dict(id="DA", ticker="A", ex_dividend_date="2026-03-12",
                                                currency="USD", cash_amount=0.5)]}
-        for field, kind, first, last in (("matching", "dividends", "2026-03-01", "2026-03-27"),
-                                         ("kind", "splits", "2026-03-01", "2026-03-27"),
-                                         ("from", "dividends", "2026-02-01", "2026-03-27"),
-                                         ("session", "dividends", "2026-03-01", "2026-03-20")):
+        for field, kind, first, last in DIVIDEND_WINDOW_CASES:
             with self.subTest(field=field), tempfile.TemporaryDirectory() as d, \
                     tempfile.TemporaryDirectory() as elsewhere:
                 client, _, _ = make_client(sp, dv)
