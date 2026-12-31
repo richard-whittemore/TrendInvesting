@@ -1424,6 +1424,89 @@ func splitRepeats(counts map[string]int) (repeats, refused map[string]int) {
 	return repeats, refused
 }
 
+// trackerAside sets the issue tracker aside for a host record holding a
+// refused count under it, as the account's state does: a repeat counted from
+// the start finds its comment already posted and would record as delivered a
+// reminder never sent. Its records are kept, the other channels still page,
+// and the error names the channel (ADR 0019, "Alerting": fail closed;
+// alerts-and-dashboard.md, "The delivery rules").
+func trackerAside(refused map[string]int, senders []sender, setAside []channelFault) ([]sender, []channelFault, error) {
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(refused)), func(k string) bool { return deliveryChannel(k) == issuesChannel }) ||
+		!slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
+		return senders, setAside, nil
+	}
+	fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf("its repeat count in the host record is refused (%w), so it is sent nothing until the count is corrected", errCountOutOfRange)}
+	senders = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == issuesChannel })
+	return senders, append(slices.Clip(setAside), fault), fmt.Errorf("reporter: the %s channel is set aside: %w", issuesChannel, fault.err)
+}
+
+// errNotAnObject is a host record that is not one well-formed JSON object.
+// The decoder's own text is not quoted, as it can quote the record's keys.
+var errNotAnObject = errors.New("not a well-formed JSON object")
+
+// countMembersValid refuses a host record whose count members (names, and
+// each count under "repeats") are null or named twice: the decoder would
+// read either as a count the record does not hold. A member left out is
+// fine, as older records leave them out (alerts-and-dashboard.md, "The
+// delivery rules").
+func countMembersValid(raw []byte, names ...string) error {
+	dec := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
+		return errNotAnObject
+	}
+	members := map[string]bool{}
+	for dec.PeekKind() != '}' {
+		tok, err := dec.ReadToken()
+		if err != nil {
+			return errNotAnObject
+		}
+		name := tok.String()
+		if name != "repeats" && !slices.Contains(names, name) {
+			if err := dec.SkipValue(); err != nil {
+				return errNotAnObject
+			}
+			continue
+		}
+		if members[name] {
+			return fmt.Errorf("count member %q named twice", name)
+		}
+		members[name] = true
+		if dec.PeekKind() == 'n' {
+			return fmt.Errorf("count member %q is null", name)
+		}
+		if name != "repeats" || dec.PeekKind() != '{' {
+			if err := dec.SkipValue(); err != nil {
+				return errNotAnObject
+			}
+			continue
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return errNotAnObject
+		}
+		counts := map[string]bool{}
+		for dec.PeekKind() != '}' {
+			tok, err := dec.ReadToken()
+			if err != nil {
+				return errNotAnObject
+			}
+			if counts[tok.String()] {
+				return errors.New("a repeat count named twice")
+			}
+			counts[tok.String()] = true
+			if dec.PeekKind() == 'n' {
+				return errors.New("a repeat count is null")
+			}
+			if err := dec.SkipValue(); err != nil {
+				return errNotAnObject
+			}
+		}
+		if _, err := dec.ReadToken(); err != nil {
+			return errNotAnObject
+		}
+	}
+	return nil
+}
+
 // nextCount advances a repeat, run, reminder or clock failure count. It
 // keeps every written count below math.MaxInt, the value refusedCount
 // refuses: a count at math.MaxInt-1, the largest accepted, stays there

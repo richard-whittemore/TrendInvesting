@@ -150,3 +150,13 @@ func TestClockDriftAlertStatesTheActualCountOfFailedChecks(t *testing.T) {
 		}
 	}
 }
+
+// A failure count of zero is a run of failures the caller could not count:
+// the page says so and states no total (docs/manual/alerts-and-dashboard.md,
+// "The delivery rules").
+func TestClockDriftAlertWithAnUnknownRunStatesNoTotal(t *testing.T) {
+	a := report.ClockDriftAlert("ti-server", report.ClockCheck{At: clockAt, Output: driftOutput}, 0)
+	if strings.Contains(a.Body, "0 checks in a row") || !strings.Contains(a.Body, "how many checks in a row have failed is not known") {
+		t.Errorf("body states a total: %s", a.Body)
+	}
+}

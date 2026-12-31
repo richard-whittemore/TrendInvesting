@@ -70,12 +70,16 @@ func ClockDriftAlert(host string, c ClockCheck, failures int) Alert {
 	} else if clockUnmeasured.MatchString(c.Output) {
 		skew = "No skew was measured: the check failed before it could compare the clock with a reference."
 	}
+	run := fmt.Sprintf("%d checks in a row have failed", failures)
+	if failures < 1 {
+		run = "how many checks in a row have failed is not known, since the saved count could not be used"
+	}
 	return Alert{
 		Key: ClockDriftKey(host), Kind: KindClockDrift, Severity: Urgent, AccountID: host, At: c.At,
 		Title: fmt.Sprintf("%s: the server's clock failed its check", host),
-		Body: fmt.Sprintf("The clock check failed at %s, %d checks in a row have failed. %s The check said: %s While the clock is wrong every account's engine on this server counts IBKR's account reading as stale and withholds every sell (ADR 0019). "+
+		Body: fmt.Sprintf("The clock check failed at %s, %s. %s The check said: %s While the clock is wrong every account's engine on this server counts IBKR's account reading as stale and withholds every sell (ADR 0019). "+
 			"Remedy (docs/manual/server.md, \"The clock\"): run /usr/local/libexec/trend-investing/clock-check.sh on the server, then fix the time syncing (on the Mac mini, turn on the Mac's automatic date and time). You are told once for the whole server; the incident is resolved when a check passes, and the next failure after that is told again.",
-			c.At.UTC().Format(time.RFC3339), failures, skew, strings.TrimSpace(c.Output)),
+			c.At.UTC().Format(time.RFC3339), run, skew, strings.TrimSpace(c.Output)),
 	}
 }
 

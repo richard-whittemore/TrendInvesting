@@ -155,6 +155,9 @@ func loadHostGateway(path string) (hostGateway, error) {
 		return h, nil
 	}
 	if err == nil {
+		err = countMembersValid(raw, "quiet", "restarts", "baseline")
+	}
+	if err == nil {
 		err = json.Unmarshal(raw, &h)
 	}
 	if err == nil {
@@ -206,8 +209,12 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// A refused repeat count is set aside, kept in every save and never used:
 	// the check still runs and pages, and the firing fails afterwards (ADR
 	// 0019, "Alerting": a page is never withheld; alerts-and-dashboard.md,
-	// "The delivery rules").
+	// "The delivery rules"). One under the issue tracker sets it aside
+	// (trackerAside).
 	defer func() { retErr = errors.Join(retErr, loadErr) }()
+	_, refusedRead := splitRepeats(h.Repeats)
+	senders, setAside, asideErr := trackerAside(refusedRead, senders, setAside)
+	defer func() { retErr = errors.Join(retErr, asideErr) }()
 	now := clock()
 	unit, sampleErr := sample()
 	// Owner intent gates instance evidence before reading old login failures
@@ -714,10 +721,15 @@ func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed b
 	}
 	quiet := unit.active && cur == prev
 	if quiet {
-		// A damaged negative count would delay the close; the count is
-		// bounded like the record's others (alerts-and-dashboard.md, "The
-		// delivery rules").
-		h.Quiet = nextCount(max(h.Quiet, 0))
+		// A streak that is not a count (refusedCount), or that an open
+		// failing start cannot have, since reaching gatewayQuietToClose
+		// closes it, counts from zero: a damaged streak never closes a
+		// failing start sooner than two quiet firings in a row
+		// (alerts-and-dashboard.md, "The delivery rules").
+		if refusedCount(h.Quiet) || (h.StartFailing && h.Quiet >= gatewayQuietToClose) {
+			h.Quiet = 0
+		}
+		h.Quiet = nextCount(h.Quiet)
 	} else {
 		h.Quiet = 0
 	}

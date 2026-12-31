@@ -115,6 +115,9 @@ func loadHostClock(path string) (hostClock, error) {
 		return h, nil
 	}
 	if err == nil {
+		err = countMembersValid(raw, "consecutive_failures")
+	}
+	if err == nil {
 		err = json.Unmarshal(raw, &h)
 	}
 	if err == nil && refusedCount(h.Failures) {
@@ -164,15 +167,20 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		return nil, loadErr
 	}
 	// A refused count is set aside, kept in every save and never used: the
-	// check still runs and pages, and the firing fails afterwards. A refused
-	// failure count is taken as already at the paging threshold, so a failed
-	// check pages at once (ADR 0019, "Alerting": a page is never withheld;
-	// alerts-and-dashboard.md, "The delivery rules").
+	// check still runs and pages, and the firing fails afterwards. With a
+	// refused failure count a failed check pages at once, and its page says
+	// the run of failures is not known rather than state one; a refused
+	// count under the issue tracker sets it aside (trackerAside) (ADR 0019,
+	// "Alerting": a page is never withheld; alerts-and-dashboard.md, "The
+	// delivery rules").
 	defer func() { retErr = errors.Join(retErr, loadErr) }()
 	repeatsRead, refused := splitRepeats(h.Repeats)
+	senders, setAside, asideErr := trackerAside(refused, senders, setAside)
+	defer func() { retErr = errors.Join(retErr, asideErr) }()
 	storedFailures := h.Failures
-	if refusedCount(h.Failures) {
-		h.Failures = clockPagesAfter
+	failuresRefused := refusedCount(h.Failures)
+	if failuresRefused {
+		h.Failures = 0
 	}
 	// The time is taken now, under the lock, not carried from the start of
 	// the firing: the alerts delivered before this step can take seconds, and
@@ -238,11 +246,15 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			return h.Last, errors.Join(resolveErr, err)
 		}
 		return h.Last, resolveErr
-	case !h.Last.Passed && h.Failures >= clockPagesAfter:
+	case !h.Last.Passed && (failuresRefused || h.Failures >= clockPagesAfter):
 		// No paging policy: a clock fault is capital-safety, which the policy
 		// sends to every channel at once (alerts-and-dashboard.md, "Paging
-		// invariant").
-		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, h.Failures), seen, sent, repeats, now, every, record, nil)
+		// invariant"). A count of zero says the run is not known.
+		failures := h.Failures
+		if failuresRefused {
+			failures = 0
+		}
+		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, failures), seen, sent, repeats, now, every, record, nil)
 	}
 	return h.Last, nil
 }
