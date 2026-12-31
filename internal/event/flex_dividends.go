@@ -182,7 +182,7 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 	if !ok || base != FlexLedgerIDPrefix+p.TransactionID {
 		return FlexDividendRecord{}, fmt.Errorf("its ID %q is not %s and its transaction ID %q, or a restatement of it", l.ID, FlexLedgerIDPrefix, p.TransactionID)
 	}
-	if (restatement == 0 && stated["note"]) || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
+	if (restatement == 0 && stated["note"] != nil) || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
 		return FlexDividendRecord{}, fmt.Errorf("note %q is not one the reader writes on record %s", l.Note, l.ID)
 	}
 	if err := p.validate(restatement > 0); err != nil {

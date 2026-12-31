@@ -770,7 +770,10 @@ readable and that the comparison assumes none. They also refuse, in the cash
 and costs ledgers, a time in any form but the reader's own
 (`2026-06-02T04:00:00Z`: no offset, no part second) and a currency that is not
 three capital letters; and, in the cash ledger, a note or an equity before
-basis stated with no value.
+basis stated with no value. The engine, reporter and dashboard also refuse
+the whole cash ledger if a line's `amount` or `equity_before` differs in value
+from its shortest round-trip decimal (for example, `1.0049999999999999`
+would become `1.005`).
 
 **A ledger that is not UTF-8 text (built 2026-12-16).** The Flex reader
 refuses a cash ledger, a costs ledger or a dividends file holding a byte that

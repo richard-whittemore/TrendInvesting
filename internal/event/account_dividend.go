@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"strings"
 	"time"
 )
@@ -87,8 +86,7 @@ func (a *dividendAmount) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &amount); err != nil {
 		return fmt.Errorf("dividend amount: %w", err)
 	}
-	exact, ok := new(big.Rat).SetString(string(raw))
-	if !ok || exact.Cmp(DecimalRat(amount)) != 0 {
+	if !exactJSONDecimal(raw, amount) {
 		return fmt.Errorf("dividend amount %s cannot be represented exactly", raw)
 	}
 	*a = dividendAmount(amount)

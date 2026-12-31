@@ -39,6 +39,55 @@ func TestTheFlexLedgerIsReadLineByLineAsTheReaderWritesIt(t *testing.T) {
 	}
 }
 
+func TestFlexLedgerRefusesInexactDecimals(t *testing.T) {
+	t.Parallel()
+
+	for _, field := range []struct{ name, original string }{
+		{"amount", "1000.0"},
+		{"equity_before", "20000.0"},
+	} {
+		for _, token := range []string{"1.0049999999999999", "9007199254740993", "1000000000000000128"} {
+			t.Run(field.name+"/"+token, func(t *testing.T) {
+				line := strings.Replace(ledgerLine, field.original, token, 1)
+				record, err := event.DecodeFlexLedgerLine([]byte(line))
+				if err == nil {
+					t.Fatalf("accepted %s as amount %v, equity_before %v", token, record.Payload.Amount, record.Payload.EquityBefore)
+				}
+				if !strings.Contains(err.Error(), field.name) {
+					t.Errorf("refusal does not name %s: %v", field.name, err)
+				}
+			})
+		}
+	}
+}
+
+func TestFlexLedgerAcceptsExactDecimals(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		amount, equity         string
+		wantAmount, wantEquity float64
+	}{
+		{"1.005", "1.0050", 1.005, 1.005},
+		{"100", "100.5", 100, 100.5},
+		{"-25.75", "1e2", -25.75, 100},
+		{"1e+16", "1.0000000000000001e+18", 1e16, 1.0000000000000001e18},
+		{"1000000000000000100", "9007199254740992.0", 1.0000000000000001e18, 9007199254740992},
+		{"5e-324", "1e-07", 5e-324, 1e-7},
+	} {
+		t.Run(tc.amount+"/"+tc.equity, func(t *testing.T) {
+			line := strings.NewReplacer("1000.0", tc.amount, "20000.0", tc.equity).Replace(ledgerLine)
+			record, err := event.DecodeFlexLedgerLine([]byte(line))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := record.Payload; p.Amount != tc.wantAmount || p.EquityBefore != tc.wantEquity {
+				t.Errorf("amount %v, equity_before %v, want %v and %v", p.Amount, p.EquityBefore, tc.wantAmount, tc.wantEquity)
+			}
+		})
+	}
+}
+
 func TestALedgerLineNotAsTheReaderWritesItRefusesTheLedger(t *testing.T) {
 	t.Parallel()
 

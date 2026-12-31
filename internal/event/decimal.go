@@ -17,3 +17,10 @@ func DecimalRat(value float64) *big.Rat {
 	result, _ := new(big.Rat).SetString(strconv.FormatFloat(value, 'g', -1, 64))
 	return result
 }
+
+// exactJSONDecimal reports whether raw states the shortest round-trip decimal
+// of the finite value decoded from it, regardless of notation (ADR 0019).
+func exactJSONDecimal(raw []byte, value float64) bool {
+	exact, ok := new(big.Rat).SetString(string(raw))
+	return ok && exact.Cmp(DecimalRat(value)) == 0
+}
