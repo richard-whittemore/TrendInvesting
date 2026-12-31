@@ -622,13 +622,17 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 // (GitHub set aside for any cause, or a stop before the close) leaves it
 // for the first firing that can, so a recurrence gets its own issue (ADR
 // 0019, "Alerting": once per incident; alerts-and-dashboard.md, "How an
-// issue closes").
-func keepClosesPending(prefixes, exact []string, seen map[string]bool, repeats map[string]int) {
+// issue closes"). It reports whether it recorded any, so the caller saves
+// them before GitHub is asked to close.
+func keepClosesPending(prefixes, exact []string, seen map[string]bool, repeats map[string]int) bool {
+	kept := false
 	for key := range forgottenIssues(prefixes, exact, seen) {
 		if _, pending := repeats[closeTriesKey(key)]; !pending {
 			repeats[closeTriesKey(key)] = 0
+			kept = true
 		}
 	}
+	return kept
 }
 
 // closeForgotten closes, on every issue tracker, the issue of each alert

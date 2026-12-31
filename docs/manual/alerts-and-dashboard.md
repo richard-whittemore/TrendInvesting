@@ -1994,9 +1994,9 @@ the alert resolves:
   can be read again close their issues at the end of the firing that finds
   them so, so the same fault arising again opens a new issue that notifies
   you. The reporter saves each such close as pending, without spending a
-  try, before it saves that the fault has ended, so a GitHub set aside (a
-  refused repeat count, or its token or settings missing) or a firing
-  stopped part way cannot lose it. A history break whose kind changes saves
+  try, before it saves that the fault has ended and before it asks GitHub
+  to close the issue, so a GitHub set aside (a refused repeat count, or its
+  token or settings missing) or a firing stopped part way cannot lose it. A history break whose kind changes saves
   the earlier kind's close the same way. Even if the fault returns before
   GitHub works again, the reporter closes the old issue at the end of the
   first firing in which it does; when that firing finds the fault again,

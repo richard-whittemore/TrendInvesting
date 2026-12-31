@@ -470,9 +470,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		currentHistory = alerts[i].Key
 		superseded = report.HistorySupersededKeys(account, history.Broken)
 		// The close is pending before the forget is saved, so a stop between
-		// the two cannot lose it.
-		keepClosesPending(nil, superseded, seen, repeats)
-		if supersedeHistory(currentHistory, superseded, seen, sent, repeats) {
+		// the two cannot lose it, and it is saved before GitHub closes.
+		kept := keepClosesPending(nil, superseded, seen, repeats)
+		if supersedeHistory(currentHistory, superseded, seen, sent, repeats) || kept {
 			if err := record(); err != nil {
 				failures = append(failures, err)
 				alerts[i].Body += " " + historyStateNotSaved
@@ -557,8 +557,15 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// or a missing token sets GitHub aside, or the firing stops after a
 	// delivery saves the forget. Keep the old issue's close pending without
 	// spending a try, so the recurrence gets its own issue (ADR 0019,
-	// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
-	keepClosesPending(forgotten, superseded, seen, repeats)
+	// "Alerting"; alerts-and-dashboard.md, "How an issue closes"). It is
+	// saved at once, so a firing that delivers nothing still has it on disk
+	// before GitHub closes the issue; a save that fails is said on every
+	// later page and fails the firing, and no page is held back.
+	if keepClosesPending(forgotten, superseded, seen, repeats) {
+		if err := record(); err != nil {
+			failures = append(failures, err)
+		}
+	}
 	// Each delivery is saved as soon as a channel takes it, so a run stopped
 	// before it ends (systemd stops one at its TimeoutStartSec) makes the
 	// next run send again at most the one alert on the one channel that had

@@ -112,6 +112,67 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 	}
 }
 
+// A firing in which a fault ends and nothing else is delivered saves the
+// pending close before GitHub closes the issue, so a firing stopped right
+// after the close (systemd's TimeoutStartSec) cannot lose it: the fault
+// returning before the next firing still gets a fresh issue (ADR 0019,
+// "Alerting": once per incident; alerts-and-dashboard.md, "How an issue
+// closes").
+func TestACloseIsSavedPendingBeforeGitHubClosesTheIssue(t *testing.T) {
+	b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
+	dir := t.TempDir()
+	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	// atClose is the state file as GitHub is first asked to close an issue.
+	var atClose []byte
+	watch := false
+	b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if watch && atClose == nil && req.Method == http.MethodPatch {
+			var err error
+			if atClose, err = os.ReadFile(state); err != nil {
+				t.Error(err)
+			}
+		}
+		w := httptest.NewRecorder()
+		b.gh.handler(w, httptest.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), req.Body))
+		return w.Result(), nil
+	})
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+	fire := func(n int) error {
+		at := t0.Add(time.Duration(n) * time.Minute)
+		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	const notice = "cannot read the adapter's incomplete-read record"
+	writeFileT(t, path, "[]")
+	ranAs(t, false, fire(0))
+	b.want(t, "first incident", notice, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	watch = true
+	ranAs(t, false, fire(1))
+	watch = false
+	b.want(t, "fault ended", notice, false)
+	if atClose == nil {
+		t.Fatal("GitHub was never asked to close the issue")
+	}
+	// The firing stops right after the close: its last save never happens.
+	writeFileT(t, state, string(atClose))
+	st, err := loadFiringState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tries, ok := st.repeats[closeTriesKey(report.IncompleteReadUnreadableKeyPrefix("boost"))]; !ok || tries != 0 {
+		t.Fatalf("the state saved before the close holds no pending close: %v", st.repeats)
+	}
+	writeFileT(t, path, "[]")
+	_ = fire(2)
+	if n := count(b.relay.to(ntfyHost), notice); n != 2 {
+		t.Errorf("ntfy delivered %d notices, want one per incident", n)
+	}
+	ranAs(t, false, fire(3))
+	b.want(t, "recurrence", notice, false, true)
+}
+
 // A damaged state whose close-retry record names an active Halted incident
 // does not close that incident's issue, and the refusal is reported.
 func TestACloseRetryNamingAnActiveIncidentIsRefused(t *testing.T) {
@@ -312,7 +373,8 @@ func TestAnOutOfRangeCloseRetryCountIsRefused(t *testing.T) {
 }
 
 // keepClosesPending writes a zero-try close only for a GitHub delivery it is
-// given, and never resets a close already pending (ADR 0019, "Alerting").
+// given, never resets a close already pending, and says when it wrote one
+// (ADR 0019, "Alerting").
 func TestKeepClosesPending(t *testing.T) {
 	key := report.IncompleteReadUnreadableKeyPrefix("boost") + "x"
 	for _, tc := range []struct {
@@ -329,7 +391,10 @@ func TestKeepClosesPending(t *testing.T) {
 		{"already pending", nil, []string{key}, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{closeTriesKey(key): 2}, map[string]int{closeTriesKey(key): 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			keepClosesPending(tc.prefixes, tc.exact, tc.seen, tc.repeats)
+			wantKept := len(tc.want) > len(tc.repeats)
+			if kept := keepClosesPending(tc.prefixes, tc.exact, tc.seen, tc.repeats); kept != wantKept {
+				t.Errorf("kept = %v, want %v", kept, wantKept)
+			}
 			if fmt.Sprint(tc.repeats) != fmt.Sprint(tc.want) {
 				t.Fatalf("repeats = %v, want %v", tc.repeats, tc.want)
 			}
