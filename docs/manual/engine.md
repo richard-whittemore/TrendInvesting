@@ -1115,10 +1115,10 @@ the next close still reports a withheld target as decision 1 in the
 reply and decision 4 in the log. Only the test client continues after
 a refusal. The installed engine and adapter are unchanged.
 
-While the test engine is serving and has no stop pending, a request
-can repeat at the number sent or the number recorded. The close
-sent at 5 and recorded at 7 returns the same orders and client IDs at
-either number, even after a newer input. At 6 it gets only an ID
+While the test engine still remembers the number sent and has no stop
+pending, a request can repeat at that number or the number recorded.
+The close sent at 5 and recorded at 7 returns the same orders and client
+IDs at either number, even after a newer input. At 6 it gets only an ID
 conflict. For a refused order status sent at 3 and recorded at 5,
 asking at 3 returns the refusal with `sequence` set to 5 and explains
 the change. Asking at 5 omits both the explanation and the `sequence`
@@ -1138,16 +1138,29 @@ share, refuses a fill for an unknown order and accepts the remainder.
 The tests repeat and alter all three requests for buys and the final
 fill for sales, both immediately and after a later input. The recorded
 states still credit the first share and the remainder exactly once each.
-These are synthetic requests.
+In a separate buy test for each strategy, the same one-share execution
+arrives under a new input ID. The engine records a new group. The test
+builder marks the report `repeated`, names the first input and the
+released order, and adds no fill. Both strategies accept the exact
+remainder. The test then compares the strategy's books, including
+Momentum's buy budget, with a separate run that received each execution
+once. Boost refuses one more share because it would exceed the order
+quantity. Momentum refuses it because the order is already complete.
+In both cases the test builder records only that order as one the
+venue may have received.
+All these requests are synthetic.
 On conflicting content in a running account,
 [stop both programs and investigate](restart.md#the-stop-sentence).
 
 After a crash, the log has the recorded number but no separate note
 of the number sent. The engine uses the operator and Flex inputs
 immediately before the request to determine the possible range.
-[The operator resume test](../../cmd/engine/operator_test.go)
-(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) checks
-both ends of that range and rejects numbers outside it.
+Without the account state writer, [the operator resume test](../../cmd/engine/operator_test.go)
+(`TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`) sends a
+request at 4 that the engine records at 5. Before the next restart,
+the test checks that 4 and 5 work and that 2, 3 and 6 are refused.
+After that restart it checks that 4 and 5 still work and that 1 and 6
+are refused. It does not try 2 or 3 again.
 [The Boost resume test](../../cmd/engine/redelivery_test.go)
 (`TestAResumedEngineServesACommittedButUnsentOrderAgain`) checks that
 the same order comes back without another release.
@@ -1157,6 +1170,18 @@ resumes a Boost log with no clean stop marker. Repeating the request
 reproduces the original adapter reply byte for byte. The durable log
 keeps its full decision numbering, including account states. After replay,
 only the next new observation reaches the handler and adds a group to the log.
+
+Also with the writer enabled, [`TestStateRedeliveryAfterResume`](../../cmd/engine/state_redelivery_test.go)
+resumes two logs through `resumeRun`. In the first, the close was sent
+and recorded at 6. Asking again at 6 returns the original reply byte
+for byte. In the second, an operator clearance and a Flex transfer
+shifted the close from 5 to 7. After resume, asking at 5, 6 or 7
+returns the original reply byte for byte. Asking at 4 or 8 gets only
+a conflict. The close's first decision is number 2 in both replies,
+stored as 6 in the first log and 7 in the second. Account state stays
+out of the reply. Changing the content under the same ID gets only a
+conflict. Neither a repeat nor a conflict applies the input again,
+builds another state, writes to the log or uses the next input number.
 
 [The crash replay tests](../../cmd/engine/state_crash_replay_test.go)
 run with the account state writer off and on. They copy the log just

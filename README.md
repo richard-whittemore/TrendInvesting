@@ -106,8 +106,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   including account states.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
-  refusal without another log entry. In paper tests for both strategies,
-  repeating an accepted partial fill counts the execution only once.
+  refusal without another log entry. After a dry Boost restart, the
+  same close returns the same filtered reply even when operator and
+  Flex inputs shifted its number. A conflicting request is refused.
+  Neither writes another group. In paper tests for both strategies,
+  a repeated partial fill under a new input ID leaves the same books
+  as a single delivery, including Momentum's buy budget.
   A request that passes the source, type and run-identity checks and
   reuses a committed ID with different content or at a disallowed
   sequence gets only a conflict. Both repeats and conflicts leave pending
