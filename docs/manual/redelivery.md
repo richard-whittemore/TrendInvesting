@@ -466,8 +466,9 @@ an order as the adapter records it: a status report
    after a later one: an order cancelled at IBKR would read as still
    working. Rule 3 means no build that has it writes such a file, but an
    earlier build may have, and an earlier build also accepts a line rule 1
-   refuses. So before that build is installed, the server's `.run-ended`
-   files are read, read-only, for a repeat and for any report rule 1
+   refuses. So before the first build with rule 1's or rule 4's check in
+   the `.run-ended` reader is installed, the server's `.run-ended` files
+   are read, read-only, for a repeat and for any report rule 1
    refuses; if one holds either, the install waits for the owner. Until
    then no start or command reports such a repeat already in a file, and
    each start replays it. Whether the files should also be read before
