@@ -713,7 +713,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.fake.placed, placed)
         if loop.delivery is not None:
             self.assertEqual(loop.delivery._tracking, tracking)
-        reason = "under a settled input is not a market-data copy" if provenance else "differs from .run-ended"
+        reason = "is no market-data copy" if provenance else "differs from .run-ended"
         summary = f"outbox {relay._shown_id(ident)} {reason}, kept unsent: "
         self.assertLessEqual(len(summary), 120)
         warning = outbox_guard._CHECK_PENDING + " " if pending else ""
@@ -812,6 +812,8 @@ class DeliveryTests(unittest.TestCase):
         refuse("extra queued key", dict(bar, extra=None), prior, fresh=False)
         long_id = "bar:" + ACCOUNT + "\n" + "x" * 80
         refuse("masked ID and pending warning", dict(corrected, id=long_id), dict(prior, id=long_id), pending=True)
+        refuse("provenance, masked ID and pending warning", dict(bar, id=long_id),
+               dict(prior, id=long_id, source="ibkr"), provenance=True, pending=True)
 
         missing = object()
 
@@ -835,6 +837,13 @@ class DeliveryTests(unittest.TestCase):
                                         (history, kinds.HISTORY[0], True), (bar, *kinds.MARK)):
             q = dict(envelope, type=kind, schema_version=version)
             refuse(f"both {kind} v{version}", q, earlier(q), fresh=False, provenance=True)
+        # The outbox and settlement readers refuse a type that is not text before the drain. The kind
+        # check refuses it on its own too, even against a hashed kind table, rather than raise TypeError.
+        listed = dict(bar, type=[BAR])
+        with mock.patch.object(loop_module.kinds, "KINDS", frozenset(kinds.KINDS)):
+            for queued, settled in ((listed, prior), (bar, earlier(listed)), (listed, earlier(listed))):
+                with self.subTest(variant="list type", queued=queued["type"], settled=settled["type"]):
+                    self.assertIs(loop_module._same_market_data_kind(queued, settled), False)
 
         for field in ("correlation_id", "recorded_at", "configuration_hash", "strategy_version", "sequence"):
             values = (missing, None, True, 1.0, "1") if field == "sequence" else (missing, None, "", 1)

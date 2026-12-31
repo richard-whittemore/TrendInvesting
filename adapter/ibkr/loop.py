@@ -472,7 +472,7 @@ def _same_market_data_kind(queued, settled):
     """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
     for envelope in (queued, settled):
         version = envelope.get("schema_version")
-        if (envelope.get("source") != kinds.SOURCE or type(version) is not int
+        if (envelope.get("source") != kinds.SOURCE or type(version) is not int or not _is_text(envelope.get("type"))
                 or (envelope.get("type"), version) not in kinds.KINDS):
             return False
     return _same_json([queued["type"], queued["schema_version"]], [settled["type"], settled["schema_version"]])
@@ -3331,7 +3331,7 @@ class AdapterLoop:
                     if not all(self._is_settled_copy(entry, s) for s in inputs):
                         reason = "differs from .run-ended"
                         if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
-                            reason = "under a settled input is not a market-data copy"
+                            reason = "is no market-data copy"
                         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
                         raise OutboxInvalid("outbox {} {}, kept unsent: {}{}".format(
                             _shown_id(entry["id"]), reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
