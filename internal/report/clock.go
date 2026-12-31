@@ -53,13 +53,14 @@ func ClockSkewSeconds(output string) (int, bool) {
 // clears under this one key.
 func ClockDriftKey(host string) string { return "clock-drift:" + host }
 
-// ClockDriftAlert reports a failed clock check on host, the failures-th in a
-// row (the caller's count, not a fixed one, since a channel may take the page
-// on a later failure): the measured skew (or that none was measured, or that
-// the output could not be read) and the manual's remedy
-// (docs/manual/server.md, "The clock"). The key names the
-// host only, so one failure is one incident however many checks fail in a row
-// and whichever account's reporter saw it; the caller resolves and forgets the
+// ClockDriftAlert reports a failed clock check on host, the measured skew
+// (or that none was measured or the output was unreadable) and the remedy
+// (docs/manual/server.md, "The clock"). The caller supplies the number of
+// consecutive failures since a channel may take the page on a later failure.
+// If failures is below one, the length of the run is unknown and the page
+// gives no count (docs/manual/alerts-and-dashboard.md, "The delivery rules").
+// The key names only the host, so all consecutive failures share one incident
+// whichever account's reporter saw them. The caller resolves and forgets the
 // key when a check passes, which makes the next failure a new incident.
 func ClockDriftAlert(host string, c ClockCheck, failures int) Alert {
 	skew := "No skew could be read from the check's output: it is not in a form clock-check.sh documents, so read what the check said below."

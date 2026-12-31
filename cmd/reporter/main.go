@@ -1444,29 +1444,32 @@ func trackerAside(refused map[string]int, senders []sender, setAside []channelFa
 // The decoder's own text is not quoted, as it can quote the record's keys.
 var errNotAnObject = errors.New("not a well-formed JSON object")
 
-// countMembersValid refuses a host record whose count members (names, and
-// each count under "repeats") are null or named twice: the decoder would
-// read either as a count the record does not hold. A member left out is
-// fine, as older records leave them out (alerts-and-dashboard.md, "The
-// delivery rules").
+// countMembersValid refuses a host record with a null or duplicate count
+// member, since the decoder could read a count the record does not hold.
+// It matches names as the decoder does, case-insensitively for top-level
+// fields and exactly for map keys under "repeats". Older records may omit
+// count members (alerts-and-dashboard.md, "The delivery rules").
 func countMembersValid(raw []byte, names ...string) error {
 	dec := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowDuplicateNames(true))
 	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return errNotAnObject
 	}
+	fields := append([]string{"repeats"}, names...)
 	members := map[string]bool{}
 	for dec.PeekKind() != '}' {
 		tok, err := dec.ReadToken()
 		if err != nil {
 			return errNotAnObject
 		}
-		name := tok.String()
-		if name != "repeats" && !slices.Contains(names, name) {
+		rawName := tok.String()
+		i := slices.IndexFunc(fields, func(field string) bool { return strings.EqualFold(field, rawName) })
+		if i < 0 {
 			if err := dec.SkipValue(); err != nil {
 				return errNotAnObject
 			}
 			continue
 		}
+		name := fields[i]
 		if members[name] {
 			return fmt.Errorf("count member %q named twice", name)
 		}

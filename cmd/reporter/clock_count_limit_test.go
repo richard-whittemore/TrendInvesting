@@ -281,8 +281,12 @@ func TestHostRecordsRefuseNullAndDuplicateCounts(t *testing.T) {
 	}{
 		{"clock null failures", `{"keys":[],"consecutive_failures":null}`, true},
 		{"clock duplicate failures", `{"keys":[],"consecutive_failures":-1,"consecutive_failures":0}`, true},
+		{"clock mixed case duplicate failures", `{"keys":[],"consecutive_failures":-1,"CONSECUTIVE_FAILURES":0}`, true},
+		{"clock mixed case null repeats", `{"keys":[],"Repeats":null}`, true},
+		{"clock mixed case duplicate repeats", `{"keys":[],"repeats":{"ntfy|clock-drift:h":1},"Repeats":null}`, true},
 		{"clock null repeat", `{"keys":[],"repeats":{"ntfy|clock-drift:h":null},"consecutive_failures":0}`, true},
 		{"clock duplicate repeat", `{"keys":[],"repeats":{"ntfy|clock-drift:h":-1,"ntfy|clock-drift:h":1},"consecutive_failures":0}`, true},
+		{"clock distinct repeat keys", `{"keys":[],"repeats":{"ntfy|clock-drift:h":1,"ntfy|clock-drift:H":2}}`, false},
 		{"clock no counts", `{"keys":[]}`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -305,6 +309,8 @@ func TestHostRecordsRefuseNullAndDuplicateCounts(t *testing.T) {
 		{"gateway duplicate repeat", `{"keys":[],"repeats":{"ntfy|gateway:h":-1,"ntfy|gateway:h":1}}`, true},
 		{"gateway null quiet", `{"keys":[],"quiet":null}`, true},
 		{"gateway duplicate quiet", `{"keys":[],"quiet":1,"quiet":0}`, true},
+		{"gateway mixed case duplicate quiet", `{"keys":[],"quiet":1,"Quiet":0}`, true},
+		{"gateway Unicode duplicate restarts", `{"keys":[],"restarts":1,"re\u017ftarts":0}`, true},
 		{"gateway duplicate repeats", `{"keys":[],"repeats":{"ntfy|gateway:h":-1},"repeats":{}}`, true},
 		{"gateway without keys", `{"logged_out_since":"2026-01-06T12:00:00Z"}`, false},
 	} {
