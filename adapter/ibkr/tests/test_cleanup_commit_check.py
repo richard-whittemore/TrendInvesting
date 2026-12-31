@@ -55,9 +55,10 @@ class CleanupTests(unittest.TestCase):
         paths = (Path(self.loop.outbox.path), Path(self.loop.pending.path), self.path)
         return [p.read_bytes() if p.exists() else None for p in paths]
 
-    def refused(self, entries, error=OutboxInvalid, reason="carries other content than the input the engine committed"):
+    def refused(self, entries=(), error=OutboxInvalid, reason="carries other content than the input the engine committed"):
         loop = self.loop
-        loop.outbox.extend(entries)
+        if entries:
+            loop.outbox.extend(entries)
         if error is not WhileRunningRefused:
             check_while_running(loop.pending, loop.outbox, loop.delivery)
         before = self.evidence()
@@ -69,6 +70,20 @@ class CleanupTests(unittest.TestCase):
             drain.assert_not_called()
             strike.assert_not_called()
         self.assertEqual(self.evidence(), before)
+        return str(stop.exception)
+
+    def test_conflict_masks_escapes_and_bounds_the_input_id(self):
+        reading, = self.recorded("margin")
+        reading["id"] = "synthetic:prefixDU1234567suffix\n" + "x" * 500
+        commit(self.engine, reading["id"], kind=MARGIN_READING_TYPE,
+               version=reading["schema_version"], payload=reading["payload"])
+        change(reading)
+        message = self.refused([reading])
+        self.assertNotIn("DU1234567", message)
+        self.assertNotIn("\n", message)
+        self.assertIn(r'"synthetic:prefix<account>suffix\n', message)
+        self.assertIn("… carries other content than the input the engine committed", message)
+        self.assertLessEqual(len(message), 300)
 
     def test_margin_commit_conflict(self):
         for case in ("excess", "number type only", "fill", "event type only"):
@@ -99,6 +114,19 @@ class CleanupTests(unittest.TestCase):
                 else:
                     change(pair[0 if case == "reconciliation" else 1])
                 self.refused(pair)
+
+    def test_cash_conflict_hidden_by_float_rounding(self):
+        reading, = self.recorded("margin")
+        reconciliation, snapshot = urgent.urgent_pair("cash")
+        reconciliation["payload"]["total_cash"] = 0.005
+        commit(self.engine, reconciliation["id"], kind=RECONCILIATION_TYPE,
+               version=reconciliation["schema_version"], payload=reconciliation["payload"])
+        self.loop.outbox.extend([reading, reconciliation, snapshot])
+        path = Path(self.loop.outbox.path)
+        saved = path.read_text()
+        self.assertEqual(saved.count('"total_cash":0.005'), 1)
+        path.write_text(saved.replace('"total_cash":0.005', '"total_cash":0.0049999999999999999999'))
+        self.refused()
 
     def test_neither_cleanup_strikes_on_conflict(self):
         for index, case in enumerate(("margin", "reconciliation", "snapshot")):
@@ -183,6 +211,30 @@ class CleanupTests(unittest.TestCase):
                     self.assertNotIn(entries[-1]["id"], [i.id for i in read_engine_log(self.path, verify_chain=True).inputs])
                     change(entries[-1])
                 self.cleaned(entries)
+
+    def test_urgent_cleanup_distinguishes_committed_and_unsent(self):
+        for count in (2, 0, 1):
+            with self.subTest(committed=count):
+                self.recorded("margin")
+                pair = urgent.urgent_pair("alarm")
+                committed, unsent = pair[:count], pair[count:]
+                for entry in committed:
+                    commit(self.engine, entry["id"], kind=entry["event_type"],
+                           version=entry["schema_version"], payload=entry["payload"])
+                with self.assertLogs("ibkr", "INFO") as said:
+                    self.cleaned(pair)
+                repeats = [line for line in said.output if "extra full snapshot" in line and "already committed" in line]
+                warnings = [line for line in said.output if "extra full snapshot dropped unsent" in line]
+                self.assertEqual(len(repeats), 1 if committed else 0)
+                self.assertEqual(len(warnings), 1 if unsent else 0)
+                if committed:
+                    names = ['{} "{}"'.format(kind, entry["id"])
+                             for kind, entry in zip(("reconciliation", "snapshot"), committed)]
+                    self.assertTrue(repeats[0].endswith(", ".join(names)), repeats[0])
+                if unsent:
+                    self.assertTrue(warnings[0].startswith("WARNING:"))
+                    self.assertIn("dropped unsent: {} was not sent".format(", ".join(e["id"] for e in unsent)),
+                                  warnings[0])
 
     def test_cleanup_keeps_the_pending_id(self):
         for index, case in enumerate(("margin", "reconciliation", "snapshot")):

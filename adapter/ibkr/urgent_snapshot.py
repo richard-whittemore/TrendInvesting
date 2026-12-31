@@ -284,9 +284,17 @@ class UrgentSnapshots:
         return [e for e in left if waiting is None or waiting["id"] != e["id"]]
 
     @staticmethod
-    def dropped(ids):
-        log.warning("ibkr extra full snapshot dropped unsent: %s was not sent when it was read; %s",
-                    ", ".join(ids), _NEXT)
+    def dropped(ids, committed=()):
+        # A long ID can lose its distinguishing suffix when shown. Only the
+        # snapshot can release the sale (ADR 0019, amended 2026-12-15).
+        repeats = ["{} {}".format("snapshot" if i.endswith(ID_SUFFIX) else "reconciliation", _shown(i))
+                   for i in ids if i in committed]
+        unsent = [i for i in ids if i not in committed]
+        if repeats:
+            log.info("ibkr extra full snapshot dropped copies already committed: %s", ", ".join(repeats))
+        if unsent:
+            log.warning("ibkr extra full snapshot dropped unsent: %s was not sent when it was read; %s",
+                        ", ".join(unsent), _NEXT)
 
     def step(self, held, read):
         """Take and record the extra snapshot owed, if one is; True once it is in the outbox, for the caller to send.

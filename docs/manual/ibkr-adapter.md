@@ -1176,11 +1176,12 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   Gateway's own clock is not what is compared here.
 - **Never late.** A reading that could not go to the engine at once is
   dropped at the adapter's next turn or start. An input awaiting a reply
-  stays for replay. During a run, the adapter checks all unsent margin
-  readings and extra full snapshot inputs before dropping any of them.
+  stays for replay. During a run, the adapter checks all other queued
+  margin readings and extra full snapshot inputs before dropping any.
   It compares each with every input committed under its ID in this run's
   log. The event type, schema version and payload must agree, including
   the JSON number types (`1` and `1.0` differ). The event time can differ.
+  The adapter refuses a match if rounding could hide a difference in value.
   A disagreement, an unreadable log or a broken record hash chain stops
   the adapter with nothing dropped. Otherwise it drops these entries
   together, including exact repeats and entries with no committed input
@@ -1294,8 +1295,8 @@ decide the sale during the session. The engine still makes the decision.
   fresh run from that log yet; the row "awaits its reply from an earlier
   engine run" applies only to a fresh run started from a log with no such mark.
 - **Never late.** One that could not go to the engine at once is dropped at the
-  adapter's next turn or start. During a run, the adapter checks the unsent
-  reconciliation and snapshot together with any unsent margin readings
+  adapter's next turn or start. During a run, the adapter checks the queued
+  reconciliation and snapshot together with any queued margin readings
   [as described above](#the-margin-reading-during-the-day). A disagreement
   with even one committed input under the same ID, an unreadable log or a
   broken record hash chain stops the adapter with all those entries intact.
@@ -1331,9 +1332,13 @@ decide the sale during the session. The engine still makes the decision.
 What the journal says (`journalctl -u ti-adapter-boost`): `ibkr extra full
 snapshot begun`, then `recorded for the engine`; or `waits: <why>`, `not taken:
 ... no longer waits`, `dropped unsent`, or `not sent: <why>; it is not tried
-again for this alarm`. If you see one of the last two while the alarm is still
-urgent, the sale has not gone: follow the
-[margin warning runbook](../runbooks/margin-warning.md), "An urgent alarm".
+again for this alarm`. While the alarm is urgent, a `dropped unsent` or
+`not sent` warning for the snapshot means the sale is still waiting. Follow
+the [margin warning runbook](../runbooks/margin-warning.md), "An urgent alarm".
+During a run, `dropped copies already committed` lists the inputs the engine
+already recorded. If it committed the snapshot, it may already have released
+the sale. If it committed only the reconciliation, the snapshot can still
+appear in a separate `dropped unsent` warning.
 
 This adapter is on the server since 2026-12-16, but the extra snapshot is not
 taken there until an engine on rules 1.40.0 or later is installed. Until

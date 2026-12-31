@@ -215,6 +215,7 @@ from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID
                    _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
+from wire import marketdata_module
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
@@ -229,6 +230,7 @@ from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SN
                       mark_unavailable_record, read_account, read_marks, reconciliation_record, resolve_contracts)
 
 log = logging.getLogger("ibkr")
+engine_log = marketdata_module("engine_log")
 
 # The adapter's name in every input it sends (event.AdapterIBKR; ADR 0025
 # point 3).
@@ -449,14 +451,18 @@ def _holdings(reading):
     return reading.positions, reading.open_orders, reading.balances.get(TOTAL_CASH), reading.balances.get(SETTLED_CASH)
 
 
+def _content_conflict(ident):
+    return OutboxInvalid(
+        "the outbox entry {} carries other content than the input the engine committed under "
+        "that ID; it is neither sent nor struck off: a person decides which is right "
+        "(docs/manual/paper-trading.md)".format(_shown_id(ident)))
+
+
 def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
     if not _same_json([committed.event_type, committed.schema_version, committed.payload],
                       [entry["event_type"], entry["schema_version"], entry["payload"]]):
-        raise OutboxInvalid(
-            "the outbox entry {} carries other content than the input the engine committed under "
-            "that ID; it is neither sent nor struck off: a person decides which is right "
-            "(docs/manual/paper-trading.md)".format(entry["id"]))
+        raise _content_conflict(entry["id"])
 
 
 def _next_entry(entries):
@@ -1660,20 +1666,30 @@ class AdapterLoop:
         under each ID. A later match cannot clear an earlier disagreement
         (docs/manual/ibkr-adapter.md, "Never late").
         """
-        entries = self.outbox.load()
+        saved = self.outbox.load_texts()
+        entries = [entry for entry, _ in saved]
         readings = self.margin.unsent(entries)
         snapshots = self.urgent.unsent(entries)
-        candidates = {e["id"]: e for e in readings + snapshots}
-        if not candidates:
+        ids = {e["id"] for e in readings + snapshots}
+        if not ids:
             return
+        candidates = {e["id"]: text for e, text in saved if e["id"] in ids}
+        matched = set()
         for committed in read_engine_log(self._engine_log_path, verify_chain=True).inputs:
             if committed.id in candidates:
-                _check_committed_content(candidates[committed.id], committed)
+                # Apply the log reader's exact-number check to the original
+                # outbox text too. Rounding can hide a cash difference (ADR 0019).
+                try:
+                    entry = json.loads(candidates[committed.id], parse_float=engine_log._exact_float)
+                except engine_log._Inexact:
+                    raise _content_conflict(committed.id) from None
+                _check_committed_content(entry, committed)
+                matched.add(committed.id)
         self.outbox.strike_all(list(candidates))
         if readings:
             self.margin.dropped([e["id"] for e in readings])
         if snapshots:
-            self.urgent.dropped([e["id"] for e in snapshots])
+            self.urgent.dropped([e["id"] for e in snapshots], matched)
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""
