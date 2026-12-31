@@ -437,12 +437,15 @@ def main(argv):
             jobs.append(Job("the other packages", profile,
                             ["go", "test", *flags, "-coverprofile=" + profile,
                              "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest]))
+        # A single shard always runs its tests: a result from a restored build cache would pass
+        # the shard and its budget unrun (docs/development.md, "Sharded Go tests").
+        first = ["-count=1"] if selected is not None else []
         for i, shard in enumerate(shards):
             if selected is not None and selected != i + 1:
                 continue
             profile = os.path.join(tmp, f"shard{i}.out")
             jobs.append(Job(f"{a.shard_package} shard {i + 1}/{len(shards)} ({len(shard)} tests)", profile,
-                            ["go", "test", *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
+                            ["go", "test", *first, *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
                              a.shard_package], engine_shard=selected if sharded.endswith("/cmd/engine") else None))
         run_jobs(jobs, tmp)
         failed = [job.label for job in jobs if job.problem]

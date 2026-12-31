@@ -116,6 +116,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   approval, down to its bytes, ID, schema version, source, strategy
   version, configuration, input number and times, that the handler
   accepted.
+  The writer gives the handler its own copy of the bytes, and the
+  builder requires that its own handler, and only it, accepted the
+  approval during the writer's call for that input.
   The builder stops before commit for a refused first dry bar, a recovered
   decision or an incident still in force. It also stops if an accepted
   approval lacks a new book with readable cash in `USD`, or if the
@@ -517,8 +520,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no effect on orders.
   The reader can also record dividends and withholding tax in a file of
   their own, behind a switch that stays off until an engine that reads them
-  is installed. The engine has a strict decoder for that file, but it is not
-  connected. No Flex dividend becomes an engine input yet. The IRA's cash is
+  is installed. The file decoder and the mapping to `account.dividend`
+  are built but disconnected. Neither engine reads the file. Boost and
+  Momentum strictly decode and still refuse every `account.dividend`,
+  so Flex dividends cannot explain cash yet. The IRA's cash is
   compared to the cent. The joint account's is not yet: its engine can compare
   it, but its adapter still sends an account snapshot without cash. A
   cash-only difference can wait for Flex without changing the account's
@@ -555,6 +560,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The exception is a failed-unit page the reporter cannot record because it
   cannot lock or read `unit-failures.json`: that page goes to every channel, routed
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
+  The reporter saves a unit's recovery before every try at closing its
+  incident. If that save fails, nothing is closed, the check fails and
+  other pages still go out with a warning.
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
   reset wait ends early, the reporter moves the saved end time back to
@@ -856,12 +864,17 @@ the Go and adapter suites on arm64. On both architectures, CI splits
 and gives each shard its own runner. Each shard's time limit is warn 12 /
 fail 14: over 12 minutes the shard's log shows a warning that asks for a
 rebalance or a split of the slow test, and the check stays green; over 14
-minutes it fails the check.
+minutes it fails the check. Only a passing shard gets that message; a
+shard whose tests fail gets the ordinary failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.
 On amd64, CI merges the shards' coverage with that of the other packages
-before checking the floor. A draft runs `make check-main-ci`
+before checking the floor.
+Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
+25-minute timeout, and a shard over 12 minutes gets a warning annotation on
+the run while the check stays green.
+A draft runs `make check-main-ci`
 on amd64, workflow and shell lint and the rule-surface check. The engine
 shards and coverage floor wait until the pull request is ready for
 review, along with the rest of the full set (`docs/development.md`, "What CI runs").

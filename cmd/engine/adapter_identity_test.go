@@ -242,7 +242,7 @@ func TestTheIdentityCheckIsComposedInEveryServingMode(t *testing.T) {
 		event.KillSwitchEventType, event.RebalanceClearedEventType, event.AlertAcknowledgedEventType,
 		event.OperatorRunApprovedEventType, event.TargetWeightConfigurationEventType,
 		event.EngineStateEventType, event.TargetsDecidedEventType, event.CashMovementEventType,
-		event.CostEventType, event.FlexStatusEventType, event.MarketCorporateActionEventType,
+		event.CostEventType, event.DividendEventType, event.FlexStatusEventType, event.MarketCorporateActionEventType,
 		event.RunCompletedEventType, event.AdapterRunStoppedEventType, event.InputRefusedEventType,
 		event.OrderReleasedEventType, event.OrderRefusedEventType, event.OrderPlannedEventType,
 		event.OrderSkippedEventType, event.MarginAlarmEventType, event.SaleWithheldEventType,
@@ -862,5 +862,21 @@ func TestEngineRefusesAmbiguousRequestsBeforeDelivery(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestTheSocketStopsOnADividendWithoutRecordingIt(t *testing.T) {
+	d := startDeliveryRun(t, deliveryOptions(t))
+	d.guard.identity = servingIdentity(composition{adapter: event.AdapterIBKR, configurationHash: flexHash, strategyVersion: "test"})
+	at := boostSession(1)
+	id, p := event.DividendInputFromFlex(event.FlexDividendRecord{ID: "ibkr-flex:T-1001", Row: event.FlexDividendRow{Kind: "dividend", Posting: "dividend", Symbol: "AAA", EffectiveAt: at, CashAmount: 123.45, Currency: "USD", TransactionID: "T-1001"}})
+	in := d.guard.ledger.envelope(id, event.DividendEventType, event.DividendSchemaVersion, at, p)
+	in.Sequence = 2
+	before := readFile(t, d.opts.logPath)
+	_, err := d.decide(t.Context(), in)
+	requireText(t, err, "not allowed")
+	requireText(t, d.guard.failure(), "not allowed")
+	if next, ok := d.engine.Next(); !ok || next != 2 || !slices.Equal(inputIDs(d.recorder), []string{"configuration"}) || !bytes.Equal(before, readFile(t, d.opts.logPath)) {
+		t.Fatalf("next %d (%t), inputs %v", next, ok, inputIDs(d.recorder))
 	}
 }
