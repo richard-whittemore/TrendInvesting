@@ -1203,7 +1203,16 @@ leaves settled cash null. Before stating it, the builder reads back the
 risk gate's book and checks it against the input: the anchor ID, cutoff,
 currency, holdings, quantity scale and the cents the figure rounds to.
 Any difference stops the recorder before commit, and so does IBKR's
-unset marker, which leaves the gate's cash unreadable. The `daily` entry
+unset marker, which leaves the gate's cash unreadable. The builder also
+stops before commit, recording nothing, for an accepted snapshot whose
+evidence it could not state exactly: a source other than this run's
+adapter (recorded inputs skip the socket's check, so the builder repeats
+it), text the decoder would rewrite (invalid UTF-8 or a lone surrogate
+escape), a missing or null `positions` member (an explicit empty list
+is a valid cash-only book), or a `total_cash` that does not read back as
+the figure written (an underflow such as `1e-400`, a subnormal, or a
+decimal a 64-bit float rounds). Explicit zero and fractional cents stay
+valid. The `daily` entry
 has the same source with its reconciliation input ID null and its cash
 unread, because the snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
@@ -1213,7 +1222,12 @@ input leaves `book` empty.
 A snapshot Boost refuses, for another account, an unread version, an
 invalid or undecodable payload, a cutoff no later than the last, or a
 change between cash and no cash, commits a state with an empty `book`,
-in a dry run as after a starting book. The builder never decodes it. It
+in a dry run or after an accepted snapshot whose daily cash is unread.
+The builder never decodes it. When the stated `daily` entry still reads
+cash, as the owner's starting book does before any accepted snapshot,
+a refused snapshot stops the recorder before commit instead: restart
+would pair the refused snapshot and find its cash missing, and the state
+must not hide that missing pair. It
 remembers only that this is now the latest snapshot, as restart does
 when it looks for the paired cash reading (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
@@ -1234,7 +1248,7 @@ ends at the previous snapshot. One gap remains: the gate keeps only
 cents, so a wrongly composed writer that handed the strategy a different
 figure rounding to the same cent would still publish the writer's figure.
 Tests pin that behaviour. The planned check that the writer's handler is
-the one its builder is bound to closes it (ADR 0030 §2).
+the one its builder is bound to closes it (ADR 0030 §1).
 
 The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, a clearance or any order history.

@@ -191,7 +191,9 @@ func unsupportedBoostInput(t *testing.T, h *Handler, kind string) event.Envelope
 	case "account_snapshot":
 		p := event.AccountPositionsSnapshotPayload{AccountID: account, AsOf: refusalAt, Currency: "USD", NetLiquidation: 10000,
 			Positions: []event.AccountPosition{{InstrumentID: instrument, Quantity: 10}}}
-		return reportOf(t, h, kind, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, p)
+		in := reportOf(t, h, kind, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, p)
+		in.Source = h.cfg.Adapter
+		return in
 	case "urgent_release", "broker_no_release":
 		p := event.BrokerSnapshotPayload{AccountID: account, AsOf: refusalAt, MarketOpen: true, NetLiquidation: 10000, ExcessLiquidity: 9000,
 			Positions: []event.BrokerPosition{{InstrumentID: instrument, Quantity: 120, Mark: 100, MarkSet: true}}, OpenOrders: []event.BrokerOrder{}, Unreadable: []string{}}

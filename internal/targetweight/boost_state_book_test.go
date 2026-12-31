@@ -29,7 +29,7 @@ func bookSnapshot(t *testing.T, h *Handler, id string, seq uint64, asOf time.Tim
 		Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}},
 		SettledCash: new(cash), TotalCash: cash}
 	in := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, p)
-	in.Sequence = seq
+	in.Sequence, in.Source = seq, h.cfg.Adapter
 	return in
 }
 
@@ -236,8 +236,7 @@ func TestBoostBookState(t *testing.T) {
 					sw := &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: in}}
 					switch tc.name {
 					case "undecodable_writer_input":
-						in.Payload = bytes.Replace(in.Payload, []byte(`"positions":[`), []byte(`"positions":"x","p":[`), 1)
-						in.PayloadHash = event.HashPayload(in.Payload)
+						in = rawSnapshot(t, in, `"currency":"USD"`, `"currency":1`)
 					case "no_gate_book":
 						sw.swap[in.ID] = laterInput(t, r.Handler, "mark")
 					case "writer_cash_unreadable":
@@ -253,7 +252,7 @@ func TestBoostBookState(t *testing.T) {
 			}
 		})
 		t.Run("same_cent_residual", func(t *testing.T) {
-			// Documented residual (ADR 0030 §2; docs/manual/engine.md, "The
+			// Documented residual (ADR 0019, cents; docs/manual/engine.md, "The
 			// book section"): a wrong decorator in our own composition that
 			// hands the bound handler 8530.001 while the writer keeps 8530.004
 			// passes every check here, because the gate keeps only the
@@ -276,7 +275,7 @@ func TestBoostBookState(t *testing.T) {
 			in := reportOf(t, r.Handler, "s1:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
 				event.AccountPositionsSnapshotPayload{AccountID: r.cfg.AccountID, AsOf: bookAt, Currency: "USD", NetLiquidation: 8530,
 					Positions: []event.AccountPosition{{InstrumentID: "SPY", Quantity: 22}}})
-			in.Sequence = 3
+			in.Sequence, in.Source = 3, r.cfg.Adapter
 			r.failBook(t, in, basis+in.ID)
 		})
 		t.Run("dry_v4", func(t *testing.T) {
@@ -289,6 +288,108 @@ func TestBoostBookState(t *testing.T) {
 	t.Run("holdings", testBookHoldings)
 	t.Run("ambiguous", testBookAmbiguous)
 	t.Run("resume", testBookResume)
+	t.Run("evidence", testBookEvidence)
+	t.Run("refused_after_starting_cash", testBookRefusedAfterStartingCash)
+}
+
+// rawSnapshot replaces old with replacement in in's payload bytes.
+func rawSnapshot(t *testing.T, in event.Envelope, old, replacement string) event.Envelope {
+	t.Helper()
+	if !bytes.Contains(in.Payload, []byte(old)) {
+		t.Fatalf("payload %s holds no %s", in.Payload, old)
+	}
+	in.Payload = bytes.Replace(in.Payload, []byte(old), []byte(replacement), 1)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	return in
+}
+
+// An accepted snapshot whose evidence the writer cannot state as read
+// exactly fails closed: nothing is recorded (ADR 0030 §2; ADR 0015, fail
+// closed; ADR 0025, point 3).
+func testBookEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*testing.T, event.Envelope) event.Envelope
+	}{
+		{"cash_underflow", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":1e-400`)
+		}},
+		{"cash_subnormal", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":5e-324`)
+		}},
+		{"cash_lossy", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":1234567890123456.785`)
+		}},
+		{"positions_missing", "positions", func(t *testing.T, in event.Envelope) event.Envelope {
+			return editRaw(t, in, func(m map[string]json.RawMessage) { delete(m, "positions") })
+		}},
+		{"positions_null", "positions", func(t *testing.T, in event.Envelope) event.Envelope {
+			return editRaw(t, in, func(m map[string]json.RawMessage) { m["positions"] = json.RawMessage("null") })
+		}},
+		{"lone_surrogate", "surrogate", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"instrument_id":"ABC"`, `"instrument_id":"AB\ud800"`)
+		}},
+		{"invalid_utf8", "UTF-8", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"instrument_id":"ABC"`, "\"instrument_id\":\"AB\xff\"")
+		}},
+		{"foreign_source", "source", func(t *testing.T, in event.Envelope) event.Envelope {
+			in.Source = "marketdata"
+			return in
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			r.failBook(t, tc.edit(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)), tc.want)
+		})
+	}
+	t.Run("explicit_empty_positions", func(t *testing.T) {
+		_, r := startBook(t, true)
+		in := editSnapshot(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530), func(p *event.AccountCashSnapshotPayload) {
+			p.Positions = []event.AccountPosition{}
+		})
+		if s, _ := r.commitBook(t, in); !reflect.DeepEqual(s.Book, wantBooks(t, in)) {
+			t.Fatalf("books %+v", s.Book)
+		}
+	})
+}
+
+// editRaw re-encodes in after change edits its payload's members.
+func editRaw(t *testing.T, in event.Envelope, change func(map[string]json.RawMessage)) event.Envelope {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(in.Payload, &m); err != nil {
+		t.Fatal(err)
+	}
+	change(m)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
+	return in
+}
+
+// A refused snapshot after the owner's starting book would leave the
+// stated daily basis claiming the starting cash as read while restart
+// pairs the refused snapshot and finds its pair missing. A missing pair
+// must remain visible (ADR 0030 §2), so the writer fails closed: nothing
+// is recorded, before or after a restart.
+func testBookRefusedAfterStartingCash(t *testing.T) {
+	fixture, live := startBook(t, true)
+	before := bytes.Clone(live.log.Bytes())
+	x, _ := refusedSnapshot(t, live.Handler, "account", 3)
+	live.failBook(t, x, "missing pair")
+	resumed := fixture.start(t, before)
+	if m := resumed.book.memory(); m.LatestSnapshotID != "" || m.BasisID != "" {
+		t.Fatalf("resumed memory %+v", m)
+	}
+	resumed.failBook(t, x, "missing pair")
+	// A dry run states no starting cash, so the refusal commits.
+	_, dry := startBook(t, false)
+	x, _ = refusedSnapshot(t, dry.Handler, "account", 3)
+	if s, _ := dry.commitBook(t, x); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
+		t.Fatalf("books %+v", s.Book)
+	}
 }
 
 // refusedSnapshot is a snapshot the handler refuses for fault, timed after
@@ -316,7 +417,7 @@ func refusedSnapshot(t *testing.T, h *Handler, fault string, seq uint64) (in eve
 			t.Fatal(err)
 		}
 		out := reportOf(t, h, in.ID, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, p.AccountPositionsSnapshotPayload)
-		out.Sequence = seq
+		out.Sequence, out.Source = seq, h.cfg.Adapter
 		return out, "gains or loses its cash only with a fresh run"
 	}
 	t.Fatal(fault)
@@ -348,6 +449,12 @@ func testBookRefused(t *testing.T) {
 					gateBefore, hadGate := r.gate.BookSnapshot()
 					snapshotBefore := r.snapshot
 					x, reason := refusedSnapshot(t, r.Handler, fault, seq)
+					if opening == "starting_book" && prior == "first" {
+						// The stated daily basis reads the starting cash, so a
+						// refused latest snapshot fails closed (ADR 0030 §2).
+						r.failBook(t, x, "missing pair")
+						return
+					}
 					s, refusal := r.commitBook(t, x)
 					if !strings.Contains(refusal, reason) || !reflect.DeepEqual(s.Book, []event.StateBook{}) || !reflect.DeepEqual(s.Standing, []event.StateStanding{}) {
 						t.Fatalf("refusal %q, books %+v, standing %+v", refusal, s.Book, s.Standing)
@@ -584,6 +691,7 @@ func TestBoostBookPairing(t *testing.T) {
 						t.Fatal(err)
 					}
 					v3 := reportOf(t, h, sa.in.ID, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, p.AccountPositionsSnapshotPayload)
+					v3.Source = h.cfg.Adapter
 					steps = []step{{in: v3}}
 				case "newer_replaces_complete":
 					steps = append(append(steps, pair...), snapshot("b:account.snapshot", 1, 8600))

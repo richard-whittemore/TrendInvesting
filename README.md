@@ -127,7 +127,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After a usable start, Boost tests link each later state to the last
   one in that run. After an accepted starting book, an accepted version 4
   account snapshot states the daily and gate books from its own input,
-  checked against the gate's book; a refused snapshot commits no book.
+  checked against the gate's book, and stops before commit on evidence
+  it cannot state exactly (a foreign source, rewritten text, missing
+  positions or a cash figure that does not read back). A refused
+  snapshot commits no book, unless the stated daily book still reads
+  the starting cash, where it stops before commit.
   Quiet session closes, bars, marks and Flex transfers leave the
   replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
