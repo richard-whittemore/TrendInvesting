@@ -133,19 +133,22 @@ If a page says approval from this history is blocked, the steps below are not fo
    may already have released the sale. **Do not repeat the sale.** Check
    [IBKR's open orders and executions](#before-you-intervene) by order reference.
    If the line names only the reconciliation, look for a separate warning
-   for the snapshot. If none follows and the adapter has run without a
-   restart since the alarm, the snapshot may be the pending input: the
-   running cleanup leaves the pending input alone and logs no line for it.
-   The engine may already be deciding the sale from it, and that order may
-   not be at IBKR yet, so an empty IBKR check proves nothing. Wait for the
-   release alert or the next `extra full snapshot` line before selling by
-   hand. If you cannot wait, stop the adapter and the engine as below and
-   give the developer the message: the next start then stops before the
-   replay with the pending input kept
-   ([A pending file stops startup cleanup](../manual/redelivery.md)).
-   After a restart, a line naming only the reconciliation means the
-   snapshot was not queued: it may already have been delivered and
-   released the sale, so treat it as above and do not repeat the sale.
+   for the snapshot. If none follows and the adapter has not restarted
+   since the extra snapshot was recorded, the snapshot may be the pending
+   input: the running cleanup leaves the pending input alone and logs no
+   line for it, and no line is logged when it is answered either. The
+   engine may already be deciding the sale from it, and that order may not
+   be at IBKR yet, so an empty IBKR check proves nothing. **Do not sell by
+   hand on this alone,** and a release alert means the program is selling:
+   do not repeat it. Give the developer the message. If you must act, stop
+   the adapter, then the engine, as below, and follow "Selling by hand
+   safely" with all its checks; while the exchange is still unfinished, the
+   next start stops before the replay with the pending input kept (the
+   "A pending file stops startup cleanup" item of
+   [Redelivery](../manual/redelivery.md)). After a restart, a line naming
+   only the reconciliation means the snapshot was not queued: it may
+   already have been delivered and released the sale, so treat it as above
+   and do not repeat the sale.
    `not sent` or `dropped unsent` for the snapshot means it failed and is
    not tried again for this alarm. (The adapter's part is on the server
    since 2026-12-16. Until an engine on rules 1.40.0 or later is installed
