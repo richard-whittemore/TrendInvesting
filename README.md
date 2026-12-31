@@ -127,10 +127,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
   configured cash rule after a dry session calendar or a refused start.
-  An accepted approval always stops the recorder before commit, so the
-  run stops for a person: the handler keeps no copy of the book it
-  accepted, so the builder cannot show that the book it reads is that
-  one. The builder still checks the approval and its acceptance first.
+  The Momentum handler keeps the accepted approval's input ID, schema
+  version and SHA-256 hash of the payload bytes in memory. The builder
+  checks the approval and its acceptance but does not yet use that
+  identity to verify the starting book. An accepted approval still stops
+  the test recorder before commit for a person to review.
   Like Boost's, a dry calendar or accepted approval must match the run's
   build, and only an accepted approval must come from the engine. The
   gate must hold no switch, reading, alarm or incident, and the handler

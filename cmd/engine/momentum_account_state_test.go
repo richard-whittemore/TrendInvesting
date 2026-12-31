@@ -452,7 +452,8 @@ func TestMomentumBookState(t *testing.T) {
 }
 
 // unestablishedBook is the refusal of every accepted Momentum opening: the
-// handler keeps no copy of the book it accepted (ADR 0030 §§1–2).
+// builder does not yet check the book against the handler's accepted-approval
+// record, so the opening still stops for a person (ADR 0030 §§1–2).
 const unestablishedBook = "cannot establish the accepted approval's starting book"
 
 // A validly stamped opening input with an ambiguous key commits nothing past

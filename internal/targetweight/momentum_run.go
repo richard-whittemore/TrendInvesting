@@ -149,6 +149,8 @@ type momentumRun struct {
 	compact   bool
 	pending   *pendingDecision
 
+	accepted acceptedApproval
+
 	// carried is the rebalance an earlier run left in progress, as the
 	// owner's approval states it (applyApproval): its orders are that run's,
 	// which this run never released, so it sends nothing for that decision
@@ -159,6 +161,23 @@ type momentumRun struct {
 	// cash-account rule's U is read from them (ADR 0026, amendment of
 	// 2026-12-25), so a resume rebuilds it from the journal.
 	sellFills []event.TargetWeightFillPayload
+}
+
+// acceptedApproval identifies the exact input the handler accepted (ADR 0030
+// §§1–2). Replay rebuilds it from the recorded bytes in a fresh run (§4).
+type acceptedApproval struct {
+	id            string
+	schemaVersion uint32
+	payloadHash   string
+}
+
+// acceptedApproval returns a copy for the opening builder. Presence identifies
+// the input the handler accepted; alone it establishes neither a usable start
+// nor a committed acceptance, since the record is set before the acceptance is
+// stamped (ADR 0030 §§1–3). Even an input whose ID fails acceptance stamping
+// has a nonempty payload hash.
+func (r *momentumRun) acceptedApproval() (acceptedApproval, bool) {
+	return r.accepted, r.accepted.payloadHash != ""
 }
 
 // rebalance is the decision time in progress: what its buy phase needs.
@@ -1068,6 +1087,7 @@ func (r *momentumRun) applyApproval(in event.Envelope) ([]event.Envelope, error)
 			return nil, fmt.Errorf("targetweight: approval %s: %w", in.ID, err)
 		}
 	}
+	r.accepted = acceptedApproval{id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload)}
 	h.approved = true
 	r.carried = p.Momentum.RebalanceInProgress
 	// The fact a restart reads back: which approval this run accepted and the
