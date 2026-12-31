@@ -29,8 +29,8 @@ written unless every one fetched answered usably.
 Both sources serve only today's file, so a session's labels are fetched
 while that session is the latest one: after its close plus the settle delay
 (steps.SETTLE) and before the next session's close. A fetch for a past
-session is refused (Backdated) before it starts and again if it completes
-after the window, and ``latest`` refuses a recording
+session is refused (Backdated) before each request and as soon as a
+download completes after the window, and ``latest`` refuses a recording
 whose fetch time falls outside its session's close-to-next-close window,
 so a backtest never reads labels taken after the fact.
 """
@@ -166,8 +166,13 @@ def parse_nasdaq(body):
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
         raise Unusable("the screener response has no rows of symbols")
+    return _nasdaq_sectors(data["rows"])
+
+
+def _nasdaq_sectors(rows):
+    """{symbol: sector} from screener rows, each checked as it is read."""
     out = {}
-    for r in _nasdaq_rows(data["rows"]):
+    for r in _nasdaq_rows(rows):
         _put(out, norm(r["symbol"]), (r.get("sector") or "").strip())
     return _unambiguous(out)
 
@@ -188,6 +193,18 @@ def _unambiguous(rows):
     return {k: v for k, v in rows.items() if v is not _AMBIGUOUS}
 
 
+def _vocabulary(kind, rows):
+    """Raise Unusable when a source that parsed unambiguous rows maps none of them (ADR 0026 point 8,
+    amendment of 2026-10-18: refused is "a session in which either source that parsed maps none of its
+    labels"). Shared by the download, the check of a recording on disk and ``labels``, so a recording the
+    labels would refuse is never written or passed as checked. A source whose every row was ambiguous has
+    no vocabulary to judge and is skipped."""
+    name, table = {"sectors-iwv": ("iShares", GICS_SECTORS), "sectors-nasdaq": ("screener", NASDAQ_SECTORS)}[kind]
+    if rows and not any(s in table for s in rows.values()):
+        raise Unusable("none of the {} source's sectors map onto a Morningstar sector".format(name))
+    return rows
+
+
 def labels(iwv, nasdaq):
     """{normalised ticker: (Morningstar sector, source)} from the two
     recordings: IWV's GICS label where it maps, else Nasdaq's, else none.
@@ -199,10 +216,8 @@ def labels(iwv, nasdaq):
     out = {}
     nasdaq_rows = parse_nasdaq({"data": {"rows": nasdaq["rows"]}})
     iwv_rows = parse_iwv(iwv["body"])[1]
-    for name, rows, table in (("screener", nasdaq_rows, NASDAQ_SECTORS), ("iShares", iwv_rows, GICS_SECTORS)):
-        mapped = {t: s for t, s in rows.items() if s in table}
-        if rows and not mapped:
-            raise Unusable("none of the {} source's sectors map onto a Morningstar sector".format(name))
+    _vocabulary("sectors-nasdaq", nasdaq_rows)
+    _vocabulary("sectors-iwv", iwv_rows)
     for ticker, sector in nasdaq_rows.items():
         if sector in NASDAQ_SECTORS:
             out[ticker] = (NASDAQ_SECTORS[sector], NASDAQ_SOURCE)
@@ -216,19 +231,32 @@ def labels(iwv, nasdaq):
     return out
 
 
-def _fetch_iwv(get, day, now):
-    """(recording, moment its download completed)."""
-    text, url = get(IWV_URL)
+def _downloaded(get, url, now, session, until):
+    """(text, URL read, moment the download completed). Raises Backdated when it completed at or after
+    ``until``, the next session's close, before the body is judged or another source asked: a late file may
+    describe a later session (docs/manual/market-data.md, "Sector labels")."""
+    if now() >= until:
+        raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
+    text, read_from = get(url)
     done = now()
-    as_of, _ = parse_iwv(text)
+    if done >= until:
+        raise Backdated("{} is no longer the latest session; a source's file finished downloading at {}, "
+                        "at or after the next session's close".format(session, utc_stamp(done)))
+    return text, read_from, done
+
+
+def _fetch_iwv(get, day, now, until):
+    """(recording, moment its download completed)."""
+    text, url, done = _downloaded(get, IWV_URL, now, day, until)
+    as_of, rows = parse_iwv(text)
+    _vocabulary("sectors-iwv", rows)
     return {"kind": "sectors-iwv", "source": IWV_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "as_of": as_of, "body": text}, done
 
 
-def _fetch_nasdaq(get, day, now):
+def _fetch_nasdaq(get, day, now, until):
     """(recording, moment its download completed)."""
-    text, url = get(NASDAQ_URL)
-    done = now()
+    text, url, done = _downloaded(get, NASDAQ_URL, now, day, until)
     try:
         # A repeated field is refused, not resolved to its last value, so the
         # rows checked are the rows the screener sent
@@ -236,7 +264,7 @@ def _fetch_nasdaq(get, day, now):
         body = json.loads(text, object_pairs_hook=massive._unique_fields)
     except ValueError:
         raise Unusable("the screener response is not JSON") from None
-    parse_nasdaq(body)
+    _vocabulary("sectors-nasdaq", parse_nasdaq(body))
     return {"kind": "sectors-nasdaq", "source": NASDAQ_SOURCE, "session": day, "fetched_at": utc_stamp(done),
             "url": url, "rows": body["data"]["rows"]}, done
 
@@ -310,15 +338,15 @@ def verify_recording(path, kind):
             st = os.fstat(f.fileno())
             if kind == "sectors-nasdaq":
                 rec = {}
-                for _ in _nasdaq_rows(record.stream_checked(path, rec, key="rows", file=f)):
-                    pass
+                rows = _nasdaq_sectors(record.stream_checked(path, rec, key="rows", file=f))
             else:
                 rec = read_iwv(path, f)
         _check_header(path, kind, day, rec)
         if kind == "sectors-iwv":
             if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
                 raise RefusedRecording("{} has an invalid holdings layout".format(path))
-            parse_iwv(rec["body"])
+            rows = parse_iwv(rec["body"])[1]
+        _vocabulary(kind, rows)
         return st.st_ino, st.st_size, st.st_mtime_ns
     except (Unusable, Backdated, csv.Error, ValueError) as e:
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
@@ -339,8 +367,8 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     the latest settled NYSE session (see above). Each recording's fetch time is
     the moment its download completed, not when it was asked for: a download
     that finishes at or after the next session's close may hold a later
-    session's file, so the window is checked again once every download is
-    in, and Backdated is raised with nothing written. Writes nothing unless
+    session's file, so the window is checked before every request and right
+    after each download, and Backdated is raised with nothing written. Writes nothing unless
     every source fetched answered usably, within the window."""
     if not nyse_calendar.is_trading_day(session):
         raise MarketDataError("{} is not an NYSE trading day".format(session))
@@ -364,14 +392,8 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     if not missing:
         return []
     until = _window(session)[1]
-    if now() >= until:
-        raise Backdated("{} is no longer the latest session; the sources serve only today's files".format(session))
-    fetched = [fetch(get, day, now) for fetch in missing]
-    late = [rec["fetched_at"] for rec, done in fetched if done >= until]
-    if late:
-        raise Backdated("{} is no longer the latest session; a source's file finished downloading at {}, "
-                        "at or after the next session's close".format(session, late[0]))
-    return [record.write(directory, rec) for rec, _ in fetched]
+    fetched = [fetch(get, day, now, until)[0] for fetch in missing]
+    return [record.write(directory, rec) for rec in fetched]
 
 
 def read_iwv(path, f=None):

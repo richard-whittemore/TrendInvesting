@@ -3214,8 +3214,9 @@ including a file whose directory sync failed after the hard link.
   every hop, not only the first; each recording names the URL its body was
   actually read from.
 - **Sector labels for a past session**: `sectors` refuses a fetch for a session
-  that is no longer the latest one, before fetching and again once every download
-  has finished, and the encoder refuses a sector recording
+  that is no longer the latest one, before every request and as soon as a
+  download finishes late (so a late first file is never reported as a source
+  that is down), and the encoder refuses a sector recording
   fetched before its session's close or at or after the next session's close.
 - **A boost stream asks for more than one instrument.** Refused.
 - **The ranker fails, cannot be run, or answers something that does not fit
