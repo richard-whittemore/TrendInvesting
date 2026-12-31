@@ -182,25 +182,6 @@ class MarginReadings:
         self._tick = None  # the latest tick judged
         self._said_none = False  # whether the log says why this run reads none
 
-    def drop_unsent(self):
-        """At start, strike the leftover readings before the first read."""
-        left = [e["id"] for e in self.unsent(self._outbox.load())]
-        if left:
-            self._outbox.strike_all(left)
-            self.dropped(left)
-
-    def unsent(self, entries):
-        """Every leftover reading but the one awaiting the engine's reply.
-
-        That one was sent, so it is asked for again byte for byte as any
-        input is (ADR 0027 section 4).
-        """
-        left = [e for e in entries if e["event_type"] == MARGIN_READING_TYPE]
-        if not left:
-            return []
-        waiting = self._pending.load()
-        return [e for e in left if waiting is None or waiting.get("id") != e["id"]]
-
     @staticmethod
     def dropped(ids, committed=()):
         repeats = [_shown_id(i) for i in ids if i in committed]

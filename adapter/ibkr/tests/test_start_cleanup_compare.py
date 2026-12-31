@@ -1,0 +1,386 @@
+"""Startup cleanup before broker connection (docs/manual/ibkr-adapter.md, "Never late")."""
+import copy
+import logging
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+tests_dir = Path(__file__).resolve().parent
+if str(tests_dir) not in sys.path:
+    sys.path.insert(0, str(tests_dir))
+
+import loop
+import relay
+import test_outbox_guard as guard
+import urgent_snapshot
+from snapshot import RECONCILIATION_TYPE
+from test_cleanup_commit_check import change
+from test_delivery import commit
+
+CONFLICT = "carries other content than the input the engine committed"
+OTHER = dict(id="other", event_type="test.input", schema_version=1, event_time=guard.AT, payload={})
+
+
+def candidates(prefix="urgent"):
+    reading = guard.reading("margin")
+    snapshot = guard.snapshot(prefix + urgent_snapshot.ID_SUFFIX)
+    snapshot.pop("run")
+    for entry in (reading, snapshot):
+        entry["payload"].pop("account_id")
+    snapshot["payload"].update(market_open=True, not_as_of_close=urgent_snapshot.WHY)
+    ident = snapshot["id"] + ":" + RECONCILIATION_TYPE
+    reconciliation = dict(id=ident, event_type=RECONCILIATION_TYPE, schema_version=1, event_time=guard.AT,
+                          payload=dict(reconciliation_id=ident, as_of=guard.AT, total_cash=10.0))
+    return [reading, reconciliation, snapshot]
+
+
+class StartCleanupTests(unittest.TestCase):
+    waiting = guard.StartTests.waiting
+
+    def prepare(self, moved=False):
+        adapter = guard.StartTests.fresh(self, streams=moved)
+        self.path = self.engine.path
+        self.moved = []
+        if moved:
+            tail = guard.snapshot("tail")
+            tail["payload"].pop("account_id")
+            guard.stage(adapter, [tail], queued=0)
+            adapter.outbox.append(tail)
+            self.moved = [["tail"]]
+        return candidates()
+
+    def commit(self, entries):
+        for entry in entries:
+            commit(self.engine, entry["id"], entry["event_type"], entry["payload"], entry["schema_version"])
+
+    def evidence(self):
+        return guard.evidence(self.loop), self.path.read_bytes() if self.path.exists() else None
+
+    def observe(self, entries, *, error=None, reason="", early=False, inject=None, fault=None, running=False):
+        """Observe cleanup after journal seeding and before broker connect.
+
+        Resume and reply settlement can strike separately (docs/manual/redelivery.md).
+        """
+        adapter = self.loop
+        if entries:
+            adapter.outbox.extend(entries)
+        before = self.evidence()
+        received = list(self.engine.received)
+        self.baseline = None
+        self.reads, self.strikes, self.fired = [], [], []
+        tracker, connect = loop.OrderTracker, loop.Connection.connect_with_backoff
+        settle, strike = adapter._settle_waiting, relay.Outbox.strike_all
+        phase = "resume"
+
+        def at_cleanup(*args, **kwargs):
+            nonlocal phase
+            phase = "cleanup"
+            if inject:
+                inject()
+            self.baseline = self.evidence()
+            if not inject and not self.moved:
+                self.assertEqual(self.baseline, before)
+            return tracker(*args, **kwargs)
+
+        def at_connect(conn):
+            nonlocal phase
+            phase = "connect"
+            self.kept = adapter.outbox.load()
+            return connect(conn)
+
+        def at_replay():
+            nonlocal phase
+            phase = "replay"
+            return settle()
+
+        def read(*args, **kwargs):
+            if phase == "cleanup":
+                self.reads.append(mock.call(*args, **kwargs))
+            return relay.read_engine_log(*args, **kwargs)
+
+        def remove(box, ids):
+            self.strikes.append((phase, list(ids)))
+            if fault and phase == "cleanup" and any(i.endswith(urgent_snapshot.ID_SUFFIX) for i in ids):
+                return fault(strike, box, ids)
+            return strike(box, ids)
+
+        if running:
+            phase, self.baseline = "cleanup", before
+        with mock.patch.object(loop, "OrderTracker", at_cleanup), \
+                mock.patch.object(loop.Connection, "connect_with_backoff", autospec=True, side_effect=at_connect) as broker, \
+                mock.patch.object(adapter, "_drop_unsent", wraps=adapter._drop_unsent) as cleanup, \
+                mock.patch.object(adapter, "_settle_waiting", side_effect=at_replay) as replay, \
+                mock.patch.object(loop, "read_engine_log", side_effect=read), \
+                mock.patch.object(relay.Outbox, "strike_all", autospec=True, side_effect=remove), \
+                self.assertLogs("ibkr", "DEBUG") as journal:
+            logging.getLogger("ibkr").debug("observing cleanup")
+            run = adapter.step if running else adapter.start
+            if error:
+                with self.assertRaisesRegex(error, reason) as stopped:
+                    run()
+                self.message = str(stopped.exception)
+                broker.assert_not_called()
+                replay.assert_not_called()
+                self.assertEqual(self.engine.received, received)
+                self.assertEqual(self.evidence(), before if early else self.baseline)
+            else:
+                run()
+                broker.assert_called_once()
+                replay.assert_called_once()
+        self.assertEqual(cleanup.call_count, 0 if early else 1)
+        self.assertEqual(self.baseline is None, early)
+        self.assertEqual([ids for when, ids in self.strikes if when == "resume"], self.moved)
+        self.cleanup = [ids for when, ids in self.strikes if when == "cleanup"]
+        self.drops = [(r.levelname, r.getMessage()) for r in journal.records if " dropped " in r.getMessage()]
+        if error:
+            self.assertEqual(self.drops, [])
+            if not fault:
+                self.assertEqual(self.cleanup, [])
+
+    def verified(self):
+        self.assertEqual(self.reads, [mock.call(str(self.path), verify_chain=True)])
+
+    def cleaned(self, entries, committed):
+        self.observe(entries + [OTHER])
+        self.assertEqual(self.kept, [OTHER])
+        self.assertEqual(self.cleanup, [[e["id"] for e in entries]])
+        self.verified()
+        for entry in entries:
+            ident = entry["id"]
+            names = [(level, message) for level, message in self.drops if relay._shown_id(ident) in message]
+            self.assertEqual(sum(message.count(relay._shown_id(ident)) for _, message in names), 1, names)
+            level, message = names[0]
+            repeated = entry in committed
+            self.assertIn("dropped copies already committed" if repeated else "dropped unsent", message)
+            self.assertEqual(level, "INFO" if repeated or ident == "margin" else "WARNING")
+
+    def test_start_cleanup_reads_no_log_without_candidates(self):
+        for entries in ([], [OTHER]):
+            with self.subTest(entries=entries):
+                self.prepare()
+                self.observe(entries)
+                self.assertEqual(self.kept, entries)
+                self.assertEqual((self.reads, self.strikes, self.drops), ([], [], []))
+
+    def test_start_cleanup_drops_both_sets_together(self):
+        for case in ("all", "time", "twice", "pair", "margin", "half-moved"):
+            with self.subTest(case=case):
+                entries = self.prepare(moved=case == "half-moved")
+                if case == "pair":
+                    entries = entries[1:]
+                if case == "margin":
+                    entries = entries[:1]
+                self.commit(entries)
+                if case == "time":
+                    for entry in entries:
+                        entry["event_time"] = "2027-01-14T22:05:01Z"
+                if case == "twice":
+                    self.engine.committed.pop(entries[0]["id"])
+                    self.commit(entries[:1])
+                self.cleaned(entries, entries)
+
+    def test_start_cleanup_accounts_for_uncommitted_inputs(self):
+        for case in ("absent", "margin committed", "last uncommitted"):
+            with self.subTest(case=case):
+                entries = self.prepare()
+                committed = [] if case == "absent" else entries[:1]
+                if case == "last uncommitted":
+                    self.commit(entries)
+                    lines = self.path.read_bytes().splitlines(keepends=True)
+                    self.assertTrue(lines[-1].startswith(b'{"commit":'))
+                    self.path.write_bytes(b"".join(lines[:-1]))
+                    change(entries[-1])
+                    committed = entries[:-1]
+                else:
+                    self.commit(committed)
+                self.cleaned(entries, committed)
+
+    def conflict(self, entries, index, field):
+        recorded = copy.deepcopy(entries)
+        if field == "type":
+            recorded[index]["event_type"] = "test.input"
+        elif field == "schema":
+            recorded[index]["schema_version"] += 1
+        else:
+            change(recorded[index])
+        self.commit(recorded)
+        self.observe(entries, error=relay.OutboxInvalid, reason=CONFLICT)
+        self.verified()
+        self.assertIn(relay._shown_id(entries[index]["id"]), self.message)
+
+    def test_start_margin_commit_conflict_stops_with_nothing_struck(self):
+        for case in ("payload", "type", "schema", "beside urgent", "half-moved"):
+            with self.subTest(case=case):
+                entries = self.prepare(moved=case == "half-moved")
+                self.conflict(entries if case == "beside urgent" else entries[:1], 0, case)
+
+    def test_start_urgent_commit_conflict_strikes_neither_set(self):
+        for index in (-2, -1):
+            for case in ("payload", "type", "schema", "urgent only"):
+                with self.subTest(index=index, case=case):
+                    entries = self.prepare()
+                    self.conflict(entries[1:] if case == "urgent only" else entries, index, case)
+
+    def test_start_cleanup_checks_every_commit(self):
+        for index in range(3):
+            for differs in ("earlier", "later"):
+                with self.subTest(index=index, differs=differs):
+                    entries = self.prepare()
+                    other = copy.deepcopy(entries[index])
+                    change(other)
+                    self.commit(entries)
+                    self.engine.committed.pop(other["id"])
+                    self.commit([other])
+                    if differs == "earlier":
+                        entries[index] = other
+                    self.observe(entries, error=relay.OutboxInvalid, reason=CONFLICT)
+                    self.verified()
+
+    def damage(self, inject, reason, late):
+        if not late:
+            inject()
+        self.observe(self.entries, error=relay.ResolveRefused, reason=reason,
+                     early=not late, inject=inject if late else None)
+        if late:
+            self.verified()
+        else:
+            self.assertEqual(self.reads, [])
+
+    def test_start_cleanup_requires_a_readable_log(self):
+        def malformed():
+            with self.path.open("ab") as f:
+                f.write(b"{broken\n")
+
+        for case in ("missing", "early", "late", "torn tail"):
+            with self.subTest(case=case):
+                self.entries = self.prepare()
+                self.commit(self.entries)
+                if case == "missing":
+                    self.damage(self.path.unlink, "cannot read", False)
+                elif case == "torn tail":
+                    with self.path.open("ab") as f:
+                        f.write(b"{broken")
+                    self.cleaned(self.entries, self.entries)
+                    self.assertTrue(self.path.read_bytes().endswith(b"{broken"))
+                else:
+                    self.damage(malformed, "not JSON", case == "late")
+
+    def test_start_cleanup_requires_an_intact_chain(self):
+        def edit():
+            data = self.path.read_bytes()
+            self.assertIn(b'"id":"margin"', data)
+            self.path.write_bytes(data.replace(b'"id":"margin"', b'"id":"hidden"', 1))
+            self.assertNotIn("margin", [i.id for i in relay.read_engine_log(self.path).inputs])
+
+        for late in (False, True):
+            with self.subTest(late=late):
+                self.entries = self.prepare()
+                self.commit(self.entries)
+                self.damage(edit, "breaks its record hash chain", late)
+
+    def test_start_cleanup_refuses_pending_mismatch(self):
+        for index in range(3):
+            for case in ("beside others", "only copy", "already struck", "pending only", "before commit"):
+                with self.subTest(index=index, case=case):
+                    entries = self.prepare()
+                    pending = entries[index]
+                    if case == "beside others":
+                        self.commit([e for e in entries if e != pending])
+                    if case in ("already struck", "pending only"):
+                        other = copy.deepcopy(pending)
+                        change(other)
+                        self.commit([other])
+                        self.waiting(pending)
+                        entries.remove(pending)
+                        if case == "pending only":
+                            entries = []
+                    else:
+                        self.waiting(copy.deepcopy(pending), committed=case != "before commit")
+                        change(pending)
+                        if case == "only copy":
+                            entries = [pending]
+                    self.observe(entries, error=relay.OutboxInvalid, reason="pending input")
+                    self.assertIn(guard.CHECK_PENDING, self.message)
+                    if case in ("already struck", "pending only"):
+                        self.verified()
+
+    def test_start_cleanup_rejects_pending_difference_hidden_by_rounding(self):
+        entries = self.prepare()
+        entries[1]["payload"]["total_cash"] = 0.005
+        self.waiting(entries[1], committed=True)
+        path = Path(self.loop.pending.path)
+        original = path.read_bytes()
+        self.assertEqual(original.count(b"0.005"), 1)
+        path.write_bytes(original.replace(b"0.005", b"0.0049999999999999999999"))
+        self.observe(entries, error=relay.OutboxInvalid, reason="pending input")
+        self.assertIn(guard.CHECK_PENDING, self.message)
+
+    def test_start_cleanup_keeps_matching_pending_for_replay(self):
+        for index in range(3):
+            for case in ("beside others", "only copy", "already struck", "another conflict"):
+                with self.subTest(index=index, case=case):
+                    entries = self.prepare()
+                    pending = entries.pop(index)
+                    if case == "only copy":
+                        entries = []
+                    self.commit(entries)
+                    envelope = self.waiting(pending, committed=True)
+                    before = len(self.engine.received)
+                    queued = entries if case == "already struck" else entries + [pending]
+                    if case == "another conflict":
+                        change(entries[0])
+                        self.observe(queued, error=relay.OutboxInvalid, reason=CONFLICT)
+                        self.verified()
+                        continue
+                    self.observe(queued)
+                    self.assertEqual(self.kept, [] if case == "already struck" else [pending])
+                    self.assertEqual(self.cleanup, [[e["id"] for e in entries]] if entries else [])
+                    self.assertEqual(self.engine.received[before:], [envelope])
+                    self.assertEqual([ids for when, ids in self.strikes if when == "replay"], [[pending["id"]]])
+                    self.assertIsNone(self.loop.pending.load())
+                    self.assertEqual(self.loop.outbox.load(), [])
+
+    def test_start_cleanup_outbox_failures_strike_nothing(self):
+        def fail(*args):
+            self.fired.append(case)
+            raise OSError("synthetic strike failure")
+
+        def fault(strike, box, ids):
+            target = (box, "_read") if case == "locked read" else (relay.os, "fsync")
+            with mock.patch.object(*target, side_effect=fail):
+                return strike(box, ids)
+
+        for case in ("locked read", "before replace"):
+            with self.subTest(case=case):
+                entries = self.prepare()
+                self.commit(entries)
+                self.observe(entries, error=relay.OutboxInvalid, reason="synthetic strike failure", fault=fault)
+                self.assertEqual(self.fired, [case])
+                self.assertEqual(self.cleanup, [[e["id"] for e in entries]])
+                self.verified()
+
+    def test_start_cleanup_refuses_ids_the_engine_reads_differently(self):
+        for running in (False, True):
+            for case in ("margin", "reconciliation", "snapshot", "pending"):
+                with self.subTest(running=running, case=case):
+                    entries = self.prepare()
+                    if running:
+                        self.loop.start()
+                    if case == "pending":
+                        entries[0]["id"] = "p\ufffd"
+                        self.waiting(dict(entries[0], id="p\ud800"))
+                    else:
+                        index = ("margin", "reconciliation", "snapshot").index(case)
+                        damaged = candidates("u\ud800")[index]
+                        replacement = candidates("u\ufffd")[index]
+                        if case == "margin":
+                            damaged["id"], replacement["id"] = "m\ud800", "m\ufffd"
+                        entries[index] = damaged
+                        change(replacement)
+                        self.commit([replacement])
+                    self.observe(entries, error=relay.OutboxInvalid, reason="not valid UTF-8 text, kept unsent",
+                                 running=running)
+                    self.assertEqual(self.reads, [])
+                    self.assertEqual(guard.CHECK_PENDING in self.message, case == "pending")
+                    self.assertIn(guard.STOP, self.message)

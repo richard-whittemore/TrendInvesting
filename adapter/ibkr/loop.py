@@ -201,12 +201,12 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, order_label, snapshot_agrees, unverified_receipt, _fill_price)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
-from margin_reading import MarginReadings, delivery_part_sent
+from margin_reading import MARGIN_READING_TYPE, MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
                           check_while_running)
-from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
+from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, urgent_input
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
                    OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
@@ -458,10 +458,13 @@ def _content_conflict(ident):
         "(docs/manual/paper-trading.md)".format(_shown_id(ident)))
 
 
+def _matches_commit(kind, version, payload, committed):
+    return _same_json([committed.event_type, committed.schema_version, committed.payload], [kind, version, payload])
+
+
 def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
-    if not _same_json([committed.event_type, committed.schema_version, committed.payload],
-                      [entry["event_type"], entry["schema_version"], entry["payload"]]):
+    if not _matches_commit(entry["event_type"], entry["schema_version"], entry["payload"], committed):
         raise _content_conflict(entry["id"])
 
 
@@ -583,7 +586,7 @@ def _new_id(event_type):
 
 
 def _engine_safe_id(ident):
-    """A nonempty ID the engine reads unchanged on replay or drain (docs/manual/redelivery.md, "What can go wrong").
+    """A nonempty ID the engine reads unchanged on cleanup, replay or drain (docs/manual/redelivery.md, "What can go wrong").
 
     Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
     """
@@ -920,8 +923,7 @@ class AdapterLoop:
         self.conn.subscribe(self._cross_check_gateway_clock)
         self.conn.subscribe(self.tracker.on_event)
         self.conn.subscribe(self._count_execution)
-        self.margin.drop_unsent()  # one a stop left queued, before the start's reads can wait behind it
-        self.urgent.drop_unsent()
+        self._drop_unsent(at_start=True)
         self.conn.connect_with_backoff()
         self.reconcile()
         # A link that went during that reconcile is made again and
@@ -1659,37 +1661,80 @@ class AdapterLoop:
         if self.urgent.step(self._urgent_held, self._session_reading):
             self._drain()
 
-    def _drop_unsent(self):
-        """Check all leftover readings and extra snapshot inputs before striking any in this turn.
+    def _drop_unsent(self, *, at_start=False):
+        """Check leftover readings and extra snapshot inputs together at start and each turn.
 
-        Index the outbox, which refuses repeated IDs, and walk every commit
-        under each ID. A later match cannot clear an earlier disagreement
-        (docs/manual/ibkr-adapter.md, "Never late").
+        A later match cannot clear an earlier disagreement. Only replay
+        settles the pending ID (ADR 0027 section 4, docs/manual/redelivery.md,
+        "What it does" and docs/manual/ibkr-adapter.md, "Never late").
         """
         saved = self.outbox.load_texts()
-        entries = [entry for entry, _ in saved]
-        readings = self.margin.unsent(entries)
-        snapshots = self.urgent.unsent(entries)
-        ids = {e["id"] for e in readings + snapshots}
-        if not ids:
+        readings = [e["id"] for e, _ in saved if e["event_type"] == MARGIN_READING_TYPE]
+        snapshots = self.urgent.queued_ids(e for e, _ in saved)
+        ids = set(readings + snapshots)
+        if not ids and not at_start:
             return
+        waiting = self.pending.load()
+        if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
+            raise OutboxInvalid("the pending input has no usable ID, so no reading or extra full snapshot is struck")
+        pending_id = waiting["id"] if waiting else None
+        check_pending = at_start and waiting is not None and (
+            pending_id in ids or waiting.get("type") == MARGIN_READING_TYPE or urgent_input(waiting, "pending"))
+        ids.discard(pending_id)
+        if not ids and not check_pending:
+            return
+        if not all(_engine_safe_id(i) for i in ids) or (waiting and not _engine_safe_id(pending_id)):
+            raise self._cleanup_stop("an outbox ID or the pending input ID is not valid UTF-8 text, kept unsent")
+
+        if check_pending:
+            self._check_cleanup_copy(waiting, saved)
         candidates = {e["id"]: text for e, text in saved if e["id"] in ids}
+
         matched = set()
         for committed in read_engine_log(self._engine_log_path, verify_chain=True).inputs:
+            if check_pending and committed.id == pending_id:
+                if not _matches_commit(waiting["type"], waiting.get("schema_version"), waiting["payload"], committed):
+                    raise self._cleanup_stop("the pending input {} differs from the engine log".format(
+                        _shown_id(pending_id)))
             if committed.id in candidates:
-                # Apply the log reader's exact-number check to the original
-                # outbox text too. Rounding can hide a cash difference (ADR 0019).
+                # Rounding can hide a cash difference (ADR 0019).
                 try:
                     entry = engine_log.exact_loads(candidates[committed.id])
                 except engine_log.Inexact:
                     raise _content_conflict(committed.id) from None
                 _check_committed_content(entry, committed)
                 matched.add(committed.id)
-        self.outbox.strike_all(list(candidates))
-        if readings:
-            self.margin.dropped([e["id"] for e in readings], matched)
-        if snapshots:
-            self.urgent.dropped([e["id"] for e in snapshots], matched)
+        if not candidates:
+            return
+        try:
+            self.outbox.strike_all(list(candidates))
+        except OSError as err:
+            raise self._cleanup_stop("outbox cleanup failed: {}".format(err)) from err
+        self.margin.dropped([i for i in readings if i in ids], matched)
+        self.urgent.dropped([i for i in snapshots if i in ids], matched)
+
+    def _check_cleanup_copy(self, waiting, saved):
+        """Check the pending envelope and any queued copy before replay can settle it by ID.
+
+        The ordinary pending read can round a difference away. Check both
+        original texts even when the log has no commit (ADR 0019,
+        docs/manual/ibkr-adapter.md, "Never late").
+        """
+        ident = waiting["id"]
+        try:
+            with open(self.pending.path, encoding="utf-8") as f:
+                envelope = engine_log.exact_loads(f.read())
+            if not _same_json(envelope, waiting):
+                raise self._cleanup_stop("the pending input changed during cleanup")
+            for entry, text in saved:
+                if entry["id"] == ident and not self._is_settled_copy(engine_log.exact_loads(text), waiting):
+                    raise self._cleanup_stop("the outbox copy differs from the pending input " + _shown_id(ident))
+        except (engine_log.Inexact, json.JSONDecodeError, UnicodeDecodeError, OSError):
+            raise self._cleanup_stop("cannot verify the pending input " + _shown_id(ident)) from None
+
+    def _cleanup_stop(self, reason):
+        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+        return OutboxInvalid("{}: {}{}".format(reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""

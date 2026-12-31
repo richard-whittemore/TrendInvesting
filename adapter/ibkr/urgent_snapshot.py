@@ -246,42 +246,24 @@ class UrgentSnapshots:
                 envelope["type"] == BROKER_SNAPSHOT_TYPE or PLANNED in kinds):
             self._judge = True
 
-    def drop_unsent(self):
-        """At start, strike the leftover extra snapshot inputs before the first read."""
-        left = [e["id"] for e in self.unsent(self._outbox.load())]
-        if left:
-            self._outbox.strike_all(left)
-            self.dropped(left)
+    def queued_ids(self, entries):
+        """The extra snapshot inputs, including any still awaiting a reply.
 
-    def unsent(self, entries):
-        """Every leftover extra snapshot input but the one awaiting its reply.
-
-        That one was sent, so it is asked for again byte for byte as any
-        input is (ADR 0027 section 4). Only an entry urgent_input finds to be
-        one is struck: a retirement named after an extra snapshot's input is
-        never struck here, since it is checked at IBKR before it is sent, as
-        any other (Relay.check_queued_retirement; ADR 0026, amended
-        2026-10-22, "The adapter", and its note of 2026-12-26), and struck
-        unsent the engine would hold a never-sent order as working. An entry
-        it cannot judge, or a pending input with no usable ID beside one it
-        would strike, raises relay.OutboxInvalid with nothing struck (fail
-        closed, AGENTS.md). The outbox guard refuses both first, so this is
-        reached only for an entry appended between the two.
+        A retirement named after one needs its own IBKR check. Striking it
+        here would leave the engine holding a never-sent order as working
+        (Relay.check_queued_retirement, ADR 0026, note of 2026-12-26).
+        Refuse an unclear identity even on an entry added after the guard
+        (docs/manual/ibkr-adapter.md, "The margin ratio").
         """
         left = []
         for e in entries:
             try:
                 if urgent_input(e, "outbox"):
-                    left.append(e)
+                    left.append(e["id"])
             except UrgentIdentityUnclear as err:
                 raise OutboxInvalid("outbox {} entry {} cannot be judged: {}".format(
                     self._outbox.path, _shown(e.get("id")), err)) from None
-        if not left:
-            return []
-        waiting = self._pending.load()
-        if waiting is not None and not (isinstance(waiting, dict) and _is_text(waiting.get("id"))):
-            raise OutboxInvalid("the pending input has no usable ID, so no extra full snapshot is struck beside it")
-        return [e for e in left if waiting is None or waiting["id"] != e["id"]]
+        return left
 
     @staticmethod
     def dropped(ids, committed=()):

@@ -22,6 +22,7 @@ if str(tests_dir) not in sys.path:
 
 import connection
 import outbox_guard
+import test_delivery
 import test_loop as loop_fixtures
 import test_margin_reading as margin
 import urgent_snapshot
@@ -969,9 +970,9 @@ class UrgentInputTests(unittest.TestCase):
                     item = as_pending(entry) if where == "pending" else entry
                     self.assertEqual(self.verdict(item, where), "refused")
             with self.subTest(case=name, where="drop_unsent"):
-                box, urgent = self.snapshots(urgent_pair() + [entry], None)
+                box, adapter = self.snapshots(urgent_pair() + [entry], None)
                 with self.assertRaises(OutboxInvalid) as stop:
-                    urgent.drop_unsent()
+                    adapter._drop_unsent()
                 self.assertIn("cannot be judged", str(stop.exception))
                 self.assertEqual(box.load(), urgent_pair() + [entry], "nothing struck")
 
@@ -994,17 +995,15 @@ class UrgentInputTests(unittest.TestCase):
             urgent_snapshot.urgent_input({k: v for k, v in as_pending(snap).items() if k != "id"}, "pending")
 
     def snapshots(self, outbox, waiting):
-        """An UrgentSnapshots over an outbox of entries and a pending file holding waiting (None for none)."""
-        held = tempfile.TemporaryDirectory()
-        self.addCleanup(held.cleanup)
-        path = str(Path(held.name) / "pending.json")
-        box = Outbox(path + OUTBOX_SUFFIX)
-        box.extend(outbox)
-        pending = SimpleNamespace(load=lambda: waiting)
-        engine_log = str(Path(held.name) / "engine.log")
-        LoggedEngine(engine_log)
-        return box, urgent_snapshot.UrgentSnapshots(engine_log, path + CLAIM_SUFFIX, box, pending,
-                                                    now=lambda: ny(WEDNESDAY, 10, 0), new_id=lambda t: t)
+        """Exercise the shared cleanup and urgent step on the same saved inputs."""
+        site = test_delivery.DeliveryTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        adapter = site.loop(streams=False, now=ny(WEDNESDAY, 10, 0))
+        adapter.outbox.extend(outbox)
+        if waiting is not None:
+            adapter.pending.save(waiting)
+        return adapter.outbox, adapter
 
     def test_a_non_text_pending_id_raises_a_stop_in_drop_unsent_and_step(self):
         snap = urgent_pair()[1]
@@ -1012,51 +1011,51 @@ class UrgentInputTests(unittest.TestCase):
             with self.subTest(ident=ident):
                 waiting = as_pending(snap)
                 waiting["id"] = ident
-                box, urgent = self.snapshots(urgent_pair(), waiting)
+                box, adapter = self.snapshots(urgent_pair(), waiting)
                 before = box.load()
                 with self.assertRaises(OutboxInvalid):
-                    urgent.drop_unsent()
+                    adapter._drop_unsent()
                 self.assertEqual(box.load(), before, "nothing struck")
                 with self.assertRaises(OutboxInvalid):
-                    urgent.step(lambda: "", lambda instrument: (None, "unused"))
+                    adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
         for name, waiting in (("not_an_object", ["x"]), ("no_id", {k: v for k, v in as_pending(snap).items()
                                                                     if k != "id"})):
             with self.subTest(pending=name):
-                box, urgent = self.snapshots([], waiting)
+                box, adapter = self.snapshots([], waiting)
                 with self.assertRaises(OutboxInvalid):
-                    urgent.step(lambda: "", lambda instrument: (None, "unused"))
+                    adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
 
     def test_step_holds_while_a_suffixed_pending_input_awaits_its_reply(self):
         retirement = queued_retirement(urgent_pair()[1]["id"])
         ambiguous = dict(urgent_pair()[1], event_type="execution.report")
         for name, entry in (("snapshot", urgent_pair()[1]), ("retirement", retirement), ("ambiguous", ambiguous)):
             with self.subTest(case=name):
-                box, urgent = self.snapshots([], as_pending(entry))
-                with mock.patch.object(urgent, "_look", side_effect=AssertionError("judged")):
-                    self.assertIs(urgent.step(lambda: "", lambda instrument: (None, "unused")), False)
+                box, adapter = self.snapshots([], as_pending(entry))
+                with mock.patch.object(adapter.urgent, "_look", side_effect=AssertionError("judged")):
+                    self.assertIs(adapter.urgent.step(lambda: "", lambda instrument: (None, "unused")), False)
         with self.subTest(case="ordinary"):
-            box, urgent = self.snapshots([], as_pending(dict(urgent_pair()[1], id="daily")))
-            with mock.patch.object(urgent, "_look") as looked:
-                urgent.step(lambda: "", lambda instrument: (None, "unused"))
+            box, adapter = self.snapshots([], as_pending(dict(urgent_pair()[1], id="daily")))
+            with mock.patch.object(adapter.urgent, "_look") as looked:
+                adapter.urgent.step(lambda: "", lambda instrument: (None, "unused"))
             looked.assert_called_once_with()
 
     def test_drop_unsent_strikes_only_the_exact_pair_and_refuses_the_ambiguous(self):
         pair, retirement = urgent_pair(), queued_retirement(urgent_pair()[1]["id"])
         with self.subTest(case="pair_and_retirement"):
-            box, urgent = self.snapshots(pair + [retirement], None)
+            box, adapter = self.snapshots(pair + [retirement], None)
             with self.assertLogs("ibkr", "WARNING"):
-                urgent.drop_unsent()
+                adapter._drop_unsent()
             self.assertEqual(box.load(), [retirement])
         with self.subTest(case="pending_kept"):
-            box, urgent = self.snapshots(pair, as_pending(pair[1]))
+            box, adapter = self.snapshots(pair, as_pending(pair[1]))
             with self.assertLogs("ibkr", "WARNING"):
-                urgent.drop_unsent()
+                adapter._drop_unsent()
             self.assertEqual(box.load(), [pair[1]])
         with self.subTest(case="ambiguous"):
             ambiguous = dict(pair[1], id="x" + urgent_snapshot.ID_SUFFIX, event_type="execution.report")
-            box, urgent = self.snapshots(pair + [ambiguous], None)
+            box, adapter = self.snapshots(pair + [ambiguous], None)
             with self.assertRaises(OutboxInvalid):
-                urgent.drop_unsent()
+                adapter._drop_unsent()
             self.assertEqual(box.load(), pair + [ambiguous], "nothing struck")
 
     def test_the_guard_and_the_drop_use_one_verdict(self):
@@ -1078,14 +1077,14 @@ class UrgentInputTests(unittest.TestCase):
                     why = outbox_guard._problem(entry, "outbox")
                 spy.assert_called_with(entry, "outbox")
                 self.assertEqual(why is not None, expected == "refused", why)
-                box, urgent = self.snapshots([entry], None)
+                box, adapter = self.snapshots([entry], None)
                 with mock.patch.object(urgent_snapshot, "urgent_input", wraps=real) as spy:
                     if expected == "refused":
                         with self.assertRaises(OutboxInvalid):
-                            urgent.drop_unsent()
+                            adapter._drop_unsent()
                     else:
                         with self.assertLogs("ibkr", "DEBUG"):
-                            urgent.drop_unsent()
+                            adapter._drop_unsent()
                             urgent_snapshot.log.debug("drop done")
                 spy.assert_called_with(entry, "outbox")
                 self.assertEqual(box.load(), [] if expected is True else [entry])
