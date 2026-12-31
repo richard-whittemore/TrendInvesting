@@ -807,6 +807,8 @@ func (h *Handler) apply(in event.Envelope) ([]event.Envelope, error) {
 		return nil, h.applyCashMovement(in)
 	case event.CostEventType:
 		return nil, h.applyCost(in)
+	case event.DividendEventType:
+		return nil, refuseDividend(in)
 	case event.FlexStatusEventType:
 		return nil, h.applyFlexStatus(in)
 	case event.AlertAcknowledgedEventType:
@@ -1610,6 +1612,20 @@ func (h *Handler) applyCashMovement(in event.Envelope) error {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
 	return nil
+}
+
+// refuseDividend checks a signed posting without touching the gate. Until
+// acceptance changes both rules versions, even a valid input must still
+// stop batch replay with no decision or refusal mark (ADRs 0019, 0016).
+func refuseDividend(in event.Envelope) error {
+	p, _, err := event.DecodeDividendInput(in)
+	if err != nil {
+		return fmt.Errorf("targetweight: account.dividend %s refused: %w", in.ID, err)
+	}
+	if _, err := reconcile.Cents(p.Amount); err != nil {
+		return fmt.Errorf("targetweight: account.dividend %s amount: %w", in.ID, err)
+	}
+	return fmt.Errorf("targetweight: account.dividend %s strictly decoded but not counted: no rules version counts a dividend yet (ADRs 0019, 0016)", in.ID)
 }
 
 // applyCost records a commission, fee or broker-interest posting the Flex
