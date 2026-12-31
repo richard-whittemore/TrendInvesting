@@ -91,7 +91,8 @@ class EngineTimesTest(unittest.TestCase):
         for source in ("Makefile", ".github/workflows/ci.yml"):
             with self.subTest(source=source):
                 lines = (root / source).read_text().replace("\\\n", " ").splitlines()
-                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line and "--merge" not in line]
+                commands = [line for line in lines if "scripts/go-test-shards/run.py" in line
+                            and "--merge" not in line and "--check-manifests" not in line]
                 self.assertTrue(commands)
                 for command in commands:
                     self.assertIn("--times " + timings, command.split(" -- ")[0])
@@ -256,6 +257,58 @@ class MergeTest(unittest.TestCase):
             self.assertFalse((Path(d) / "out").exists())
 
 
+class CheckManifestsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.directory = Path(folder.name)
+        for k in range(1, 5):
+            path = self.manifest(k)
+            path.parent.mkdir()
+            path.write_text(json.dumps({"shards": 4, "selected": k,
+                                        "partition": [["TestA"], ["TestB"], ["TestC"], ["TestD"]]}))
+
+    def manifest(self, k):
+        return self.directory / f"go-arm64-manifest-7-engine-{k}" / f"engine-{k}.json"
+
+    def check(self, error=None):
+        result = subprocess.run([sys.executable, RUN, "--shards", "4", "--check-manifests", self.directory,
+                                 "--attempt", "7"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
+        if error:
+            self.assertIn(error, result.stderr)
+
+    def test_matching_manifests_need_no_profiles(self):
+        self.check()
+
+    def test_check_manifests_rejects_a_profile(self):
+        result = subprocess.run([sys.executable, RUN, "--shards", "4", "--check-manifests", self.directory,
+                                 "--attempt", "1", "--profile", "x"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("error: --check-manifests takes only --shards and --attempt", result.stderr)
+
+    def test_individually_valid_partitions_can_leave_a_test_unrun(self):
+        # Shard 2 also runs TestA and leaves TestB to shard 1, which already ran TestA.
+        path = self.manifest(2)
+        data = json.loads(path.read_text())
+        data["partition"] = [["TestB"], ["TestA"], ["TestC"], ["TestD"]]
+        path.write_text(json.dumps(data))
+        self.assertEqual(run.read_partition(path, 4, 2), data["partition"])
+        self.check("partition differs from shard 1")
+
+    def test_missing_manifest(self):
+        self.manifest(4).unlink()
+        self.check("engine-4.json")
+
+    def test_duplicate_selection(self):
+        self.manifest(3).write_text(self.manifest(2).read_text())
+        self.check("invalid manifest for shard 3/4")
+
+    def test_previous_attempt_cannot_supply_a_missing_shard(self):
+        self.manifest(1).parent.rename(self.directory / "go-arm64-manifest-6-engine-1")
+        self.check("go-arm64-manifest-7-engine-1")
+
+
 class MergeDirectoryTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -286,6 +339,12 @@ class MergeDirectoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(message, result.stderr)
         self.assertFalse(self.out.exists())
+
+    def test_merge_requires_a_profile(self):
+        result = subprocess.run([sys.executable, RUN, "--shards", "2", "--merge", self.directory,
+                                 "--attempt", "1"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("error: --profile is required for tests and --merge", result.stderr)
 
     def test_merge_sums_one_atomic_profile_per_runner(self):
         result = self.merge()
