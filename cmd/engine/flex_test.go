@@ -476,3 +476,29 @@ func BenchmarkAnAdapterInputOverHeldFlexLedgers(b *testing.B) {
 		})
 	}
 }
+
+func TestTheEngineNeverReadsTheDividendsFileYet(t *testing.T) {
+	opts := deliveryOptions(t)
+	ledger := opts.cashLedger
+	costs := filepath.Join(filepath.Dir(ledger), "costs.jsonl")
+	dividends := filepath.Join(filepath.Dir(ledger), "dividends.jsonl")
+	writeFile(t, ledger, ledgerRecord("T-1001"))
+	writeFile(t, costs, costRecord("T-1002", false))
+	writeFile(t, ledger+".status.json", readStatus)
+	writeFile(t, dividends, "unread\n")
+	writeFile(t, dividends+".status.json", readStatus)
+	d := startDeliveryRun(t, opts)
+	var reads []string
+	d.guard.ledger.readFile = func(path string) ([]byte, error) {
+		reads = append(reads, path)
+		return os.ReadFile(path)
+	}
+	reply, err := d.decide(t.Context(), adapterInput(t, "adapter:1", 2, flexHash))
+	if err != nil || reply.Sequence != 5 || !slices.Equal(reads, []string{ledger + ".status.json", ledger, costs}) || strings.Contains(d.out.String(), "dividend") {
+		t.Fatalf("reads %v, adapter sequence %d, %v, output %s", reads, reply.Sequence, err, d.out.String())
+	}
+	ids := inputIDs(d.recorder)
+	if len(ids) != 5 || ids[1] != "ibkr-flex:T-1001" || ids[2] != "ibkr-flex:T-1002" || !strings.HasPrefix(ids[3], "ibkr-flex-status:") || ids[4] != "adapter:1" {
+		t.Fatalf("queue %v", ids)
+	}
+}

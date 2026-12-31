@@ -4,6 +4,12 @@
 - Date: 2026-09-25
 - Relates to: ADR 0004, ADR 0006, ADR 0008, ADR 0009, ADR 0010, ADR 0015, ADR 0019, ADR 0020, ADR 0021, ADR 0023
 
+**Note (2026-12-31).** The `market.corporate-action` dividend remains
+readable as the backtest shape, with its existing rules. ADR 0019's
+amendment of 2026-12-31 defines a separate signed `account.dividend`
+input for Flex postings, including withholding and reversals. Both
+target-weight strategies still refuse every such input.
+
 ## In plain English
 
 *A summary for reading the rest of this ADR against. Where the two differ, the detailed text below governs.*

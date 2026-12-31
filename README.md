@@ -517,8 +517,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no effect on orders.
   The reader can also record dividends and withholding tax in a file of
   their own, behind a switch that stays off until an engine that reads them
-  is installed. The engine has a strict decoder for that file, but it is not
-  connected. No Flex dividend becomes an engine input yet. The IRA's cash is
+  is installed. The file decoder and the mapping to `account.dividend`
+  are built but disconnected. Neither engine reads the file. Boost and
+  Momentum strictly decode and still refuse every `account.dividend`,
+  so Flex dividends cannot explain cash yet. The IRA's cash is
   compared to the cent. The joint account's is not yet: its engine can compare
   it, but its adapter still sends an account snapshot without cash. A
   cash-only difference can wait for Flex without changing the account's

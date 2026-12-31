@@ -708,19 +708,25 @@ that the saved query's Cash Transactions section exports **Symbol** ("What
 you set up once", step 1), then adding `--dividends` to the `ti-flex@`
 unit's command, after that engine is in.
 
-**The engine's side (the decoder built 2026-12-16, not connected).** The
-engine's code has a strict decoder for the dividends file
-(`internal/event/flex_dividends.go`). It reads each row as its own record,
-the dividend and the tax withheld from it apart, and refuses the whole file,
-naming the line, when one line is not as the reader writes it, when the last
-line is not whole (a reader stopped part way), or when a record's ID is
-written twice, with the same figure or another. A numbered restatement is
-read as its own record. **Nothing calls the decoder yet**: no program turns
-a record into the engine's journalled dividend, so a dividend is still a
-cash difference the engine cannot explain. How it does so is left open by
-ADR 0019 (amended 2026-12-12) and needs its own amendment first: the
-journalled dividend holds only a positive amount, so it cannot hold a
-withholding or a reversal on its own.
+**The engine's side (built, not connected).** The engine reads neither
+`dividends.jsonl` nor its status. The file decoder checks each row and
+refuses the whole file for a damaged or incomplete line, a duplicate ID
+or a restatement out of order. The mapping to `account.dividend` version 1
+keeps each signed row separate, including withholding, corrections and
+zero reversals. No running component delivers those inputs.
+
+Boost and Momentum still refuse **every** `account.dividend`. A malformed
+input gets the reason it failed validation. A valid one is also refused
+and never reaches reconciliation. Its cash remains unexplained, including
+when a pending difference is reconsidered. Leave `--dividends` off.
+
+Both decoders reject amounts that lose precision when read. The Python
+writer can lose digits before either check runs. Before enabling delivery,
+verify the writer preserves statement amounts and check precision against
+the first real dividend row at installation. Neither strategy changes
+rules version here. The upgrade that first accepts postings will change
+both. Follow [the full Boost installation checks](restart.md#what-the-approval-says)
+for that upgrade (ADR 0019, amended 2026-12-31).
 
 **The costs ledger.** Each commission, fee and broker-interest posting not
 already recorded becomes one cost (`account.cost`, version 1) in
