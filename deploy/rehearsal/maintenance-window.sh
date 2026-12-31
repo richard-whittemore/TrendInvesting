@@ -85,6 +85,17 @@ check_window_pages() {
     fail "$2: expected $delta new page(s) per channel (ntfy $ntfy from $ntfy0, Pushover $push from $push0, GitHub issues $issues from $issues0)"
 }
 
+# The stand-in numbers issues in creation order and logs every write.
+# The same incident must stay open without edits while the unit is failed
+# (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues").
+check_window_incident() {
+  local writes
+  writes=$(wc -l <"$probe/posts.github") || fail "cannot count GitHub writes"
+  test "$writes" = "$writes0" || fail "the second firing wrote to GitHub for $1"
+  python3 -I /deploy/rehearsal/github_standin.py "$((issues0 + 1))" "$1" ||
+    fail "the original GitHub incident for $1 is missing, closed or resolved"
+}
+
 # Before a boundary retry discards an attempt, what is wrong under either
 # class still fails (ADR 0019, "Alerting": delivery is deduplicated): a
 # GitHub reminder comment, more than one page on a channel, or a page
@@ -168,11 +179,13 @@ PY
 # and the key on Pushover's last line (cmd/reporter/notify.go, pushoverPage).
 # A unit-failure key holds no account number, so the phone's masking
 # (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone")
-# leaves it whole: a masked or cut key is refused.
+# leaves it whole: a masked or cut key is refused. Save the channel times
+# and write count at delivery for comparison on the next firing.
 check_window_delivery() {
-  local unit=$1 key=$2 class=$3 record=$reports/unit-failures.json
+  local unit=$1 key=$2 class=$3 record=$reports/unit-failures.json times
   check_window_pages 1 "$unit delivery"
-  python3 -I -c '
+  times=$(python3 -I -c '
+from datetime import datetime
 import hashlib
 import json
 import re
@@ -235,7 +248,40 @@ if not match:
     sys.exit("invalid Pushover receipt key")
 if not 0 <= time.time() - int(match.group(1)) < 3600:
     sys.exit("Pushover receipt stamp is not a send time in Unix seconds")
-' "$record" "$key" "$class" "$unit" "$probe/posts.pages" "$posts0" || fail "invalid $class delivery for $key"
+
+# cmd/reporter/main.go, decodeDeliveryState (alerts-and-dashboard.md,
+# "The delivery rules"): only bookkeeping times can stand alone.
+# The drill separately refuses any hold left after paging.
+for name in state["sent"]:
+    channel, _, alert = name.partition("|")
+    if not channel or not alert:
+        sys.exit("invalid send time key")
+    if channel.startswith(("receipt:", "cancel:")):
+        sys.exit("send time for a receipt or cancellation")
+    if channel in ("observed", "escalation", "handled") or channel.startswith(("held:", "run:", "reminded:")):
+        continue
+    if name not in keys:
+        sys.exit("send time without a matching delivery key")
+
+# pageRun stamps each delivery. With no send time remindRun treats a
+# channel as due immediately (cmd/reporter/unitfailed.go).
+# The offset is bounded here: Python 3.9 normalises +00:99 to a valid instant.
+times = [state["sent"][channel] for channel in sorted(expected)]
+for stamp in times:
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", stamp, re.ASCII):
+        sys.exit("invalid channel send time")
+    at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    if not 0 <= time.time() - at.timestamp() < 3600:
+        sys.exit("channel send time outside the drill")
+print(json.dumps(times))
+' "$record" "$key" "$class" "$unit" "$probe/posts.pages" "$posts0") || fail "invalid $class delivery for $key"
+  if test "${4:-}" = recheck; then
+    test "$times" = "$sent0" || fail "channel send times changed for $key"
+    check_window_incident "$key"
+  else
+    sent0=$times
+    writes0=$(wc -l <"$probe/posts.github") || fail "cannot count GitHub writes"
+  fi
 }
 
 # flex_status_now: a synthetic Boost Flex status, as the reader writes one
@@ -266,7 +312,7 @@ rehearse_maintenance_window() {
 # with a fresh failure and fresh channel counts instead of guessing its class.
 rehearse_engine_window() {
   local marker=/run/ti-maintenance/maintenance.json n
-  local until_time attempt clock0 clock1 clock2 held hook_held key class
+  local until_time attempt clock0 clock1 clock2 held hook_held key class writes0 sent0
   for attempt in 1 2; do
     if test "$attempt" = 2; then
       note "session boundary during the engine drill, retrying with a new failure"
@@ -312,7 +358,7 @@ rehearse_engine_window() {
       continue
     fi
     if test "$class" = capital-safety; then
-      check_window_delivery "$engine" "$key" "$class"
+      check_window_delivery "$engine" "$key" "$class" recheck
       pass "a session-near engine failure pages each channel immediately and only once inside maintenance"
       return
     fi
@@ -333,7 +379,7 @@ rehearse_engine_window() {
     check_window_delivery "$engine" "$key" "$class"
     systemctl start ti-reporter@boost.service || fail "the second reporter firing after the window failed"
     check_window_pages 1 "second firing after the window"
-    check_window_delivery "$engine" "$key" "$class"
+    check_window_delivery "$engine" "$key" "$class" recheck
     pass "an off-session engine failure stays held until the first firing after maintenance and pages once"
     return
   done
@@ -347,10 +393,10 @@ wait_hook() {
   local n=$1 unit=$2 state result deadline=$((SECONDS + 15))
   for _ in $(seq 150); do
     if test "$(instances)" -ge "$n"; then
-      state=$(timeout "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" systemctl show -p ActiveState --value "$unit") || fail "cannot query $unit state within the 15 seconds"
+      state=$(timeout --foreground --kill-after=1 "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" systemctl show -p ActiveState --value "$unit") || fail "cannot query $unit state within the 15 seconds"
       case $state in
         inactive)
-          result=$(timeout "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" systemctl show -p Result --value "$unit") || fail "cannot query $unit result within the 15 seconds"
+          result=$(timeout --foreground --kill-after=1 "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" systemctl show -p Result --value "$unit") || fail "cannot query $unit result within the 15 seconds"
           test "$result" = success || fail "$unit finished with Result=$result"
           if (( SECONDS < deadline )); then return; fi ;;
         activating|deactivating) ;;
@@ -373,18 +419,24 @@ wait_hook() {
 reporter_firing_end='rehearsal: reporter firing ended'
 reporter_firing_id() { echo "$reports/reporter-firing"; }
 
-# A resolve-only sample error is soft (cmd/reporter/unitfailed.go, unitStep).
+check_data_journal() {
+  awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { exit 1 }' <<<"$1" ||
+    fail "the second reporter firing could not sample ti-data.service or its journal scan failed: $1"
+}
+
+# A resolve-only sample error is soft (cmd/reporter/unitfailed.go, unitStep):
+# cmd/reporter/main.go logs it and retries at the next firing.
 # Silence counts only if this firing queried the same still-failed run, got
 # an answer report.ParseSystemdShow accepts whole (each line trimmed, blank
 # lines skipped, every other line a property name, '=' and a value, no
 # property twice), and logged no sampling error for the data job. The
 # absence of that error is read only from a journal that holds the firing's
 # end line, waited for up to 5 seconds (queries included), and is then synced
-# and read again: an empty or partly written journal proves nothing, and an
-# error seen in either reading counts (ADR 0019, "Alerting": fail closed).
-# Every journal command is bounded by timeout(1).
+# and read again. Fail closed (AGENTS.md rule 5): an empty or partly written
+# journal proves nothing. A sampling error or failed scan in any reading
+# fails the drill. Every journal command runs under timeout(1).
 second_data_firing() {
-  local run=$1 sample=$reports/data-sample firing='' log='' waited='' ended=no idfile deadline
+  local run=$1 sample=$reports/data-sample firing='' log='' ended=no idfile deadline remaining
   idfile=$(reporter_firing_id)
   rm -f "$sample" "$idfile" || fail "cannot clear the previous reporter sample"
   systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
@@ -406,8 +458,16 @@ second_data_firing() {
       [[ $firing =~ ^[0-9a-f]{32}$ ]] || fail "invalid reporter invocation: $firing"
     fi
     if test -n "$firing"; then
-      log=$(timeout "$((deadline - SECONDS > 0 ? deadline - SECONDS : 1))" journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal within 5 seconds"
-      if grep -qxF "$reporter_firing_end" <<<"$log"; then ended=yes; break; fi
+      remaining=$((deadline - SECONDS))
+      if (( remaining <= 0 )); then break; fi
+      log=$(timeout --foreground --kill-after=1 "$remaining" journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal within 5 seconds"
+      check_data_journal "$log"
+      if grep -qxF "$reporter_firing_end" <<<"$log"; then
+        if (( SECONDS < deadline )); then ended=yes; fi
+        break
+      elif [[ $? != 1 ]]; then
+        fail "cannot scan the second reporter firing's journal for its end line"
+      fi
     fi
     if (( SECONDS >= deadline )); then break; fi
     sleep 0.5
@@ -417,13 +477,10 @@ second_data_firing() {
   # The end line comes from its own process, and journald does not order
   # separate streams: sync it and read the firing's journal once more, so the
   # reporter's own lines are stored before their absence is trusted.
-  waited=$log
-  timeout 10 journalctl --sync || fail "cannot sync the journal after the second reporter firing"
-  log=$(timeout 10 journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+  timeout --foreground --kill-after=1 10 journalctl --sync || fail "cannot sync the journal after the second reporter firing"
+  log=$(timeout --foreground --kill-after=1 10 journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+  check_data_journal "$log"
   grep -qxF "$reporter_firing_end" <<<"$log" || fail "the second reporter firing's journal lost its end line after the sync: $log"
-  if awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { found = 1 } END { exit !found }' <<<"$waited"$'\n'"$log"; then
-    fail "the second reporter firing could not sample ti-data.service: $waited"$'\n'"$log"
-  fi
 }
 
 # rehearse_data_hold: the data job's failure is operational at every hour
@@ -471,7 +528,7 @@ UNIT
 # ends by that timeout is Result=timeout and fails the drill) plus the hook's
 # full 15-second deadline, so the hook always holds inside it.
 data_window() {
-  local mode=$1 marker=$2 duration=10m before until_time data_run key held left original rc=0 result
+  local mode=$1 marker=$2 duration=10m before until_time data_run key held left original rc=0 result writes0 sent0
   if test "$mode" = expiry; then duration=40s; fi
   before=$(instances)
   window_baseline
@@ -483,11 +540,11 @@ data_window() {
   until_time=$(window_until "$marker") || fail "cannot read the data window's end"
   # The stand-in's own TimeoutStartSec= ends a stalled start inside 30 seconds;
   # only its refusal (Result=exit-code) is the failure rehearsed.
-  timeout 30 systemctl start ti-data.service 2>/dev/null || rc=$?
-  case $rc in
-    0) fail "the stand-in data job did not fail" ;;
-    124) fail "systemctl start ti-data.service did not return within 30 seconds" ;;
-  esac
+  # A timeout(1) error or signal leaves Result untrusted, even if a previous
+  # invocation failed as expected (coreutils timeout, "Exit status").
+  timeout --foreground --kill-after=1 30 systemctl start ti-data.service 2>/dev/null || rc=$?
+  test "$rc" -ne 0 || fail "the stand-in data job did not fail"
+  test "$rc" -lt 124 || fail "systemctl start ti-data.service failed with status $rc (30-second limit)"
   result=$(systemctl show -p Result --value ti-data.service) || fail "cannot read the data job's result"
   test "$result" = exit-code || fail "the stand-in data job ended with Result=$result, not its refusal"
   wait_hook "$((before + 1))" ti-unit-failed@ti-data.service.service
@@ -518,7 +575,7 @@ data_window() {
   check_window_pages 1 "second firing with the data job still failed"
   # The second firing posts nothing, and must keep the deliveries that stop
   # the next one paging again (cmd/reporter/unitfailed.go).
-  check_window_delivery ti-data.service "$key" operational
+  check_window_delivery ti-data.service "$key" operational recheck
   if test "$mode" = expiry; then
     cmp -s "$marker" "$original" || fail "a reader removed or changed the expired marker"
   fi
@@ -549,7 +606,7 @@ rehearse_capital_safety_in_window() {
   push0=$(pushover_pages)
   ntfy0=$(ntfy_pages)
   ti-maintenance start 10m >/dev/null || fail "ti-maintenance start failed"
-  systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed: $(journalctl -u ti-reporter@boost.service --no-pager -o cat | tail -n 5)"
+  systemctl start ti-reporter@boost.service || fail "the reporter's firing inside a window failed"
   ti-maintenance end >/dev/null || fail "ti-maintenance end failed"
   test "$(pushover_pages)" -gt "$push0" || fail "a Halted engine did not page Pushover inside a window"
   test "$(ntfy_pages)" -gt "$ntfy0" || fail "a Halted engine did not page ntfy inside a window"
