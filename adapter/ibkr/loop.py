@@ -215,7 +215,7 @@ from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID
                    _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
-from wire import marketdata_module
+from wire import kinds, marketdata_module
 import report_versions
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
@@ -466,6 +466,16 @@ def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
     if not _matches_commit(entry["event_type"], entry["schema_version"], entry["payload"], committed):
         raise _content_conflict(entry["id"])
+
+
+def _same_market_data_kind(queued, settled):
+    """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
+    for envelope in (queued, settled):
+        version = envelope.get("schema_version")
+        if (envelope.get("source") != kinds.SOURCE or type(version) is not int
+                or (envelope.get("type"), version) not in kinds.KINDS):
+            return False
+    return _same_json([queued["type"], queued["schema_version"]], [settled["type"], settled["schema_version"]])
 
 
 def _next_entry(entries):
@@ -3197,7 +3207,13 @@ class AdapterLoop:
 
     @staticmethod
     def _is_settled_copy(entry, settled):
-        """Whether an ordinary or batch outbox entry is the settled input settled, as _envelope builds one from it.
+        """Whether the selected outbox entry matches the settled input (docs/manual/redelivery.md).
+
+        A fresh warm-up can repeat a market-data ID across runs, configurations
+        and rules versions. Only the five run and send fields below may vary,
+        and only at the top level. Both envelopes must state them and prove
+        the same market-data kind before the rest is compared whole, hash
+        included (ADR 0027, the restart model).
 
         The fields _envelope copies from an entry without an envelope are
         compared, each through relay._same_json, type for type: the settled
@@ -3209,6 +3225,17 @@ class AdapterLoop:
         send-time fields (its sequence, recorded time, identity and hash) are
         not compared: _envelope makes them anew at each send.
         """
+        if "envelope" in entry:
+            queued = entry["envelope"]
+            if not _same_market_data_kind(queued, settled):
+                return False
+            text = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
+            for envelope in (queued, settled):
+                if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in text):
+                    return False
+            exempt = (*text, "sequence")
+            return _same_json({k: v for k, v in queued.items() if k not in exempt},
+                              {k: v for k, v in settled.items() if k not in exempt})
         for field, value in (("source", SOURCE), ("id", entry["id"]), ("type", entry["event_type"]),
                              ("schema_version", entry["schema_version"]), ("event_time", entry["event_time"]),
                              ("payload", entry["payload"])):
@@ -3292,7 +3319,7 @@ class AdapterLoop:
                                         "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                 if entry["id"] in settled_ids:
                     # Never send an earlier run's settled entry. Under a
-                    # settled input's ID, an ordinary or batch entry must
+                    # settled input's ID, the selected entry must
                     # match every line settling that input. A listed entry
                     # must match the whole saved copy, even a stream's
                     # envelope. The reader allows just one listing per ID
@@ -3300,11 +3327,14 @@ class AdapterLoop:
                     # the strike, batch drop or committed check (ADR 0025
                     # point 3; ADR 0027, the restart model;
                     # docs/manual/redelivery.md, "What can go wrong").
-                    if "envelope" not in entry and not all(self._is_settled_copy(entry, e["input"]) for e in settled
-                                                           if e["input"]["id"] == entry["id"]):
+                    inputs = [e["input"] for e in settled if e["input"]["id"] == entry["id"]]
+                    if not all(self._is_settled_copy(entry, s) for s in inputs):
+                        reason = "differs from .run-ended"
+                        if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
+                            reason = "under a settled input is not a market-data copy"
                         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                        raise OutboxInvalid("outbox {} differs from .run-ended, kept unsent: {}{}".format(
-                            _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                        raise OutboxInvalid("outbox {} {}, kept unsent: {}{}".format(
+                            _shown_id(entry["id"]), reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                     if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"]
                                if listed["id"] == entry["id"]):
                         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""

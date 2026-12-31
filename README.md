@@ -445,6 +445,17 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   and those settlement IDs, even with no input pending. Either check
   stops the adapter if it finds a lone surrogate.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
+- **A fresh warm-up can repeat settled sessions under a new configuration
+  or rules version if the data stays identical.** When the drain selects a
+  stream entry under a settled input ID in `.run-ended`, it strikes the
+  entry unsent only if both sides identify the same supported market-data
+  kind and the entry matches every settlement apart from five
+  [run and send fields](docs/manual/redelivery.md). A corrected close,
+  a different instrument list or a warm-up start that changes the
+  adjustment base stops the adapter. So does an encoder change that
+  alters payload bytes and their hash, even for equal decoded data.
+  The entry stays queued for a person to investigate under
+  [market-data recovery](docs/manual/market-data.md#what-happens-to-the-file).
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any
   decision fails this check, the relay refuses the whole reply and keeps
