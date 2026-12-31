@@ -644,9 +644,8 @@ func closesDue(senders []sender, prefixes, exact []string, seen map[string]bool,
 // real retry. It closes that family's issue even if this channel never
 // delivered it or its fault is back, and the next firing opens a new issue,
 // so nothing goes silent.
-func closeWork(prefixes, exact []string, seen map[string]bool, repeats map[string]int) (map[string]bool, []string) {
+func closeWork(prefixes, exact []string, seen map[string]bool, repeats map[string]int) (due map[string]bool, refusals []string) {
 	due, refused := forgottenIssues(prefixes, exact, seen), map[string]bool{}
-	var refusals []string
 	for _, k := range slices.Sorted(maps.Keys(repeats)) {
 		key, ok := strings.CutPrefix(k, closeTriesKey(""))
 		if !ok {
