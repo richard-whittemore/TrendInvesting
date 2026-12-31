@@ -34,24 +34,40 @@ type StateResult struct {
 	Decisions           []event.Envelope
 	Err                 error
 	ApprovalDisposition string
-	// acceptedBy lists each Handler that accepted an approval during this
-	// writer call to the inner Apply, in order. Only the writer sets it, so
-	// a builder can tell its bound handler's acceptance in this call from a
-	// nil error, which alone cannot (ADR 0030 §1).
-	acceptedBy []*Handler
+	// evidence lists each Handler that accepted an approval during this
+	// writer call to the inner Apply, in order, and ends when the call
+	// returns. Only the writer sets it, so a builder can tell its bound
+	// handler's acceptance in this call from a nil error, which alone
+	// cannot (ADR 0030 §1).
+	evidence *acceptance
 }
 
 // acceptance is the evidence slot the writer hands the inner Apply for one
-// call. It lives only in memory and only for that call, so a fresh handler
-// rebuilds it on replay (ADR 0030 §4). Only Handler.Apply writes it: no code
-// outside this package can name acceptanceKey. A run applies one input at
-// a time, so the slot is single-threaded by contract and has no mutex.
-type acceptance struct{ by []*Handler }
+// call. It lives only in memory and only for that call: the writer makes a
+// new one each call and ends it on every return, so a saved result or
+// context proves nothing afterwards, and a replay through a fresh handler
+// and writer fills it again (ADR 0030 §§1, 4). Only Handler.Apply writes
+// it: no code outside this package can name acceptanceKey. A run applies
+// one input at a time, so the slot is single-threaded by contract and has
+// no mutex.
+type acceptance struct {
+	by    []*Handler
+	ended bool
+}
+
+// only reports whether h alone accepted an approval in the writer call ev
+// records, while that call runs (ADR 0030 §1). A nil or ended slot proves
+// nothing.
+func (ev *acceptance) only(h *Handler) bool {
+	return ev != nil && !ev.ended && len(ev.by) == 1 && ev.by[0] == h
+}
 
 // acceptanceKey is the context key of the writer's evidence slot.
 type acceptanceKey struct{}
 
 // noteAcceptance records h in ctx's evidence slot, if ctx carries one.
+// Handler.Apply calls it only on a successful transition to approved: a nil
+// error with h.approved going from false to true (ADR 0030 §§1–2).
 func noteAcceptance(ctx context.Context, h *Handler) {
 	if ctx == nil {
 		return
@@ -107,6 +123,7 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	handed := in
 	handed.Payload = bytes.Clone(in.Payload)
 	ev := &acceptance{}
+	defer func() { ev.ended = true }()
 	innerCtx := ctx
 	if ctx != nil {
 		innerCtx = context.WithValue(ctx, acceptanceKey{}, ev)
@@ -123,7 +140,7 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 		}
 		return out, applyErr
 	}
-	result := StateResult{Opening: w.opening, Input: in, Decisions: out, Err: applyErr, acceptedBy: ev.by}
+	result := StateResult{Opening: w.opening, Input: in, Decisions: out, Err: applyErr, evidence: ev}
 	var start *event.StateStart
 	if in.Sequence == 2 {
 		start = &event.StateStart{ConfigurationInputID: w.opening.ID, ApprovalDisposition: "dry"}

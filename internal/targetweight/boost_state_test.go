@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"reflect"
@@ -625,7 +626,7 @@ func TestBoostOpeningResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The writer would note h as the handler that accepted in this call.
-			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}}
+			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", evidence: &acceptance{by: []*Handler{h}}}
 			switch tc.fault {
 			case "foreign_hash":
 				r.Input.ConfigurationHash = event.HashPayload([]byte("foreign"))
@@ -812,7 +813,7 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 	t.Run("honest", func(t *testing.T) {
 		h, w, opening, honest, _ := boostSubstitution(t, "first_holdings", func(*event.OperatorRunApprovedPayload, *event.Envelope) {})
 		checkBoostCommitted(t, h, w, opening, honest, boostApproval(h, "first_holdings"))
-		s, err := BoostState(h)(StateResult{Opening: opening, Input: honest, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}})
+		s, err := BoostState(h)(StateResult{Opening: opening, Input: honest, ApprovalDisposition: "accepted", evidence: &acceptance{by: []*Handler{h}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -905,7 +906,7 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		if _, err := h.Apply(t.Context(), in); err != nil {
 			t.Fatal(err)
 		}
-		s, err := BoostState(h)(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}})
+		s, err := BoostState(h)(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", evidence: &acceptance{by: []*Handler{h}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -992,7 +993,7 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		if s, err := build(StateResult{Opening: w.opening, Input: second, ApprovalDisposition: "accepted"}); err == nil || !strings.Contains(err.Error(), identity) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
 			t.Fatalf("want the identity refusal for the second approval, got %v", err)
 		}
-		s, err := build(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", acceptedBy: []*Handler{h}})
+		s, err := build(StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted", evidence: &acceptance{by: []*Handler{h}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1336,6 +1337,17 @@ func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
 				return h1.Apply(ctx, honest)
 			}
 		}},
+		{"two_acceptances_bound_last", false, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, _ *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence != 2 {
+					return h1.Apply(ctx, in)
+				}
+				if _, err := h1.Apply(ctx, honest); err != nil {
+					t.Fatal(err)
+				}
+				return h2.Apply(ctx, sub)
+			}
+		}},
 		{"config_ctx_reused", false, func(t *testing.T, h1, h2 *Handler, honest, sub event.Envelope, config *context.Context) func(context.Context, event.Envelope) ([]event.Envelope, error) {
 			return func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 				if in.Sequence != 2 {
@@ -1378,6 +1390,111 @@ func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
 			}
 		})
 	}
+	// Known residual (ADR 0030 §1): a decorator embedding the bound handler
+	// h2 applies the honest approval to another handler h1 with a context of
+	// its own, so h1 notes nothing, and the recorded input to h2 with the
+	// writer's. The slot names h2 alone and the book commits. The slot cannot
+	// verify a decorator's delegation; that is settled before the first reader.
+	t.Run("residual/delegating_decorator", func(t *testing.T) {
+		h2, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+		honest, sub := boostCashPair(t, h2)
+		h1, _ := armedBoost(t)
+		d := &forgingHandler{Handler: h2}
+		d.apply = func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			if in.Sequence == 2 {
+				if _, err := h1.Apply(context.Background(), honest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return h2.Apply(ctx, in)
+		}
+		w := WithAccountState(d, BoostState(h2))
+		w.AwaitApproval()
+		a := boostApproval(h2, "first_holdings")
+		a.StartingBook.TotalCash = 9000.25
+		checkBoostCommitted(t, h2, w, opening, sub, a)
+		if h1.accepted != acceptedIdentity(honest) {
+			t.Fatal("fixture: h1 must accept the honest approval")
+		}
+	})
+	// The bound handler, approved beforehand, accepts another input in the
+	// writer's call: no transition to approved, so nothing is noted.
+	t.Run("approved_before_then_other_input", func(t *testing.T) {
+		h, opening := armedBoost(t)
+		in := boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
+		if _, err := h.Apply(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+		bar := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
+		d := &forgingHandler{Handler: h}
+		d.apply = func(ctx context.Context, e event.Envelope) ([]event.Envelope, error) {
+			if e.Sequence != 2 {
+				return nil, nil
+			}
+			if _, err := h.Apply(ctx, bar); err != nil {
+				t.Fatal(err)
+			}
+			return nil, nil
+		}
+		var slot []*Handler
+		build := BoostState(h)
+		w := WithAccountState(d, func(r StateResult) (event.AccountStatePayload, error) {
+			if r.Input.Sequence == 2 && r.evidence != nil {
+				slot = append([]*Handler(nil), r.evidence.by...)
+			}
+			return build(r)
+		})
+		w.AwaitApproval()
+		checkBoostOpeningRefusal(t, h, w, opening, in, "accepted", false, thisApply)
+		if len(slot) != 0 {
+			t.Fatalf("want an empty slot, got %v", slot)
+		}
+	})
+	// The evidence ends with the writer's call: a result a builder saved
+	// cannot authorize an opening afterwards, even if a handler accepts an
+	// approval through the call's saved context (ADR 0030 §§1, 4).
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("captured_result_expires/late_acceptance=%t", late), func(t *testing.T) {
+			h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
+			honest, _ := boostCashPair(t, h)
+			var saved StateResult
+			var savedCtx context.Context
+			d := &forgingHandler{Handler: h}
+			d.apply = func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.Sequence == 2 && late {
+					savedCtx = ctx
+					return nil, nil
+				}
+				return h.Apply(ctx, in)
+			}
+			build := BoostState(h)
+			w := WithAccountState(d, func(r StateResult) (event.AccountStatePayload, error) {
+				if r.Input.Sequence == 2 {
+					saved = r
+				}
+				return build(r)
+			})
+			w.AwaitApproval()
+			if _, err := w.Apply(t.Context(), opening); err != nil {
+				t.Fatal(err)
+			}
+			out, err := w.Apply(t.Context(), honest)
+			if late {
+				if err == nil {
+					t.Fatal("the writer's call accepted nothing, so its opening must be refused")
+				}
+				if _, err := h.Apply(savedCtx, honest); err != nil || !h.approved {
+					t.Fatalf("late acceptance: %v", err)
+				}
+			} else if err != nil || len(out) != 1 {
+				t.Fatalf("honest opening: %d decisions, %v", len(out), err)
+			}
+			s, err := BoostState(h)(saved)
+			if err == nil || !strings.Contains(err.Error(), thisApply) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+				t.Fatalf("a saved result authorized another opening: %v", err)
+			}
+		})
+	}
 	// The note emits nothing: a handler applied with and without a slot in
 	// its context returns identical output, a refusal included.
 	t.Run("plain_apply_unchanged", func(t *testing.T) {
@@ -1404,6 +1521,53 @@ func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
 		if _, err := fresh.Apply(none, honest); err != nil || !fresh.approved {
 			t.Fatalf("nil context: %v", err)
 		}
+	})
+	// The Momentum control: identical fresh handlers, with and without a
+	// slot, return the same envelopes and errors, and only a successful
+	// acceptance notes its handler, once (ADR 0030 §§1–2).
+	t.Run("plain_apply_unchanged/momentum", func(t *testing.T) {
+		same := func(t *testing.T, plain, slotted *Handler, ctx context.Context, in event.Envelope) error {
+			t.Helper()
+			out1, err1 := plain.Apply(t.Context(), in)
+			out2, err2 := slotted.Apply(ctx, in)
+			if !reflect.DeepEqual(out1, out2) || (err1 == nil) != (err2 == nil) || err1 != nil && err1.Error() != err2.Error() {
+				t.Fatalf("%s: output differs with a slot: %v / %v, %v / %v", in.ID, out1, out2, err1, err2)
+			}
+			return err2
+		}
+		t.Run("accepted_then_second", func(t *testing.T) {
+			plain, _ := momentumOpening(t, momentumOpeningConfig(), true)
+			slotted, _ := momentumOpening(t, momentumOpeningConfig(), true)
+			ev := &acceptance{}
+			ctx := context.WithValue(t.Context(), acceptanceKey{}, ev)
+			first := momentumApprovalInput(t, plain, openingIRAApproval())
+			if err := same(t, plain, slotted, ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			second := momentumApprovalInput(t, plain, carriedIRAApproval())
+			second.ID, second.Sequence = "second", 3
+			if err := same(t, plain, slotted, ctx, second); err == nil || !strings.Contains(err.Error(), "an approval comes once") {
+				t.Fatalf("want the second approval refused, got %v", err)
+			}
+			if !plain.approved || !slotted.approved || len(ev.by) != 1 || ev.by[0] != slotted {
+				t.Fatalf("want one note of the slotted handler, got %v", ev.by)
+			}
+			checkAcceptedRecord(t, slotted, first)
+		})
+		t.Run("acceptance_stamp_failure", func(t *testing.T) {
+			plain, _ := momentumOpening(t, momentumOpeningConfig(), true)
+			slotted, _ := momentumOpening(t, momentumOpeningConfig(), true)
+			ev := &acceptance{}
+			ctx := context.WithValue(t.Context(), acceptanceKey{}, ev)
+			in := momentumApprovalInput(t, plain, openingIRAApproval())
+			in.ID = "" // RunApprovalAcceptedPayload.Validate requires the approval ID.
+			if err := same(t, plain, slotted, ctx, in); err == nil || !strings.Contains(err.Error(), "approval id is required") {
+				t.Fatalf("want the acceptance stamp to fail, got %v", err)
+			}
+			if !slotted.approved || len(ev.by) != 0 {
+				t.Fatalf("a failed acceptance noted %v", ev.by)
+			}
+		})
 	})
 	// A nil context carries no evidence: the opening is refused, not a panic.
 	t.Run("nil_ctx", func(t *testing.T) {

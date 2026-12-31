@@ -1087,17 +1087,29 @@ The writer gives the handler its own copy of the input's bytes, as the
 recorder gives the writer, so a handler or wrapper that edits its
 argument in place cannot change what the builder states. For each input
 the writer also hands the handler a fresh, private note, in memory only,
-in which the handler names itself when it accepts an approval during
-that call. Nothing outside the engine's own package can write the note,
+in which the handler names itself when it moves from unapproved to
+approved with no error during that call. The note ends when the writer's
+call returns, so a saved result or context cannot authorize an opening
+later. Nothing outside the engine's own package can write the note,
 and it adds nothing to the log. The opening builder states the books
 only if the note names exactly one handler, the one it is bound to.
 Otherwise it stops before commit with "this Boost handler did not accept
 this approval in this Apply". Tests check a wrapper that sends the
 approval to another handler, drops or reuses an earlier call's context,
-lets two handlers accept, or returns acceptance without calling the
-handler, and a builder bound to a handler that accepted the same input
-outside the writer. A replay makes a fresh note for each call, so a
-committed opening still resumes byte for byte.
+lets two handlers accept in either order, or returns acceptance without
+calling the handler, a handler approved earlier that accepts another
+input in the call, and a builder bound to a handler that accepted the
+same input outside the writer. A Momentum handler, like a Boost one,
+returns the same records and errors with or without the note. A replay
+makes a fresh note for each call, so a committed opening still resumes
+byte for byte.
+
+One case is a known limit (ADR 0030 §1): a wrapper that embeds the bound
+handler can send the honest approval to another handler under a context
+of its own and the recorded approval to the bound handler under the
+writer's. The note then names the bound handler alone and the opening
+commits the recorded approval's book. The note cannot check how a
+wrapper delegates; that is settled before the first reader.
 
 A refused approval leaves both comparisons empty.
 
