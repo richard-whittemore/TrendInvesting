@@ -905,6 +905,7 @@ class MarginScenarioTest(ScenarioTest):
             if not s.outbox_empty() or len(s.of(RECONCILIATION_TYPE)) == reconciled:
                 return False
             committed = len(s.of(MARGIN_READING_TYPE))
+            self.assertLessEqual(committed, len(ticks), "a margin reading was committed beyond the expected ticks")
             if committed == len(ticks):
                 if sale and not (s.gateway.placed and self.accepted()):
                     return False
