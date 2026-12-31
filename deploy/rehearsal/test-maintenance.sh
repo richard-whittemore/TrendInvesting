@@ -135,6 +135,8 @@ sample_case() (
     esac
     "$@"
   }
+  # Called through the timeout stand-in above.
+  # shellcheck disable=SC2329
   journalctl() {
     if test "$*" = --sync; then
       if test "$fault" = sync-fails; then return 1; fi

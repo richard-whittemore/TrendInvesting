@@ -89,7 +89,7 @@ reset
 # the key's marker (cmd/reporter/issues.go, issueMarker): pkey and markers
 # say which failed run each of them is keyed to.
 marker_of() { python3 -I -c 'import hashlib, sys; print("<!-- ti-alert-key:" + hashlib.sha256(sys.argv[1].encode()).hexdigest() + " -->")' "$1"; }
-older=unit-failed:ti-data.service/ffffffffffffffffffffffffffffffff
+older="unit-failed:ti-data.service/ffffffffffffffffffffffffffffffff"
 right_marker=$(marker_of "$key")
 older_marker=$(marker_of "$older")
 pkey=$key
