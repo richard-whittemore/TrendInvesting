@@ -1354,8 +1354,16 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
     ``check_listing`` lets the job check the compact encoder's single listing
     before any pass (manual, Market data, "A job for the IRAs").
     ``skipped`` (compact only; a list, if given) is filled with each dividend
-    skipped for want of an exchange rate (_member_factors_from)."""
+    skipped for want of an exchange rate (_member_factors_from). Any of these
+    four without ``ranker`` raises ValueError: a check or omission the caller
+    relies on is never silently dropped (fail closed)."""
     if ranker is None:
+        given = [name for name, value in (("check_listing", check_listing), ("retracted_through", retracted_through),
+                                          ("skipped", skipped)) if value is not None]
+        if without_universe:
+            given.append("without_universe")
+        if given:
+            raise ValueError("{} applies to a compact stream only (it needs a ranker)".format(", ".join(given)))
         return iter(encode(directory, first, last, identity, required, optional, universe_members, base, ahead,
                            first_sequence, max_sector_age_days, engine, excluded))
     _, _, base = _check_request(first, last, required, optional, universe_members, base, ahead, engine, ranker)

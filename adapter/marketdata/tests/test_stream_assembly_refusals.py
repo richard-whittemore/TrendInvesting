@@ -247,7 +247,8 @@ class StreamAssemblyTest(unittest.TestCase):
 
                 def changed(directory):
                     if change == "remove":
-                        # Friday's labels are still valid for Monday (ADR 0026).
+                        # Friday's labels are still valid for Monday: the week's look-back
+                        # (docs/manual/market-data.md, "A job for the IRAs", step 5).
                         newest.unlink()
                     elif change == "replace":
                         newest.write_bytes(newest.read_bytes() + b"\n")
