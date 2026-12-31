@@ -762,7 +762,11 @@ detector, as the full refresh below measures.
 After a successful run, the recorder prints raw local seconds. Enter each
 as 3.68 + 0.386 × its seconds, as above, and merge them into
 `engine-times.json` in name order, keeping the other entries and two
-decimal places.
+decimal places. That mapping is approximate for a new entry: the fit's
+inputs were the base file's weights, already rescaled to CI, and local
+`-race` seconds for a few newer tests, not raw local seconds without the
+race detector. It only ranks a new test until the next refresh refits the
+file.
 
 The current file's weights are fitted CI seconds. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
@@ -825,11 +829,14 @@ places. A maintainer can recover the base weights from the file as about
 
 The model explains both failures, the 192-test and the 200-test shard.
 Run `52950303798`'s shard 2 ran far faster than any model of these weights
-predicts; it is kept in the fit. The new partition has 101 to 103 tests per
-shard and predicts 506 to 510 seconds (8.5 minutes) for each. These are
+predicts; it is kept in the fit. On the 510-test listing the fit used, the
+partition has 101 to 103 tests per shard and predicts 506 to 510 seconds
+(8.5 minutes) for each. Tests added since, missing from the file, get the
+runner's fallback weight, which adds a few seconds to some shards. These are
 point estimates, not bounds: the fit's residuals run from −291.5 to +155.4
 seconds, and a shard 155.4 seconds over its prediction would take about
-665 seconds, about 55 seconds under the 12-minute warning line. They are
+665 seconds, about 55 seconds under the 12-minute warning line (about
+50 with the unmeasured tests' fallback weight). They are
 also Go's `cmd/engine` package times, as are the fit's inputs, while the
 budget times the whole `go test -run` process (above), so leave headroom
 below the line. Refitting with any one of the ten shards left out keeps

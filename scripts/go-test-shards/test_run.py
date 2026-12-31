@@ -648,6 +648,16 @@ class MainTest(unittest.TestCase):
                 self.assertEqual([arg for arg in shard[0]
                                   if arg.lstrip("-").startswith(("count", "test.count"))], count)
 
+    def test_a_flag_value_naming_count_is_no_caller_count(self):
+        for extra in (["-tags", "count"], ["-skip", "test.count"], ["-skip", "-count=2"]):
+            with self.subTest(extra=extra):
+                self.log.unlink(missing_ok=True)
+                result = self.run_main(select=1, flags=[*FLAGS, *extra])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                shard = [args for args in self.invocations() if "-run" in args]
+                self.assertEqual(len(shard), 1)
+                self.assertIn("-count=1", shard[0])
+
     def test_all_leaves_the_count_to_the_caller(self):
         result = self.run_main()
         self.assertEqual(result.returncode, 0, result.stderr)

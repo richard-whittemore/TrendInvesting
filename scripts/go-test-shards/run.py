@@ -366,6 +366,35 @@ def list_shards(a, flags, times, tmp):
     return names, shards
 
 
+# go test's flags that take no value; every other flag written without "=" takes the next argument.
+BOOL_FLAGS = {"a", "n", "x", "v", "race", "msan", "asan", "cover", "work", "linkshared", "modcacherw",
+              "trimpath", "json", "short", "failfast", "benchmem", "fullpath", "i"}
+
+
+def caller_count(flags):
+    """Whether the caller's go test flags set a count.
+
+    Only a flag in flag position counts: a value such as `-skip -count=2` or
+    `-tags count` is not a count. Go accepts each test flag under a test.
+    prefix too. A flag this list does not know is taken to have a value, so an
+    unknown flag can only hide a caller's count, and the shard then runs with
+    -count=1, which runs its tests (docs/development.md, "Sharded Go tests").
+    """
+    i = 0
+    while i < len(flags):
+        flag = flags[i]
+        i += 1
+        if not flag.startswith("-"):
+            continue
+        name, eq, _ = flag.lstrip("-").partition("=")
+        bare = name.removeprefix("test.")
+        if bare == "count":
+            return True
+        if not eq and bare not in BOOL_FLAGS:
+            i += 1
+    return False
+
+
 def main(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--shards", type=int, required=True)
@@ -439,8 +468,7 @@ def main(argv):
                              "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest]))
         # A single shard always runs its tests: a result from a restored build cache would pass
         # the shard and its budget unrun (docs/development.md, "Sharded Go tests").
-        # Go accepts each test flag under a test. prefix too, so -test.count is a caller's count.
-        counted = any(f.lstrip("-").split("=", 1)[0] in ("count", "test.count") for f in flags)
+        counted = caller_count(flags)
         shard_flags = [*flags, "-count=1"] if selected is not None and not counted else flags
         for i, shard in enumerate(shards):
             if selected is not None and selected != i + 1:
