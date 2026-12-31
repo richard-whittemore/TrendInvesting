@@ -137,7 +137,7 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 
 // momentumAcceptanceMatches requires the acceptance to name this approval,
 // its account and its carried rebalance (ADR 0030 §3).
-func (h *Handler) momentumAcceptanceMatches(d event.Envelope, in event.Envelope) error {
+func (h *Handler) momentumAcceptanceMatches(d, in event.Envelope) error {
 	p, err := event.DecodeRunApprovalAccepted(d.Payload, d.SchemaVersion)
 	if err != nil {
 		return err
