@@ -460,6 +460,16 @@ scenario() {
 called() { grep -qF -- "$1" "$work/calls"; }
 said() { grep -qF -- "$1" "$work/out"; }
 
+check_adapter_directories() {
+  local target=$1 instance
+  # The directory mode lets only ti-trader or root remove or replace the pending
+  # lock (docs/manual/ibkr-adapter.md, "The settling commands at a glance").
+  for instance in boost trad-ira roth-ira; do
+    called "install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/adapters/$instance" ||
+      fail "$target services did not install the $instance adapter directory as ti-trader:ti-trader 0750"
+  done
+}
+
 # --- The guard itself: a file command outside the test's tree is refused,
 # ends the case, and changes nothing. The canary is outside $work.
 canary=$(mktemp -d)
@@ -563,6 +573,7 @@ called "nftables" || fail "Lightsail base does not install the Gateway guard's n
 if called "journald.conf.d"; then fail "Lightsail base changed the journal's settings"; fi
 
 scenario "" x86_64 services || fail "Lightsail services failed: $(cat "$work/out")"
+check_adapter_directories Lightsail
 lib=/usr/local/libexec/trend-investing
 called "rm -f $lib/ira-replay.sh $lib/ira-replay.py" || fail "services left the retired IRA replay installed"
 if called "$work/deploy/ira-replay"; then fail "services still installs the socket replay"; fi
@@ -692,6 +703,7 @@ called "systemctl restart systemd-journald.service" || fail "Mac mini base does 
 grep -q 'Storage=persistent' "$work/deploy/provision.sh" || fail "the provisioner never sets Storage=persistent"
 
 scenario mac-mini aarch64 services || fail "Mac mini services failed: $(cat "$work/out")"
+check_adapter_directories "Mac mini"
 called "systemctl mask ti-gateway.service ti-gateway@.service" || fail "Mac mini does not mask both Gateway units"
 if called "/systemd/ti-gateway@.service "; then fail "Mac mini installs the Gateway template, which masking cannot replace"; fi
 test -f "$work/units/ti-adapter@.service" || fail "Mac mini misses the external Gateway adapter override"

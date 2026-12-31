@@ -129,6 +129,9 @@ confirm_wait=${TI_RELEASE_CONFIRM_WAIT-20}
 close_wait=${TI_RELEASE_CLOSE_WAIT-25}
 bin=$prefix/bin
 releases=$prefix/releases
+# Clear any inherited value so an early snapshot failure cannot mistake it
+# for an installed full exit trap (docs/manual/server.md, "Release state").
+keep_replaced=
 # The one list of the Go programs a release carries, in install order, each
 # with exactly one install class (docs/manual/server.md, "Installing a
 # release"): auto (non-trading, safe to install on any release), weekend (the
