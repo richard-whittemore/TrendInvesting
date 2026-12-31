@@ -610,8 +610,13 @@ type Handler struct {
 	started    bool // a bar or session has been applied
 	recovered  bool
 	approved   bool
-	awaiting   bool // a fresh run: nothing but the approval is read until it is recorded
-	prelude    bool // an input other than the configuration and an approval has been read
+	// accepted is the identity of the exact approval applyApproval accepted,
+	// zero until then. A Boost opening states books only from those bytes
+	// (ADR 0030 §§1–2). It lives in memory: replay rebuilds it from the
+	// recorded approval (ADR 0030 §4).
+	accepted approvalIdentity
+	awaiting bool // a fresh run: nothing but the approval is read until it is recorded
+	prelude  bool // an input other than the configuration and an approval has been read
 	// recordedIncident is the incident an earlier run's recorded engine
 	// state restored, "" when none did (refuseUnstatedSale).
 	recordedIncident string
@@ -1148,8 +1153,38 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 		}
 	}
 	h.approved = true
+	h.accepted = acceptedIdentity(in)
 	h.latched = *p.Boost.Latched
 	return nil
+}
+
+// approvalIdentity names an approval by its input ID, schema version, the
+// hash of the exact bytes decoded, never the envelope's PayloadHash field,
+// which the handler does not validate, and the envelope's source, strategy
+// version, configuration hash, input sequence and both times, so a start
+// belongs to this run down to the build and the declared start (ADR 0030
+// §§1–2, 4). The times are held as canonical envelope bytes render them,
+// UTC RFC 3339 with nanoseconds, so one instant in two zones is one time.
+type approvalIdentity struct {
+	id                string
+	schemaVersion     uint32
+	payloadHash       string
+	source            string
+	strategyVersion   string
+	configurationHash string
+	sequence          uint64
+	eventTime         string
+	recordedAt        string
+}
+
+// acceptedIdentity is the identity of the approval input in.
+func acceptedIdentity(in event.Envelope) approvalIdentity {
+	return approvalIdentity{
+		id: in.ID, schemaVersion: in.SchemaVersion, payloadHash: event.HashPayload(in.Payload),
+		source: in.Source, strategyVersion: in.StrategyVersion, configurationHash: in.ConfigurationHash,
+		sequence: in.Sequence, eventTime: in.EventTime.UTC().Format(time.RFC3339Nano),
+		recordedAt: in.RecordedAt.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 // decodeApproval reads the owner's approval, refusing one that does not

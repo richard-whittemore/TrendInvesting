@@ -130,6 +130,14 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 		return approval, errors.New("unsupported Boost opening input or disposition")
 	}
 	var missing []error
+	// Only the exact approval this handler accepted can seed the books: its
+	// ID, schema version, bytes, source, strategy version, configuration,
+	// sequence and times.
+	// Any other accepted opening fails to build, so nothing commits for
+	// input 2 (ADR 0030 §§1–2, 4).
+	if r.ApprovalDisposition == "accepted" && h.accepted != acceptedIdentity(in) {
+		missing = append(missing, errors.New("the accepted approval is not the one this Boost handler accepted"))
+	}
 	if h.approved && approval.StartingBook == nil {
 		missing = append(missing, errors.New("the Boost comparison bases require the earlier group identity"))
 	}
