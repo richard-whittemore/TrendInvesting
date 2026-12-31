@@ -4143,6 +4143,65 @@ for at in current moved; do
   done
 done
 
+# The same tag again reports nothing to do only once each program it would
+# install is a regular file with mode 0755 and the release's bytes; a link or
+# another mode is refused with nothing changed, and other bytes are installed
+# again (docs/manual/server.md, "Installing by class").
+# on_disk: every entry under bin and releases with its mode and its bytes or
+# link target, so a refusal can be shown to have changed nothing.
+on_disk() {
+  python3 -I -c '
+import hashlib, os, stat, sys
+for root in sys.argv[1:]:
+    for d, dirs, files in os.walk(root):
+        dirs.sort()
+        for n in sorted(dirs + files):
+            p = os.path.join(d, n)
+            i = os.lstat(p)
+            if stat.S_ISLNK(i.st_mode):
+                what = "link " + os.readlink(p)
+            elif stat.S_ISREG(i.st_mode):
+                with open(p, "rb") as f:
+                    what = hashlib.sha256(f.read()).hexdigest()
+            else:
+                what = "directory"
+            print(p, format(stat.S_IMODE(i.st_mode), "04o"), what)
+' "$TI_PREFIX/bin" "$TI_PREFIX/releases"
+}
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+mv "$TI_PREFIX/bin/ti-reporter" "$work/linked-reporter"
+ln -s "$work/linked-reporter" "$TI_PREFIX/bin/ti-reporter"
+on_disk >"$work/disk.before"
+: >"$work/curl.log"
+expect "same tag over a linked program" 1 "$(run v1.1.0)"
+says "same tag over a linked program" "the installed ti-reporter ($TI_PREFIX/bin/ti-reporter) is a symbolic link"
+says "same tag over a linked program" "nothing was changed"
+says "same tag over a linked program" "docs/manual/server.md, Installing by class"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag over a linked program: nothing to do"; fi
+on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over a linked program changed the disk"
+test ! -s "$work/curl.log" || fail "same tag over a linked program fetched the release"
+rm "$TI_PREFIX/bin/ti-reporter"
+mv "$work/linked-reporter" "$TI_PREFIX/bin/ti-reporter"
+chmod 0644 "$TI_PREFIX/bin/ti-dashboard"
+on_disk >"$work/disk.before"
+expect "same tag over a program with mode 0644" 1 "$(run v1.1.0)"
+says "same tag over a program with mode 0644" "the installed ti-dashboard ($TI_PREFIX/bin/ti-dashboard) has mode 0644, not 0755"
+says "same tag over a program with mode 0644" "nothing was changed"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag over a program with mode 0644: nothing to do"; fi
+on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over a program with mode 0644 changed the disk"
+test ! -s "$work/curl.log" || fail "same tag over a program with mode 0644 fetched the release"
+chmod 0755 "$TI_PREFIX/bin/ti-dashboard"
+fake_program "$TI_PREFIX/bin/journal-query" "echo journal-query by hand"
+chmod 0755 "$TI_PREFIX/bin/journal-query"
+expect "same tag over a program with other bytes" 0 "$(run v1.1.0)"
+if grep -q 'nothing to do' "$work/out"; then fail "same tag over a program with other bytes: nothing to do"; fi
+expect "same tag over a program with other bytes: journal-query" "echo journal-query v1.1.0" "$(installed journal-query)"
+expect "same tag over a program with other bytes: current" v1.1.0 "$(state current)"
+expect "same tag with every program right" 0 "$(run v1.1.0)"
+says "same tag with every program right" "already installed; nothing to do"
+
 fi
 
 # The mark is on disk before the first program is replaced, and everything a

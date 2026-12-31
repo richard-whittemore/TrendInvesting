@@ -989,6 +989,21 @@ differs() {
   test "${had#* }" != "$now"
 }
 
+# installed_wrong PROGRAM SHA256: what keeps the installed PROGRAM from being
+# the file an install leaves (a regular file, not a link, mode 0755, the bytes
+# SHA256 names), else nothing. A same-tag install says nothing to do only
+# when nothing is printed for any program it would install (fail closed,
+# docs/manual/server.md, "Installing by class").
+installed_wrong() {
+  local f=$bin/$1 now mode
+  if test -L "$f"; then echo "is a symbolic link"; return 0; fi
+  now=$(state_entry "$f" file digest) || now=
+  if test -z "$now"; then echo "is missing or not a regular file"; return 0; fi
+  mode=$(python3 -I -c 'import os, stat, sys; print(format(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode), "04o"))' "$f" 2>/dev/null) || mode=
+  if test "$mode" != 0755; then echo "has mode ${mode:-that could not be read}, not 0755"; return 0; fi
+  if test -z "$2" || test "$now" != "$2"; then echo "has other bytes than the release's checksums.txt records"; fi
+}
+
 # tag_of PROGRAM: the release tag the installed PROGRAM is on, or unknown. The
 # installed bytes decide: a tag is said only when a kept build records it with
 # this very sha256, or its own checksums do, so an install that was cut short,
@@ -2767,6 +2782,21 @@ if test "$mode" = release; then
     # Matching bytes cannot vouch for the saved generation or finish a
     # pending engine install on their own (server.md, Installing by class).
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
+    # Nor can recorded tags or matching bytes show that each program this run
+    # would install is the file an install leaves: one that is not is refused
+    # before anything is written, pending included (docs/manual/server.md,
+    # "Installing by class"). operator without --engine is held to the
+    # engine's own build, as the condition above compares it.
+    checked=$moving sums=$releases/$cur/checksums.txt
+    if test "$engine" = 1; then checked="$checked ti-engine operator"; fi
+    for p in $checked; do
+      why=$(installed_wrong "$p" "$(awk -v f="$p" '$2 == f { print $1 }' "$sums")")
+      test -z "$why" || die "$tag is recorded as installed, but the installed $p ($bin/$p) $why; nothing was changed. Put $p back by hand from the kept build in $releases/$cur, then run the same command again (docs/manual/server.md, Installing by class)"
+    done
+    if test "$engine" = 0 && test -n "$src"; then
+      why=$(installed_wrong operator "$(awk '$2 == "operator" { print $1 }' "$src/checksums.txt")")
+      test -z "$why" || die "$tag is recorded as installed, but the installed operator ($bin/operator) $why; nothing was changed. Put operator back by hand from the kept build in $src, then run the same command again (docs/manual/server.md, Installing by class)"
+    fi
     if test "$engine" = 1 && test -n "$state_pending"; then
       flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
       clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending." "$snapshot_owner_check"
