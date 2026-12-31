@@ -45,10 +45,9 @@ var (
 // period share one check, and each period makes a new one.
 const clockCheckFresh = 150 * time.Second
 
-// clockPagesAfter is how many checks in a row must fail before the failure
-// pages: two, one timer period apart, so within 10 minutes of the clock going
-// wrong, and a single unreachable reference never pages. One passing check
-// clears the failure (docs/manual/alerts-and-dashboard.md).
+// clockPagesAfter is the threshold with a usable, saved count: two failures
+// one timer period apart, so within 10 minutes of the clock going wrong.
+// One passing check clears the failure (docs/manual/alerts-and-dashboard.md).
 const clockPagesAfter = 2
 
 // maxClockOutput is the most of the check's output kept for an alert.
@@ -143,7 +142,8 @@ func loadHostClock(path string) (hostClock, error) {
 // counted again. A check dated further ahead than that means the clock went
 // back, which is itself a failed check: it is counted, a new check is made
 // for the evidence, and the two are one failure. A failure pages once
-// clockPagesAfter checks in a row have failed; a passing check resolves the
+// clockPagesAfter checks in a row have failed, or at once if their count
+// cannot be used or saved. A passing check resolves the
 // incident on each working channel that took it and can close it, and forgets
 // it for every channel, so the next failure pages anew; the one exception is
 // such a channel set aside this run or whose resolve failed, whose record is
@@ -250,6 +250,18 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		default:
 			h.Failures = nextCount(h.Failures)
 		}
+		// A saved pass beside a delivery means a pending close, like the
+		// Gateway's Resolving. Forget the old incident before saving the new
+		// failure so it cannot suppress a page. A resolver set aside still
+		// needs its key to close the issue (ADR 0019, "Alerting";
+		// alerts-and-dashboard.md, "How an issue closes").
+		if h.Last != nil && h.Last.Passed && !c.Passed && deliveredAnywhere(seen, key) {
+			keep := awaitingResolve(setAside)
+			for channel := range keep {
+				delete(sent, channelKey(channel, key))
+			}
+			forgetAlert(key, keep, seen, sent, repeats)
+		}
 		h.Last = &c
 		// A passing check of a delivered alert rides in one write with the
 		// forget of its phone records, so no save creates a passing check
@@ -270,15 +282,22 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			return h.Last, errors.Join(saveErr, closeAfterForget(key, senders, setAside, seen, sent, repeats, now, nil, record))
 		}
 		return h.Last, errors.Join(saveErr, closeDurably(key, senders, setAside, seen, sent, repeats, now, nil, record))
-	case !h.Last.Passed && (failuresRefused || h.Failures >= clockPagesAfter):
+	case !h.Last.Passed && (checkErr != nil || failuresRefused || h.Failures >= clockPagesAfter):
+		// A lost first failure could leave every check one short of a page.
+		// Page now and say why (ADR 0019, "Alerting": a failed save never
+		// withholds a page).
 		// No paging policy: a clock fault is capital-safety, which the policy
 		// sends to every channel at once (alerts-and-dashboard.md, "Paging
 		// invariant"). A count of zero says the run is not known.
 		failures := h.Failures
-		if failuresRefused {
+		if failuresRefused || checkErr != nil {
 			failures = 0
 		}
-		return h.Last, errors.Join(saveErr, deliverNoted(senders, report.ClockDriftAlert(host, *h.Last, failures), seen, sent, repeats, now, every, record, nil, func() string { return stateNote }))
+		page := report.ClockDriftAlert(host, *h.Last, failures)
+		if checkErr != nil {
+			page.Body = "The run of failures could not be saved, so the reporter is paging immediately. " + page.Body
+		}
+		return h.Last, errors.Join(saveErr, deliverNoted(senders, page, seen, sent, repeats, now, every, record, nil, func() string { return stateNote }))
 	}
 	return h.Last, saveErr
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -18,8 +19,8 @@ import (
 // The clock-check seam: the reporter runs the check command on every firing
 // and pages once per failure (ADR 0019, "Alerting": the clock drifting behind
 // IBKR's withholds every sell). The clock is the host's, so every reporter
-// instance on the host shares one record of it; a failure pages only after
-// two checks in a row fail, and a passing check clears it.
+// instance on the host shares one record of it. With a usable, saved count,
+// two failures in a row page, and a passing check clears the fault.
 
 const clockFailure = "clock: skew of -7s against https://www.cloudflare.com (this clock minus the reference), more than the 2s tolerance."
 
@@ -952,6 +953,32 @@ func TestAPassingCheckDropsTheRecordOfAChannelNoLongerConfigured(t *testing.T) {
 	}
 }
 
+// A saved pass beside a delivery belongs to a pending close. It cannot
+// suppress the next incident (ADR 0019, "Alerting"; alerts-and-dashboard.md,
+// "How an issue closes").
+func TestAPendingClockCloseDoesNotSuppressANewFault(t *testing.T) {
+	now := t0.Add(time.Hour)
+	t.Run("only the tracker remains", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		key := channelKey(issuesChannel, report.ClockDriftKey(syntheticHost))
+		writeClockState(t, path, []string{key}, &report.ClockCheck{At: now, Passed: true}, 0)
+		_, tracker := clockSenders()
+		failTwiceAfter(t, path, newStandInCheck(t), []sender{tracker}, now)
+		if len(tracker.alerts) != 1 {
+			t.Fatalf("tracker got %d alerts after a saved pass, want 1", len(tracker.alerts))
+		}
+	})
+	t.Run("an older save still holds both deliveries", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		writeClockState(t, path, clockDeliveredKeys(), &report.ClockCheck{At: now, Passed: true}, 0)
+		ntfy, tracker := clockSenders()
+		failTwiceAfter(t, path, newStandInCheck(t), []sender{ntfy, tracker}, now)
+		if len(ntfy.alerts) != 1 || len(tracker.alerts) != 1 {
+			t.Fatalf("ntfy got %d pages and tracker got %d alerts, want 1 each", len(ntfy.alerts), len(tracker.alerts))
+		}
+	})
+}
+
 // A failed save in the clock step never withholds the clock page: the page
 // goes, marked, and the step returns the error (ADR 0019, "Alerting": a page
 // is never withheld, and a state that cannot be saved is said).
@@ -965,6 +992,33 @@ func TestAClockPageIsDeliveredWhenThePruneSaveFails(t *testing.T) {
 
 func TestAClockPageIsDeliveredWhenTheCheckSaveFails(t *testing.T) {
 	now := t0.Add(time.Hour)
+	t.Run("even the first failure pages when no write works", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		ntfy, _ := clockSenders()
+		check := newStandInCheck(t)
+		check.fail(clockFailure)
+		d := newDurableDisk(t, path)
+		d.failTemp = func() bool { return true }
+		for i := range 2 {
+			at := now.Add(time.Duration(i) * 5 * time.Minute)
+			_, err := clockStep(path, check.path(), syntheticHost, []sender{ntfy}, nil, func() time.Time { return at }, time.Hour)
+			if !errors.Is(err, errSyntheticDisk) {
+				t.Fatalf("got %v, want the failed write", err)
+			}
+		}
+		if len(ntfy.alerts) == 0 || !ntfy.alerts[0].At.Equal(now) {
+			t.Fatalf("got %d pages in two firings, want a page at the first failure", len(ntfy.alerts))
+		}
+		for _, a := range ntfy.alerts {
+			if !strings.HasPrefix(a.Title, report.StateNotSavedTitle) || !strings.Contains(a.Body, "run of failures could not be saved") {
+				t.Fatalf("want a marked page explaining the unsaved run of failures, got %+v", a)
+			}
+			short := pushoverMessage(a)
+			if !strings.HasPrefix(short, report.StateNotSavedTitle+syntheticHost+": the server's clock failed its check") || !strings.Contains(short, "Run the check by hand") {
+				t.Fatalf("want the save warning and the clock remedy on Pushover, got %q", short)
+			}
+		}
+	})
 	t.Run("a failing check pages", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "host-clock.json")
 		writeClockState(t, path, nil, &report.ClockCheck{At: now.Add(-10 * time.Minute), Output: clockFailure}, 1)
