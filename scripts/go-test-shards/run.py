@@ -67,6 +67,16 @@ VALUE_FLAGS = TEST_VALUE_FLAGS | {"test." + name for name in TEST_VALUE_FLAGS} |
     "debug-runtime-trace", "debug-trace", "exec", "gccgoflags", "gcflags", "installsuffix",
     "ldflags", "mod", "modfile", "o", "overlay", "p", "pgo", "pkgdir", "tags", "toolexec", "vet",
 }
+# An unknown flag makes cmd/go pass later packages to the test binary.
+# Keep these in sync with cmd/go/internal/test/testflag.go and work/build.go.
+TEST_BOOL_FLAGS = {"artifacts", "benchmem", "failfast", "fullpath", "short", "v"}
+BOOL_FLAGS = TEST_BOOL_FLAGS | {"test." + name for name in TEST_BOOL_FLAGS} | {
+    "a", "asan", "buildvcs", "c", "cover", "json", "linkshared", "modcacherw", "msan",
+    "n", "race", "trimpath", "work", "x",
+}
+# Go's strconv.ParseBool accepts only these spellings.
+TRUE_VALUES = {"1", "t", "T", "TRUE", "true", "True"}
+FALSE_VALUES = {"0", "f", "F", "FALSE", "false", "False"}
 
 
 class ShardError(Exception):
@@ -74,13 +84,15 @@ class ShardError(Exception):
 
 
 def count_at_least_one(value):
-    """Whether a -count value parses as Go's base-0 integer syntax (strconv.ParseInt,
-    which -count uses) and is at least 1 (docs/development.md, "Sharded Go tests")."""
+    """Whether -count is a positive Go int (strconv.ParseInt, base 0, 64 bits
+    on both supported architectures, docs/development.md, "Sharded Go tests")."""
+    if not value.isascii() or value != value.strip():
+        return False
     try:
         # A leading 0 means octal in Go's base 0, which Python spells 0o.
         if re.fullmatch(r"[+-]?0[0-7_]+", value):
-            return int(value.replace("0", "0o", 1), 0) >= 1
-        return int(value, 0) >= 1
+            value = value.replace("0", "0o", 1)
+        return 1 <= int(value, 0) <= 2**63 - 1
     except ValueError:
         return False
 
@@ -88,10 +100,11 @@ def count_at_least_one(value):
 def validate_flags(flags):
     """Check caller flags before go list and return the flags for test discovery
     (docs/development.md, "Sharded Go tests"). A separate value belongs to its
-    flag even when it looks like another flag or the separator. Refused here,
-    because each would let a shard pass without running its own tests: -args, a
-    second separator, -c, a package argument or malformed flag, -run or -list,
-    and a count below one. A caller's -skip is the caller's own choice."""
+    flag even when it looks like another flag or the separator. Reject package
+    arguments, malformed or unknown flags, missing values, invalid booleans,
+    -args, a second separator, enabled -c, -exec, -toolexec, -run, -list and
+    counts outside the positive Go int range. Keep the caller's -skip. Drop
+    -json and -v from discovery, so neither is allowed in GOFLAGS."""
     listing = []
     tokens = iter(flags)
     for token in tokens:
@@ -103,12 +116,19 @@ def validate_flags(flags):
         name, equals, value = flag.partition("=")
         if not name or name.startswith("-"):
             raise ShardError(f"{token}: not a flag go test would parse; pass only flags")
-        if flag == "args":
+        if name == "args":
             raise ShardError(f"{token} would send the runner's flags to the test binary")
-        if name == "c" and (not equals or value.lower() in ("1", "t", "true")):
-            raise ShardError(f"{token} would compile the tests without running them")
+        if name in ("exec", "toolexec"):
+            raise ShardError(f"{token} could bypass test execution")
         if name in ("run", "test.run", "list", "test.list"):
             raise ShardError(f"{token} would replace the shard's own test selection")
+        if name in BOOL_FLAGS:
+            if equals and value not in TRUE_VALUES and value not in FALSE_VALUES:
+                raise ShardError(f"{token}: invalid Go boolean value")
+            if name == "c" and value not in FALSE_VALUES:
+                raise ShardError(f"{token} would compile the tests without running them")
+        elif name not in VALUE_FLAGS:
+            raise ShardError(f"{token}: unknown go test flag would send packages to the test binary")
         if not equals and name in VALUE_FLAGS:
             value = next(tokens, None)
             if value is None:
@@ -117,7 +137,7 @@ def validate_flags(flags):
         else:
             token = [token]
         if name in ("count", "test.count") and not count_at_least_one(value):
-            raise ShardError(f"-{name} value {value!r} would run no tests; a count must be at least 1")
+            raise ShardError(f"-{name} value {value!r} must be a Go integer from 1 to {2**63 - 1}")
         if name in ("json", "v", "test.v"):
             continue  # These wrap or bury the listed names.
         listing.extend(token)
@@ -491,6 +511,14 @@ def main(argv):
             raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
         selected = int(a.select)
     list_flags = validate_flags(flags)
+    # Each GOFLAGS word is a complete flag (cmd/go/internal/base/goflags.go).
+    # Discovery inherits the environment, so it cannot drop output flags there.
+    for token in os.environ.get("GOFLAGS", "").split():
+        try:
+            if not validate_flags([token]):
+                raise ShardError(f"{token} would change the test listing")
+        except ShardError as e:
+            raise ShardError(f"GOFLAGS: {e}") from e
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action

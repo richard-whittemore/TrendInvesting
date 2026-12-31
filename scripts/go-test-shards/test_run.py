@@ -693,6 +693,17 @@ class MainTest(unittest.TestCase):
                              (["--test.list=."], "--test.list"), (["-count=0"], "-count"),
                              (["-count", "0"], "-count"), (["-test.count=-1"], "-test.count"),
                              (["-buildvcs", "-skip"], "-skip"), (["-count=08"], "-count"),
+                             (["-test.count", " 2"], "-test.count"), (["-count=2\n"], "-count"),
+                             (["-count=２"], "-count"), (["--count=9223372036854775808"], "-count"),
+                             (["-count=0x8000000000000000"], "-count"),
+                             (["-exec", "true"], "-exec"), (["--exec=true"], "--exec"),
+                             (["-toolexec=true"], "-toolexec"), (["--toolexec", "true"], "--toolexec"),
+                             (["--test.exec=true"], "--test.exec"), (["-test.toolexec=true"], "-test.toolexec"),
+                             (["-update"], "-update"), (["--unknown=1"], "--unknown"),
+                             (["-test.paniconexit0"], "-test.paniconexit0"), (["-test.race"], "-test.race"),
+                             (["--c="], "--c"), (["-c=bogus"], "-c"), (["-c=fALse"], "-c"),
+                             (["-json=2"], "-json"), (["-test.v=no"], "-test.v"),
+                             (["--race=TrUe"], "--race"), (["-short="], "-short"),
                              (["-"], "-"), (["-=x"], "-=x"), (["--=x"], "--=x"), (["---x"], "---x")):
             with self.subTest(extra=extra), mock.patch.object(run, "go") as go, \
                     mock.patch.object(signal, "signal"):
@@ -701,6 +712,34 @@ class MainTest(unittest.TestCase):
                     run.main(args)
                 go.assert_not_called()
                 self.assertIn(named, str(error.exception))
+
+    def test_unsafe_goflags_fail_before_any_go_command(self):
+        for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--args",
+                     "-exec=true", "--toolexec=true", "-update", "-race=no", "-json", "--v=false",
+                     "-test.v", "-skip -count=0"):
+            with (self.subTest(flag=flag), mock.patch.dict(os.environ, GOFLAGS="-p=2\t" + flag),
+                  mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal")):
+                with self.assertRaises(run.ShardError) as error:
+                    run.main(self.command(select="rest")[2:])
+                go.assert_not_called()
+                self.assertIn("GOFLAGS", str(error.exception))
+
+    def test_supported_goflags_pass(self):
+        result = self.run_main(select="rest", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_go_boolean_flags_and_explicit_values(self):
+        flags = ["-a", "-n", "-x", "-race", "-msan", "-asan", "-cover", "-trimpath", "-work",
+                 "-linkshared", "-buildvcs", "-modcacherw", "-short", "-failfast", "-benchmem",
+                 "-fullpath", "-artifacts", "-test.short", "-test.failfast", "-test.benchmem",
+                 "-test.fullpath", "-test.artifacts"]
+        self.assertEqual(run.validate_flags(flags), flags)
+        for value in ("0", "f", "F", "FALSE", "false", "False"):
+            self.assertEqual(run.validate_flags(["-c=" + value]), ["-c=" + value])
+        for value in ("1", "t", "T", "TRUE", "true", "True"):
+            self.assertEqual(run.validate_flags(["-race=" + value]), ["-race=" + value])
+            with self.assertRaises(run.ShardError):
+                run.validate_flags(["-c=" + value])
 
     def test_listing_drops_every_spelling_of_json_and_v(self):
         result = self.run_main(select=1, flags=["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
@@ -711,7 +750,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(shard[2:9], ["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
 
     def test_go_integer_counts_of_at_least_one_pass(self):
-        for count in ("+2", "0x2", "1_0", "03"):
+        for count in ("+2", "0x2", "1_0", "03", "0_7", "0b_1", "9223372036854775807"):
             with self.subTest(count=count):
                 self.log.unlink(missing_ok=True)
                 result = self.run_main(select=1, flags=["-count=" + count])
