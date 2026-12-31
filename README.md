@@ -343,6 +343,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   then verifies its version, fields, account and execution ID before
   resuming delivery or replaying the fill
   ([manual recovery](docs/manual/ibkr-adapter.md#the-book-basis)).
+- **Before delivery resumes, the adapter checks past settlements** in
+  `PENDING_FILE.run-ended`. It stops if an ID appears twice in the recorded
+  outbox entries, appears as both an input and an outbox entry, or names
+  different inputs. Each later line for the same input and run must add an
+  outbox entry or name a set-aside text new to that input.
+  [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
+  why the same checks can also stop `resolve --run-ended`.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

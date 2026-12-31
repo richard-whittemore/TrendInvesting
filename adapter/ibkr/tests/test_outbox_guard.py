@@ -777,6 +777,26 @@ class StartTests(unittest.TestCase):
         resume.assert_not_called()
         self.assertIn(loop.pending.run_ended_path, message.split(STOP + ": ", 1)[1].split(", "))
 
+    def test_an_ownership_conflict_in_a_settlement_stops_before_a_half_made_move_is_finished(self):
+        settled = dict(input=dict(id="session:9"), refused=relay.RUN_ENDED, reason="a fresh run", run="run-0",
+                       unsent=[], outbox=[reading("struck")], at=AT, session_date="2027-01-14")
+        for case, lines in (
+                ("two outboxes", [settled, dict(settled, input=dict(id="other"))]),
+                ("own outbox", [dict(settled, input=dict(id="struck"))]),
+                ("empty retry", [settled, dict(settled, outbox=[])])):
+            with self.subTest(case):
+                loop = self.fresh()
+                Path(loop.pending.lock_path).touch()
+                tail = snapshot("tail")
+                stage(loop, [tail], queued=0)
+                loop.outbox.append(tail)
+                for line in lines:
+                    loop.pending.record_run_ended(line)
+                with mock.patch.object(loop.delivery, "resume", wraps=loop.delivery.resume) as resume:
+                    self.refused(loop.pending.run_ended_path, "line 1", exception=relay.HandoverRecordInvalid)
+                resume.assert_not_called()
+                loop.close()
+
     def test_real_marks_on_current_earlier_and_unrelated_stops(self):
         for source in ("current", "earlier", "unrelated"):
             with self.subTest(source=source):
