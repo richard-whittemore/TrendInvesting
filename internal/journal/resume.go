@@ -155,7 +155,11 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	report := r.report
 	r.report = resumeReport{}
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
-	_, failures, problem := walk.inspectApplyError(in, applyErr)
+	if report.panicked {
+		walk.met = true
+		walk.diagnostics = slices.Clip(report.diagnostics)
+	}
+	handler, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem == nil && r.failed == nil && r.expected == nil {
 		if walk.stop || len(failures) != 0 {
 			return applyErr
@@ -178,12 +182,12 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		r.failed = errors.Join(missing, applyErr)
 		return r.failed
 	}
-	if problem == nil && walk.found && !report.panicked {
-		// A safe wrapper already carries the recorder failure once.
+	if problem == nil && walk.occurrences > 0 && !report.panicked {
+		// Only a single occurrence keeps its original wrapper (ADR 0027 §6).
 		if missing != nil {
-			return errors.Join(missing, applyErr)
+			return errors.Join(missing, handler)
 		}
-		return applyErr
+		return handler
 	}
 
 	// A matcher can panic on a second call. After any panic or failed
@@ -197,9 +201,12 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	recorder := errorWalk{target: report.divergence, allowance: resumeWrapperAllowance}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
-		if recorder.met {
+		if recorder.met || recorder.exhausted && len(report.diagnostics) != 0 {
+			// A truncated prefix may contain only some of the diagnostics
+			// already counted by Apply. Use its complete report instead
+			// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
 			safe = report.recording
-		} else if recorder.found && safe != nil {
+		} else if recorder.occurrences > 0 && safe != nil {
 			// The safe prefix already carries the first difference.
 			report.divergence = nil
 		}
@@ -228,7 +235,7 @@ func (reported *inspectionDiagnostics) include(walk *errorWalk) error {
 	var extra []error
 	for _, d := range walk.diagnostics {
 		if !slices.ContainsFunc(*reported, func(other inspectionDiagnostic) bool {
-			return d.message == other.message && sameError(d.origin, other.origin)
+			return d.message == other.message && sameOrigin(d.origin, other.origin)
 		}) {
 			*reported = append(*reported, d)
 			extra = append(extra, errors.New(d.message))

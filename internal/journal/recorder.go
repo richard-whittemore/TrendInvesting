@@ -373,10 +373,12 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	input = cloneEnvelope(input)
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
 	var walk errorWalk
-	applyErr, failures, invalid := walk.inspectApplyError(input, applyErr)
+	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
 	if r.expected != nil && invalid != nil {
 		r.report.panicked = walk.met
-		invalid = r.report.diagnostics.include(&walk)
+		if d := r.report.diagnostics.include(&walk); d != nil {
+			invalid = d
+		}
 	}
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
@@ -454,11 +456,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		return nil, r.failed
 	}
-	resuming := r.expected != nil
 	if err := r.record(input, group, applyErr); err != nil {
-		if resuming && r.report.divergence == nil {
-			r.report.recording = err
-		}
 		// The divergence or append failure goes first, so a bounded
 		// reinspection on resume reaches it (ADR 0027 §6).
 		r.failed = errors.Join(err, applyErr)
@@ -474,7 +472,8 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 // end of the run keeps it as evidence of what was decided, even if the log a
 // restart reads lacks it. Nothing of it was released.
 func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) error {
-	if r.expected != nil {
+	resuming := r.expected != nil
+	if resuming {
 		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 			r.report.divergence = divergence
 			return divergence
@@ -486,6 +485,9 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 	r.entries = append(r.entries, group...)
 	if r.log != nil {
 		if err := r.log.Append(group); err != nil {
+			if resuming {
+				r.report.recording = &DurabilityError{Input: input.ID, Err: appendDiagnostic(err)}
+			}
 			return &DurabilityError{Input: input.ID, Err: err}
 		}
 	}
@@ -506,6 +508,22 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 		r.committed[input.ID] = g
 	}
 	return nil
+}
+
+// appendDiagnostic keeps the log's write or flush message for a failed
+// inspection (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+// Append's fmt wrapper has already captured the text. Only a plain
+// errors.New cause can be retained without trusting writer methods.
+func appendDiagnostic(err error) error {
+	failure, ok := any(err).(*LogFailedError)
+	if !ok {
+		return err
+	}
+	cause := failure.Err
+	if reflect.TypeOf(errors.Unwrap(cause)) != reflect.TypeOf(errors.New("")) {
+		cause = errors.New(cause.Error())
+	}
+	return &LogFailedError{Err: cause}
 }
 
 // Entries returns a copy of everything recorded, in recording order, each

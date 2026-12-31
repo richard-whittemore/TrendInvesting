@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -192,9 +193,9 @@ func TestInspectApplyErrorIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			walk := errorWalk{target: target}
 			_, _, problem := walk.inspectApplyError(event.Envelope{}, tc.err)
-			if walk.found != tc.found || (problem == nil) != (tc.problem == "") ||
+			if (walk.occurrences != 0) != tc.found || (problem == nil) != (tc.problem == "") ||
 				problem != nil && !strings.Contains(problem.Error(), tc.problem) {
-				t.Errorf("found=%t problem=%v, want %t, %q", walk.found, problem, tc.found, tc.problem)
+				t.Errorf("found=%t problem=%v, want %t, %q", walk.occurrences != 0, problem, tc.found, tc.problem)
 			}
 		})
 	}
@@ -235,8 +236,8 @@ func TestInspectApplyErrorIdentityNeverPanics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			walk := errorWalk{target: tc.target}
-			if _, _, problem := walk.inspectApplyError(event.Envelope{}, tc.err); problem != nil || walk.found != tc.found {
-				t.Errorf("found=%t problem=%v, want found=%t and no problem", walk.found, problem, tc.found)
+			if _, _, problem := walk.inspectApplyError(event.Envelope{}, tc.err); problem != nil || (walk.occurrences != 0) != tc.found {
+				t.Errorf("found=%t problem=%v, want found=%t and no problem", walk.occurrences != 0, problem, tc.found)
 			}
 		})
 	}
@@ -249,8 +250,8 @@ func TestInspectApplyErrorIdentityIgnoresAsMatch(t *testing.T) {
 	failure := &event.ProcessingFailedError{Err: errors.New("failed")}
 	walk := errorWalk{target: failure}
 	_, failures, problem := walk.inspectApplyError(event.Envelope{}, preferredFailure{errors.New("other"), failure})
-	if problem != nil || walk.found || !slices.Equal(failures, []*event.ProcessingFailedError{failure}) {
-		t.Errorf("found=%t failures=%v problem=%v, want the As match only as a failure", walk.found, failures, problem)
+	if problem != nil || walk.occurrences != 0 || !slices.Equal(failures, []*event.ProcessingFailedError{failure}) {
+		t.Errorf("found=%t failures=%v problem=%v, want the As match only as a failure", walk.occurrences != 0, failures, problem)
 	}
 }
 
@@ -375,5 +376,33 @@ func TestInspectApplyErrorKeepsNothingAfterAPanic(t *testing.T) {
 	safe, _, problem := new(errorWalk).inspectApplyError(event.Envelope{}, errors.Join(first, second, errors.New("sibling")))
 	if safe != nil || problem == nil || !strings.Contains(problem.Error(), "cannot be inspected") {
 		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
+	}
+}
+
+// Suppressing a repeated diagnostic cannot make the input valid (ADR 0030 §3).
+func TestResumeApplyRefusesAlreadyReportedFailure(t *testing.T) {
+	in := event.Envelope{ID: "evt-1", Sequence: 1}
+	var bad *DurabilityError
+	r := NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, bad
+	}))
+	r.expected = []Entry{{Kind: KindInput, Envelope: in}}
+	var prior errorWalk
+	_, _, _ = prior.inspectApplyError(in, bad)
+	_ = r.report.diagnostics.include(&prior)
+
+	_, err := r.Apply(t.Context(), in)
+	if _, committed := r.Committed(in.ID); committed || !r.Failed() || err == nil || !strings.Contains(err.Error(), "nil *journal.DurabilityError") {
+		t.Fatalf("committed=%t failed=%t err=%v", committed, r.Failed(), err)
+	}
+}
+
+// A validation refusal from the log's Append is not a write or flush
+// failure, so its text is kept as it is (docs/manual/engine.md, "Apply
+// error inspection").
+func TestAppendDiagnosticKeepsAValidationRefusal(t *testing.T) {
+	refusal := errors.New("journal: a durable log group records one input; this one is empty")
+	if got := appendDiagnostic(refusal); !sameError(got, refusal) {
+		t.Fatalf("appendDiagnostic(%v) = %v, want the refusal itself", refusal, got)
 	}
 }

@@ -1682,10 +1682,11 @@ account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
-allows up to 1024 errors in the whole tree. If the same error appears
-more than once, the recorder inspects it each time and counts each
-occurrence toward that limit. Every slot in a list of causes counts,
-an empty one included. It reports a diagnostic in place of a
+allows up to 1024 errors in the whole tree. Each occurrence counts,
+including every slot in a list of causes, even an empty slot. The
+recorder inspects a repeated error each time until one of its methods
+panics. It skips that error on later visits, including in the outer
+handler's error on resume. It reports a diagnostic in place of a
 typed nil, a cycle or a branch past a limit, and keeps other causes it
 can inspect safely.
 
@@ -1696,12 +1697,19 @@ resume, replay discards the errors from both the inner and outer
 handlers and stops for a person. It reports the first difference from
 the log and keeps the recorder's own diagnostics, including a failed
 flush, the position of a bad stamp or an earlier inspection limit.
+After a panic, a write or flush failure keeps its recorded message
+but drops any custom error supplied by the writer. If reinspection
+runs out of room for the original diagnostics, replay keeps the
+recorder's complete report in place of the partial error tree.
 
-Replay reports the same inspection problem once when the recorder and
-the outer handler share the error that caused it. It also reports
-independent problems, even when the handler joins them to a wrapped
-recorder failure. For example, a nil processing failure still appears
-alongside a matcher that panicked.
+Replay reports a recorder failure once even if the outer handler
+wraps it several times. It also reports independent problems. For
+example, a nil processing failure still appears alongside a matcher
+that panicked. To recognize shared errors, replay uses Go equality
+or, for nonempty slices with nonzero-sized elements, the same slice
+type, first element address, length and capacity. If it cannot establish
+identity, replay stops. The recorder refuses such an input before
+committing its group.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

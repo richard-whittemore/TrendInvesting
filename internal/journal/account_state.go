@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -342,8 +343,8 @@ func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedErro
 }
 
 // errorWalk counts every occurrence toward the 1024-error limit. The
-// recorder inspects a shared error each time it appears because its
-// methods can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
+// recorder inspects a shared error until a method fails because it
+// can pass once and panic later (ADR 0027 §6, ADR 0030 §3).
 type errorWalk struct {
 	budget    int
 	exhausted bool // the budget refusal has been reported once
@@ -352,11 +353,11 @@ type errorWalk struct {
 	// (ADR 0027 §6). Apply itself inspects with none.
 	allowance int
 	// Resume classifies the error during this guarded walk (ADR 0027 §6).
-	target error // recorder failure to match by identity
-	found  bool
-	stop   bool // divergence or durability failure
-	// met is set when the walk meets an error that panicked or failed to
-	// unwrap. An error can pass at one occurrence and panic at the next,
+	target      error // recorder failure to match by identity
+	occurrences int
+	stop        bool // divergence or durability failure
+	// met includes a panic, failed unwrap or unknown identity from Apply
+	// or this walk. An error can pass once and panic at the next occurrence,
 	// so after one no error is kept, only the diagnostics (ADR 0027 §6,
 	// ADR 0030 §3, docs/manual/engine.md, "Apply error inspection").
 	met         bool
@@ -387,21 +388,29 @@ func (walk *errorWalk) report(origin error, message string) error {
 // error at all, only the diagnostics (ADR 0027 §6, ADR 0030 §3,
 // docs/manual/engine.md, "Apply error inspection").
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
-	walk.met = false
-	walk.diagnostics = nil
-	safe, failures, invalid = walk.inspectOnce(in, err)
-	if walk.met {
-		safe = nil
-	}
-	return safe, failures, invalid
+	return walk.inspectOnce(in, err, false)
 }
 
-func (walk *errorWalk) inspectOnce(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+// Before committing a resumed group, require identity even to unwrap
+// a node. The outer walk inherits failed origins only for comparison
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCommit bool) (safe error, failures []*event.ProcessingFailedError, invalid error) {
+	prior := len(walk.diagnostics)
 	walk.budget = maxApplyErrorNodes + walk.allowance
-	walk.exhausted, walk.found, walk.stop = false, false, false
+	walk.exhausted, walk.occurrences, walk.stop = false, 0, false
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && sameError(node, walk.target) {
-			walk.found = true
+			walk.occurrences++
+		}
+		if (beforeResumeCommit || walk.met) && !sameOrigin(node, node) {
+			return walk.unknownIdentity(node)
+		}
+		if walk.met {
+			for _, d := range walk.diagnostics {
+				if sameOrigin(node, d.origin) {
+					return errors.New(d.message)
+				}
+			}
 		}
 		switch any(node) {
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil), (*ResumeDivergenceError)(nil):
@@ -418,6 +427,10 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error) (safe error, fa
 		}
 		return nil
 	})
+	walk.diagnostics = walk.diagnostics[prior:]
+	if walk.met {
+		safe = nil
+	}
 	if problem != nil {
 		return safe, nil, errors.Join(problem, invalid)
 	}
@@ -479,14 +492,15 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if failed, ok := any(node).(*event.ProcessingFailedError); ok {
 		failures = append(failures, failed)
 	}
-	// Once a child fails, causes holds the safe children so far. Each
+	// After a failed child or a repeated recorder failure, causes holds
+	// the safe children so far, with the first failure only. Each
 	// slot, nil included, counts toward the limit, and the children past
 	// it are neither copied nor scanned (ADR 0030 §3).
 	var causes []error
 	for i, child := range next {
 		if walk.budget <= 0 {
 			// The remaining children cannot be inspected, so none is kept.
-			if problem == nil {
+			if causes == nil {
 				causes = slices.Clone(next[:i])
 			}
 			if problem == nil || !walk.exhausted {
@@ -499,21 +513,25 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			walk.budget--
 			continue
 		}
+		before := walk.occurrences
 		cause, matches, issue := inspectBranch(child, path, walk, visit)
 		failures = append(failures, matches...)
-		switch {
-		case issue != nil:
-			if problem == nil {
-				causes = slices.Clone(next[:i])
-			}
+		repeated := walk.occurrences > 1 && walk.occurrences > before
+		if causes == nil && (issue != nil || repeated) {
+			causes = slices.Clone(next[:i])
+		}
+		if causes != nil {
 			causes = append(causes, cause)
+		}
+		if issue != nil {
 			problem = errors.Join(problem, issue)
-		case problem != nil:
-			causes = append(causes, child)
 		}
 	}
 	if problem != nil {
 		return errors.Join(causes...), nil, problem
+	}
+	if walk.allowance != 0 && !sameOrigin(node, node) {
+		return nil, nil, walk.unknownIdentity(node)
 	}
 	// Probe the methods used for classification and refusal text only
 	// after the children are safe to keep without their parent (ADR 0027 §6).
@@ -559,7 +577,33 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		}
 	}
 	_ = node.Error()
+	// Inspect every occurrence, but keep only the first recorder failure
+	// and rebuild wrappers that also carried another copy (ADR 0027 §6).
+	if walk.occurrences > 1 && sameError(node, walk.target) {
+		return nil, failures, nil
+	}
+	if causes != nil {
+		return errors.Join(causes...), failures, nil
+	}
 	return node, failures, nil
+}
+
+// sameOrigin also recognizes a slice by its type, bounds and first
+// element. Empty slices and zero-size elements can share an address
+// without sharing an origin (docs/manual/engine.md, "Apply error inspection").
+func sameOrigin(a, b error) bool {
+	x := reflect.ValueOf(a)
+	if x.Kind() != reflect.Slice {
+		return sameError(a, b)
+	}
+	y := reflect.ValueOf(b)
+	return x.Type() == reflect.TypeOf(b) && x.Len() > 0 && x.Type().Elem().Size() > 0 &&
+		x.Len() == y.Len() && x.Cap() == y.Cap() && x.Pointer() == y.Pointer()
+}
+
+func (walk *errorWalk) unknownIdentity(node error) error {
+	walk.met = true
+	return walk.report(nil, fmt.Sprintf("journal: %T in the Apply error cannot be inspected because its identity is unknown", node))
 }
 
 // sameError reports whether a and b are the same error value. Values that

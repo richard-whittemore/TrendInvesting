@@ -56,12 +56,12 @@ func TestResumeCountsInspectionFailuresByOrigin(t *testing.T) {
 		at, calls, panics, nils int
 	}{
 		{"joined typed nil", 2, 2, 1, 1},
-		{"joined shared", 2, 3, 1, 0},
+		{"joined shared", 2, 2, 1, 0},
 		{"separate typed nil", 2, 2, 1, 1},
 		{"wrapped typed nil", 2, 2, 1, 1},
-		{"separate shared", 1, 2, 1, 0},
+		{"separate shared", 1, 1, 1, 0},
 		{"separate distinct", 1, 1, 2, 0},
-		{"separate repeated", 2, 3, 1, 0},
+		{"separate repeated", 2, 2, 1, 0},
 		{"nil", 2, 2, 1, 0},
 		{"empty join", 2, 2, 1, 0},
 		{"wrapped", 2, 2, 1, 0},
@@ -123,6 +123,7 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 	for _, tc := range []struct {
 		name, diagnostic string
 	}{
+		{"ceiling", (&journal.EmissionLimitError{Input: "evt-1", Emitted: journal.MaxEmissionsPerInput + 1, Limit: journal.MaxEmissionsPerInput}).Error()},
 		{"flush", errSync.Error()},
 		{"limit", "inspection limit of 1024 errors"},
 		{"stamp", "emission 1 of event evt-1 cannot be journalled"},
@@ -134,6 +135,8 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 				d := &disk{}
 				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 					switch tc.name {
+					case "ceiling":
+						return make([]event.Envelope, journal.MaxEmissionsPerInput+1), errors.Join(m, sibling)
 					case "limit":
 						return nil, errors.Join(m, sibling, leaves(1023))
 					case "stamp":
@@ -148,7 +151,11 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 					if path == "separate" {
 						return nil, sibling
 					}
-					return nil, fmt.Errorf("apply: %w", err)
+					wrapped := fmt.Errorf("apply: %w", err)
+					if tc.name == "ceiling" {
+						return nil, errors.Join(wrapped, m)
+					}
+					return nil, wrapped
 				})
 				err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
 				if !r.Failed() || err == nil {
@@ -191,5 +198,183 @@ func TestResumeKeepsRecordLimitAfterHandlerPanic(t *testing.T) {
 	if !r.Failed() || !errors.As(err, &limit) || strings.Count(err.Error(), limit.Error()) != 1 ||
 		strings.Count(err.Error(), "not recorded again") != 1 || strings.Count(err.Error(), "cannot be inspected") != 1 {
 		t.Fatalf("want record limit, missing input and inspection diagnostic once each, got %v", err)
+	}
+}
+
+type failingSync struct {
+	disk
+	cause error
+}
+
+func (d *failingSync) Sync() error {
+	if d.cause != nil {
+		return d.cause
+	}
+	return d.disk.Sync()
+}
+
+type panicUnwrapWriter struct{ error }
+
+func (panicUnwrapWriter) Unwrap() error { panic("Unwrap") }
+
+// The writer's cause can fail either inspection. Only safe recording
+// evidence may reach a later caller (ADR 0027 §6).
+func TestResumeDropsUnsafeWriterCause(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		want  string
+	}{
+		{"Is", panicIs{errors.New("writer")}, "cannot be inspected"},
+		{"Unwrap", panicUnwrapWriter{errors.New("writer")}, "cannot be unwrapped"},
+	} {
+		for _, path := range []string{"wrapped", "separate"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				d := &failingSync{}
+				log, err := journal.CreateLog(d, testLogHeader())
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.cause = tc.cause
+				r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					return nil, nil
+				}), log, journal.DefaultMaxRecords)
+				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					_, err := r.Apply(ctx, in)
+					if path == "separate" {
+						return nil, nil
+					}
+					return nil, fmt.Errorf("apply: %w", err)
+				})
+				err = journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+				var durability *journal.DurabilityError
+				if _, committed := r.Committed("evt-1"); committed || !r.Failed() || !errors.As(err, &durability) || durability.Input != "evt-1" {
+					t.Fatalf("want failed flush without a commit, got %v", err)
+				}
+				_, again := r.Apply(t.Context(), testEnvelope(2))
+				for _, got := range []error{err, again} {
+					inspectSafely(t, got)
+					if errors.Is(got, tc.cause) || strings.Count(got.Error(), tc.want) != 1 {
+						t.Fatalf("want only safe evidence and one diagnostic, got %v", got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A second wrapper around the same failure must not duplicate the
+// recorder's report or hide an independent cause (ADR 0027 §6).
+func TestResumeCollapsesRepeatedRecorderFailure(t *testing.T) {
+	for _, mode := range []string{"limit", "flush", "divergence"} {
+		t.Run(mode, func(t *testing.T) {
+			d := &disk{}
+			limit := journal.DefaultMaxRecords
+			if mode == "limit" {
+				limit = 0
+			}
+			r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if mode == "divergence" {
+					return []event.Envelope{decisionFor(1, 0)}, nil
+				}
+				return nil, nil
+			}), createLog(t, d), limit)
+			d.failSync = mode == "flush"
+			other := errors.New("handler context")
+			var failure error
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, failure = r.Apply(ctx, in)
+				return nil, errors.Join(failure, fmt.Errorf("wrapped: %w", failure), other)
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if !r.Failed() || failure == nil || !errors.Is(err, failure) || !errors.Is(err, other) ||
+				strings.Count(err.Error(), failure.Error()) != 1 {
+				t.Fatalf("want one recorder failure and handler context, got %v", err)
+			}
+		})
+	}
+}
+
+// The original Apply limit belongs to the recorder even when its
+// diagnostic tail exceeds the resume allowance (ADR 0027 §6).
+func TestResumeKeepsBoundedApplyDiagnostics(t *testing.T) {
+	var children []error
+	for range 8 {
+		children = append(children, &journal.LogReadError{})
+	}
+	for range 1016 {
+		children = append(children, errors.New("leaf"))
+	}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, errors.Join(children...)
+	}), &disk{})
+	err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	if _, committed := r.Committed("evt-1"); committed || !r.Failed() || err == nil {
+		t.Fatal("resume did not stop before commit")
+	}
+	for want, count := range map[string]int{
+		"LogReadError with nil cause":     8,
+		"inspection limit of 1024 errors": 1,
+		"inspection limit of 1032 errors": 1,
+	} {
+		if n := strings.Count(err.Error(), want); n != count {
+			t.Errorf("got %d copies of %q, want %d", n, want, count)
+		}
+	}
+}
+
+type sliceMatcher []int
+
+func (sliceMatcher) Error() string { return "slice matcher" }
+func (m sliceMatcher) Is(error) bool {
+	m[0]++
+	panic("Is")
+}
+
+func TestResumeCountsSliceMatcherOrigins(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		t.Run(fmt.Sprintf("shared=%t", shared), func(t *testing.T) {
+			inner, outer := sliceMatcher{0}, sliceMatcher{0}
+			want := 2
+			if shared {
+				outer, want = inner, 1
+			}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, inner
+			}), &disk{})
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, _ = r.Apply(ctx, in)
+				return nil, outer
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if _, committed := r.Committed("evt-1"); committed || !r.Failed() || err == nil ||
+				strings.Count(err.Error(), "sliceMatcher in the Apply error cannot be inspected") != want ||
+				inner[0] != 1 || outer[0] != 1 {
+				t.Fatalf("calls=%d/%d want %d diagnostics, got %v", inner[0], outer[0], want, err)
+			}
+		})
+	}
+}
+
+type unknownWrapper struct {
+	zeroArr
+	calls *int
+}
+
+func (w unknownWrapper) Unwrap() error {
+	*w.calls++
+	panic("unidentifiable wrapper")
+}
+
+func TestResumeRefusesUnknownErrorIdentity(t *testing.T) {
+	var calls int
+	for _, bad := range []error{zeroArr{}, unknownWrapper{calls: &calls}, sliceMatcher{}} {
+		r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return nil, bad
+		}), &disk{})
+		err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+		if _, committed := r.Committed("evt-1"); committed || !r.Failed() || err == nil || strings.Count(err.Error(), "identity") != 1 || calls != 0 {
+			t.Fatalf("%T: committed=%t failed=%t calls=%d err=%v", bad, committed, r.Failed(), calls, err)
+		}
 	}
 }
