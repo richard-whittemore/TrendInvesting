@@ -464,3 +464,24 @@ func TestAHistoryAfterTheModeReturnsSaysTheEarlierRunsOfThatModeAreLeftOut(t *te
 		t.Fatalf("broken = %v, since = %q, want %q", h.Broken, report.HistorySince(h), want)
 	}
 }
+
+// TestEarlierRunsOfRecoveryRefuseAnEarlierLogHoldingAReconciliationResultAsAnInput:
+// a log that records a reconciliation result as an input is refused (ADR
+// 0019, "Reconciliation evidence is an input; its consequence is a
+// decision"), so as an earlier run it adds nothing to the history: it is
+// the broken link, as an unreadable log is, for the reporter's summary and
+// the page alike (docs/manual/alerts-and-dashboard.md, "Reading the page").
+func TestEarlierRunsOfRecoveryRefuseAnEarlierLogHoldingAReconciliationResultAsAnInput(t *testing.T) {
+	run1 := firstRun(t)
+	run1.Entries = append(run1.Entries, journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: "result:run1", Type: event.ReconciliationResultEventType}})
+	current := inputs("sha256:2", newStream(t).out[0], approvalEnvelope(t, "run2.log", approvalOf("run1.log", run1Hash)))
+	h := report.EarlierRunsOfRecovery("/logs/run2.log", current, func(path string) (journal.Recovery, error) {
+		if path != "/logs/run1.log" {
+			t.Fatalf("%s was read", path)
+		}
+		return run1, nil
+	})
+	if h.Broken == nil || h.Broken.Run != "run2.log" || h.Broken.Previous != "run1.log" || len(h.Earlier) != 0 {
+		t.Fatalf("broken = %+v, earlier = %d; want broken between run2.log and run1.log with no earlier envelopes", h.Broken, len(h.Earlier))
+	}
+}

@@ -76,8 +76,8 @@ func RefuseInputReconciliation(records []journal.Record) error {
 }
 
 // RefuseEntryReconciliation is RefuseInputReconciliation over a log's
-// entries, as JournalAlerts refuses the current log and the dashboard
-// refuses an earlier run's log before its history is read (ADR 0019,
+// entries, as JournalAlerts refuses the current log and EarlierRunsOfRecovery
+// and the dashboard refuse an earlier run's log before its history is read (ADR 0019,
 // "Reconciliation evidence is an input; its consequence is a decision").
 func RefuseEntryReconciliation(entries []journal.Entry) error {
 	for i := range entries {

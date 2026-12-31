@@ -2767,7 +2767,7 @@ log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
 another account's, records a reconciliation result as an input, which the
-page refuses in a current log too, or the approvals loop back on themselves) the history
+page and the reporter refuse in a current log too, or the approvals loop back on themselves) the history
 never costs you an alert or a figure of the current run. The page still shows
 the current run's holdings, engine state, alerts and day's figures; only the
 equity card says "history unavailable: the chain of runs is broken between
