@@ -281,10 +281,12 @@ incident_delivery() {
   echo 'POST /gh/repos/owner/repo/issues' >>"$probe/posts.github"
   # pageRun stamps all three channels, and remindRun uses those stamps
   # (cmd/reporter/unitfailed.go). Keep all four keys even if sent is lost.
-  python3 -I - "$reports/unit-failures.json" "$probe/posts.pages" "$1" "$expected_key" "${2:-operational}" <<'PY'
-from datetime import datetime, timezone
+  # The bad-offset fault stamps them with an out-of-range offset minute that
+  # Python 3.9 normalises to now, so only the stamp's form can refuse it.
+  python3 -I - "$reports/unit-failures.json" "$probe/posts.pages" "$1" "$expected_key" "${2:-operational}" "${fault:-ok}" <<'PY'
+from datetime import datetime, timedelta, timezone
 import hashlib, json, sys, time
-record, pages, unit, key, kind = sys.argv[1:]
+record, pages, unit, key, kind, fault = sys.argv[1:]
 title = f"host: {unit} failed"
 body = f"The unit {unit} is failed now."
 marker = "<!-- ti-alert-key:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
@@ -297,8 +299,11 @@ with open(pages, "w") as log:
         print(json.dumps(row), file=log)
 channels = [name + "|" + key for name in ("ntfy", "pushover", "github-issues")]
 receipt = f"receipt:pushover:-:{int(time.time())}:{kind}|{key}"
+sent = datetime.now(timezone.utc).isoformat()
+if fault == "bad-offset":
+    sent = (datetime.now(timezone.utc) + timedelta(minutes=99)).strftime("%Y-%m-%dT%H:%M:%S+00:99")
 with open(record, "w") as out:
-    json.dump({"keys": channels + [receipt], "sent": dict.fromkeys(channels, datetime.now(timezone.utc).isoformat())}, out)
+    json.dump({"keys": channels + [receipt], "sent": dict.fromkeys(channels, sent)}, out)
 PY
 }
 incident_firing() {
@@ -400,7 +405,7 @@ expiry_case() (
 )
 expiry_case ok || fail "refused a held data failure released at expiry"
 expiry_case slow || fail "refused a slow data job start and hook inside the expiry window"
-for fault in missing paged early removed trailing touched hung timed-out discarded patch label resolved; do
+for fault in missing paged early removed trailing touched hung timed-out discarded patch label resolved lost-times changed-time bad-time bad-offset; do
   if expiry_case "$fault" 2>/dev/null; then fail "accepted invalid expiry: $fault"; fi
 done
 # The next firing must preserve delivery at the hook or on release
@@ -440,7 +445,7 @@ engine_case() (
 )
 for kind in operational capital-safety; do
   engine_case ok "$kind" || fail "refused a valid $kind engine delivery"
-  for fault in discarded patch label resolved lost-times changed-time bad-time; do
+  for fault in discarded patch label resolved lost-times changed-time bad-time bad-offset; do
     if engine_case "$fault" "$kind" 2>/dev/null; then fail "accepted invalid $kind engine recheck: $fault"; fi
   done
 done

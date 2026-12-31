@@ -251,9 +251,10 @@ if not 0 <= time.time() - int(match.group(1)) < 3600:
 
 # pageRun stamps each delivery. With no send time remindRun treats a
 # channel as due immediately (cmd/reporter/unitfailed.go).
+# The offset is bounded here: Python 3.9 normalises +00:99 to a valid instant.
 times = [state["sent"][channel] for channel in sorted(expected)]
 for stamp in times:
-    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)", stamp, re.ASCII):
+    if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", stamp, re.ASCII):
         sys.exit("invalid channel send time")
     at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     if not 0 <= time.time() - at.timestamp() < 3600:
