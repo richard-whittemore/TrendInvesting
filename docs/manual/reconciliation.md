@@ -737,8 +737,10 @@ input gets the reason it failed validation. A valid one is also refused
 and never reaches reconciliation. Its cash remains unexplained, including
 when a pending difference is reconsidered. Leave `--dividends` off.
 
-Both decoders reject amounts that lose precision when read. The Python
-writer can lose digits before either check runs. Before enabling delivery,
+Both decoders reject amounts that lose precision when read. They also
+refuse an amount written with more than 64 characters or with an exponent
+below −400 or above 400. The Python writer can lose digits before either
+check runs. Before enabling delivery,
 verify the writer preserves statement amounts and check precision against
 the first real dividend row at installation. Neither strategy changes
 rules version here. The upgrade that first accepts postings will change
@@ -786,7 +788,14 @@ readable and that the comparison assumes none. They also refuse, in the cash
 and costs ledgers, a time in any form but the reader's own
 (`2026-06-02T04:00:00Z`: no offset, no part second) and a currency that is not
 three capital letters; and, in the cash ledger, a note or an equity before
-basis stated with no value.
+basis stated with no value. The engine, reporter and dashboard also refuse
+the whole cash ledger if a line's `amount` or `equity_before` differs in value
+from its shortest round-trip decimal (for example, `1.0049999999999999`
+would become `1.005`), and the whole costs ledger if a line's `amount` does
+(for example, `1e-400` would become `0`, which on a restatement would cancel
+the cost). A number written with more than 64 characters or with an exponent
+below −400 or above 400 is refused the same way. The reader never writes a
+number longer than 24 characters.
 
 **Numbers already in the Flex files.** The adapter and the engine's file
 decoders apply the same check to each transfer's `amount` and `equity_before`,

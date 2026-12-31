@@ -3,9 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-  # A draft runs the light set; marking it ready (ready_for_review) and every
-  # later push run the full set. No other action starts a run, so an edit to the
-  # title cannot cancel one (docs/development.md, "What CI runs").
+  # Marking a draft ready starts a fresh run even for a docs-only change.
+  # Editing the title cannot cancel a run (docs/development.md, "What CI runs").
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -33,9 +32,9 @@ concurrency:
   cancel-in-progress: false
 
 # Each job that `go` needs also has a concurrency group: a push to a pull
-# request (synchronize) cancels the job for the head it replaced, whose result
-# no merge can use, and marking a draft ready (ready_for_review) cancels its
-# light-set jobs, which the full run repeats on the same head. A reopened pull
+# request (synchronize) cancels unfinished jobs it repeats for the new head.
+# Marking a draft ready (ready_for_review) cancels its
+# light-set jobs, which the ready run repeats on the same head. A reopened pull
 # request's jobs are for the same head, so they have groups of their own, as a
 # run on main has: no event cancels a started job on main. The groups that
 # cancel are not on the whole workflow, since `go` always runs: a cancelled run
@@ -43,21 +42,14 @@ concurrency:
 # the replaced run's `go` fails, which can only hold a merge back
 # (docs/development.md, "Local checks").
 #
-# The full set (go-arm64, marketdata-amd64, the engine and deploy shards
-# and their summaries) runs on main and on pull requests ready for review.
-# A draft runs only the light set and `go`. A draft cannot
-# merge, and its `go` is named `go (draft)`, so no draft's run supplies the
-# required `go` (docs/development.md, "What CI runs").
+# The full set waits for the PR's changed paths. The rule-surface job skips
+# pushes, so each dependent uses a status function to run on main even then.
+# Summaries also check failed or cancelled matrices (docs/development.md, "What CI runs").
 jobs:
   go:
-    # The one check the main-branch ruleset requires, so every gating job
-    # must feed it: a job outside `needs` can fail without blocking a merge.
-    # rule-surface-append-only runs only on a pull request and is skipped on
-    # a push to main, where there is no base to compare against. On a draft the
-    # full set must be skipped and the light set succeed; anywhere else every
-    # job must succeed, so a skipped full-set job fails a pull request that can
-    # merge. The draft decision reads the event, as the full set's conditions
-    # do, never a job's result.
+    # Every gating job must feed this check. A draft cannot supply the required
+    # name. Only drafts and confirmed docs-only PRs may skip the full set.
+    # Only drafts skip deploy (docs/development.md, "What CI runs").
     name: ${{ github.event.pull_request.draft && 'go (draft)' || 'go' }}
     if: always()
     needs:
@@ -85,6 +77,7 @@ jobs:
           RULE_SURFACE_RESULT: ${{ needs.rule-surface-append-only.result }}
           EVENT_NAME: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          DOCS_ONLY: ${{ needs.rule-surface-append-only.outputs.docs_only }}
         run: |
           set -eu
           test "$AMD64_RESULT" = success
@@ -95,23 +88,28 @@ jobs:
             test "$RULE_SURFACE_RESULT" = skipped
           fi
           if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then
+            test "$DEPLOY_RESULT" = skipped
+          else
+            test "$DEPLOY_RESULT" = success
+          fi
+          if test "$EVENT_NAME" = pull_request && { test "$DRAFT" = true || test "$DOCS_ONLY" = true; }; then
             test "$ENGINE_RESULT" = skipped
             test "$COVERAGE_RESULT" = skipped
             test "$ARM64_RESULT" = skipped
             test "$ARM64_ENGINE_RESULT" = skipped
             test "$MARKETDATA_RESULT" = skipped
-            test "$DEPLOY_RESULT" = skipped
-            echo "Full set skipped, draft: it runs when the pull request is marked ready for review."
+            echo "Full set skipped for a draft or docs-only pull request."
           else
             test "$ENGINE_RESULT" = success
             test "$COVERAGE_RESULT" = success
             test "$ARM64_RESULT" = success
             test "$ARM64_ENGINE_RESULT" = success
             test "$MARKETDATA_RESULT" = success
-            test "$DEPLOY_RESULT" = success
           fi
 
   rule-surface-append-only:
+    outputs:
+      docs_only: ${{ steps.changed-paths.outputs.docs_only }}
     concurrency:
       group: ci-rule-surface-append-only-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
@@ -165,6 +163,21 @@ jobs:
           chmod +x /tmp/rule-surface-append-only.sh
           /tmp/rule-surface-append-only.sh FETCH_HEAD
 
+      - name: Classify changed paths
+        id: changed-paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # An empty revision would read the index instead of the base commit
+        # (docs/development.md, "What CI runs").
+        run: |
+          set -euo pipefail
+          result=docs_only=false
+          if [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] && [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then
+            result=$(git show "$BASE_SHA:scripts/ci-jobs/changed_paths.py" | python3 -I -) || result=docs_only=false
+          fi
+          echo "$result" >> "$GITHUB_OUTPUT"
+
   workflow-and-shell-lint:
     concurrency:
       group: ci-workflow-and-shell-lint-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
@@ -208,8 +221,8 @@ jobs:
         run: actionlint
 
   go-arm64:
-    # Full set: skipped on a draft (see the note above the jobs).
-    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+    needs: rule-surface-append-only
+    if: ${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
     concurrency:
       group: ci-go-arm64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
@@ -237,7 +250,8 @@ jobs:
   go-arm64-engine-shard:
     name: go-arm64-engine-shard (${{ matrix.shard }})
     # Each shard gets its own runner and 20-minute timeout (docs/development.md, "Sharded Go tests").
-    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+    needs: rule-surface-append-only
+    if: ${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -278,8 +292,8 @@ jobs:
           retention-days: 1
 
   marketdata-amd64:
-    # Full set: skipped on a draft (see the note above the jobs).
-    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+    needs: rule-surface-append-only
+    if: ${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
     concurrency:
       group: ci-marketdata-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
@@ -311,9 +325,10 @@ jobs:
         run: ./scripts/isolated-tmp/run.sh make marketdata-full-test
 
   deploy-amd64-shard:
+    # Deploy tests also check runbook instructions (docs/development.md, "What CI runs").
     name: deploy-amd64-shard (${{ matrix.shard }})
-    # Full set: skipped on a draft (see the note above the jobs).
-    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+    needs: rule-surface-append-only
+    if: ${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
     strategy:
       fail-fast: false
       matrix:
@@ -361,8 +376,10 @@ jobs:
     concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
-    needs: deploy-amd64-shard
-    # Full set; it still runs when a shard failed or was cancelled.
+    needs:
+      - deploy-amd64-shard
+      - rule-surface-append-only
+    # Check every ready run even if a shard failed or was cancelled (docs/development.md, "What CI runs").
     if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     permissions:
@@ -391,9 +408,11 @@ jobs:
     concurrency:
       group: ci-go-arm64-engine-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
-    needs: go-arm64-engine-shard
+    needs:
+      - go-arm64-engine-shard
+      - rule-surface-append-only
     # Check this attempt even when a shard failed or was cancelled (docs/development.md, "What CI runs").
-    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -482,7 +501,8 @@ jobs:
     name: go-amd64-engine-shard (${{ matrix.shard }})
     # Each race-enabled shard gets a runner so the other packages cannot
     # exhaust its 20-minute timeout (docs/development.md, "Sharded Go tests").
-    if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
+    needs: rule-surface-append-only
+    if: ${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -523,8 +543,8 @@ jobs:
     concurrency:
       group: ci-go-amd64-coverage-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
-    needs: [go-amd64, go-amd64-engine-shard]
-    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
+    needs: [go-amd64, go-amd64-engine-shard, rule-surface-append-only]
+    if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true && needs.rule-surface-append-only.outputs.docs_only != 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -142,6 +142,8 @@ are what this build runs):
    [shadow-replay](shadow-replay.md): a new build re-decides every session
    the server has run, before you approve installing it; those recorded
    under the current rules must match.
+   [CI checks](ci.md) explains which jobs to expect on a pull request
+   and when a skipped job should block a merge.
    [mutation-testing](mutation-testing.md): the weekly run that breaks the
    order path on purpose to find checks no test notices, how to read its
    report and what to do with a survivor.

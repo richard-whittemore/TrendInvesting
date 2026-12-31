@@ -1,0 +1,59 @@
+# CI checks before a merge
+
+On a ready pull request, look for a successful `go` on the latest head.
+A draft's `go (draft)` cannot satisfy that requirement. Marking the draft
+ready starts a new run. CodeQL's separate `Analyze (go)` check still applies.
+
+## When a skipped job is expected
+
+A ready docs-only pull request runs 12 jobs in the CI workflow. The deploy
+tests check instructions in the README and runbooks, including the Gateway
+and remote-access safeguards.
+
+| Job | What it checks |
+|---|---|
+| `go-amd64` | Runs `make check-main-ci`, including the manual and uncovered-branch audits (`manualaudit` and `coverageaudit`). |
+| `workflow-and-shell-lint` | Checks the workflows and shell scripts. |
+| `rule-surface-append-only` | Classifies the changed paths and checks that released rule surfaces are intact. |
+| Seven `deploy-amd64-shard` jobs | Run the complete deploy test suite. |
+| `deploy-amd64` | Requires all seven shards to pass in this attempt. |
+| `go` | Requires the first three checks and `deploy-amd64` to pass and its remaining dependencies to be skipped. |
+
+The engine shards on both architectures, their summaries (including the
+coverage floor), `marketdata-amd64` and `go-arm64` show as skipped.
+Some tests in `go-arm64` read the manual, runbooks, glossary and development
+guide. CI skips that second run on docs-only changes because `go-amd64`
+still runs the same documentation audits. A draft also skips deploy.
+It runs the first three checks and `go (draft)`.
+
+Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
+`docs/`. A filename starting with `README` must be exactly `README.md`
+or, outside `docs/`, exactly `README`. Each file must be a regular,
+non-executable file on each side of the change where it exists.
+The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`
+and any `testdata/` directory. It reserves the top-level names
+`arm64-manifests`, `engine-*.json`, `engine-*.out`, `coverage.out` and
+`coverage.txt` for CI outputs. It also excludes the
+[engine](engine.md), [Momentum](momentum.md) and [shadow replay](shadow-replay.md)
+chapters that engine tests read, plus three runbooks whose paths the tests
+quote (`durable-log.md`, `first-dry-run-day.md` and `first-paper-order.md`).
+It excludes everything under `deploy/etc/engines/`, because an engine test
+reads the configuration templates it finds there. It excludes the
+[IBKR adapter](ibkr-adapter.md) chapter, because adapter tests run shell
+commands printed in it.
+Both names of a moved file count. If any path falls outside these rules
+or the list is empty or uncertain, a ready pull request runs the full
+suite. Every push to `main` runs the full suite.
+
+For workflow changes, review the workflow diff itself. The pull request
+runs its own workflow, including the steps that select and check jobs.
+
+See [What CI runs](../development.md#what-ci-runs) for the full job list.
+
+## What can go wrong, and what the program does then
+
+| What you see | What the program does | What you do |
+| --- | --- | --- |
+| Only `go (draft)` is green | The merge gate still waits for `go`. | Mark the pull request ready and check the new run on the current head. |
+| All jobs run for a documentation edit | CI runs the full set if it cannot confirm every path. | Check both sides of any rename and the changed-paths step in `rule-surface-append-only`. Let the full run finish. |
+| `go` fails after a job skipped unexpectedly or a shard failed | The gate blocks the merge. A partial rerun may lack shards for the current attempt. | Inspect the failed job on the latest run. After fixing the cause, rerun **all jobs** so the summaries see a complete attempt. |
