@@ -17,11 +17,12 @@ after GRACE seconds), prints what each had written, and exits non-zero
 (docs/development.md, "Ending processes").
 
 CI can run just the other packages (--select rest) or one shard (--select K).
-The coverage job requires every runner's atomic profile and matching shard
-partitions (docs/development.md, "What CI runs").
+Both architectures require matching shard partitions. The amd64 coverage job
+also requires every runner's atomic profile (docs/development.md, "What CI runs").
 
 Usage: run.py --shards N [--select all|rest|K] --shard-package ./cmd/engine [--times FILE] --profile coverage.out -- <go test flags>
        run.py --shards N --merge DIR --attempt A --profile coverage.out
+       run.py --shards N --check-manifests DIR --attempt A
 """
 import argparse
 from decimal import Decimal, InvalidOperation
@@ -159,7 +160,7 @@ def merge_profiles(paths, out, *, required_mode=None):
 
 def require_entries(directory, expected):
     if directory.is_symlink() or not directory.is_dir():
-        raise ShardError(f"missing profile directory {directory}")
+        raise ShardError(f"missing artifact directory {directory}")
     actual = {path.name for path in directory.iterdir()}
     if actual != expected:
         raise ShardError(f"{directory}: missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
@@ -195,18 +196,23 @@ def read_partition(path, shards, selected):
     return groups
 
 
-def merge_directory(directory, shards, attempt, out):
+def check_artifacts(directory, shards, attempt, *, with_profiles):
     """Require one separate artifact per runner from this attempt (docs/development.md, "What CI runs")."""
-    names = ["rest", *(f"engine-{i}" for i in range(1, shards + 1))]
-    prefix = f"go-profile-{attempt}-"
+    names = [f"engine-{i}" for i in range(1, shards + 1)]
+    if with_profiles:
+        names.insert(0, "rest")
+    prefix = f"go-profile-{attempt}-" if with_profiles else f"go-arm64-manifest-{attempt}-"
     require_entries(directory, {prefix + name for name in names})
     profiles = []
     partition = None
-    for k, name in enumerate(names):
+    for k, name in enumerate(names, start=0 if with_profiles else 1):
         folder = directory / (prefix + name)
-        profile = folder / f"{name}.out"
         manifest = folder / f"{name}.json"
-        files = [profile, manifest] if k else [profile]
+        files = [manifest] if k else []
+        if with_profiles:
+            profile = folder / f"{name}.out"
+            files.append(profile)
+            profiles.append(profile)
         require_entries(folder, {path.name for path in files})
         for path in files:
             if path.is_symlink() or not path.is_file():
@@ -216,8 +222,7 @@ def merge_directory(directory, shards, attempt, out):
             if partition is not None and groups != partition:
                 raise ShardError(f"{manifest}: partition differs from shard 1")
             partition = groups
-        profiles.append(profile)
-    merge_profiles(profiles, out, required_mode="mode: atomic")
+    return profiles
 
 
 def rest_parallelism(cpus, shards):
@@ -357,24 +362,35 @@ def main(argv):
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--select", default="all", metavar="all|rest|K")
     mode.add_argument("--merge", type=Path, metavar="DIR")
+    mode.add_argument("--check-manifests", type=Path, metavar="DIR")
     p.add_argument("--attempt", type=int)
     p.add_argument("--shard-package")
-    p.add_argument("--profile", required=True)
+    p.add_argument("--profile")
     p.add_argument("--times", type=Path, metavar="FILE")
     p.add_argument("flags", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
     flags = [f for f in a.flags if f != "--"]
     if a.shards < 1:
         raise ShardError("--shards must be at least 1")
+    if a.check_manifests is not None:
+        if a.attempt is None or a.attempt < 1:
+            raise ShardError("--check-manifests requires a positive --attempt")
+        if flags or a.shard_package or a.times or a.profile is not None:
+            p.error("--check-manifests takes only --shards and --attempt")
+        check_artifacts(a.check_manifests, a.shards, a.attempt, with_profiles=False)
+        return 0
+    if a.profile is None:
+        p.error("--profile is required for tests and --merge")
     if a.merge is not None:
         if a.attempt is None or a.attempt < 1:
             raise ShardError("--merge requires a positive --attempt")
         if flags or a.shard_package or a.times:
             p.error("--merge takes only --profile, --shards and --attempt")
-        merge_directory(a.merge, a.shards, a.attempt, a.profile)
+        profiles = check_artifacts(a.merge, a.shards, a.attempt, with_profiles=True)
+        merge_profiles(profiles, a.profile, required_mode="mode: atomic")
         return 0
     if a.attempt is not None:
-        p.error("--attempt requires --merge")
+        p.error("--attempt requires --merge or --check-manifests")
     if not a.shard_package:
         p.error("--shard-package is required for tests")
     selected = None

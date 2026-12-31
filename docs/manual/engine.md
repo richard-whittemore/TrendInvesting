@@ -1076,6 +1076,26 @@ The same checks apply on replay.
   these cases the writer refuses every later input before the strategy
   sees it, even a valid approval.
 
+The resume tests use synthetic logs flushed through input 3 with no stop
+marker. An unchanged copy and a copy rewritten without changes both
+replay byte for byte. Changing only `standing[0].orders_unknown` from
+false to true in the first state produces a different log. With its
+payload hash, record chain and commits rebuilt, that copy recovers cleanly
+and matches a fresh run whose test builder wrote the changed value.
+
+With the original builder, replay reports a divergence at input 2.
+The state is second in the first bar's group for dry Boost and third
+in the approval group for paper Momentum, after the acceptance decision.
+The new log holds only the configuration. The engine never opens the
+socket, sends a decision, installs a journal or adds a stop marker.
+Input 3 reaches neither the handler nor the builder. The direct test
+also checks that the replay cursor still points to input 3. All source
+logs keep their original bytes.
+
+This comparison happens group by group after the new log is created.
+The earlier state check required by [ADR 0030 §4](../adr/0030-engine-written-state.md)
+is still pending. For a real restart, follow [the restart procedure](restart.md).
+
 The first-reply tests use synthetic inputs for dry Boost and paper
 Momentum. They compare the complete reply with the writer on and off,
 including the payload hash and final newline. The log and journal keep
