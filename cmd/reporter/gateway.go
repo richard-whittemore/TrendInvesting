@@ -350,15 +350,22 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	// Every write, including the session cursor's, saves the corrected
 	// clocks (docs/manual/server.md, "After a clock step").
-	recorded := false
+	// stateNote is set by the first failed save; each session notice sent
+	// after it says the state could not be saved (deliverNoted; ADR 0019,
+	// "Alerting": a page is never withheld, and a state that cannot be saved
+	// is said).
+	recorded, stateNote := false, ""
 	record := func() error {
 		state := h
 		state.delivered = deliveredOf(seen, sent, keepRefused(repeats, refused), nil)
 		raw, err := json.Marshal(state)
-		if err != nil {
-			return err
+		if err == nil {
+			err = writeAtomic(path, raw)
 		}
-		if err := writeAtomic(path, raw); err != nil {
+		if err != nil {
+			if stateNote == "" {
+				stateNote = stateNotWritten
+			}
 			return err
 		}
 		recorded = true
@@ -367,7 +374,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	// Notice faults must not prevent logout detection or recovery (server.md,
 	// "When another login takes the Gateway's session").
-	retErr = errors.Join(retErr, target.sessionNotices(&h, ev.sessions, !skipped && ev.sessionErr == nil, host, senders, setAside, seen, sent, repeats, now, record))
+	retErr = errors.Join(retErr, target.sessionNotices(&h, ev.sessions, !skipped && ev.sessionErr == nil, host, senders, setAside, seen, sent, repeats, now, record, func() string { return stateNote }))
 	scope := target.scope(host)
 	key := report.GatewayKey(scope)
 	observed, escalation := sent[channelKey("observed", key)], sent[channelKey("escalation", key)]
@@ -434,9 +441,13 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			h.Resolving = false
 			return errors.Join(retErr, record())
 		}
-		resolveErr := resolveAndForget(key, senders, setAside, seen, sent, repeats, now)
-		h.Resolving = deliveredAnywhere(seen, key)
-		return errors.Join(retErr, resolveErr, record())
+		// The close waits on a save of the cleared start with the phone
+		// records forgotten and Resolving set while a close is pending: left
+		// on disk, that state re-resolves on a logged-in Gateway and, on a
+		// new logout, pages the phones afresh (alerts-and-dashboard.md, "How
+		// an issue closes").
+		settle := func() { h.Resolving = deliveredAnywhere(seen, key) }
+		return errors.Join(retErr, closeDurably(key, senders, setAside, seen, sent, repeats, now, settle, record))
 	}
 	if h.Since == nil {
 		t := now

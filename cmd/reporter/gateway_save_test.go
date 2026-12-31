@@ -328,7 +328,10 @@ func TestGatewayLateSaveOfIneligibleDelivery(t *testing.T) {
 }
 
 // A failed rebase cannot resolve a journal outage or suppress its due
-// reminder. A completed login still resolves it (server.md, "The Gateway is logged out").
+// reminder. A completed login resolves it only once a save holds the
+// forget, so with every save failing it closes nothing and a later firing
+// closes it (server.md, "The Gateway is logged out"; alerts-and-dashboard.md,
+// "How an issue closes").
 func TestGatewayBaselineSaveDuringJournalOutage(t *testing.T) {
 	for _, recovered := range []bool{true, false} {
 		name := "unresolved logout"
@@ -360,8 +363,15 @@ func TestGatewayBaselineSaveDuringJournalOutage(t *testing.T) {
 				t.Fatalf("missing state save error: %v", err)
 			}
 			if recovered {
+				if len(p.alerts) != 1 || len(p.resolutions) != 0 {
+					t.Fatalf("after login: pages=%d resolutions=%v, want no close on unsaved state", len(p.alerts), p.resolutions)
+				}
+				failStateWrites(t, nil)
+				if err := gatewaySaveStep(t, g, path, tuesday(10, 15), nil, p); err != nil {
+					t.Fatal(err)
+				}
 				if len(p.alerts) != 1 || len(p.resolutions) != 1 || p.resolutions[0] != report.GatewayKey("synthetic") {
-					t.Fatalf("after login: pages=%d resolutions=%v", len(p.alerts), p.resolutions)
+					t.Fatalf("after a working save: pages=%d resolutions=%v", len(p.alerts), p.resolutions)
 				}
 				return
 			}

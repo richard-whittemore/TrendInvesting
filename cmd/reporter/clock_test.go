@@ -951,3 +951,55 @@ func TestAPassingCheckDropsTheRecordOfAChannelNoLongerConfigured(t *testing.T) {
 		t.Errorf("the record of a channel no longer configured was kept: %s", raw)
 	}
 }
+
+// A failed save in the clock step never withholds the clock page: the page
+// goes, marked, and the step returns the error (ADR 0019, "Alerting": a page
+// is never withheld, and a state that cannot be saved is said).
+func TestAClockPageIsDeliveredWhenThePruneSaveFails(t *testing.T) {
+	now := t0.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	expired := channelKey(receiptChannel("pushover", "synthetic-receipt", now.Add(-24*time.Hour)), "other-alert")
+	writeClockState(t, path, []string{expired}, &report.ClockCheck{At: now.Add(-10 * time.Minute), Output: clockFailure}, 1)
+	assertMarkedClockPage(t, path, now)
+}
+
+func TestAClockPageIsDeliveredWhenTheCheckSaveFails(t *testing.T) {
+	now := t0.Add(time.Hour)
+	t.Run("a failing check pages", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		writeClockState(t, path, nil, &report.ClockCheck{At: now.Add(-10 * time.Minute), Output: clockFailure}, 1)
+		assertMarkedClockPage(t, path, now)
+	})
+	t.Run("a passing check closes nothing", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		writeClockState(t, path, clockDeliveredKeys(), &report.ClockCheck{At: now.Add(-10 * time.Minute), Output: clockFailure}, 2)
+		ntfy, tracker := clockSenders()
+		check := newStandInCheck(t)
+		d := newDurableDisk(t, path)
+		d.failTemp = func() bool { return true }
+		if _, err := clockStep(path, check.path(), syntheticHost, []sender{ntfy, tracker}, nil, func() time.Time { return now }, time.Hour); err == nil {
+			t.Fatal("want the failed save reported")
+		}
+		if len(tracker.resolutions) != 0 {
+			t.Fatalf("resolved %v on an unsaved check", tracker.resolutions)
+		}
+	})
+}
+
+// assertMarkedClockPage runs a failing check with every state write failing
+// and wants the clock page on ntfy, marked, and the failed write returned.
+func assertMarkedClockPage(t *testing.T, path string, now time.Time) {
+	t.Helper()
+	ntfy, tracker := clockSenders()
+	check := newStandInCheck(t)
+	check.fail(clockFailure)
+	d := newDurableDisk(t, path)
+	d.failTemp = func() bool { return true }
+	_, err := clockStep(path, check.path(), syntheticHost, []sender{ntfy, tracker}, nil, func() time.Time { return now }, time.Hour)
+	if err == nil || !strings.Contains(err.Error(), "write state") {
+		t.Fatalf("got %v, want the failed write", err)
+	}
+	if len(ntfy.alerts) != 1 || !strings.HasPrefix(ntfy.alerts[0].Title, report.StateNotSavedTitle) {
+		t.Fatalf("ntfy pages %+v, want one marked clock page", ntfy.alerts)
+	}
+}

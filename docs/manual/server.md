@@ -2054,7 +2054,9 @@ urgent one-shot goes to every channel at once, at any hour, and resolves
 itself immediately after delivery. It cannot wait for session-near because it
 resolves at once. Channels that take delivery are resolved even while another
 channel is set aside; the notice stays pending until that channel returns and
-takes delivery.
+takes delivery. A failed save of the reporter's state no longer holds a notice
+back: it goes with a title starting "Reporter state not saved." and may repeat
+at the next firing.
 
 To look at the account, use the dashboard, or use a separate IBKR username
 for the app with access to the account. Keep the Gateway's username for the
