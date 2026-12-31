@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -290,12 +291,18 @@ func TestApplyErrorRejectsUnsafeSharedBranches(t *testing.T) {
 	for range 62 {
 		deep = fmt.Errorf("wrap: %w", deep)
 	}
+	// Neither value can be found again by identity: one is not comparable
+	// and the other does not equal itself, so rejection goes by type.
+	noIdentity := sliceAsPanics{0}
+	nan := nanAsPanics{price: math.NaN(), calls: new(int)}
 	for _, tc := range []struct {
 		name string
 		err  error
 		want string
 	}{
 		{"wrapped_as", errors.Join(parent, parent, sibling), "cannot be inspected"},
+		{"non_comparable_as", errors.Join(noIdentity, noIdentity, sibling), "cannot be inspected"},
+		{"nan_as", errors.Join(nan, nan, sibling), "cannot be inspected"},
 		{"unwrap", errors.Join(single, single), "cannot be unwrapped"},
 		{"multi_unwrap", errors.Join(multi, multi), "cannot be unwrapped"},
 		{"expanded", expanded, "exceeds inspection limit of 1024 errors"},
@@ -316,14 +323,103 @@ func TestApplyErrorRejectsUnsafeSharedBranches(t *testing.T) {
 			}
 			_, later := r.Apply(t.Context(), testEnvelope(2))
 			for _, refusal := range []error{err, later} {
-				var failed *event.ProcessingFailedError
-				_ = errors.As(refusal, &failed)
+				if p := processingFailureAsPanic(refusal); p != nil {
+					t.Fatalf("refusal kept an unsafe matcher: %v", p)
+				}
 				if tc.name == "wrapped_as" && (!errors.Is(refusal, sibling) ||
 					errors.Is(refusal, parent) || errors.Is(refusal, matcher)) {
 					t.Fatalf("lost sibling or kept unsafe wrapper: %v", refusal)
 				}
+				if (tc.name == "non_comparable_as" || tc.name == "nan_as") && !errors.Is(refusal, sibling) {
+					t.Fatalf("lost independent sibling: %v", refusal)
+				}
 			}
 		})
+	}
+}
+
+// sliceAsPanics has no comparable identity. Its shared counter lets the
+// first As probe pass and panics on every later one.
+type sliceAsPanics []int
+
+func (sliceAsPanics) Error() string { return "non-comparable handler" }
+
+func (e sliceAsPanics) As(target any) bool {
+	if _, ok := target.(**event.ProcessingFailedError); ok {
+		e[0]++
+		if e[0] > 1 {
+			panic("second As")
+		}
+	}
+	return false
+}
+
+// nanAsPanics is comparable but never equal to itself.
+type nanAsPanics struct {
+	price float64
+	calls *int
+}
+
+func (nanAsPanics) Error() string { return "NaN handler" }
+
+func (e nanAsPanics) As(target any) bool {
+	if _, ok := target.(**event.ProcessingFailedError); ok {
+		*e.calls++
+		if *e.calls > 1 {
+			panic("second As")
+		}
+	}
+	return false
+}
+
+// evenAsPanics passes odd-numbered As probes and panics on even ones.
+type evenAsPanics struct {
+	error
+	calls int
+}
+
+func (e *evenAsPanics) As(target any) bool {
+	if _, ok := target.(**event.ProcessingFailedError); ok {
+		e.calls++
+		if e.calls%2 == 0 {
+			panic("even As")
+		}
+	}
+	return false
+}
+
+// processingFailureAsPanic reports a panic from the caller-side
+// errors.As probe a refusal must survive.
+func processingFailureAsPanic(err error) (p any) {
+	defer func() { p = recover() }()
+	var failed *event.ProcessingFailedError
+	_ = errors.As(err, &failed)
+	return nil
+}
+
+// A matcher rejected while resume classifies the handler error stays
+// rejected when the recorder's own failure is inspected again, even if
+// that later probe passes (ADR 0027 §6, ADR 0030 §3).
+func TestResumeKeepsMatcherRejectedBeforeReinspection(t *testing.T) {
+	sibling := errors.New("sibling")
+	matcher := &evenAsPanics{error: errors.New("handler")}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), errors.Join(matcher, sibling)
+	}), &disk{})
+	err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	_, later := r.Apply(t.Context(), testEnvelope(2))
+	var divergence *journal.ResumeDivergenceError
+	if !errors.As(err, &divergence) || divergence.Input != "evt-1" {
+		t.Fatalf("want resume divergence, got %v", err)
+	}
+	for _, refusal := range []error{err, later} {
+		if p := processingFailureAsPanic(refusal); p != nil {
+			t.Fatalf("refusal kept a rejected matcher: %v", p)
+		}
+		if !r.Failed() || errors.Is(refusal, matcher) || !errors.Is(refusal, sibling) ||
+			!strings.Contains(refusal.Error(), "cannot be inspected") {
+			t.Fatalf("want sibling and diagnostic without the matcher, got %v", refusal)
+		}
 	}
 }
 

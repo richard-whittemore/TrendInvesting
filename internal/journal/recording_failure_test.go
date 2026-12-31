@@ -733,8 +733,9 @@ func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
 			var first *journal.ResumeDivergenceError
 			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
 				!strings.Contains(err.Error(), "emission 1 of event evt-1 cannot be journalled") ||
-				!strings.Contains(err.Error(), "event source is required") || !strings.Contains(err.Error(), want) {
-				t.Fatalf("lost indexed stamp failure: %.350v", err)
+				!strings.Contains(err.Error(), "event source is required") || !strings.Contains(err.Error(), want) ||
+				strings.Count(err.Error(), "inspection limit") != 1 {
+				t.Fatalf("want indexed stamp failure and one limit diagnostic: %.350v", err)
 			}
 		})
 	}

@@ -1491,7 +1491,11 @@ occurrence toward that limit. Each slot in a list returned by `Unwrap`
 counts, even a nil slot. Inspection stops at the limit without copying
 the remaining list. A diagnostic replaces a typed nil or an unsafe error.
 If one visit fails, the recorder removes every occurrence of that error
-and its enclosing wrappers. It keeps independent causes it can inspect
+and its enclosing wrappers. An error that cannot be compared, or that
+does not equal itself (for example one holding a NaN price), is removed
+together with every other error of its type. A custom `As` that reports
+a resume divergence or durability failure but supplies none also counts
+as a failed visit. The recorder keeps independent causes it can inspect
 safely.
 
 None of these failures releases decisions. The group stays out of the
@@ -1623,10 +1627,13 @@ either limit therefore replays. Beyond the allowance, replay stops and
 reports the applicable limit of 1032 errors or 72 levels. It puts a disk
 failure or an indexed stamp error ahead of the handler's error so the
 limit cannot hide the recording problem.
-Replay reports the recorder's failure first and the handler's separate
-error second, even if the handler reports a different mismatch. If replay
-cannot safely inspect the handler's error, it stops and reports the
-inspection problem in that error's place.
+Replay reports the recorder's failure first, once, and the handler's
+separate error second, even if the handler reports a different mismatch
+or wraps the recorder's failure more than once. If replay cannot safely
+inspect the handler's error, it stops and reports the inspection problem
+in that error's place, once. An error that fails inspection there stays
+removed from the recorder's own failure, even if it passes when that
+failure is checked again.
 
 The recorder identifies the first difference by decision ID and group
 position, counting the input as position 1. For example, if replay

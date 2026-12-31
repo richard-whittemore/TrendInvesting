@@ -362,6 +362,35 @@ type errorWalk struct {
 	// reached only through As, outside the returned chain (ADR 0030 §3).
 	nodes []error
 	end   []int
+
+	// unsafe holds the rejection keys of errors whose own methods failed.
+	// A later walk of the same failure is given it, so a probe that
+	// passes there cannot restore them (ADR 0027 §6, ADR 0030 §3).
+	unsafe map[any]bool
+}
+
+// markUnsafe records that node's own methods failed inspection.
+func (walk *errorWalk) markUnsafe(node error) {
+	if walk.unsafe == nil {
+		walk.unsafe = make(map[any]bool)
+	}
+	walk.unsafe[rejectionKey(node)] = true
+}
+
+// rejectionKey names an error for rejection: the value itself when ==
+// finds it again, otherwise its type. A value that is not comparable, or
+// does not equal itself as with a NaN field, is rejected together with
+// every error of its type, failing closed (ADR 0030 §3).
+func rejectionKey(node error) any {
+	if v := reflect.ValueOf(node); v.Comparable() && v.Equal(reflect.ValueOf(node)) {
+		return node
+	}
+	return reflect.TypeOf(node)
+}
+
+// rejectedIn reports whether set holds node by identity or by type.
+func rejectedIn(set map[any]bool, node error) bool {
+	return set[reflect.TypeOf(node)] || set[rejectionKey(node)]
 }
 
 // inspectApplyError checks every recorder's failure chain before exemptions
@@ -415,25 +444,36 @@ func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe err
 
 	// A later occurrence can invalidate an earlier one. Drop every
 	// enclosing wrapper without calling Unwrap again. For values without
-	// comparable identity, fail closed by type (ADR 0030 §3).
+	// identity, fail closed by type (rejectionKey, ADR 0030 §3).
 	rejected := make(map[any]bool)
 	for i, node := range walk.nodes {
 		if walk.end[i] == 0 {
-			if reflect.ValueOf(node).Comparable() {
-				rejected[node] = true
-			} else {
-				rejected[reflect.TypeOf(node)] = true
-			}
+			rejected[rejectionKey(node)] = true
 		}
 	}
 	var kept []error
+	var alias []bool
 	if problem == nil {
+		// The recorder failure goes first, once: every Unwrap-reachable
+		// alias of it moves there too.
 		kept = append(kept, walk.target)
-		walk.end[target] = -walk.end[target]
+		alias = make([]bool, len(walk.nodes))
+		for i := target; i < len(walk.nodes); {
+			switch end := walk.end[i]; {
+			case end < 0: // As-only match, outside the returned chain.
+				i = -end
+			case reflect.ValueOf(walk.nodes[i]).Comparable() && any(walk.nodes[i]) == any(walk.target):
+				alias[i] = true
+				walk.end[i] = -end
+				i = end
+			default:
+				i++
+			}
+		}
 	}
 	nextBad := len(walk.nodes)
 	for i, node := range slices.Backward(walk.nodes) {
-		if problem == nil && i == target || rejected[reflect.TypeOf(node)] || reflect.ValueOf(node).Comparable() && rejected[node] {
+		if problem == nil && alias[i] || rejectedIn(rejected, node) {
 			nextBad = i
 		}
 		if walk.end[i] > nextBad {
@@ -494,6 +534,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if reflect.ValueOf(node).Comparable() && slices.Contains(path, node) {
 		return nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
 	}
+	if rejectedIn(walk.unsafe, node) {
+		return nil, fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
+	}
 	as, hasAs := any(node).(interface{ As(any) bool })
 	is, hasIs := any(node).(interface{ Is(error) bool })
 	path = append(path, node)
@@ -502,6 +545,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	}
 	next, err := unwrapNode(node)
 	if err != nil {
+		walk.markUnsafe(node)
 		return nil, err
 	}
 	if failed, ok := any(node).(*event.ProcessingFailedError); ok {
@@ -535,6 +579,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	// after the children are safe to keep without their parent (ADR 0027 §6).
 	defer func() {
 		if recover() != nil {
+			walk.markUnsafe(node)
 			failures = nil
 			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
 		}
@@ -543,12 +588,22 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		is.Is(ErrProcessingFailed)
 	}
 	if hasAs {
+		// A stop match without a result cannot be classified, so it is
+		// rejected like a nil processing failure (ADR 0027 §6).
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
-		if as.As(&divergence) && divergence != nil {
+		if as.As(&divergence) {
+			if divergence == nil {
+				walk.markUnsafe(node)
+				return nil, fmt.Errorf("journal: %T in the Apply error cannot be inspected: its As reports a nil %T", node, divergence)
+			}
 			walk.firstStop = min(walk.firstStop, index)
 		}
-		if as.As(&durability) && durability != nil {
+		if as.As(&durability) {
+			if durability == nil {
+				walk.markUnsafe(node)
+				return nil, fmt.Errorf("journal: %T in the Apply error cannot be inspected: its As reports a nil %T", node, durability)
+			}
 			walk.firstStop = min(walk.firstStop, index)
 		}
 		var failed *event.ProcessingFailedError

@@ -3,6 +3,8 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -286,5 +288,86 @@ func TestResumeRestoresDifferenceDiscardedDuringInspection(t *testing.T) {
 	if !errors.As(got, &difference) || difference != first || strings.Count(got.Error(), first.Error()) != 1 ||
 		!strings.Contains(got.Error(), "inspection depth") {
 		t.Fatalf("want first difference once and depth diagnostic, got %v", got)
+	}
+}
+
+// nilMatch reports a successful As for one target type but leaves the
+// result nil.
+type nilMatch struct {
+	error
+	target reflect.Type
+}
+
+func (m nilMatch) As(target any) bool { return reflect.TypeOf(target) == m.target }
+
+// A custom As that claims a divergence or durability match without
+// supplying one cannot be classified, so resume stops (ADR 0027 §6).
+func TestResumeErrorRejectsNilCustomStopMatch(t *testing.T) {
+	for _, target := range []any{new(*ResumeDivergenceError), new(*DurabilityError)} {
+		name := reflect.TypeOf(target).Elem().String()
+		handler := nilMatch{errors.New("ordinary"), reflect.TypeOf(target)}
+		t.Run("matching_replay/"+name, func(t *testing.T) {
+			var r Recorder
+			got := r.resumeError(event.Envelope{ID: "evt-1"}, handler)
+			if got == nil || !strings.Contains(got.Error(), "cannot be inspected") || errors.Is(got, handler) {
+				t.Fatalf("want an inspection diagnostic without the handler, got %v", got)
+			}
+		})
+		t.Run("competing_recorder/"+name, func(t *testing.T) {
+			first := &ResumeDivergenceError{Input: "evt-1", Reason: "first difference"}
+			r := Recorder{failed: errors.Join(first), divergence: first}
+			got := r.resumeError(event.Envelope{ID: "evt-1"}, errors.Join(handler, r.failed))
+			var difference *ResumeDivergenceError
+			if !errors.As(got, &difference) || difference != first || errors.Is(got, handler) ||
+				strings.Count(got.Error(), first.Error()) != 1 || !strings.Contains(got.Error(), "cannot be inspected") {
+				t.Fatalf("want recorder difference once and a diagnostic, got %v", got)
+			}
+		})
+	}
+}
+
+// Reordering moves every Unwrap-reachable alias of the recorder failure,
+// so its first difference is reported once (ADR 0027 §6).
+func TestResumeErrorMovesEveryAliasOfRecorderFailure(t *testing.T) {
+	first := &ResumeDivergenceError{Input: "evt-1", Reason: "first difference"}
+	other := &ResumeDivergenceError{Input: "handler"}
+	r := Recorder{failed: errors.Join(first), divergence: first}
+	tail := errors.New("tail")
+	handler := errors.Join(other, r.failed, fmt.Errorf("again: %w", r.failed), tail)
+	got := r.resumeError(event.Envelope{ID: "evt-1"}, handler)
+	var difference *ResumeDivergenceError
+	if !errors.As(got, &difference) || difference != first || !errors.Is(got, other) || !errors.Is(got, tail) ||
+		strings.Count(got.Error(), first.Error()) != 1 {
+		t.Fatalf("want recorder difference once before handler causes, got %v", got)
+	}
+}
+
+type nanError struct{ price float64 }
+
+func (nanError) Error() string { return "NaN" }
+
+func TestRejectionKey(t *testing.T) {
+	plain := errors.New("plain")
+	wrapped := fmt.Errorf("wrap: %w", fmt.Errorf("inner: %w", plain))
+	typedNil := (*DurabilityError)(nil)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want any
+	}{
+		{"nil", nil, nil},
+		{"typed_nil", typedNil, typedNil},
+		{"plain", plain, plain},
+		{"wrapped_chain", wrapped, wrapped},
+		{"value", nanError{1}, nanError{1}},
+		{"empty_list", errorList{}, reflect.TypeFor[errorList]()},
+		{"non_comparable", errorList{plain}, reflect.TypeFor[errorList]()},
+		{"nan", nanError{math.NaN()}, reflect.TypeFor[nanError]()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rejectionKey(tc.err); got != tc.want {
+				t.Errorf("rejectionKey(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }

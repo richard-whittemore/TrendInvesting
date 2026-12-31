@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -141,6 +142,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // missing group or a separate handler failure (ADR 0027 §6).
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
+	self := r.failed != nil && reflect.ValueOf(applyErr).Comparable() && any(applyErr) == any(r.failed)
 	applyErr, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem != nil {
 		applyErr = problem
@@ -150,10 +152,11 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		}
 		return nil
 	}
+	var missing error
 	if r.expected != nil {
 		r.expected = nil
 		if r.divergence == nil {
-			missing := &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
+			missing = &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
 			applyErr = errors.Join(missing, applyErr)
 		}
 	}
@@ -168,8 +171,9 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	// A matcher in the recorder's own failure can panic on a second
 	// call. The recorder joins an append failure first, so the safe
 	// prefix kept here holds it, and the first difference is kept
-	// apart from the prefix (ADR 0027 §6).
-	recorder := errorWalk{target: r.divergence, allowance: resumeWrapperAllowance}
+	// apart from the prefix (ADR 0027 §6). Errors rejected above stay
+	// rejected even if a probe passes this time.
+	recorder := errorWalk{target: r.divergence, allowance: resumeWrapperAllowance, unsafe: walk.unsafe}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
 		var divergence error
@@ -177,6 +181,11 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 			divergence = r.divergence
 		}
 		r.failed = errors.Join(divergence, safe, issue)
+		if self {
+			// The handler returned the recorder failure itself, so this
+			// walk has already reported the same inspection failure.
+			applyErr = missing
+		}
 	}
 	if applyErr == nil {
 		return r.failed
