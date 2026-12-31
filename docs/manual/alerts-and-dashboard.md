@@ -2023,7 +2023,8 @@ the alert resolves:
   clock check that passes again, the reporter saves to disk that your phone
   channels have forgotten the page, together with the passing check or the
   login. If that save fails it closes nothing, the firing fails, and a later
-  firing closes the issue. A fault that comes back pages your phone afresh.
+  firing closes the issue. Until then a sounding Pushover emergency is not
+  cancelled either: acknowledge it by hand in the Pushover app. A fault that comes back pages your phone afresh.
   Right after a power cut, a clock fault's new GitHub issue may open only
   after its next all-clear;
 - a broken history at one link whose break changes kind closes the earlier

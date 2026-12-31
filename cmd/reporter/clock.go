@@ -147,8 +147,10 @@ func loadHostClock(path string) (hostClock, error) {
 // incident on each working channel that took it and can close it, and forgets
 // it for every channel, so the next failure pages anew; the one exception is
 // such a channel set aside this run or whose resolve failed, whose record is
-// kept until a run in which it works (resolveAndForget). It returns the check
-// the summary shows, if any.
+// kept until a run in which it works (resolveAndForget). The resolve comes only
+// after a save that holds the forget of the phone records, and a failed save
+// closes nothing (alerts-and-dashboard.md, "How an issue closes"). It returns
+// the check the summary shows, if any.
 func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (_ *report.ClockCheck, retErr error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -380,10 +382,10 @@ func forgetBeforeClose(key string, senders []sender, seen map[string]bool, sent 
 }
 
 // closeDurably closes the alert keyed key only after a save that holds its
-// forget (forgetBeforeClose): settle is called, if set, just ahead of that
-// save and of the save after the close, and a failed save closes nothing, so the incident stays open for a
-// later firing. The close then keeps resolveAndForget's records and is saved
-// (alerts-and-dashboard.md, "How an issue closes").
+// forget (forgetBeforeClose); a failed save closes nothing, so the incident
+// stays open for a later firing. The close then keeps resolveAndForget's
+// records and is saved (alerts-and-dashboard.md, "How an issue closes").
+// Settle, if set, runs just before each of the two saves.
 func closeDurably(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, settle func(), record func() error) error {
 	forgetBeforeClose(key, senders, seen, sent, repeats)
 	if settle != nil {

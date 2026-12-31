@@ -2471,8 +2471,10 @@ a page fails, its title starts “State not saved. Acknowledge by hand.” Ackno
 each Pushover emergency with that warning. The reporter cannot cancel an
 emergency whose receipt it lost. If the Gateway logs in before any delivery
 is saved, you may get no all-clear. An all-clear can itself repeat until a
-save works. If the check also clears an expired Pushover receipt, the
-all-clear waits for that change to be saved. These limits apply to an
+save works. After a completed login, the all-clear (the GitHub issue's close
+and the Pushover cancel) waits for the first save that holds the login: while
+no save works, the issue stays open and a sounding Pushover emergency keeps
+sounding, so acknowledge it in the Pushover app. These limits apply to an
 incident the restart count alone opened as well: if no write of it survives,
 a later page of the same outage can be classed afresh.
 

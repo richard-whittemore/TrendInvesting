@@ -180,9 +180,11 @@ func loadHostGateway(path string) (hostGateway, error) {
 // pages once the time passes gatewayPagesAfter outside a window, and is
 // reminded from each channel's saved delivery after gatewayRemindEvery
 // (or its escalation period, if longer). Unsaved deliveries may repeat
-// at every firing. A completed login newer than the
-// outage's start resolves the page and forgets it, so the next outage pages
-// anew (docs/manual/server.md, "The Gateway is logged out").
+// at every firing. A completed login newer than the outage's start resolves
+// the page and forgets it, so the next outage pages anew (docs/manual/server.md,
+// "The Gateway is logged out"). The resolve comes only after a save that holds
+// the forget of the phone records, and a failed save closes nothing
+// (alerts-and-dashboard.md, "How an issue closes").
 func (target gatewayTarget) step(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policy *pagingPolicy) (retErr error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
