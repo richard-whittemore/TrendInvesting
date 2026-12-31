@@ -1045,7 +1045,7 @@ when the owner supplies the book. Tests replay these starts byte for byte.
 A refused approval leaves both comparisons empty.
 
 Only the configuration remains for replay if the builder stops before
-commit. This happens on a refused first dry bar, a recovered decision
+committing input 2. This happens on a refused first dry bar, a recovered decision
 or an accepted approval that needs a book from an earlier run. The
 builder also stops in these cases.
 
@@ -1063,6 +1063,28 @@ builder also stops in these cases.
   The opening state has no orders to support those references.
 - An incident is still in force. Even with a new book, the builder
   cannot establish what triggered the incident sale.
+
+The Boost opening builder handles only a dry bar or an approval at input 2.
+A fill for an unknown order and a session calendar both reach the builder
+once after Boost refuses them. The recorder stops immediately and reports
+both the original refusal and the construction error. The live journal
+keeps the input and, for the fill, its version 1 refusal mark. A calendar
+has no mark. Neither input commits or gets a reply with decisions.
+
+Even a valid account snapshot, recorded engine state, kill switch setting,
+broker snapshot or margin reading cannot start this writer. If an urgent
+broker snapshot triggers a sale, the live journal keeps the alarm, plan
+and release. The recorder delivers none of them. A failure after counting
+a retirement takes a different path. In a test with an injected counting
+defect, the writer skips construction and the recorder commits the version 2
+failure mark. The writer blocks the next input before Boost sees it.
+
+After a successful opening, a later bar is outside this builder's scope.
+The recorder stops and preserves the committed start for replay.
+Tests interleave two Boost runs and a Boost run with a synthetic Momentum
+writer. Each opening log matches its isolated run byte for byte. Both
+logs can use `account-state:2` because each start has a null predecessor
+and carries only its own strategy's fields.
 
 Other tests still use synthetic account facts to check how the writer
 records inherited sales, Momentum and later inputs.

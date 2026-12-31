@@ -112,6 +112,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   approval lacks a new book with readable cash in `USD`, or if the
   handler already tracks a watched, undecided or rejected order. Even
   a margin reading that left the alarm clear rules out a fresh gate.
+  This builder covers input 2 only. If it cannot build the state,
+  the recorder stops without committing that input or delivering any
+  decisions, even a release triggered by a broker snapshot. Interleaved
+  runs keep separate logs even when both starts use `account-state:2`.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -376,7 +380,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   different inputs. Each later line for the same input and run must add an
   outbox entry or name a set-aside text new to that input.
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
-  why the same checks can also stop `resolve --run-ended`.
+  why the same checks can also stop `resolve --run-ended`. That command
+  also refuses, changing nothing, a pending file that is there but holds
+  no input object (`null` included) or cannot be read as JSON, a
+  pending input whose `type` is not a string or whose run record names
+  an empty run, and a settlement too deeply nested to write or read
+  back; only a missing pending file
+  counts as an input already settled. The line it appends is the one it
+  encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged
