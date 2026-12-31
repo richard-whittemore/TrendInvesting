@@ -1,6 +1,7 @@
 package event
 
 import (
+	"bytes"
 	"math/big"
 	"strconv"
 )
@@ -23,13 +24,32 @@ func DecimalRat(value float64) *big.Rat {
 // (-2.2250738585072014e-308), so a longer token is not one it writes.
 const maxJSONDecimalLength = 64
 
+// maxJSONDecimalExponent bounds the power of ten built by big.Rat even
+// for short tokens. The shortest decimals of finite float64s need only
+// exponents from -324 to 308.
+const maxJSONDecimalExponent = 400
+
 // exactJSONDecimal reports whether raw states the shortest round-trip decimal
 // of the finite value decoded from it, regardless of notation (ADR 0019,
 // "Quantities and unexplained cash residuals both have zero tolerance").
-// A token empty or longer than maxJSONDecimalLength is refused unparsed.
+// Check the token length and exponent magnitude before building either rational.
 func exactJSONDecimal(raw []byte, value float64) bool {
 	if len(raw) == 0 || len(raw) > maxJSONDecimalLength {
 		return false
+	}
+	if e := bytes.IndexAny(raw, "eE"); e >= 0 {
+		// The JSON decoder has checked the syntax. Stop at the first digit
+		// that takes the magnitude over the bound so it cannot overflow.
+		magnitude := 0
+		for i, digit := range raw[e+1:] {
+			if i == 0 && (digit == '+' || digit == '-') {
+				continue
+			}
+			magnitude = magnitude*10 + int(digit-'0')
+			if magnitude > maxJSONDecimalExponent {
+				return false
+			}
+		}
 	}
 	exact, ok := new(big.Rat).SetString(string(raw))
 	return ok && exact.Cmp(DecimalRat(value)) == 0

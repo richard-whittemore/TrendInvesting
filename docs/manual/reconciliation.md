@@ -722,8 +722,10 @@ input gets the reason it failed validation. A valid one is also refused
 and never reaches reconciliation. Its cash remains unexplained, including
 when a pending difference is reconsidered. Leave `--dividends` off.
 
-Both decoders reject amounts that lose precision when read. The Python
-writer can lose digits before either check runs. Before enabling delivery,
+Both decoders reject amounts that lose precision when read. They also
+refuse an amount written with more than 64 characters or with an exponent
+below −400 or above 400. The Python writer can lose digits before either
+check runs. Before enabling delivery,
 verify the writer preserves statement amounts and check precision against
 the first real dividend row at installation. Neither strategy changes
 rules version here. The upgrade that first accepts postings will change
@@ -775,8 +777,9 @@ the whole cash ledger if a line's `amount` or `equity_before` differs in value
 from its shortest round-trip decimal (for example, `1.0049999999999999`
 would become `1.005`), and the whole costs ledger if a line's `amount` does
 (for example, `1e-400` would become `0`, which on a restatement would cancel
-the cost). A number written in more than 64 characters is refused the same
-way; the reader never writes one longer than 24.
+the cost). A number written with more than 64 characters or with an exponent
+below −400 or above 400 is refused the same way. The reader never writes a
+number longer than 24 characters.
 
 **A ledger that is not UTF-8 text (built 2026-12-16).** The Flex reader
 refuses a cash ledger, a costs ledger or a dividends file holding a byte that

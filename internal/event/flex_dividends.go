@@ -104,12 +104,13 @@ type flexDividendLineRow struct {
 // (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
 // what the reader never writes: a field stated twice is refused even when
 // both agree, and so are a time not in flexStampLayout, the first second
-// of the year 1, Go's zero time, and an amount whose stated decimal value
-// differs from the shortest round-trip decimal of the float64 it decodes to
-// (dividendAmount, DecimalRat, ADR 0019): 1.00 is read, 0.1000000000000000055
-// is refused. A
-// dividend and its withholding are two records, never netted here (ADR 0019,
-// amended 2026-12-12). A row's first record is under its own ID, and each
+// of the year 1, Go's zero time, and an amount outside the length or
+// exponent bounds of exactJSONDecimal. Within those bounds the amount must
+// equal the shortest round-trip decimal of the float64 it decodes to
+// (dividendAmount, DecimalRat, ADR 0019). It reads 1.00 and refuses
+// 0.1000000000000000055. A dividend and its withholding are two records,
+// never netted here (ADR 0019, amended 2026-12-12).
+// A row's first record is under its own ID, and each
 // restatement after it is numbered in turn, so an ID written twice is refused
 // whether or not its figure changed. The file is refused whole, naming the
 // line, when one line is not so, and when it does not end with a whole line:

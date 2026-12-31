@@ -78,10 +78,15 @@ func (p DividendPayload) record(id string, version uint32) (int, error) {
 }
 
 // A dividendAmount retains the stated decimal through the float64 boundary
-// (ADR 0019). A nonzero correction rounded to zero would reverse the row.
+// (ADR 0019, "signed Flex dividend postings"). Both the dividends file and
+// account.dividend refuse amount tokens longer than 64 bytes. A nonzero
+// correction rounded to zero would reverse the row.
 type dividendAmount float64
 
 func (a *dividendAmount) UnmarshalJSON(raw []byte) error {
+	if len(raw) > maxJSONDecimalLength {
+		return fmt.Errorf("dividend amount exceeds %d characters", maxJSONDecimalLength)
+	}
 	var amount float64
 	if err := json.Unmarshal(raw, &amount); err != nil {
 		return fmt.Errorf("dividend amount: %w", err)
