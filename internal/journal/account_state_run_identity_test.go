@@ -197,16 +197,14 @@ func checkStateRunIdentity(t *testing.T) {
 			assertEntries(t, source.Entries(), joined(prior, group))
 			location := fmt.Sprintf("journal: event %s at input %d: strategy.account.state at emission %d: ",
 				step.in.ID, step.in.Sequence, tc.index)
-			diagnostic := func(err error, _ string) bool {
-				for _, detail := range tc.diagnostics {
-					if !hasStampCause(err, "", location+detail) {
-						return false
-					}
-				}
-				return true
+			var want []string
+			for _, detail := range tc.diagnostics {
+				want = append(want, location+detail)
 			}
-			source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic,
-				location+strings.Join(tc.diagnostics, " and "))
+			diagnostic := func(err error, _ string) bool {
+				return exactStateError(err, step.err, want...)
+			}
+			source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic, strings.Join(want, "\n"))
 		})
 	}
 }
