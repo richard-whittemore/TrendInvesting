@@ -666,3 +666,53 @@ func TestASummaryNoticeOpenFromAnEarlierBuildIsNotHeld(t *testing.T) {
 	}
 	b.want(t, "after the upgrade", noticeTitle, true)
 }
+
+// A Flex alert whose GitHub delivery an earlier reporter build kept for its
+// close, with no held-close mark and no observed clock, as that build's
+// resolve left it when GitHub was set aside or its close failed, fails on
+// GitHub when it fires again instead of counting the old issue as this
+// incident's delivery (alerts-and-dashboard.md, "How an issue closes"; ADR
+// 0019, "Alerting").
+func TestAFlexCloseKeptByAnEarlierBuildIsHeldAfterTheUpgrade(t *testing.T) {
+	for _, alert := range []string{"reading", "token stage"} {
+		t.Run(alert, func(t *testing.T) {
+			key, title := benchAlertKey("reading"), readingTitle
+			var b *resolveBench
+			var recur func()
+			if alert == "reading" {
+				b, _, recur = heldCloseBench(t, "reading")
+			} else {
+				key, title = string(report.KindFlexExpiry)+":boost:urgent:2026-10-29", "Flex token expires"
+				b = newResolveBench(t, "")
+				b.startReader(t)
+				b.reading(t)
+				config := b.settings["TI_REPORTER_CONFIG"]
+				writeFileT(t, config, "TI_FLEX_EXPIRY_BOOST=2026-10-29\n")
+				b.fire(t, 0, false)
+				b.want(t, "first incident", title, true)
+				writeFileT(t, config, "TI_FLEX_EXPIRY_BOOST=2027-12-31\n")
+				restore := b.loseSavesAfterClose(t)
+				b.fire(t, 1, true)
+				restore()
+				b.want(t, "lost final save", title, false)
+				recur = func() { writeFileT(t, config, "TI_FLEX_EXPIRY_BOOST=2026-10-29\n") }
+			}
+			b.editState(t, func(seen map[string]bool, sent map[string]time.Time) {
+				if !seen[channelKey(issuesChannel, key)] {
+					t.Fatal("the bench kept no GitHub delivery")
+				}
+				delete(seen, channelKey(heldCloseChannel, key))
+				delete(sent, channelKey("observed", key))
+			})
+			recur()
+			out, err := b.fireErr(t, 2)
+			if err == nil || !strings.Contains(err.Error(), heldCloseFailure) {
+				t.Fatalf("recurrence error = %v, want the held close named; log %q", err, out)
+			}
+			b.want(t, "recurrence", title, false)
+			if !keeps(t, b.state, key) {
+				t.Fatal("the kept close's GitHub record was dropped")
+			}
+		})
+	}
+}

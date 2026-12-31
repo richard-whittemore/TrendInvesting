@@ -52,6 +52,7 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 		if a.Severity == report.Routine {
 			channels = slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { return s.name() == "pushover" })
 		}
+		markKeptFlexClose(a.Key, seen, sent)
 		channels, held := skipHeldClose(channels, a.Key, heldClose(a.Key, seen))
 		if held != nil {
 			failures = append(failures, held)

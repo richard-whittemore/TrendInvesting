@@ -615,11 +615,27 @@ const heldCloseFailure = "fired again while the close of its earlier GitHub issu
 // incident's, kept by forget only for its close: the delivery is on record
 // and forget marked it held (heldCloseChannel). No clock is consulted, so a
 // clock step or a missing delivery time cannot move a delivery in or out of
-// the hold, and a state saved before the mark existed holds nothing, as no
-// earlier build held a close (alerts-and-dashboard.md, "How an issue
-// closes"; ADR 0019, "Alerting").
+// the hold. A state saved before the mark existed holds only the Flex
+// closes markKeptFlexClose finds; a summary notice it saved is the open
+// notice's own (alerts-and-dashboard.md, "How an issue closes"; ADR 0019,
+// "Alerting").
 func heldClose(key string, seen map[string]bool) bool {
 	return seen[channelKey(issuesChannel, key)] && seen[channelKey(heldCloseChannel, key)]
+}
+
+// markKeptFlexClose marks held a Flex alert's GitHub delivery that has
+// neither the held-close mark nor an observed clock, called before the
+// firing sets that clock. Every build sets a Flex alert's observed clock
+// when it is first sent and drops it only when the alert ends, so such a
+// delivery is an ended incident's that an earlier build kept for its close
+// when GitHub was set aside or the close failed. Marking it fails the
+// recurrence closed on GitHub while every other channel is still sent the
+// alert (alerts-and-dashboard.md, "How an issue closes"; ADR 0019,
+// "Alerting": a page is never withheld).
+func markKeptFlexClose(key string, seen map[string]bool, sent map[string]time.Time) {
+	if seen[channelKey(issuesChannel, key)] && sent[channelKey("observed", key)].IsZero() {
+		seen[channelKey(heldCloseChannel, key)] = true
+	}
 }
 
 // skipHeldClose is senders without the GitHub channel, and that channel's

@@ -2080,9 +2080,12 @@ The reason for closing an issue depends on the alert.
   saved; this incident is not on GitHub until that close is saved`, and
   the summary notice is also shown in the unit's output. The reporter
   marks the kept delivery as held in its state file when the alert ends,
-  so a clock step never changes which delivery is held, and a delivery
+  so a clock step never changes which delivery is held. A delivery
   saved by a reporter version without the mark is the open incident's
-  own, not a held one. The kept delivery is left as it is, also while GitHub is left out or set aside, so once
+  own, not a held one, except a Flex alert's GitHub delivery saved with
+  no record that the alert is open: that version kept it for the close
+  of an ended incident, so it is held too, and the recurrence fails on
+  GitHub while every other channel is still sent it. The kept delivery is left as it is, also while GitHub is left out or set aside, so once
   the alert ends again a firing that reaches GitHub closes the old issue
   as above; the incident after that opens its own issue. Read the phone
   alert and the journal for the incident meanwhile;
