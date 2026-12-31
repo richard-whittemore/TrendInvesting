@@ -1,9 +1,11 @@
 package journal_test
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -101,6 +103,8 @@ func checkStateInputBinding(t *testing.T) {
 		bindingCase{"type/error", "input type mismatch", bar, nil, 1, closeType},
 		bindingCase{"type/earlier", "input type mismatch", interleaved, []int{1, 3, 4}, 1, barType},
 		bindingCase{"sequence/error", "input sequence mismatch", bar, nil, 1, staleSequence},
+		bindingCase{"sequence/earlier_bar_error", "input sequence mismatch", bar, []int{1}, 1, staleSequence},
+		bindingCase{"sequence/earlier_ordinary_refusal", "input sequence mismatch", refusedStatus, []int{1}, 1, staleSequence},
 		bindingCase{"sequence/earlier", "input sequence mismatch", interleaved, []int{1, 3, 4}, 3, staleSequence},
 	)
 	for _, tc := range cases {
@@ -143,8 +147,28 @@ func checkStateInputBinding(t *testing.T) {
 			assertEntries(t, source.Entries(), joined(prior, group))
 			want := fmt.Sprintf("journal: event %s at input %d: strategy.account.state at emission %d: %s",
 				step.in.ID, step.in.Sequence, tc.index, tc.diagnostic)
-			diagnostic := func(err error, _ string) bool { return hasStampCause(err, "", want) }
+			diagnostic := func(err error, _ string) bool {
+				return exactStateError(err, step.err, want)
+			}
 			source.checkRejectedEmissions(t, steps, dropState, decisions, prior, group, matchingPrefix, diagnostic, want)
 		})
 	}
+}
+
+// Strip the engine and retry wrappers, then require the original Apply
+// error and only the expected state problems in order (ADR 0030 §§2–4).
+func exactStateError(err, applyErr error, problems ...string) bool {
+	for errors.Unwrap(err) != nil {
+		err = errors.Unwrap(err)
+	}
+	for _, problem := range problems {
+		if !hasStampCause(err, "", problem) {
+			return false
+		}
+	}
+	want := strings.Join(problems, "\n")
+	if applyErr != nil {
+		want = applyErr.Error() + "\n" + want
+	}
+	return err != nil && err.Error() == want
 }

@@ -16,6 +16,7 @@ if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
 import relay
+import test_loop
 import test_relay
 
 
@@ -396,6 +397,87 @@ class OwnerLinkTests(unittest.TestCase):
         with self.assertRaisesRegex(relay.ResolveRefused, "does not match"):
             relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
         self.assertEqual(self.files(), before)
+
+    def test_run_ended_retry_refuses_an_id_another_settlement_lists_in_its_outbox(self):
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting):
+                self.pending = relay.PendingInput(str(self.folder / f"pending-{waiting}"))
+                original, journal, outbox, retirement = self.queued_retirement()
+                outbox._write([dict(retirement, schema_version=True)])
+                Path(self.pending.lock_path).touch()
+                with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
+                    with self.assertRaisesRegex(OSError, "disk full"):
+                        relay.resolve_run_ended(self.pending, original["id"], "fresh", journal, today=self.today,
+                                                set_aside_malformed=True)
+                [first] = self.pending.run_ended()
+                copy = dict(id=original["id"], event_type=original["type"], schema_version=1,
+                            event_time=original["recorded_at"], payload={})
+                other = dict(first, input={"id": "session:9"}, outbox=[copy])
+                del other["set_aside"]
+                self.pending.record_run_ended(other)
+                if not waiting:
+                    self.pending.clear()
+                before = self.files()
+                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                    relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today,
+                                            set_aside_malformed=True)
+                for part in (self.pending.run_ended_path, "line 1", "line 2", original["id"]):
+                    self.assertIn(part, str(caught.exception))
+                self.assertEqual(self.files(), before)
+
+    def test_run_ended_retry_with_a_new_report_appends_one_line_and_a_further_retry_none(self):
+        site = test_loop.LoopTests()
+        self.addCleanup(site.doCleanups)
+        site.setUp()
+        second, damaged = site.damaged_retirement_left_by_the_first_run(lambda e: e.update(schema_version=True))
+        self.folder = Path(site.dir.name)
+        pending = relay.PendingInput(site.pending)
+        outbox = relay.Outbox(site.pending + relay.OUTBOX_SUFFIX)
+        Path(pending.lock_path).touch()
+        earlier = dict(id="ibkr:execution.order.lifecycle:early", event_type=relay.LIFECYCLE_TYPE,
+                       schema_version=2, event_time="2026-10-16T20:00:01Z",
+                       payload=test_relay.lifecycle_payload("tw-paper-1", "submitted"))
+        late = dict(earlier, id="ibkr:execution.order.lifecycle:late", event_time="2026-10-16T20:00:02Z",
+                    payload=test_relay.lifecycle_payload("tw-paper-1", "canceled"))
+
+        def settle():
+            relay.resolve_run_ended(pending, "session:1", "fresh", str(second.path), today=self.today,
+                                    set_aside_malformed=True)
+
+        outbox.append(earlier)
+        with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                settle()
+        self.assertIn(earlier, outbox.load())
+        self.assertEqual(pending.run_ended()[0]["unsent"], ["tw-paper-1"])
+        pending.mark("tw-paper-1", relay.SENT)
+        outbox.append(late)
+        with mock.patch.object(relay.PendingInput, "clear", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                settle()
+        first, retry = pending.run_ended()
+        self.assertEqual([first["outbox"], retry["outbox"]], [[earlier], [late]])
+        self.assertEqual(retry["unsent"], [])
+        self.assertNotIn("set_aside", retry)
+        self.assertEqual(outbox.load(), [])
+        self.assertIsNotNone(pending.load())
+        self.assertEqual(json.loads(Path(outbox.set_aside_path).read_bytes()), [damaged])
+        before = self.files()
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting), mock.patch("sys.stdout", new_callable=io.StringIO) as printed:
+                self.assertEqual(relay.main(site.set_aside_args(second), today=self.today), 0)
+                self.assertEqual(printed.getvalue().count("set aside outbox entry order-retired:tw-paper-1"), 1)
+                self.assertEqual(printed.getvalue().count(relay.mask_account_numbers(first["set_aside"][0])), 1)
+                self.assertIsNone(pending.load())
+                self.assertIsNone(pending.run_of())
+                self.assertEqual(outbox.load(), [])
+                after = self.files()
+                if waiting:
+                    for path in (pending.run_ended_path, outbox.set_aside_path):
+                        self.assertEqual(after[Path(path).name], before[Path(path).name])
+                else:
+                    self.assertEqual(after, before)
+                before = after
 
     def test_run_ended_refuses_repeated_pending_fields_before_recording(self):
         for field in ("id", "session"):

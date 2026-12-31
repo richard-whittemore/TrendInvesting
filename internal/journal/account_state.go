@@ -16,11 +16,11 @@ import (
 // AccountStateWriter is the handler capability NewAccountStateRecorder
 // requires for state and refusal mark checks, including on resume (ADR 0030
 // §§1, 3). NewDurableRecorder refuses an outer handler that implements it.
-// On marked inputs a ProcessingFailedError must name the input's ID and
-// type. A v1 mark must record the exact Apply error text for an ordinary
-// refusal with state or a plain stopping refusal, and the ProcessingFailedError
-// text for a typed stopping refusal. A counted failure's v2 mark must record
-// the underlying cause (ProcessingFailedError.Err).
+// Every ProcessingFailedError must name the input's ID and type, even
+// without a mark. A v1 mark must record the exact Apply error text for
+// an ordinary refusal with state or a plain stopping refusal, and the
+// ProcessingFailedError text for a typed stopping refusal. A counted
+// failure's v2 mark must record the underlying cause (ProcessingFailedError.Err).
 type AccountStateWriter interface {
 	replay.Handler
 	WritesAccountState()
@@ -50,6 +50,9 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, 
 	if !r.writesAccountState {
 		return nil
 	}
+	if mismatch := checkFailureInput(in, failures); mismatch != nil {
+		return mismatch
+	}
 	if len(r.entries) == 0 && in.Sequence == 1 && in.Type == event.TargetWeightConfigurationEventType {
 		return checkNoConclusion(group)
 	}
@@ -60,9 +63,6 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, 
 		var failed *event.ProcessingFailedError
 		if len(failures) > 0 {
 			failed = failures[0]
-			if mismatch := checkFailureInput(in, failures); mismatch != nil {
-				return mismatch
-			}
 		}
 		return checkFatalGroup(group, failed, applyErr, stampErr)
 	}
@@ -327,8 +327,8 @@ func missingFinalState(in event.Envelope) error {
 	return fmt.Errorf("journal: event %s at input %d is missing final %s decision", in.ID, in.Sequence, event.AccountStateEventType)
 }
 
-// On marked inputs, all failures must name the input and agree on refusal.
-// The first inspected match supplies the mark reason (ADR 0030 §3).
+// All failures must name the input and agree on refusal. On marked
+// inputs the first inspected match supplies the mark reason (ADR 0030 §3).
 func checkFailureInput(in event.Envelope, failures []*event.ProcessingFailedError) error {
 	for _, failed := range failures {
 		if failed.InputID != in.ID || failed.InputType != in.Type {
@@ -531,10 +531,11 @@ func unwrapNode(node error) (next []error, err error) {
 	return nil, nil
 }
 
-// checkFatalGroup rejects a group unless its only mark is the input's
-// final decision with the original reason and no account state appears
-// anywhere (ADR 0030 §3). A stopping refusal keeps the refusal text and
-// a counted failure keeps the underlying cause, even for a broker observation.
+// checkFatalGroup requires the final mark's ID, version and reason to
+// match the input and its outcome (ADR 0030 §3). No earlier mark or
+// account state is allowed. If failed is nil, the plain stopping refusal
+// takes its reason from the Apply error. Otherwise pass the first validated
+// failure for its refusal text or, for a counted input, its underlying cause.
 // Pass the marked input first and preserve any stamp error. A stamped
 // prefix alone can never satisfy the check.
 func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyErr, stampErr error) error {

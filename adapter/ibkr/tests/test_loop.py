@@ -50,7 +50,7 @@ import outbox_guard
 from outbox_guard import WhileRunningRefused
 from relay import OUTBOX_FIELDS, RUN_ENDED
 from delivery import DELIVERED_SUFFIX, run_name
-from masking import mask_account_numbers
+from masking import mask_account_numbers, mask_accounts
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
 from urgent_snapshot import ID_SUFFIX
 from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport, UnrecognisedOrderReport
@@ -3263,8 +3263,8 @@ class LoopTests(unittest.TestCase):
                     loop.close()
                 self.assertTrue(loop.conn is None or loop.conn.needs_reconciliation)
 
-    def left_waiting_by_the_first_run(self, input_id, commits):
-        """The first run (engine.log) stops before the adapter has its reply to input_id; then a fresh run is approved."""
+    def crash_awaiting_reply(self, input_id, commits):
+        """The first run (engine.log) stops before the adapter has its reply to input_id."""
         loop = self.loop(engine=Unanswered(self.engine, commits=commits))
         self.fake.on_place = self.fake.accept
         loop.start()
@@ -3274,7 +3274,193 @@ class LoopTests(unittest.TestCase):
             loop.step()
         loop.close()
         self.assertEqual(PendingInput(self.pending).load()["id"], input_id)
+
+    def left_waiting_by_the_first_run(self, input_id, commits):
+        """A fresh run is approved while the first run's input still awaits its reply."""
+        self.crash_awaiting_reply(input_id, commits)
         return self.fresh_run("engine.log", "run-2.log")
+
+    def test_a_pending_input_a_settlement_names_is_never_replayed_to_the_run_now_running(self):
+        # Inject contradictory evidence, not a supported restart: a resume
+        # can only continue the latest run (ADR 0027, the restart model).
+        for case in ("run-record", "committed", "different-payload", "listed-entry", "drain-after-hold",
+                     "damaged-refused"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "drain-after-hold":
+                    self.left_awaiting_after_a_stop()
+                    fake, loop = self.restarted_with_a_withheld_order_due_read(1)
+                    engine = self.engine
+                    received = len(engine.received)
+                    loop.start()
+                    self.assertEqual(len(engine.received), received + 1)
+                    self.assertFalse(loop.ready())
+                    self.assertEqual(fake.placed, [])
+                else:
+                    self.crash_awaiting_reply("session:" + ACCOUNT + ":" + "x" * 64, commits=case == "committed")
+                    engine = LoggedEngine.resumed(self.engine_log, Path(self.dir.name) / "resumed.log")
+                    fake = self.fake
+                    loop = self.loop(engine=engine, engine_log=str(engine.path))
+
+                pending = loop.pending
+                waiting = pending.load()
+                ident = waiting["id"]
+                [queued] = [e for e in loop.outbox.load() if e["id"] == ident]
+                if case == "listed-entry":
+                    self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy()), [queued])
+                elif case == "different-payload":
+                    changed = dict(queued, payload=dict(queued["payload"], instrument_ids=["QQQ"]))
+                    self.settle_as_resolve_does(self.envelope_of(loop, changed))
+                else:
+                    self.settle_as_resolve_does(waiting)
+                if case == "damaged-refused":
+                    Path(pending.refused_path).write_bytes(b"not JSON")
+
+                # The held start already asked once. Only the replay after
+                # the settlement appeared must be stopped (docs/manual/redelivery.md).
+                before = saved_evidence(pending, loop.outbox, loop.delivery)
+                received, placed = len(engine.received), len(fake.placed)
+                with self.removals_watched() as spies, self.assertRaises(HandoverRecordInvalid) as caught:
+                    if case == "drain-after-hold":
+                        self.settle(loop)
+                    else:
+                        loop.start()
+                message = str(caught.exception)
+                shown = relay_module._shown_id(ident)
+                if case == "run-record":
+                    self.assertEqual(len(shown), 64)
+                summary = "input {} is in .run-ended: replay stopped.".format(shown)
+                warning = summary + " " + outbox_guard._CHECK_PENDING
+                stop = outbox_guard._do_not_edit(pending, loop.outbox, loop.delivery)
+                self.assertEqual(message, warning + " " + stop + ", " + pending.run_path)
+                self.assertNotIn("\n", message)
+                self.assertNotIn(ACCOUNT, message)
+                self.assertNotIn("resolve --run-ended", message)
+                self.assertNotIn(".refused", message)
+                line = "adapter stopped: {}: {}".format(type(caught.exception).__name__, mask_accounts(message, ACCOUNT))
+                self.assertIn(warning, line[:300])
+                spies["exchange"].assert_not_called()
+                self.assertEqual(saved_evidence(pending, loop.outbox, loop.delivery), before)
+                self.assertIn(queued, loop.outbox.load())
+                self.assertEqual(len(engine.received), received)
+                self.assertEqual(len(fake.placed), placed)
+                loop.close()
+
+    def assert_replay_stopped(self, loop, reason):
+        pending = loop.pending
+        before = saved_evidence(pending, loop.outbox, loop.delivery)
+        with self.removals_watched() as spies, self.assertRaises(HandoverRecordInvalid) as caught:
+            loop.start()
+        spies["exchange"].assert_not_called()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(self.fake.placed, [])
+        self.assertEqual(saved_evidence(pending, loop.outbox, loop.delivery), before)
+        stop = outbox_guard._do_not_edit(pending, loop.outbox, loop.delivery)
+        self.assertEqual(str(caught.exception), "{}: replay stopped. {} {}, {}".format(
+            reason, outbox_guard._CHECK_PENDING, stop, pending.run_path))
+
+    def test_a_pending_id_with_a_lone_surrogate_is_never_replayed(self):
+        # Go reads the lone surrogate as the replacement character in the
+        # settled ID (docs/manual/redelivery.md, "What can go wrong").
+        for settled in ("event-\ufffd", None):
+            with self.subTest(settled=settled):
+                self.setUp()
+                loop = self.loop()
+                entry = self.unjudged_copy("event-\ud800")
+                self.save_pending_entry(loop, entry)
+                loop.outbox.append(entry)
+                if settled is not None:
+                    self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy(settled)))
+                self.assert_replay_stopped(loop, "pending input ID must be nonempty UTF-8 text")
+
+    def test_a_lone_surrogate_in_any_settled_input_or_listed_id_stops_replay(self):
+        for case in ("input", "listed", "after-match"):
+            with self.subTest(case=case):
+                self.setUp()
+                loop = self.loop()
+                entry = self.unjudged_copy("event-\ufffd")
+                self.save_pending_entry(loop, entry)
+                loop.outbox.append(entry)
+                first = entry if case == "after-match" else self.unjudged_copy("other")
+                self.settle_as_resolve_does(self.envelope_of(loop, first))
+                damaged = self.unjudged_copy("event-\udfff")
+                if case == "listed":
+                    self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy()),
+                                                [self.unjudged_copy("listed"), damaged])
+                else:
+                    self.settle_as_resolve_does(self.envelope_of(loop, damaged))
+                self.assert_replay_stopped(loop, "ID in .run-ended is not valid UTF-8 text")
+
+    def assert_drain_stopped_for_invalid_id(self, loop, entry):
+        self.assertIsNone(loop.pending.load())
+        before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
+        with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
+            spies["exchange"].side_effect = AssertionError("the drain tried to exchange an unchecked ID")
+            loop.step()
+        for spy in spies.values():
+            spy.assert_not_called()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(self.fake.placed, [])
+        self.assertEqual(saved_evidence(loop.pending, loop.outbox, loop.delivery), before)
+        self.assertIn(entry, loop.outbox.load())
+        stop = outbox_guard._do_not_edit(loop.pending, loop.outbox, loop.delivery)
+        self.assertEqual(str(caught.exception),
+                         "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: " + stop)
+
+    def test_a_lone_surrogate_in_the_outbox_id_stops_the_drain_without_a_pending_input(self):
+        loop = self.loop()
+        entry = self.unjudged_copy("event-\ud800")
+        settled = self.envelope_of(loop, self.unjudged_copy("event-\ufffd"))
+        self.started_behind(loop, [settled], entry)
+        self.assert_drain_stopped_for_invalid_id(loop, entry)
+
+    def test_a_lone_surrogate_in_any_settled_input_or_listed_id_stops_the_drain(self):
+        for case in ("input", "listed"):
+            with self.subTest(case=case):
+                self.setUp()
+                loop = self.loop()
+                entry = self.unjudged_copy("event-\ufffd")
+                damaged = self.unjudged_copy("event-\udfff")
+                if case == "input":
+                    self.started_behind(loop, [self.envelope_of(loop, damaged)], entry)
+                else:
+                    # Even an exact match must stay queued until all IDs are safe
+                    # (docs/manual/redelivery.md, "What can go wrong").
+                    self.started_behind(loop, [self.envelope_of(loop, entry)], entry, listed=[damaged])
+                self.assert_drain_stopped_for_invalid_id(loop, entry)
+
+    def test_replay_refuses_an_empty_or_non_string_pending_id_before_looking_it_up(self):
+        loop = self.loop()
+        loop.start()
+        waiting = self.save_pending_entry(loop, self.unjudged_copy())
+        for ident in ("", 7, []):
+            with self.subTest(ident=ident):
+                loop.pending.save(dict(waiting, id=ident))
+                with self.assertRaisesRegex(HandoverRecordInvalid, "pending input ID must be nonempty UTF-8 text"):
+                    loop._settle_waiting()
+
+    def test_an_interrupted_settlement_under_a_fresh_run_still_stops_as_an_earlier_runs_input(self):
+        second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        pending = PendingInput(self.pending)
+        received, placed = len(second.received), len(self.fake.placed)
+
+        def settle():
+            relay_module.resolve_run_ended(pending, "session:1", "a fresh run", str(second.path), today=SESSION)
+
+        with mock.patch.object(Outbox, "strike_all", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                settle()
+        self.assertEqual([s["input"]["id"] for s in pending.run_ended()], ["session:1"])
+        self.assertEqual(pending.load()["id"], "session:1")
+        loop = self.loop(engine=second, engine_log=second.path)
+        with self.assertRaisesRegex(EarlierRunInput, "resolve --run-ended"):
+            loop.start()
+        loop.close()
+        settle()
+        self.assertIsNone(pending.load())
+        self.assertEqual(len(pending.run_ended()), 1)
+        self.assertEqual(len(second.received), received)
+        self.assertEqual(len(self.fake.placed), placed)
 
     def test_an_earlier_runs_uncommitted_input_stops_a_fresh_run_for_a_person_and_is_never_sent_to_it(self):
         self.filled_under_the_first_run()
@@ -5927,17 +6113,19 @@ class LoopTests(unittest.TestCase):
         envelope.update(stated)
         return envelope
 
-    def settle_as_resolve_does(self, settled_input, listed=()):
+    def settle_as_resolve_does(self, settled_input, listed=(), run="run-0"):
         """One .run-ended line in the shape resolve --run-ended writes, settling settled_input with listed behind it."""
         PendingInput(self.pending).record_run_ended({
-            "input": settled_input, "refused": RUN_ENDED, "reason": "a fresh run", "run": "run-0",
+            "input": settled_input, "refused": RUN_ENDED, "reason": "a fresh run", "run": run,
             "unsent": [], "outbox": list(listed), "at": "2026-10-17T13:30:00+00:00", "session_date": "2026-10-17"})
 
     def started_behind(self, loop, settled_inputs, queued, ahead=(), listed=()):
-        """Fixture B: a line per settled input (and, with listed, one more listing those copies behind an input of
-        another ID), ahead then queued in the outbox; then loop is started, which no start rule refuses."""
-        for settled in settled_inputs:
-            self.settle_as_resolve_does(settled)
+        """Fixture B: a line per settled input, each under its own run (and, with listed, one more listing those
+        copies behind an input of another ID), ahead then queued in the outbox; then loop is started."""
+        # Its own run each: a same-run repeat adding nothing is refused when
+        # read (docs/manual/redelivery.md, "Who runs the commands").
+        for i, settled in enumerate(settled_inputs):
+            self.settle_as_resolve_does(settled, run="run-{}".format(i))
         if listed:
             self.settle_as_resolve_does(self.envelope_of(loop, self.unjudged_copy("cost:ahead")), listed)
         for entry in (*ahead, queued):
@@ -6117,21 +6305,23 @@ class LoopTests(unittest.TestCase):
             self.assert_kept_unsent(loop, base["id"], watched=[record.path])
             self.assertEqual(loop.delivery._tracking, tracking)
 
-        # Every line settling the ID as its input must match, in any order.
-        for differing in ("first", "last"):
-            with self.subTest(differing=differing):
+        # Lines that settle the ID as different inputs, or list it behind
+        # another input as well, stop the start before any drain: the reader
+        # refuses the file (docs/manual/redelivery.md, "Who runs the commands").
+        for name, lines, listed in (("differing first", [base, changed], ()), ("differing last", [changed, base], ()),
+                                    ("also listed, the listed copy the same", [base], [changed]),
+                                    ("also listed, the input line the same", [changed], [base])):
+            with self.subTest(refused_when_read=name):
                 self.setUp()
                 loop = self.loop()
-                # base's line differs from the queued copy; changed's matches it.
-                lines = [self.envelope_of(loop, base), self.envelope_of(loop, changed)]
-                self.started_behind(loop, lines if differing == "first" else lines[::-1], changed)
-                self.assert_kept_unsent(loop, base["id"])
-
-        with self.subTest("also listed: the input line differs, the listed copy is the same"):
-            self.setUp()
-            loop = self.loop()
-            self.started_behind(loop, [self.envelope_of(loop, base)], changed, listed=[changed])
-            self.assert_kept_unsent(loop, base["id"])
+                with self.removals_watched() as spies, self.assertRaises(HandoverRecordInvalid) as caught:
+                    self.started_behind(loop, [self.envelope_of(loop, e) for e in lines], changed, listed=listed)
+                self.assertIn(".run-ended line", str(caught.exception))
+                self.assertIn(relay_module._shown_id(base["id"]), str(caught.exception))
+                self.assertEqual([s for s in spies.values() if s.call_args_list], [])
+                self.assertEqual(loop.outbox.load(), [changed])
+                self.assertEqual(self.engine.received, [])
+                self.assertEqual(self.fake.placed, [])
 
         # A restart keeps it: the next selection of the unchanged copy is
         # refused again, nothing struck between.
@@ -6191,19 +6381,17 @@ class LoopTests(unittest.TestCase):
                 self.assertEqual([e["type"] for e in second.received], ["operator.run.approved"])
                 self.assertEqual(self.fake.placed, [])
         base = self.unjudged_copy()
-        changed = dict(base, payload={"amount": 2, "waived": False, "note": None})
-        for name, listed in (("two matching input lines", None), ("a matching input, a differing listed copy",
-                                                                  [changed])):
-            with self.subTest(fixture="B", case=name):
-                self.setUp()
-                loop = self.loop()
-                inputs = [self.envelope_of(loop, base)] * (1 if listed else 2)
-                self.started_behind(loop, inputs, base, listed=listed or ())
-                with self.removals_watched() as spies:
-                    loop.step()
-                self.assertEqual([c.args[1:] for c in spies["strike"].call_args_list], [(base["id"],)])
-                self.assertEqual(loop.outbox.load(), [])
-                self.assertEqual(spies["exchange"].call_args_list, [])
+        # A matching input with a differing listed copy is refused when read,
+        # as the changed-copy test's refused_when_read cases show.
+        with self.subTest(fixture="B", case="two matching input lines"):
+            self.setUp()
+            loop = self.loop()
+            self.started_behind(loop, [self.envelope_of(loop, base)] * 2, base)
+            with self.removals_watched() as spies:
+                loop.step()
+            self.assertEqual([c.args[1:] for c in spies["strike"].call_args_list], [(base["id"],)])
+            self.assertEqual(loop.outbox.load(), [])
+            self.assertEqual(spies["exchange"].call_args_list, [])
 
     def test_a_zero_margin_reading_under_a_settled_input_id_is_refused_at_start_before_any_drain(self):
         # The start's margin rules come first (docs/manual/ibkr-adapter.md,

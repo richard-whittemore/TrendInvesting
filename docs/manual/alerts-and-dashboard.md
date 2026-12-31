@@ -175,11 +175,11 @@ write of it survives, a later page of the same outage can be classed afresh.
   applies when the clock steps back and the reporter cannot save the
   corrected start. The default `session` restriction, scheduled IBKR quiet
   periods, restart windows and explicit maintenance holds still apply.
-- If a scheduled window is removed or a reset wait ends early, the
-  escalation delay still counts from the end the reporter saved for that
-  hold, so Pushover can wait up to the delay past the old end. This is a
-  known limitation. Detection grace and each channel's reminder interval
-  still apply.
+- If a scheduled window is removed or a reset wait ends early, the reporter
+  moves the saved end time back to the first check that finds the hold has
+  ended, and a `TI_ESCALATE_AFTER` duration counts afresh from that check.
+  Detection grace, the default `session` restriction, any later window or
+  hold, and each channel's reminder interval still apply.
   After a backward clock step, a delivery time during reset night alone
   cannot waive logout grace. It may belong to an immediate reset notice.
 - If the reporter cannot save the first or replacement restart baseline,
@@ -4079,3 +4079,11 @@ nor that nothing was analysed ("Its log", above).
   `TestCostsAsAShareOfAverageNetLiquidation`.
 - `deploy/rehearse.sh`, which installs the programs in a clean Ubuntu
   container and runs the reporter with its unit's own command line.
+  In the systemd container, the maintenance drill checks that the failure
+  hook succeeds and the reporter refreshes the hold on the same failed
+  data job without notifying anyone. The first firing after the window
+  closes must page ntfy and Pushover and open one GitHub issue. The next
+  firing must send nothing, including no reminder comment. For an engine
+  failure the drill also checks the recorded hold time against the New York
+  session hours. A capital-safety hold fails the drill even if the clock
+  crossed a session boundary while the hook or reporter ran.

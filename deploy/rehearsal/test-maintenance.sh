@@ -37,7 +37,34 @@ expect "early close" capital-safety "$(engine_class 2026-11-27T15:00:00-05:00)"
 expect "nanosecond hold record" capital-safety "$(engine_class 2026-10-30T13:29:59.123456789Z)"
 expect "at 16:00" operational "$(engine_class 2026-10-30T16:00:00-04:00)"
 expect "crossing 05:30" retry "$(engine_class 2026-10-30T05:29:59-04:00 2026-10-30T09:29:59Z 2026-10-30T05:30:00-04:00)"
+expect "crossing 05:30 after a valid hold" retry "$(engine_class --held 2026-10-30T09:29:59Z 2026-10-30T05:29:59-04:00 2026-10-30T05:30:00-04:00)"
+expect "a stale hold cannot turn two near readings into a retry" capital-safety "$(engine_class --held 2026-10-30T09:29:59Z 2026-10-30T05:30:00-04:00 2026-10-30T05:30:01-04:00)"
+if engine_class --held 2026-10-30T09:30:00Z 2026-10-30T05:29:59-04:00 2026-10-30T05:30:01-04:00 >"$work/out" 2>&1; then
+  fail "a capital-safety hold was lost to a boundary retry"
+fi
+grep -q 'capital-safety hold' "$work/out" || fail "did not identify the forbidden hold"
+expect "weekend beyond calendar" operational "$(engine_class 2099-01-04T15:00:00Z)"
+expect "before hours beyond calendar" operational "$(engine_class 2099-01-05T10:29:59Z)"
+expect "after hours beyond calendar" operational "$(engine_class 2099-01-05T21:00:00Z)"
 if engine_class 2099-01-05T15:00:00Z >"$work/out" 2>&1; then fail "accepted an unavailable NYSE calendar"; fi
+grep -q 'NYSE calendar unavailable' "$work/out" || fail "did not identify the unavailable calendar"
+for bad in nonsense 2026-10-30T09:30:00; do
+  if engine_class "$bad" >"$work/out" 2>&1; then fail "accepted invalid reading $bad"; fi
+  if grep -q 'NYSE calendar unavailable' "$work/out"; then fail "blamed the calendar for $bad"; fi
+done
+# The record readers decode strictly (cmd/reporter/main.go, the strict state
+# decoder): a duplicate member would hide a capital-safety hold behind an
+# operational one, and a hold names its window's end (cmd/reporter/maintenance.go).
+reports=$work/reports
+mkdir -p "$reports"
+hk='unit-failed:ti-engine@boost.service/abc'
+printf '{"sent":{"held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:30:00Z","held:2026-10-30T09:40:00Z|%s":"2026-10-30T09:29:59Z"}}' "$hk" "$hk" >"$reports/unit-failures.json"
+if held_at "$hk" >/dev/null 2>&1; then fail "held_at accepted a duplicate hold member"; fi
+printf '{"sent":{"held:bad|%s":"2026-10-30T09:29:59Z"}}' "$hk" >"$reports/unit-failures.json"
+if held_at "$hk" >/dev/null 2>&1; then fail "held_at accepted a malformed window end"; fi
+rm -rf "$reports"
+unset reports
+
 # The window drills begin from a Boost Flex reader that has begun a reading
 # now (internal/event/flex.go, DecodeFlexStatus: a known state, checked_at in
 # whole seconds), so the reporter's missing-reading alert
