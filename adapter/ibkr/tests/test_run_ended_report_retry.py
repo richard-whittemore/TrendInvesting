@@ -3,6 +3,7 @@
 Exercise the owner command and restart against synthetic logs and the fake
 gateway (docs/manual/redelivery.md, "Who runs the commands").
 """
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -247,3 +248,62 @@ class ReportRetryTests(unittest.TestCase):
         self.assertEqual(Path(self.pending.run_ended_path).read_bytes(), before)
         self.assertEqual(self.outbox.load(), [])
         self.assertIsNone(self.pending.load())
+
+    def settled_cancel_then(self, *added, version=2):
+        """A settled report input and its cancel, a stop before the clear, then added queued behind it."""
+        self.left_by_an_earlier_run(version)
+        self.outbox.append(lifecycle("cancel", "canceled"))
+        self.interrupt("clear")
+        # Written as a hand edit would, so a malformed or NaN entry is queued as is.
+        Path(self.outbox.path).write_text(json.dumps(self.outbox.load() + list(added)))
+
+    def test_a_cancel_after_a_settled_invalid_is_refused(self):
+        self.left_by_an_earlier_run()
+        self.outbox.append(lifecycle("bad", "invalid"))
+        self.interrupt("clear")
+        self.outbox.append(lifecycle("repeat", "canceled"))
+        self.assert_refused_unchanged()
+
+    def test_a_fill_input_retry_with_only_a_repeated_cancel_writes_no_line(self):
+        self.settled_cancel_then(lifecycle("repeat", "canceled"), version=5)
+        before = Path(self.pending.run_ended_path).read_bytes()
+        self.resolve()
+        self.assertEqual(Path(self.pending.run_ended_path).read_bytes(), before)
+        self.assertIsNone(self.pending.load())
+        self.assertEqual(self.outbox.load(), [])
+
+    def test_a_same_reference_cancel_of_a_different_order_is_refused(self):
+        for field, value in (("order_id", "order:11:9"), ("instrument_id", "QQQ"), ("account_id", "DU7654321"),
+                             ("side", "sell"), ("quantity", 8), ("limit_price", 400.0)):
+            with self.subTest(field=field):
+                other = lifecycle("repeat", "canceled")
+                other["payload"][field] = value
+                self.settled_cancel_then(other)
+                self.assert_refused_unchanged()
+
+    def test_a_queued_report_without_a_text_client_order_id_is_refused(self):
+        for cid in ("missing", "", ["tw-paper-1"], 7):
+            for beside in (False, True):
+                with self.subTest(cid=cid, beside=beside):
+                    bad = lifecycle("bad", "canceled")
+                    if cid == "missing":
+                        del bad["payload"]["client_order_id"]
+                    else:
+                        bad["payload"]["client_order_id"] = cid
+                    added = [lifecycle("repeat", "canceled"), bad] if beside else [bad]
+                    self.settled_cancel_then(*added)
+                    self.assert_refused_unchanged()
+
+    def test_nan_or_an_infinity_in_a_repeated_cancel_is_refused_with_nothing_changed(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                repeat = lifecycle("repeat", "canceled")
+                repeat["payload"]["message"] = value
+                self.settled_cancel_then(repeat)
+                before = snapshot(self.site.dir.name)
+                with writers_watched() as writes, self.assertRaises(relay.FileNotEncodable) as caught:
+                    self.resolve()
+                self.assertIn("repeat", str(caught.exception))
+                for write in writes:
+                    write.assert_not_called()
+                self.assertEqual(snapshot(self.site.dir.name), before)

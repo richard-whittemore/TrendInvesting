@@ -387,6 +387,11 @@ FILL_FIELDS = ("account_id", "client_order_id", "commission", "fill_id", "filled
 LIFECYCLE_TYPE, LIFECYCLE_VERSION = kinds.ORDER_LIFECYCLE_LIMIT
 LIFECYCLE_FRACTIONAL_VERSION = kinds.ORDER_LIFECYCLE_FRACTIONAL[1]
 LIFECYCLE_TERMINAL = kinds.LIFECYCLE_TERMINAL
+# The fields that name one order as the report journal keys and describes
+# it (reports.OrderReportJournal._seed): a queued cancel repeats a settled one
+# only when each matches.
+REPEAT_CANCEL_IDENTITY = ("account_id", "client_order_id", "order_id", "instrument_id", "side", "quantity",
+                          "quantity_scale", "limit_price")
 # The fields of one acknowledged late fill, as acknowledge_late_fill writes it.
 LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
 # The engine first marked refused venue reports and clearances at 1.43.0,
@@ -3218,6 +3223,23 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # Each set aside as the outbox holds it, byte for byte, never
         # written again from what was read (Outbox.set_aside).
         malformed_texts = [t for e, t in texts if e["id"] in aside]
+        settled_report = bool(previous) and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE)
+
+        def settled_report_refused():
+            return ResolveRefused(
+                "this command changed nothing: input {} is already settled in .run-ended and this retry "
+                "would list new entries. Leave the adapter stopped, keep the files intact, check IBKR's "
+                "orders and executions and give this message to the developer".format(_shown_id(input_id)))
+
+        if settled_report:
+            # A queued report naming no order cannot be shown to repeat one
+            # the settlement holds, so a retry of a settled report refuses it
+            # before anything is read by order (fail closed, AGENTS.md).
+            for e in queued:
+                if (e["id"] != input_id and e["id"] not in recorded and e["id"] not in aside
+                        and e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
+                        and not _is_text(e["payload"].get("client_order_id"))):
+                    raise settled_report_refused()
         behind = [e for e in queued if e["id"] != input_id and e["id"] not in recorded and e["id"] not in aside
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)
@@ -3233,33 +3255,41 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
         settlement = text = None
-        if previous and waiting.get("type") in (LIFECYCLE_TYPE, FILL_TYPE) and (behind or unnamed):
+        if settled_report and (behind or unnamed):
             # The journal seeds each line's input before its outbox. Repeating
-            # the input could put a working status after a cancellation.
-            # Only this input's settlement can vouch for the last status
+            # the input could put a working status after a cancellation, and
+            # a cancel after another end is unreportable (reports.py). Only a
+            # cancel repeating, for the same order as the journal keys it,
+            # a settled cancel as the order's last status is no new entry
             # (docs/manual/redelivery.md, "Who runs the commands").
-            last_status = {}
-
-            def note_status(payload):
-                cid = payload.get("client_order_id")
-                if _is_text(cid):
-                    last_status[cid] = payload.get("status")
-
+            last_report = {}
             for line in previous:
-                if line["input"]["type"] == LIFECYCLE_TYPE:
-                    note_status(line["input"]["payload"])
-                for entry in line["outbox"]:
-                    if entry["event_type"] == LIFECYCLE_TYPE:
-                        note_status(entry["payload"])
-            only_repeat_cancels = all(
-                e["event_type"] == LIFECYCLE_TYPE and e["payload"].get("status") == "canceled"
-                and last_status.get(e["payload"]["client_order_id"]) in LIFECYCLE_TERMINAL
-                for e in behind)
-            if unnamed or not only_repeat_cancels:
-                raise ResolveRefused(
-                    "this command changed nothing: input {} is already settled in .run-ended and this retry "
-                    "would list new entries. Leave the adapter stopped, keep the files intact, check IBKR's "
-                    "orders and executions and give this message to the developer".format(_shown_id(input_id)))
+                for record in [line["input"]] + line["outbox"]:
+                    kind = record.get("type", record.get("event_type"))
+                    payload = record.get("payload")
+                    if kind == LIFECYCLE_TYPE and isinstance(payload, dict) \
+                            and _is_text(payload.get("client_order_id")):
+                        last_report[payload["client_order_id"]] = payload
+
+            def repeats_a_settled_cancel(entry):
+                payload = entry["payload"]
+                last = last_report.get(payload["client_order_id"])
+                return (entry["event_type"] == LIFECYCLE_TYPE and payload.get("status") == "canceled"
+                        and last is not None and last.get("status") == "canceled"
+                        and all(_same_json(payload.get(f), last.get(f)) for f in REPEAT_CANCEL_IDENTITY))
+
+            if unnamed or not all(repeats_a_settled_cancel(e) for e in behind):
+                raise settled_report_refused()
+            # Encoded before anything is struck, as a settlement's entries
+            # are, so NaN or an infinity is never struck unseen (fail closed,
+            # AGENTS.md).
+            try:
+                for report in behind:
+                    _encoded(report, outbox.path, report["id"])
+            except RecursionError:
+                raise ResolveRefused("this command changed nothing: {} would hold a value too deeply nested to "
+                                     "encode or read; check it against the engine's logs and the adapter's folder "
+                                     "before starting".format(outbox.path)) from None
         elif input_id not in recorded or behind or unnamed:
             settlement = {
                 "input": waiting, "refused": RUN_ENDED, "reason": reason, "run": ended.run,
