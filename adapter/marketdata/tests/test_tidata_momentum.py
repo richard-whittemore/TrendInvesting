@@ -156,7 +156,7 @@ class MomentumJob:
     def main(self, now, *extra, ranker_path=UNUSED_RANKER):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
-            status = tidata.main(self.argv(*extra, ranker=ranker_path), now=lambda: now,
+            status = tidata.main(self.argv(*extra, ranker=ranker_path), now=now if callable(now) else lambda: now,
                                  client_factory=lambda key: self.client, ranker=self.ranker,
                                  sectors_get=self.sectors_get, fx_get=self.fx_get)
         return status, out.getvalue(), err.getvalue()

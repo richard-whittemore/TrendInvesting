@@ -2852,14 +2852,16 @@ of its unambiguous labels stops the firing and leaves a write-once
 install also stops that firing. The existing data-job failure alert pages
 on a failed service run. This changes no strategy rules version.
 
-A refusal stands until both sector recordings for D verify or, at or
-after the next session's close, the owner records a reason for accepting
-earlier labels in `sector-decision_<D>.json`, bound to the refusal's digest.
+A refusal stands until both sector recordings for D verify and together
+supply at least one unambiguous mapped label, or the owner records a reason
+for accepting earlier labels in `sector-decision_<D>.json`, bound to the
+refusal's digest. The decision time must fall at or after the next session's
+close and no later than the time the reader observes the evidence.
 Keep both records. The decision permits the usual fallback and leaves
 all checks on the chosen labels and byte-for-byte replay intact (ADR 0027).
 
-The publication rule holds every IRA firing while a refusal stands,
-including a hand-run older session. A new refusal seen during a firing
+While any refusal stands, every IRA firing is blocked, including a hand-run
+`--session` older than D. A new refusal seen during a firing
 also stops publication even if both recordings now verify. Evidence
 that cannot be checked stops the job. The checks share no lock across
 instances. A refusal arriving between a final check and the link or

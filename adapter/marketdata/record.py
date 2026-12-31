@@ -152,7 +152,9 @@ def write(directory, record):
                 for _ in stream_checked(label, {}, key, file=f.buffer):
                     pass
             else:
-                _scan(f.buffer, label)
+                checked = _scan(f.buffer, label)
+                if record["kind"] in ("sector-refusal", "sector-decision") and checked.st_size > MAX_VALUE_BYTES:
+                    raise Corrupt("{} exceeds the sector evidence limit of {} bytes".format(label, MAX_VALUE_BYTES))
             os.fsync(f.fileno())
         try:
             os.link(tmp, final)   # fails if the recording exists

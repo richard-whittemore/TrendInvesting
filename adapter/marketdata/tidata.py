@@ -1205,8 +1205,10 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             continue
         except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
-        except sectors.RecordedRefusal as e:
-            raise Refused("the sector recording of {} is refused: {}; keep the refusal and show the owner "
+        except sectors.VocabularyRefusal as e:
+            # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
+            raise Refused("the sector recording of {} is refused: stop every data timer; {}; "
+                          "keep the recordings and show the owner the error "
                           '(docs/manual/market-data.md, "A job for the IRAs")'.format(session, e)) from None
         except sectors.RefusedRecording as e:
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch

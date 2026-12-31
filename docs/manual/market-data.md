@@ -117,7 +117,8 @@ for how diagnostics display them.
 it can acquire its final name. The entire file must fit in 256 MiB and nest
 at most 64 objects and arrays deep, counting the outer document and the
 `record` object. JSON escapes, spaces and the digest can put a recording
-over the byte limit even when the downloaded pages fit. Grouped bars,
+over the byte limit even when the downloaded pages fit. Sector refusals
+and owner decisions have a tighter limit of 1 MiB per file. Grouped bars,
 splits, dividends and Nasdaq screener rows also pass the streaming checks
 below before installation. If a limit stops a write, `new record for <path>
 not installed` identifies the rejected temporary file. Any recording already
@@ -1085,6 +1086,12 @@ at rewind and again before returning the header. A difference at either
 check invalidates the recording. The pass that finds which dates an
 action window covers uses the same checks.
 
+A sector refusal or decision must fit in one buffered value, including
+its digest. The reader opens a regular file without following a link,
+reads at most one byte past its initial size and checks the nesting of
+those bytes before decoding JSON. A change in size or modification time
+during verification stops the check.
+
 A single buffered JSON value, including one row, bar or field name, may
 occupy at most 1 MiB (1,048,576 UTF-8 bytes). The other fields of `record`
 together may occupy at most 64 KiB (65,536 bytes), counting the encoded
@@ -1767,16 +1774,22 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   show the owner the file and the reason for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
-- **“refusal recorded in” or “already stands”** naming
-  `sector-refusal_<D>.json` means the source answered but none of its
-  sectors mapped. Keep the record and show the owner the message. A failed
+- **“refusal recorded in”, “already stands” or “is already recorded”**
+  naming `sector-refusal_<D>.json` means the source answered but none of its
+  unambiguous labels mapped. **Stop every data timer** (`ti-data.timer`
+  and each `ti-data@*.timer`). Keep the record and show the owner the message.
+  “Already stands” means the first refusal still blocks recovery. “Is already
+  recorded” means a verified pair or an owner decision already cleared the
+  first refusal. The new failed download still stops this firing. A failed
   `ti-data@` service run pages through the data-job failure alert once per
   episode. Further failures count toward hourly reminders until the reporter
   sees the unit well. A command run by hand has no such alert.
 
-  **What to do now.** This version records and reads refusals. The automatic
-  hold on later firings and the owner command are still pending. Until
-  both are installed, keep the data timers stopped during recovery. A later
+  **What to do now.** Under ADR 0026, while any refusal stands, every IRA
+  firing is blocked, including a hand-run `--session` older than D. The
+  09:00 cutoff does not lift the block. This version records and reads
+  refusals. The automatic hold and the owner command are still pending.
+  Keep the timers stopped and do not run either IRA job by hand. A later
   firing that encounters an outage can still use earlier labels. Before
   the next session closes, retry just the sources as the job's user,
   replacing `YYYY-MM-DD` with D.
@@ -1786,18 +1799,19 @@ whole order, engine, warm-up, adapter, then the daily firings, is
     python3 -m marketdata sectors --out /var/lib/trend-investing/data --asof YYYY-MM-DD
   ```
 
-  The reader considers the refusal cleared once **both** of D's label
-  files verify. Keep the refusal even then. If the window closes first,
-  leave the timers stopped and bring the evidence to the owner. Do not
-  create a decision by hand.
+  A good download or the owner's decision record clears the refusal.
+  For a download, **both** of D's label files must verify and at least
+  one source must supply an unambiguous label that maps. If the window
+  closes first, leave the timers stopped and bring the evidence to the
+  owner. Do not create a decision by hand.
 
-  ADR 0026's rule for both IRAs holds D's input and every later input
-  past the 09:00 cutoff until the pair verifies or the owner records
-  `accept-earlier-labels --session D --reason TEXT` after the window
-  closes. It also covers a hand-run older session. The reader requires
-  a `sector-decision_<D>.json` bound to the refusal's digest. A decision
-  permits the usual fallback. It does not force earlier labels or bypass
-  replay. A download completed in time can finish validation after the
+  The planned `marketdata accept-earlier-labels --session D --reason TEXT`
+  command records the owner's decision in `sector-decision_<D>.json`.
+  The reader checks that it names the refusal's digest and that the
+  decision time is at or after the next session's close and no later
+  than the check itself. Keep both records. The decision permits the
+  usual fallback. It does not force earlier labels or bypass replay.
+  A download completed in time can finish validation after the
   close. An adapter may already have taken a published file. It cannot
   be recalled. Even with the publication check, another instance can
   record a refusal between the last check and a link or manifest rename.

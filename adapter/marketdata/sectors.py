@@ -205,8 +205,8 @@ def _vocabulary(kind, rows):
     amendment of 2026-10-18: refused is "a session in which either source that parsed maps none of its
     labels"). Shared by the download, the check of a recording on disk and ``labels``, so a recording
     whose own vocabulary the labels would refuse is never written or passed as checked. A source whose
-    every row was ambiguous has no vocabulary to judge and is skipped; a pair whose rows are all ambiguous
-    in both sources is judged only by ``labels``, as no single recording shows it."""
+    every row was ambiguous has no vocabulary to judge and is skipped. If both sources are skipped,
+    the pair cannot clear a refusal (ADR 0026, note of 2026-12-31)."""
     name, table = {"sectors-iwv": ("iShares", GICS_SECTORS), "sectors-nasdaq": ("screener", NASDAQ_SECTORS)}[kind]
     if rows and not any(s in table for s in rows.values()):
         raise Unusable("none of the {} source's sectors map onto a Morningstar sector".format(name))
@@ -267,7 +267,11 @@ class RefusedRecording(record.Corrupt):
     are available (ADR 0026 point 8, amendment of 2026-10-18)."""
 
 
-class RecordedRefusal(RefusedRecording):
+class VocabularyRefusal(RefusedRecording):
+    """A refused download stops the firing even if its record cannot be installed (ADR 0026, 2026-12-31)."""
+
+
+class RecordedRefusal(VocabularyRefusal):
     """The refused download has a record. A later good pair can clear it (ADR 0026, note of 2026-12-31)."""
 
 
@@ -296,7 +300,7 @@ def _download_vocabulary(kind, rows, day, text, url, done):
         raise _Unmapped(kind, day, str(e), rows, text, url, done) from None
 
 
-def _record_refusal(directory, failure):
+def _record_refusal(directory, failure, now):
     """Keep the first refusal for the session. Even a lost link race must stop this firing
     (ADR 0018 and ADR 0026, note of 2026-12-31)."""
     try:
@@ -305,20 +309,20 @@ def _record_refusal(directory, failure):
         name = "sector-refusal_{}.json".format(failure.day)
         decision = "sector-decision_{}.json".format(failure.day)
         try:
-            names, standing = standing_refusals(directory)
+            names, standing = standing_refusals(directory, now=now)
             if name not in names:
                 raise RefusedRecording("missing after the name was taken")
             detail = "already stands" if name in standing else "is already recorded"
             if _regular_if_present(os.path.join(directory, decision)):
                 detail += ", see " + decision
         except Exception as e:
-            raise RefusedRecording("{}: {}; cannot confirm {}: {}".format(
+            raise VocabularyRefusal("{}: {}; cannot confirm {}: {}".format(
                 failure, failure.reason, name, e)) from None
         raise RecordedRefusal("{}: {}; refusal {} {}".format(failure, failure.reason, name, detail)) from None
     except (record.NotDurable, record.NotCleanedUp):
         raise
     except Exception as e:
-        raise RefusedRecording("{}, and the refusal could not be recorded: {} ({})".format(
+        raise VocabularyRefusal("{}, and the refusal could not be recorded: {} ({})".format(
             failure, e, failure.reason)) from None
     raise RecordedRefusal("{}: {}; refusal recorded in {}".format(failure, failure.reason, path)) from None
 
@@ -400,9 +404,28 @@ def _check_fetch(path, day, rec):
             path, rec["fetched_at"], day, start.isoformat(), until.isoformat()))
 
 
+@contextlib.contextmanager
+def _open_regular(path):
+    """Check the descriptor used for verification even if the entry changed since lookup (ADR 0026, 2026-12-31)."""
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", buffering=0, opener=opener) as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise RefusedRecording("{} is not a regular file".format(path))
+        yield f, st
+
+
 def verify_recording(path, kind):
     """Check an existing sector file and return its identity for comparison with encode.list_recordings
     (manual, Market data, "A job for the IRAs")."""
+    identity, _ = _verify_recording(path, kind)
+    return identity
+
+
+def _verify_recording(path, kind):
+    """Return the checked identity and whether this source supplies a mapped label (ADR 0026 point 8)."""
     try:
         mode = os.stat(path).st_mode
     except OSError as e:
@@ -415,8 +438,7 @@ def verify_recording(path, kind):
     # text, held whole either way (docs/manual/market-data.md, "Memory the data job needs").
     try:
         day = recording_day(os.path.basename(path), kind)
-        with open(path, "rb", buffering=0) as f:
-            st = os.fstat(f.fileno())
+        with _open_regular(path) as (f, st):
             if kind == "sectors-nasdaq":
                 rec = {}
                 rows = _nasdaq_sectors(record.stream_checked(path, rec, key="rows", file=f))
@@ -427,8 +449,8 @@ def verify_recording(path, kind):
             if not isinstance(rec.get("body"), str) or (rec.get("as_of") is not None and not isinstance(rec["as_of"], str)):
                 raise RefusedRecording("{} has an invalid holdings layout".format(path))
             rows = parse_iwv(rec["body"])[1]
-        _vocabulary(kind, rows)
-        return st.st_ino, st.st_size, st.st_mtime_ns
+        mapped = bool(_vocabulary(kind, rows))
+        return (st.st_ino, st.st_size, st.st_mtime_ns), mapped
     except (Unusable, Backdated, csv.Error, ValueError) as e:
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     except record.Corrupt as e:
@@ -476,26 +498,26 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     try:
         fetched = [fetch(get, day, now, until)[0] for fetch in missing]
     except _Unmapped as failure:
-        _record_refusal(directory, failure)
+        _record_refusal(directory, failure, now)
     return [record.write(directory, rec) for rec in fetched]
 
 
 def read_iwv(path, f=None):
     """Reject repeated fields before checking the IWV digest (docs/manual/market-data.md, "Encoding").
     Use the encoder's open file when it has checked the listing."""
-    return _read_document(path, f)["record"]
-
-
-def _read_document(path, f):
-    """Check the digest and reject duplicate fields before using any evidence (manual, Market data, "Encoding")."""
     with (open(path, "rb") if f is None else contextlib.nullcontext(f)) as source:
-        try:
-            doc = json.loads(source.read().decode("utf-8"), object_pairs_hook=massive._unique_fields)
-            if not isinstance(doc, dict) or "record" not in doc:
-                raise ValueError('expected an object holding a "record"')
-            digest = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
-        except (ValueError, RecursionError) as e:
-            raise RefusedRecording("{} is not a recording: {}".format(path, e)) from None
+        return _decode_document(path, source.read())["record"]
+
+
+def _decode_document(path, data):
+    """Check the digest and reject duplicate fields before using any evidence (manual, Market data, "Encoding")."""
+    try:
+        doc = json.loads(data.decode("utf-8"), object_pairs_hook=massive._unique_fields)
+        if not isinstance(doc, dict) or "record" not in doc:
+            raise ValueError('expected an object holding a "record"')
+        digest = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
+    except (ValueError, RecursionError) as e:
+        raise RefusedRecording("{} is not a recording: {}".format(path, e)) from None
     if digest != doc.get("sha256"):
         raise RefusedRecording("{} fails its digest or layout check".format(path))
     return doc
@@ -572,13 +594,26 @@ def _check_refusal(path, day, rec):
         raise ValueError("invalid sector sample")
 
 
-def _read_evidence(path, kind, day):
+def _read_evidence(path, kind, day, observed):
     """Read a listed refusal or decision, including its checked digest (ADR 0026, note of 2026-12-31)."""
     if not _regular_if_present(path):
         raise RefusedRecording("{} disappeared after listing".format(path))
     try:
-        with open(path, "rb") as f:
-            doc = _read_document(path, f)
+        with _open_regular(path) as (f, before):
+            # One buffered value, including the digest. Scan exactly the bytes we decode
+            # (manual, Market data, "Memory the data job needs").
+            limit = min(record.MAX_VALUE_BYTES, massive.MAX_PAGED_BYTES)
+            if before.st_size > limit:
+                raise ValueError("exceeds the sector evidence limit of {} bytes".format(limit))
+            data = f.read(before.st_size + 1)
+            if len(data) != before.st_size:
+                raise ValueError("recording changed during verification")
+            if record.nested_deeper_than_stream_depth(io.BytesIO(data)):
+                raise ValueError("nesting exceeds {} levels".format(record.STREAM_DEPTH))
+            doc = _decode_document(path, data)
+            after = os.fstat(f.fileno())
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValueError("recording changed during verification")
         rec = doc["record"]
         if (set(doc) != {"record", "sha256"} or not isinstance(rec, dict) or rec.get("kind") != kind
                 or rec.get("session") != day.isoformat() or not isinstance(rec.get("reason"), str)
@@ -587,14 +622,15 @@ def _read_evidence(path, kind, day):
         if kind == "sector-refusal":
             _check_refusal(path, day, rec)
         elif (set(rec) != {"kind", "session", "reason", "decision", "decided_at", "refusal_sha256"}
-              or rec["decision"] != "earlier-labels" or _timestamp(rec["decided_at"]) < _window(day)[1]):
+              or rec["decision"] != "earlier-labels"
+              or not _window(day)[1] <= _timestamp(rec["decided_at"]) <= observed):
             raise ValueError("invalid decision or decision time")
         return doc
     except (OSError, TypeError, ValueError, Backdated, nyse_calendar.OutOfRange) as e:
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
 
 
-def standing_refusals(directory):
+def standing_refusals(directory, now=_now):
     """Return (all refusal filenames, those still standing) from one listing of the shared recordings.
 
     A verified pair or a bound decision clears only that session. Check even cleared evidence, keeping
@@ -604,6 +640,9 @@ def standing_refusals(directory):
         entries = os.listdir(directory)
     except OSError as e:
         raise RefusedRecording("cannot list sector refusals in {}: {}".format(directory, e)) from None
+    # Validation can finish after the next close. Judge decisions at this listing even if the download
+    # completed before the close (ADR 0026, note of 2026-12-31).
+    observed = now()
     refusals, decisions = {}, {}
     for name in sorted(entries):
         if name.startswith("sector-refusal"):
@@ -617,7 +656,7 @@ def standing_refusals(directory):
             day = recording_day(name, kind)
         except RefusedRecording:
             raise RefusedRecording("invalid sector recording name {}".format(path)) from None
-        doc = _read_evidence(path, kind, day)
+        doc = _read_evidence(path, kind, day, observed)
         if kind == "sector-refusal":
             refusals[day] = name, doc["sha256"]
         else:
@@ -630,12 +669,14 @@ def standing_refusals(directory):
     standing = set()
     for day, (name, _) in refusals.items():
         complete = True
+        labelled = False
         for kind in ("sectors-iwv", "sectors-nasdaq"):
             path = os.path.join(directory, record.filename({"kind": kind, "session": day.isoformat()}))
             if _regular_if_present(path):
-                verify_recording(path, kind)
+                _, mapped = _verify_recording(path, kind)
+                labelled |= mapped
             else:
                 complete = False
-        if not complete and day not in decisions:
+        if not (complete and labelled) and day not in decisions:
             standing.add(name)
     return {name for name, _ in refusals.values()}, standing

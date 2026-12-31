@@ -16,9 +16,9 @@ from pathlib import Path
 from marketdata import __main__, massive, nyse_calendar, record, sectors, tidata
 from marketdata.tests.test_compact import FakeRanker
 from marketdata.tests.test_encode import bars_for, build
-from marketdata.tests.test_sectors import iwv_csv, screener
+from marketdata.tests.test_sectors import iwv_csv, records, screener
 from marketdata.tests.test_tidata import after_settle
-from marketdata.tests.test_tidata_momentum import FakeMassive, MomentumJob, sector_pages
+from marketdata.tests.test_tidata_momentum import REPO, FakeMassive, MomentumJob, sector_pages
 
 D = dt.date
 DAY = D(2026, 11, 27)
@@ -276,7 +276,7 @@ class DownloadRefusalTest(unittest.TestCase):
                 self.assertEqual(status, 1, err)
                 self.assertIn(REFUSAL, err)
                 self.assertNotIn("nothing was written", err)
-                self.assertNotIn("stop every data timer", err)
+                self.assertIn("stop every data timer", err.splitlines()[-1][:300])
                 self.assertEqual(set(job.data.iterdir()), set(before) | {job.data / REFUSAL})
                 for path, contents in before.items():
                     self.assertEqual(path.read_bytes(), contents)
@@ -301,6 +301,31 @@ class DownloadRefusalTest(unittest.TestCase):
             evidence = record.read(Path(d) / REFUSAL)
             self.assertEqual(evidence["sectors_total"], 102)
             self.assertEqual(evidence["sectors"], ["A" * 100] + sorted(names)[:99])
+
+    def test_refusal_install_failure_pages_before_publication(self):
+        # ADR 0019, Alerting. The failure hook keeps the first 300 characters of the last journal line
+        # (internal/report.UnitFailedReason), even for a long filesystem error.
+        units = REPO / "deploy/systemd"
+        service = (units / "ti-data@.service").read_text().splitlines()
+        self.assertIn("OnFailure=ti-unit-failed@%n.service", service)
+        self.assertFalse(any(line.startswith("SuccessExitStatus=") for line in service))
+        self.assertIn("ti-reporter notify-unit-failed", (units / "ti-unit-failed@.service").read_text())
+        with tempfile.TemporaryDirectory() as root:
+            job = morning_job(root, renamed_iwv)
+            failure = OSError(errno.ENOSPC, "No space left on device", "long-path/" * 30)
+            with mock.patch("os.link", side_effect=failure) as link, \
+                    mock.patch.object(tidata.encode, "write_stream") as publish, \
+                    mock.patch.object(tidata, "_write_manifest") as manifest:
+                status, out, err = fire(job)
+            self.assertEqual((status, out), (1, ""), err)
+            link.assert_called_once()
+            self.assertEqual(Path(link.call_args.args[1]), job.data / REFUSAL)
+            publish.assert_not_called()
+            manifest.assert_not_called()
+            self.assertFalse(job.stream_dir().exists())
+            reason = err.splitlines()[-1][:300]
+            self.assertIn("the refusal could not be recorded", reason)
+            self.assertIn("stop every data timer", reason)
 
     def test_a_refusal_that_cannot_be_recorded_still_stops_the_firing(self):
         for target, method, error in ((record._CANONICAL, "iterencode", TypeError("serialization")),
@@ -437,6 +462,42 @@ def decision():
 class StandingRefusalTest(unittest.TestCase):
     """The shared reader keeps every name, even after clearance (ADR 0026, note of 2026-12-31)."""
 
+    def test_decision_time_is_between_next_close_and_observation_inclusive(self):
+        second = dt.timedelta(seconds=1)
+        for case, stamp, observed, valid in (
+                ("premature", "2026-11-30T20:59:59Z", CLOSE + second, False),
+                ("before close", "2026-11-30T21:00:00Z", CLOSE - second, False),
+                ("future", "2026-11-30T21:00:02Z", CLOSE + second, False),
+                ("exact close", "2026-11-30T21:00:00Z", CLOSE, True),
+                ("after close", "2026-11-30T21:00:01Z", CLOSE + 2 * second, True)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                record.write(root, refusal())
+                record.write(root, dict(decision(), decided_at=stamp))
+                if valid:
+                    self.assertEqual(sectors.standing_refusals(root, now=lambda: observed), ({REFUSAL}, set()))
+                else:
+                    with self.assertRaisesRegex(sectors.RefusedRecording, DECISION):
+                        sectors.standing_refusals(root, now=lambda: observed)
+
+    def test_a_verified_pair_needs_one_usable_label_to_clear_a_refusal(self):
+        conflict = [("A.A", "Energy"), ("AA", "Industrials")]
+        for usable in ("neither", "iShares", "screener"):
+            with self.subTest(usable=usable), tempfile.TemporaryDirectory() as root:
+                iwv = conflict[:1] if usable == "iShares" else conflict
+                nasdaq = conflict[:1] if usable == "screener" else conflict
+                pair = records([(ticker, sector, "Equity") for ticker, sector in iwv], nasdaq, DAY.isoformat())
+                record.write(root, refusal())
+                for rec in pair:
+                    record.write(root, rec)
+                if usable == "neither":
+                    with self.assertRaisesRegex(sectors.Unusable, "neither source labels"):
+                        sectors.labels(*pair)
+                    expected = {REFUSAL}
+                else:
+                    self.assertIn("AA", sectors.labels(*pair))
+                    expected = set()
+                self.assertEqual(sectors.standing_refusals(root), ({REFUSAL}, expected))
+
     def test_only_a_verified_pair_or_a_bound_decision_clears_the_record(self):
         for case in ("neither", "one", "pair", "decision", "both"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
@@ -454,8 +515,87 @@ class StandingRefusalTest(unittest.TestCase):
                 record.write(d, dict(refusal(), session="2026-11-30", fetched_at="2026-11-30T22:15:00Z"))
                 before = {p: p.read_bytes() for p in d.iterdir()}
                 standing = {other, REFUSAL} if case in ("neither", "one") else {other}
-                self.assertEqual(sectors.standing_refusals(d), ({REFUSAL, other}, standing))
+                self.assertEqual(sectors.standing_refusals(d, now=lambda: CLOSE), ({REFUSAL, other}, standing))
                 self.assertEqual({p: p.read_bytes() for p in d.iterdir()}, before)
+
+    def test_evidence_size_and_nesting_are_bounded_before_json_decode(self):
+        for name, rec in ((REFUSAL, refusal()), (DECISION, decision())):
+            for fault in ("oversize", "growth", "nesting"):
+                with self.subTest(name=name, fault=fault), tempfile.TemporaryDirectory() as root:
+                    path = Path(root) / name
+                    path.write_text(json.dumps(document(rec)))
+                    size = path.stat().st_size
+                    if fault == "oversize":
+                        with path.open("ab") as f:
+                            f.truncate(record.MAX_VALUE_BYTES + 1)
+                    elif fault == "nesting":
+                        path.write_text("[" * (record.STREAM_DEPTH + 1) + "]" * (record.STREAM_DEPTH + 1))
+
+                    def guarded_open(*args, **kwargs):
+                        source = open(*args, **kwargs)
+                        read = source.read
+
+                        def bounded_read(n=-1):
+                            self.assertNotEqual(fault, "oversize", "oversized evidence was read")
+                            self.assertGreaterEqual(n, 0, "unbounded read")
+                            if fault == "growth":
+                                self.assertLessEqual(n, size + 1)
+                                with path.open("ab") as writer:
+                                    writer.write(b" ")
+                            return read(n)
+
+                        source.read = bounded_read
+                        return source
+
+                    with mock.patch.object(sectors, "open", guarded_open, create=True), \
+                            mock.patch.object(json, "loads", side_effect=AssertionError("decoded unchecked evidence")):
+                        with self.assertRaisesRegex(sectors.RefusedRecording, str(path)) as caught:
+                            sectors.standing_refusals(root, now=lambda: CLOSE)
+                    reason = {"oversize": "limit", "growth": "changed", "nesting": "nesting"}[fault]
+                    self.assertIn(reason, str(caught.exception))
+
+    def test_evidence_too_large_to_read_is_never_installed(self):
+        for name, rec in ((REFUSAL, refusal()), (DECISION, decision())):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                with mock.patch.object(record, "MAX_VALUE_BYTES", 100), self.assertRaisesRegex(record.Corrupt, name):
+                    record.write(root, rec)
+                self.assertEqual(os.listdir(root), [])
+
+    def test_evidence_replaced_at_open_cannot_clear_a_refusal_or_block_the_reader(self):
+        for name in (REFUSAL, DECISION, "sectors-iwv_2026-11-27.json", "sectors-nasdaq_2026-11-27.json"):
+            for replacement in ("symlink", "fifo"):
+                with self.subTest(name=name, replacement=replacement), tempfile.TemporaryDirectory() as root:
+                    d = Path(root)
+                    record.write(d, refusal())
+                    if name in (REFUSAL, DECISION):
+                        record.write(d, decision())
+                    else:
+                        sectors.record_sectors(d, DAY, get=sector_pages, now=lambda: FIRING)
+                    path = d / name
+                    original = d / "original"
+                    real_open = os.open
+
+                    def swap(file, *args, **kwargs):
+                        if Path(file) == path:
+                            path.rename(original)
+                            if replacement == "symlink":
+                                path.symlink_to(original)
+                            else:
+                                os.mkfifo(path)
+                                self.assertIn("opener", kwargs, "a blocking FIFO open would hang")
+                        return open(file, *args, **kwargs)
+
+                    def guarded_open(file, flags, *args, **kwargs):
+                        if Path(file) == path and replacement == "fifo":
+                            self.assertTrue(flags & os.O_NONBLOCK, "a blocking FIFO open would hang")
+                        return real_open(file, flags, *args, **kwargs)
+
+                    with mock.patch.object(sectors, "open", swap, create=True), mock.patch("os.open", guarded_open):
+                        with self.assertRaisesRegex(sectors.RefusedRecording, name) as caught:
+                            sectors.standing_refusals(d, now=lambda: CLOSE)
+                    self.assertTrue(original.is_file())
+                    if replacement == "fifo":
+                        self.assertIn("not a regular file", str(caught.exception))
 
     def test_a_damaged_or_unreadable_refusal_or_decision_stops_the_job(self):
         for name, rec in ((REFUSAL, refusal()), (DECISION, decision())):
@@ -509,7 +649,7 @@ class StandingRefusalTest(unittest.TestCase):
                     with mock.patch.object(sectors, "open", guarded_open, create=True), \
                             mock.patch("os.listdir", side_effect=OSError("listing") if fault == "listing" else os.listdir):
                         with self.assertRaises(sectors.RefusedRecording) as caught:
-                            sectors.standing_refusals(d)
+                            sectors.standing_refusals(d, now=lambda: CLOSE)
                     self.assertIn(str(d if fault == "listing" else path), str(caught.exception))
 
     def test_bad_evidence_and_bad_decisions_are_refused_even_with_a_good_digest(self):
@@ -521,7 +661,7 @@ class StandingRefusalTest(unittest.TestCase):
             with self.subTest(fields=fields), tempfile.TemporaryDirectory() as root:
                 record.write(root, dict(refusal(), **fields))
                 with self.assertRaisesRegex(sectors.RefusedRecording, REFUSAL):
-                    sectors.standing_refusals(root)
+                    sectors.standing_refusals(root, now=lambda: CLOSE)
         for fields in ({"decision": "other"}, {"decided_at": "2026-11-30T21:0:00Z"},
                        {"decided_at": "2026-11-30T20:59:59Z"}, {"refusal_sha256": "0" * 64}, {}):
             with self.subTest(fields=fields), tempfile.TemporaryDirectory() as root:
@@ -529,7 +669,7 @@ class StandingRefusalTest(unittest.TestCase):
                     record.write(root, refusal())
                 record.write(root, dict(decision(), **fields))
                 with self.assertRaisesRegex(sectors.RefusedRecording, DECISION):
-                    sectors.standing_refusals(root)
+                    sectors.standing_refusals(root, now=lambda: CLOSE)
 
     def test_a_failed_label_lookup_or_verification_cannot_clear_a_refusal(self):
         for kind in ("sectors-iwv", "sectors-nasdaq"):
@@ -555,38 +695,43 @@ class StandingRefusalTest(unittest.TestCase):
                 return sector_pages(url)
             return screener(("CCC", "Oil")), url
 
-        for case in ("standing", "late decision", "failed check"):
+        for case in ("standing", "late decision", "future decision", "failed check"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
                 job = morning_job(root, get)
                 first = Path(record.write(job.data, refusal()))
                 original = first.read_bytes()
                 validate = sectors._download_vocabulary
                 done = CLOSE - dt.timedelta(seconds=1)
+                observed = done
                 late = dict(decision(), decided_at="2026-11-30T21:00:01Z")
 
                 def check(kind, rows, day, text, url, completed):
-                    if case == "late decision" and kind == "sectors-nasdaq":
+                    nonlocal observed
+                    if case in ("late decision", "future decision") and kind == "sectors-nasdaq":
                         self.assertEqual(completed, done)
                         record.write(job.data, late)
+                        observed = CLOSE + dt.timedelta(seconds=2) if case == "late decision" else CLOSE
                         self.assertTrue((job.data / DECISION).is_file())
                     return validate(kind, rows, day, text, url, completed)
 
                 read = OSError("listing failed") if case == "failed check" else sectors.standing_refusals
                 with mock.patch.object(sectors, "_download_vocabulary", check), \
                         mock.patch.object(sectors, "standing_refusals", side_effect=read):
-                    status, out, err = fire(job, done)
+                    status, out, err = fire(job, lambda: observed)
                 self.assertEqual((status, out), (1, ""), err)
                 self.assertIn("ti-data refused: Refused:", err)
                 self.assertIn(REFUSAL, err)
                 self.assertIn("screener", err)
+                self.assertIn("stop every data timer", err.splitlines()[-1][:300])
                 if case == "failed check":
-                    self.assertIn("stop every data timer", err)
                     self.assertIn("listing failed", err)
-                else:
-                    self.assertNotIn("stop every data timer", err)
                 if case == "late decision":
+                    self.assertIn("is already recorded", err)
                     self.assertIn(DECISION, err)
                     self.assertEqual(record.read(job.data / DECISION), late)
+                if case == "future decision":
+                    self.assertIn("cannot confirm", err)
+                    self.assertIn(DECISION, err)
                 if case == "standing":
                     self.assertIn("already stands", err)
                 self.assertEqual(first.read_bytes(), original)
