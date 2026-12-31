@@ -439,8 +439,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   cannot lock or read `unit-failures.json`: that page goes to every channel, routed
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   If the reporter cannot save a Gateway outage start, it skips grace and
-  any configured duration delay. If a quiet period ends early, the delay
-  still counts from the saved end of that period (a known limitation).
+  any configured duration delay. If a scheduled window is removed or a
+  reset wait ends early, the delay still counts from the end the reporter
+  saved for that hold (a known limitation).
   If the reporter cannot save the restart baseline, the check fails.
   [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
   until saves work again. A page can repeat at every eligible check
