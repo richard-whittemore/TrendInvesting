@@ -677,7 +677,8 @@ The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). It checks the budget
 after Go exits and reports Go's output and exit status for failed tests. If a passing
 shard took more than 12 minutes, the runner fails before writing the
-profile or manifest and reports a message like this one.
+profile or manifest and reports a message like this one, with the time
+rounded up to a tenth of a minute.
 
 ```text
 shard 3 took 12.6m (budget 12m): rebalance engine-times.json or split the slow test
@@ -687,6 +688,9 @@ Use the partition from another successful shard's `engine-K.json` to find the
 slow shard's tests. Remeasure them and the largest recorded tests with the
 commands below. Update `scripts/go-test-shards/engine-times.json` in the
 same pull request and check the new shard times on both architectures.
+The file holds CI-scaled weights, so scale remeasured or newly added local
+seconds by their group's factor (the rescale steps below) before merging
+them, or the merged entries skew the next partition.
 If one test dominates a shard, split it into independent top-level tests.
 Subtests always run with their parent.
 

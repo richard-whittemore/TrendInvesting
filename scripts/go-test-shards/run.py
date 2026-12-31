@@ -448,7 +448,8 @@ def main(argv):
             print("FAIL: " + "; ".join(failed), file=sys.stderr)
         slow = [job for job in jobs if not job.problem and job.elapsed > ENGINE_BUDGET_MINUTES * 60]
         for job in slow:
-            print(f"shard {job.engine_shard} took {job.elapsed / 60:.1f}m (budget {ENGINE_BUDGET_MINUTES}m): "
+            # Tenths of a minute rounded up, so an overrun never reads as within budget (docs/development.md, "Sharded Go tests").
+            print(f"shard {job.engine_shard} took {ceil(job.elapsed / 6) / 10:.1f}m (budget {ENGINE_BUDGET_MINUTES}m): "
                   "rebalance engine-times.json or split the slow test", file=sys.stderr)
         if failed or slow:
             return 1

@@ -589,10 +589,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
 
-    def test_shard_budget_compares_before_rounding_minutes(self):
+    def test_shard_budget_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
         result = self.timed_run(1, 720.1)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("shard 1 took 12.0m (budget 12m)", result.stderr)
+        self.assertIn("shard 1 took 12.1m (budget 12m)", result.stderr)
 
     def test_rest_has_no_shard_budget(self):
         result = self.timed_run("rest", 900)
