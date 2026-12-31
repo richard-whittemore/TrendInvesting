@@ -23,6 +23,38 @@ run() { TI_MAINTENANCE_NOW=$1 bash "$script" "${@:2}"; }
 t0=1793200000 # a fixed instant
 field() { sed -n 's/.*"'"$1"'":\([0-9]*\).*/\1/p' "$TI_MAINTENANCE_FILE"; }
 
+# The rehearsal's independent engine classification (internal/report/paging_test.go,
+# TestPagingSessionNear). A hook can record a hold in UTC just before the
+# New York clock crosses 05:30 while systemd finishes the hook.
+# shellcheck source=deploy/rehearsal/maintenance-window.sh
+. "$here/maintenance-window.sh"
+expect "trading day" capital-safety "$(engine_class 2026-10-30T10:00:00-04:00)"
+expect "Christmas" operational "$(engine_class 2026-12-25T10:00:00-05:00)"
+expect "Saturday" operational "$(engine_class 2026-10-31T08:00:00-04:00)"
+expect "before 05:30" operational "$(engine_class 2026-10-30T05:29:59-04:00)"
+expect "at 05:30" capital-safety "$(engine_class 2026-10-30T05:30:00-04:00)"
+expect "early close" capital-safety "$(engine_class 2026-11-27T15:00:00-05:00)"
+expect "nanosecond hold record" capital-safety "$(engine_class 2026-10-30T13:29:59.123456789Z)"
+expect "at 16:00" operational "$(engine_class 2026-10-30T16:00:00-04:00)"
+expect "crossing 05:30" retry "$(engine_class 2026-10-30T05:29:59-04:00 2026-10-30T09:29:59Z 2026-10-30T05:30:00-04:00)"
+if engine_class 2099-01-05T15:00:00Z >"$work/out" 2>&1; then fail "accepted an unavailable NYSE calendar"; fi
+# The window drills begin from a Boost Flex reader that has begun a reading
+# now (internal/event/flex.go, DecodeFlexStatus: a known state, checked_at in
+# whole seconds), so the reporter's missing-reading alert
+# (docs/manual/reconciliation.md, "When no reading ran") is not one of the
+# pages the drills count.
+flex_status_now >"$work/flex-status.json" || fail "flex_status_now failed"
+python3 - "$work/flex-status.json" <<'PY2' || fail "flex_status_now does not write a reading begun now: $(cat "$work/flex-status.json")"
+import json, sys
+from datetime import datetime, timezone
+status = json.load(open(sys.argv[1]))
+assert set(status) == {"state", "checked_at"}, status
+assert status["state"] == "running", status
+assert status["checked_at"].endswith("Z") and "." not in status["checked_at"], status
+at = datetime.fromisoformat(status["checked_at"].replace("Z", "+00:00"))
+assert 0 <= (datetime.now(timezone.utc) - at).total_seconds() < 60, status
+PY2
+
 # The default is 15 minutes.
 run $t0 start --replace >"$work/out" 2>&1 || fail "start with no duration failed: $(cat "$work/out")"
 expect "default expiry" $((t0 + 900)) "$(field until_unix)"

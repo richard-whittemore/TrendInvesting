@@ -797,6 +797,47 @@ class UtcStampTest(unittest.TestCase):
 
 
 class RecordTest(unittest.TestCase):
+    def test_refused_write_identifies_the_new_record_and_leaves_the_installed_one(self):
+        for rec in (self.action_rec(1), self.rec()):
+            with self.subTest(kind=rec["kind"]), tempfile.TemporaryDirectory() as d:
+                path = record.write(d, rec)
+                limit = os.path.getsize(path)
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", limit), self.assertRaises(record.Corrupt) as caught:
+                    record.write(d, dict(rec, extra="too large"))
+                self.assertIn("new record for {} not installed".format(path), str(caught.exception))
+                self.assertIn("{} bytes".format(limit), str(caught.exception))
+                self.assertEqual(record.read(path), rec)
+
+    def test_write_checks_serialized_bytes_before_linking(self):
+        for rec in (self.action_rec(1), self.rec()):
+            digest = hashlib.sha256(record.canonical(rec).encode()).hexdigest()
+            size = len(json.dumps({"sha256": digest, "record": rec}, sort_keys=True).encode())
+            with self.subTest(kind=rec["kind"]), tempfile.TemporaryDirectory() as d:
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", size - 1), \
+                        mock.patch.object(os, "link", wraps=os.link) as link:
+                    with self.assertRaisesRegex(record.Corrupt, "{} bytes".format(size - 1)):
+                        record.write(d, rec)
+                    link.assert_not_called()
+                    self.assertEqual(os.listdir(d), [])
+                with mock.patch.object(massive, "MAX_PAGED_BYTES", size):
+                    path = record.write(d, rec)
+                    self.assertEqual(os.path.getsize(path), size)
+                    record.verify(path, "rows" if "rows" in rec else "bars")
+
+    def test_write_refuses_unreadable_values_and_headers_before_linking(self):
+        for rec, reason in (
+                (dict(self.action_rec(0), rows=["x" * (1 << 20)]), "value"),
+                (dict(self.action_rec(0), a="x" * 32768, z="y" * 32768), "header"),
+                (dict(self.rec(), kind="grouped", bars=None), "bars"),
+                (dict(self.action_rec(0), rows=None), "rows"),
+                (dict(self.rec(), bars=[json.loads("[" * 63 + "0" + "]" * 63)]), "64")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(os, "link", wraps=os.link) as link:
+                with self.assertRaisesRegex(record.Corrupt, reason):
+                    record.write(d, rec)
+                link.assert_not_called()
+                self.assertEqual(os.listdir(d), [])
+
     def rec(self):
         return {"kind": "universe", "source": "massive", "session": "2026-03-27",
                 "fetched_at": "2026-03-27T21:05:00Z", "bars": [bar("A")], "tickers": []}
@@ -917,9 +958,7 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(record.Corrupt):
                 list(record.iter_rows(path, {}))
 
-    def test_a_recording_laid_out_otherwise_is_read_whole_and_checked(self):
-        # Keys out of order are still a recording with a good digest: read whole
-        # as read reads it, never refused for its layout.
+    def test_a_shuffled_recording_is_refused_even_with_a_valid_digest(self):
         with tempfile.TemporaryDirectory() as d:
             path = record.write(d, self.action_rec())
             with open(path) as f:
@@ -927,9 +966,9 @@ class RecordTest(unittest.TestCase):
             shuffled = {"sha256": doc["sha256"], "record": dict(reversed(list(doc["record"].items())))}
             with open(path, "w") as f:
                 json.dump(shuffled, f, indent=1)
-            header = {}
-            self.assertEqual(list(record.iter_rows(path, header)), self.action_rec()["rows"])
-            self.assertEqual(header["from"], "2026-03-02")
+            self.assertEqual(record.read(path), self.action_rec())
+            with self.assertRaises(record.Corrupt):
+                list(record.iter_rows(path, {}))
 
     def test_the_directory_and_parents_of_created_directories_are_synced_after_the_link(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1275,6 +1314,14 @@ def write_depth_boundary_dividends(directory, day):
 
 
 class RecordRowDepthTest(unittest.TestCase):
+    def test_stream_checked_refuses_excessive_nesting_with_the_file_at_eof(self):
+        doc = nested_document({"rows": [{"id": "D"}]}, "rows", record.STREAM_DEPTH + 1)
+        with tempfile.TemporaryFile() as f:
+            f.write(doc.encode())
+            f.seek(0, os.SEEK_END)
+            with self.assertRaisesRegex(record.Corrupt, "nesting exceeds 64 levels"):
+                list(record.stream_checked("dividends.json", {}, file=f))
+
     def test_iter_rows_refuses_the_decoder_depth_limit_before_yielding(self):
         for where in ("row", "field", "repeated"):
             with self.subTest(where=where), tempfile.TemporaryDirectory() as d:
@@ -1290,60 +1337,43 @@ class RecordRowDepthTest(unittest.TestCase):
                 with self.assertRaises(record.Corrupt) as refused:
                     rows.extend(record.iter_rows(path, {}, key))
                 self.assertEqual(rows, [])
-                self.assertEqual(str(refused.exception), str(whole.exception))
-                self.assertIsInstance(refused.exception.__cause__, RecursionError)
+                self.assertIn("64", str(refused.exception))
 
-    def test_iter_rows_streams_at_64_levels_and_reads_whole_once_at_65(self):
+    def test_verify_and_replay_enforce_depth_and_field_order_without_a_whole_read(self):
         for where in ("row", "field", "repeated"):
-            for levels, whole_reads in ((64, 0), (65, 1)):
+            for levels in (64, 65, decoder_depth_limit()):
                 with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
                     path = os.path.join(d, "dividends.json")
                     with open(path, "w") as f:
                         f.write(nested_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", levels, where))
-                    whole = record.read(path)
                     header = {}
-                    with mock.patch.object(record, "read", wraps=record.read) as read:
-                        self.assertEqual(list(record.iter_rows(path, header)), whole.pop("rows"))
-                        self.assertEqual(read.call_count, whole_reads)
-                    self.assertEqual(header, whole)
+                    with mock.patch.object(record, "read_open", side_effect=AssertionError("read whole")), \
+                            mock.patch.object(record, "nested_deeper_than_stream_depth",
+                                              wraps=record.nested_deeper_than_stream_depth) as scan:
+                        if levels == 64 and where != "repeated":
+                            self.assertIsNone(record.verify(path))
+                            rows = list(record.iter_rows(path, header))
+                        else:
+                            with self.assertRaises(record.Corrupt):
+                                record.verify(path)
+                            with self.assertRaises(record.Corrupt):
+                                list(record.iter_rows(path, header))
+                            self.assertEqual(header, {})
+                        self.assertEqual(scan.call_count, 2)
+                    if levels == 64 and where != "repeated":
+                        whole = record.read(path)
+                        self.assertEqual(rows, whole.pop("rows"))
+                        self.assertEqual(header, whole)
 
 
 class RecordVerifyTest(unittest.TestCase):
-    """record.verify checks a recording a row at a time and accepts or refuses exactly what record.read does,
-    with the same exception and message."""
-
     def outcome(self, call, path):
         try:
             call(path)
-        except Exception as e:   # the refusal, compared by type and message
-            return type(e), str(e)
+        except record.Corrupt as e:
+            self.assertIn(path, str(e))
+            return str(e)
         return None
-
-    def test_verify_defers_to_read_at_the_decoder_depth_limit(self):
-        for where in ("row", "field", "repeated"):
-            with self.subTest(where=where), tempfile.TemporaryDirectory() as d:
-                path = os.path.join(d, "dividends.json")
-                with open(path, "w") as f:
-                    f.write(depth_boundary_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", where))
-                with self.assertRaises(record.Corrupt) as refused:
-                    record.read(path)
-                self.assertIsInstance(refused.exception.__cause__, RecursionError)
-                self.assertEqual(self.outcome(record.verify, path), (type(refused.exception), str(refused.exception)))
-
-    def test_verify_streams_a_document_64_levels_deep_and_reads_the_whole_file_at_65(self):
-        for where in ("row", "field", "repeated"):
-            for levels, whole_reads in ((64, 0), (65, 1)):
-                with self.subTest(where=where, levels=levels), tempfile.TemporaryDirectory() as d:
-                    path = os.path.join(d, "dividends.json")
-                    with open(path, "w") as f:
-                        f.write(nested_document({"kind": "dividends", "rows": [{"id": "D"}]}, "rows", levels, where))
-                    self.assertIsNotNone(record.read(path))
-                    with mock.patch.object(record, "read", wraps=record.read) as read, \
-                            mock.patch.object(record, "nested_deeper_than_stream_depth",
-                                              wraps=record.nested_deeper_than_stream_depth) as scan:
-                        self.assertIsNone(record.verify(path))
-                        scan.assert_called_once_with(path)
-                        self.assertEqual(read.call_count, whole_reads)
 
     def test_brackets_and_escapes_in_strings_do_not_count_as_nesting(self):
         # The text before the row's string is about 45 characters, so the pads put each place in the
@@ -1353,12 +1383,13 @@ class RecordVerifyTest(unittest.TestCase):
             rec = {"kind": "dividends", "session": "2026-03-27", "rows": [{"id": text}]}
             with self.subTest(pad=pad), tempfile.TemporaryDirectory() as d:
                 path = record.write(d, rec)
-                self.assertFalse(record.nested_deeper_than_stream_depth(path))
+                with open(path, "rb", buffering=0) as f:
+                    self.assertFalse(record.nested_deeper_than_stream_depth(f))
                 with mock.patch.object(record, "read", wraps=record.read) as read:
                     self.assertIsNone(record.verify(path))
                     self.assertEqual(read.call_count, 0)
 
-    def test_verify_accepts_and_refuses_exactly_what_read_does(self):
+    def test_verify_accepts_and_refuses_exactly_what_replay_does(self):
         rec = {"kind": "dividends", "source": "massive", "session": "2026-03-27", "from": "2026-03-02",
                "fetched_at": "x", "rows": [{"id": "D{}".format(n), "cash_amount": 0.5 + n} for n in range(3000)]}
         with tempfile.TemporaryDirectory() as d:
@@ -1390,19 +1421,24 @@ class RecordVerifyTest(unittest.TestCase):
                 cases["a record that is " + name] = json.dumps(
                     {"record": value, "sha256": hashlib.sha256(record.canonical(value).encode()).hexdigest()},
                     sort_keys=True)
+
+            def replay(p):
+                list(record.iter_rows(p, {}))
+
             for name, body in cases.items():
                 with self.subTest(case=name):
                     with open(path, "w") as f:
                         f.write(body)
-                    self.assertEqual(self.outcome(record.verify, path), self.outcome(record.read, path))
-                    if name == "fields out of order":   # another layout, a valid digest: accepted, as read does
-                        self.assertIsNone(self.outcome(record.verify, path))
+                    result = self.outcome(record.verify, path)
+                    self.assertEqual(result, self.outcome(replay, path))
+                    self.assertEqual(result is None, name == "intact")
             with open(path, "w") as f:
                 f.write(text)
             self.assertIsNone(record.verify(path))
             with open(path, "wb") as f:
                 f.write(b"\xff\xfe" + text.encode())
-            self.assertEqual(self.outcome(record.verify, path), self.outcome(record.read, path))
+            self.assertIsNotNone(self.outcome(record.verify, path))
+            self.assertEqual(self.outcome(record.verify, path), self.outcome(replay, path))
 
 
 if __name__ == "__main__":

@@ -42,6 +42,14 @@ func durableRecorder(t *testing.T, handler replay.Handler, d *disk) *journal.Rec
 	return journal.NewDurableRecorder(handler, createLog(t, d), journal.DefaultMaxRecords)
 }
 
+func recorderForMode(t *testing.T, handler replay.Handler, d *disk, writer bool) *journal.Recorder {
+	t.Helper()
+	if writer {
+		return journal.NewAccountStateRecorder(stateWriter{handler}, createLog(t, d), journal.DefaultMaxRecords)
+	}
+	return durableRecorder(t, handler, d)
+}
+
 // The chain attests the decoded envelope, which keeps the last copy of a
 // repeated key, so recovery refuses a log whose line repeats one, in its
 // record, its commit or the record's envelope, at that line, before any

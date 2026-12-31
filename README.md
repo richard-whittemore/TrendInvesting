@@ -53,7 +53,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   (`adapter/marketdata/`) checks every page of Massive's bars, ticker listings,
   splits and dividends before recording them. A malformed page or a request
   for more than 300 pages or 256 MiB of pages leaves the session or action
-  window open for retry.
+  window open for retry. Before installing a recording, the job checks the
+  serialized file against the 256 MiB and 64-level nesting limits. Grouped
+  bar replay, backfill and the pre-upgrade check use the same
+  [streaming checks](docs/manual/market-data.md#recording) and never retry
+  by reading the whole file.
   Request diagnostics identify the endpoint without printing URLs or query
   strings. If a directory sync fails after installation, the complete file
   is already in place. Check that it reads before retrying.
@@ -88,11 +92,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   first account state after configuration, if processing input 2 fails,
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
-  Only tests enable this writer and the recorder checks below.
+  Only tests enable this writer. They select `NewAccountStateRecorder`
+  to check account states and refusal marks before each commit.
+  Before creating a log, the engine refuses a missing handler or a
+  recorder choice that disagrees with the handler's `WritesAccountState`
+  declaration.
   In dry Boost and paper Momentum tests, turning on the writer keeps
   the first reply byte for byte the same. The log and journal keep
   account state. The adapter still sees the original decision numbers,
-  including on orders and changes to engine state.
+  including on orders and changes to engine state. After a simulated
+  Boost crash, repeating the request reproduces the original adapter
+  reply byte for byte. The durable log still numbers every decision,
+  including account states.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
   refusal without another log entry. In paper tests for both strategies,
@@ -101,9 +112,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   reuses a committed ID with different content or at a disallowed
   sequence gets only a conflict. Both repeats and conflicts leave pending
   operator and Flex inputs untouched.
+  The crash tests resume a copy taken after a group was flushed. With
+  the writer off and on, the new log matches the copy byte for byte.
+  The engine sends nothing until asked, even with a clearance and
+  transfer already waiting when it resumes. A matching repeat at the original
+  number returns the same reply or refusal without recording another
+  release or crediting a fill twice.
   After an accepted approval, the tests check that a clean stop installs
   the journal, reports the run and marks the log in that order. Neither
   the stopped run nor an older copy of its records can be resumed.
+  In synthetic crash logs for dry Boost and approved paper Momentum,
+  changing only `orders_unknown` in the first state stops replay at
+  input 2 even with a valid hash chain. The new log keeps only the
+  configuration. Unchanged copies resume byte for byte.
   Once the test engine is listening, a rejected group gets no decisions
   and one error reply if it fits and the decision finishes in time.
   The engine stops before applying the next request. The log ends at
@@ -195,7 +216,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   created without these checks can reproduce the same log byte for
   byte without decoding account state. If replay differs from the source, the
   recorder also names the first decision that replay omits, changes or
-  adds beyond what the source log records.
+  adds beyond what the source log records. Resume reports that difference
+  first even if the handler returns a different error or one the recorder
+  cannot safely inspect.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.
@@ -206,7 +229,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the record; references to an earlier log are compared the same way
   among references to that log. The same reference may repeat in several
   histories.
-  The installed engine does not opt in. The read-only helper
+  The installed engine uses `NewDurableRecorder` without these checks.
+  The read-only helper
   and its Python handoff are also test-only. The helper checks for gaps
   in both input and decision sequences across the whole recording.
   Through the requested input, it requires the configuration to stand
@@ -708,12 +732,13 @@ refused (`docs/development.md`, "Local checks").
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
-`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests).
+`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests)
+and gives each shard its own runner.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.
-On amd64 each shard has its own runner. CI merges their coverage with
-the other packages before checking the floor. A draft runs `make check-main-ci`
+On amd64, CI merges the shards' coverage with that of the other packages
+before checking the floor. A draft runs `make check-main-ci`
 on amd64, workflow and shell lint and the rule-surface check. The engine
 shards and coverage floor wait until the pull request is ready for
 review, along with the rest of the full set (`docs/development.md`, "What CI runs").

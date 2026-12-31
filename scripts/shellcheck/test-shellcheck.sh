@@ -146,7 +146,9 @@ needed=$(needed_jobs "$ci")
 for name in $needed; do
   job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")
   group=ci-$name
-  if [ "$name" = deploy-amd64-shard ] || [ "$name" = go-amd64-engine-shard ]; then group="$group-\${{ matrix.shard }}"; fi
+  case "$name" in
+    deploy-amd64-shard|go-amd64-engine-shard|go-arm64-engine-shard) group="$group-\${{ matrix.shard }}" ;;
+  esac
   printf '%s\n' "$job" | grep -qxF "      group: $group-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
     || fail "ci.yml's $name has no group per pull request, or shares one with a reopened run or a run on main"
   printf '%s\n' "$job" | grep -qxF "      cancel-in-progress: \${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}" \

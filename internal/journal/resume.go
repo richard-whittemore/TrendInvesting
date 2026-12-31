@@ -101,16 +101,20 @@ func compareGroup(input string, want, got []Entry) *ResumeDivergenceError {
 //
 // An ordinary refusal can be reproduced. A processing failure stops the
 // resume even when the group matches, as does an input that is not recorded
-// again or a group that differs. With an AccountStateWriter, even a reproduced
-// group stops resume if it lacks its required account state (ADR 0030 §1).
+// again or a group that differs. With NewAccountStateRecorder, even a
+// reproduced group stops resume if it lacks its required account state
+// (ADR 0030 §1).
 // Decisions regenerated here are not released again. What a log holds may
 // already have been sent, and matching it against the broker is reconciliation's
 // job (ADR 0019).
 func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, recovery Recovery) error {
+	if recorder.durable && len(recorder.entries) == 0 && recorder.failed != nil {
+		return fmt.Errorf("journal: cannot resume with a failed recorder: %w", recorder.failed)
+	}
 	if recorder.log == nil {
 		return errors.New("journal: resume requires a durable recorder, so the resumed run keeps a durable log")
 	}
-	if len(recorder.entries) != 0 || recorder.failed != nil {
+	if len(recorder.entries) != 0 {
 		return errors.New("journal: resume requires a recorder that has recorded nothing yet")
 	}
 	if recorder.log.Header() != recovery.Header {
@@ -132,41 +136,54 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 	return nil
 }
 
-// resumeError stops on an unreproduced input before considering a handler's
-// durability error (ADR 0027 §6). A custom As can panic even if it succeeded
-// during Apply, so guard classification separately from the handler call.
-func (r *Recorder) resumeError(input string, applyErr error) (err error) {
-	missingGroup := func(cause error) error {
-		r.expected = nil
-		r.failed = &ResumeDivergenceError{Input: input, Reason: "the input was not recorded again"}
-		return errors.Join(r.failed, cause)
-	}
-	defer func() {
-		if recover() != nil {
-			r.failed = fmt.Errorf("journal: Apply error for event %s cannot be inspected on resume", input)
-			err = r.failed
-			if r.expected != nil {
-				err = missingGroup(err)
-			}
+// resumeError classifies the handler's error within the same bounds and
+// panic guards as Apply. Keep the recorder's first difference ahead of a
+// missing group or a separate handler failure (ADR 0027 §6).
+func (r *Recorder) resumeError(input string, applyErr error) error {
+	in := event.Envelope{ID: input}
+	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
+	_, failures, problem := walk.inspectApplyError(in, applyErr)
+	if problem != nil {
+		applyErr = problem
+	} else if r.failed == nil && r.expected == nil {
+		if walk.stop || len(failures) != 0 {
+			return applyErr
 		}
-	}()
-	var divergence *ResumeDivergenceError
-	var durability *DurabilityError
-	var failed *event.ProcessingFailedError
-	switch {
-	case errors.As(applyErr, &divergence) && divergence != nil:
-		return applyErr
-	case r.expected != nil:
-		return missingGroup(applyErr)
-	case errors.As(applyErr, &durability) && durability != nil:
-		return applyErr
-	case r.failed != nil:
-		// Even a reproduced group can lack its required state (ADR 0030 §1).
+		return nil
+	}
+	if r.expected != nil {
+		r.expected = nil
+		if r.divergence == nil || problem != nil || !walk.found {
+			missing := &ResumeDivergenceError{Input: input, Reason: "the input was not recorded again"}
+			applyErr = errors.Join(missing, applyErr)
+		}
+	}
+	if r.failed == nil {
+		r.failed = applyErr
 		return r.failed
-	case errors.As(applyErr, &failed):
+	}
+	if problem == nil && walk.found {
+		// A safe wrapper already carries the recorder failure once.
 		return applyErr
 	}
-	return nil
+
+	// A matcher in the recorder's own failure can panic on a second
+	// call. The recorder joins an append failure first, so the safe
+	// prefix kept here holds it, and the first difference is kept
+	// apart from the prefix (ADR 0027 §6).
+	recorder := errorWalk{allowance: resumeWrapperAllowance}
+	safe, _, issue := recorder.inspectApplyError(in, r.failed)
+	if issue != nil {
+		var divergence error
+		if r.divergence != nil {
+			divergence = r.divergence
+		}
+		r.failed = errors.Join(divergence, safe, issue)
+	}
+	if applyErr == nil {
+		return r.failed
+	}
+	return errors.Join(r.failed, applyErr)
 }
 
 // groupsOf splits recovered entries into the groups the log committed them

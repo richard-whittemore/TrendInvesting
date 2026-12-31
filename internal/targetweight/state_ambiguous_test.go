@@ -321,25 +321,26 @@ func (r *ambRun) lookup(t *testing.T, in event.Envelope, out []event.Envelope, r
 	}
 }
 
+func (f *ambFixture) recorder(p *ambProbe, log *journal.LogWriter, on bool) *ambRecorder {
+	if !on {
+		return &ambRecorder{Recorder: journal.NewDurableRecorder(p, log, journal.DefaultMaxRecords)}
+	}
+	writer := targetweight.WithAccountState(p, func(result targetweight.StateResult) (event.AccountStatePayload, error) {
+		p.builds++
+		return f.state(result.Input), nil
+	})
+	return &ambRecorder{Recorder: journal.NewAccountStateRecorder(writer, log, journal.DefaultMaxRecords)}
+}
+
 func (f *ambFixture) open(t *testing.T, on bool) *ambRun {
 	p := &ambProbe{Handler: f.handler(t)}
-	var outer replay.Handler = p
-	if on {
-		outer = targetweight.WithAccountState(p, func(result targetweight.StateResult) (event.AccountStatePayload, error) {
-			p.builds++
-			return f.state(result.Input), nil
-		})
-	}
-	if _, ok := outer.(journal.AccountStateWriter); ok != on {
-		t.Fatal("writer opt-in differs")
-	}
 	file, err := os.CreateTemp(t.TempDir(), "run-*.log")
 	ambOK(t, err)
 	t.Cleanup(func() { _ = file.Close() })
 	r := &ambRun{probe: p, file: &ambFile{File: file}}
 	log, err := journal.CreateLog(r.file, f.header)
 	ambOK(t, err)
-	r.rec = &ambRecorder{Recorder: journal.NewDurableRecorder(outer, log, journal.DefaultMaxRecords)}
+	r.rec = f.recorder(p, log, on)
 	r.engine, err = replay.New(r.rec)
 	ambOK(t, err)
 	for i, in := range f.inputs {

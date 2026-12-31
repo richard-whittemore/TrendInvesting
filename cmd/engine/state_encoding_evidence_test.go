@@ -256,7 +256,7 @@ func (x *encodingCase) direct(t *testing.T, on bool, path encodingPath) encoding
 	r.sinkAttempts.SyncWriter = &r.sink
 	log, err := journal.CreateLog(&r.sinkAttempts, logHeader(comp))
 	startCheck(t, err)
-	r.rec = journal.NewDurableRecorder(handler, log, durableRecordLimit)
+	r.rec = testRecorder(t, on, handler, log)
 	fwd := &ambForward{Recorder: r.rec}
 	engine, err := replay.New(fwd)
 	startCheck(t, err)
@@ -424,10 +424,10 @@ func (v encodingDriver) failedAppend(t *testing.T, x *encodingCase, failed *even
 		t.Fatal("recorder or replay leaked decisions or replaced the failure")
 	}
 	joined, ok := fwd.err.(interface{ Unwrap() []error })
-	if !ok || len(joined.Unwrap()) != 2 || !sameErrorValue(joined.Unwrap()[0], failed) || !sameErrorValue(joined.Unwrap()[1], d) {
+	if !ok || len(joined.Unwrap()) != 2 || !sameErrorValue(joined.Unwrap()[0], d) || !sameErrorValue(joined.Unwrap()[1], failed) {
 		t.Fatal("wrong recorder error branches")
 	}
-	message := "engine: recording failed, so the run stops; recover the log to see where it ends: " + x.reason() + "; " + d.Error()
+	message := "engine: recording failed, so the run stops; recover the log to see where it ends: " + d.Error() + "; " + x.reason()
 	t.Logf("writer=%t log rejected group at %d: %s", r.on, in.Sequence, d.Err)
 	if guard {
 		var recording *recordingFailed

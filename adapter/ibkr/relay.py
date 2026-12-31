@@ -557,7 +557,7 @@ class OrderUnsendable(ValueError):
 
 
 class PendingInUse(Exception):
-    """Another relay, or the resolve command, holds the pending file; or this relay was closed and holds it no more."""
+    """The pending lock is unsafe to take, another holder has it, or this relay was closed (other OS errors propagate)."""
 
 
 class RelayCloseTimeout(Exception):
@@ -1617,8 +1617,8 @@ class Relay:
     used, recorded as a refusal for another cause than the order's shape, so
     it is fixed and the adapter started again, never retired. UNCHECKED, by
     name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
-    construction and holds it until close (PendingInUse if another relay or
-    resolve has it, in this process or another); once closed it raises
+    construction and holds it until close (PendingInUse if the lock file is
+    unsafe or another relay or resolve has it, in this process or another); once closed it raises
     PendingInUse rather than connect to the engine, ask it, edit the record
     or send (a sender's own HandoverUnconfirmed still reaches the caller). close_timeout (a finite
     number of seconds greater than zero and at most MAX_CLOSE_TIMEOUT (24
@@ -1635,7 +1635,10 @@ class Relay:
                             "unchecked by default")
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
-        self._held = _lock(pending.lock_path)
+        try:
+            self._held = _lock(pending.lock_path)
+        except ResolveRefused as err:
+            raise PendingInUse(str(err)) from err
         if self._held is None:
             raise PendingInUse("{} is held by another adapter or by relay.py resolve".format(pending.path))
         self._today = today or _session_today
@@ -1987,15 +1990,61 @@ def _session_today():
     return datetime.now(SESSION_ZONE).date()
 
 
-def _lock(path):
-    """An exclusive advisory lock on path, as an open descriptor, or None when another holder has it."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+def _lock(path, *, owner=None, inspected=None):
+    """Lock the pending file exclusively, returning its lock descriptor or None on contention.
+
+    Only a single regular file may serve as the lock (docs/manual/ibkr-adapter.md,
+    "Every stop, and the command that settles it"). Owner commands also pass
+    the required owner and any lock they inspected before opening it
+    (docs/manual/redelivery.md, "Who runs the commands").
+    """
     try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError as err:
+        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
+                             "folder".format(path, err)) from err
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ResolveRefused("the lock {} is not a regular file; check the adapter's folder".format(path))
+        if owner is not None and opened.st_uid != owner:
+            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
+                                 "check the adapter's folder".format(path))
+        if inspected is not None and not os.path.samestat(inspected, opened):
+            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
+        if opened.st_nlink != 1:
+            raise ResolveRefused("the lock {} does not have exactly one hard link; check the adapter's "
+                                 "folder".format(path))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # flock protects only the opened inode. The other caller could
+        # already hold a replacement at the path, and the file's owner must
+        # be the one it had when opened (AGENTS.md rule 5).
+        _lock_intact(fd, path, owner=opened.st_uid)
     except BlockingIOError:
         os.close(fd)
         return None
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
+
+
+def _lock_intact(fd, path, *, owner=None):
+    """Raise ResolveRefused unless path is still the one regular file fd locks, with one link (and owner's, if given).
+
+    flock holds an inode, not a path: a lock removed or replaced while it
+    was being taken lets another caller lock the file now at the path. A
+    second hard link or another owner breaks the single-file rule. _lock
+    checks both the locked descriptor and the path once the flock is held
+    and refuses to start (docs/manual/ibkr-adapter.md, "Every stop, and the
+    command that settles it"; fail closed, AGENTS.md rule 5).
+    """
+    held = os.fstat(fd)
+    current = _owner_stat(path)
+    if (current is None or not os.path.samestat(current, held)
+            or current.st_nlink != 1 or held.st_nlink != 1
+            or owner is not None and (current.st_uid != owner or held.st_uid != owner)):
+        raise ResolveRefused("the lock {} changed; check the adapter's folder".format(path))
 
 
 def _tags(broker):
@@ -2675,30 +2724,9 @@ def _lock_for_owner(pending, what, *, inspected=_NOT_INSPECTED):
         raise ResolveRefused("cannot determine the owner of the adapter's files for {}".format(pending.path))
     owner = first.st_uid
     _refuse_unless_owner(_effective_user(), owner, what)
-    try:
-        held = os.open(pending.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError as err:
-        raise ResolveRefused("cannot open the lock {} as a regular file: {}; check the adapter's "
-                             "folder".format(pending.lock_path, err)) from err
-    try:
-        opened = os.fstat(held)
-        if not stat.S_ISREG(opened.st_mode) or opened.st_uid != owner:
-            raise ResolveRefused("the lock {} is not a regular file the owner of the adapter's files holds: "
-                                 "check the adapter's folder".format(pending.lock_path))
-        if lock is not None and not os.path.samestat(lock, opened):
-            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(pending.lock_path))
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # flock protects the opened inode. A replacement at the path
-        # could already be locked by the adapter (AGENTS.md rule 5).
-        current = _owner_stat(pending.lock_path)
-        if current is None or not os.path.samestat(current, opened):
-            raise ResolveRefused("the lock {} changed; check the adapter's folder".format(pending.lock_path))
-    except BlockingIOError:
-        os.close(held)
-        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path)) from None
-    except BaseException:
-        os.close(held)
-        raise
+    held = _lock(pending.lock_path, owner=owner, inspected=lock)
+    if held is None:
+        raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
     return held, inspected
 
 

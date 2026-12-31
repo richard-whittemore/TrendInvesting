@@ -9,7 +9,11 @@ import json
 import os
 import sys
 
-MATRICES = {"deploy": ("deploy-amd64-shard", 7), "engine": ("go-amd64-engine-shard", 4)}
+MATRICES = {
+    "deploy": ("deploy-amd64-shard", 7),
+    "engine": ("go-amd64-engine-shard", 4),
+    "arm64-engine": ("go-arm64-engine-shard", 4),
+}
 
 
 def jobs_of(pages):

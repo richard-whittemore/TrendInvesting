@@ -307,15 +307,25 @@ def list_recordings(directory):
     return out
 
 
-def _read_listed(directory, name, listing):
-    """record.read of a file in ``listing``: the file is opened first, and
+def _read_listed(directory, name, listing, *, grouped_day=None):
+    """Read a recording (manual, Market data, Recording). For grouped bars
+    pass the requested session as grouped_day. With a listing,
     the open file's identity is checked against the listing before it is
     read and again after, so what is read is the listed recording or a
     Conflict, never a replacement (one that has disappeared or been replaced
     since the listing was taken)."""
     path = os.path.join(directory, name)
+    if name.startswith("grouped_"):
+        def streamed(path, f=None):
+            return history.read_grouped(path, grouped_day, f, gap=Gap)
+    elif name.startswith("sectors-nasdaq_"):
+        streamed = sectors.read_nasdaq
+    else:
+        streamed = None
+    if listing is None:
+        return streamed(path) if streamed else record.read(path)
     try:
-        f = open(path)
+        f = open(path, "rb", buffering=0) if streamed else open(path)
     except FileNotFoundError:
         raise Conflict("{} disappeared during the encode".format(name)) from None
     with f:
@@ -324,15 +334,17 @@ def _read_listed(directory, name, listing):
             if (st.st_ino, st.st_size, st.st_mtime_ns) != listing[name]:
                 raise Conflict("{} changed during the encode".format(name))
         check()
-        rec = record.read_open(f, path)
+        rec = streamed(path, f) if streamed else record.read_open(f, path)
         check()
     return rec
 
 
 def _read_bar_recording(directory, name, listing, kind, day):
     """Verify each file before using any of its bars (manual, Market data, Recording)."""
+    if kind == "grouped":
+        return _read_listed(directory, name, listing, grouped_day=day)
     path = os.path.join(directory, name)
-    rec = record.read(path) if listing is None else _read_listed(directory, name, listing)
+    rec = _read_listed(directory, name, listing)
     steps.check_bar_recording(rec, path, kind, day, Gap)
     return rec
 
@@ -371,8 +383,8 @@ def verify_recordings(directory, first, last):
     and no recorded retraction is named, so an empty or wrong folder fails.
     It does not check bar values, splits, dividends, sectors or the streams.
     Read-only, and it goes on past a failure so every problem is named at
-    once; only a file that cannot be read, or holds no list of bar rows, is
-    named once with nothing more checked (manual, Market data, "Checking
+    once. Further checks require readable bar rows, which a grouped file
+    loses on its first invalid timestamp (manual, Market data, "Checking
     recordings before an upgrade"). A span that holds no NYSE session (first
     after last, or only closed days) is refused, so a mistyped date cannot
     pass by checking nothing."""
@@ -406,12 +418,18 @@ def verify_recordings(directory, first, last):
             checked += 1
             path = os.path.join(directory, name)
             try:
-                rec = record.read(path)
+                if kind == "grouped":
+                    rec, count, problem = history.scan_grouped(path, day)
+                else:
+                    rec = record.read(path)
             except Exception as e:   # any failure is reported; the check never stops at the first
                 failed.append("{}: {}: {}".format(path, type(e).__name__, e))
                 continue
             try:
-                steps.check_bar_recording(rec, path, kind, day, Gap)
+                if kind == "grouped":
+                    history.check_grouped(rec, path, day, count, problem, Gap)
+                else:
+                    steps.check_bar_recording(rec, path, kind, day, Gap)
             except Exception as e:
                 failed.append("{}: {}: {}".format(path, type(e).__name__, e))
                 # A file without a list of bar rows has nothing more to check.

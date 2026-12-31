@@ -31,23 +31,13 @@ func (s *encodingFile) Sync() error {
 
 func (f *ambFixture) encodingPrefix(t *testing.T, on bool) (*ambRun, *encodingFile, []byte) {
 	p := &ambProbe{Handler: f.handler(t)}
-	var h replay.Handler = p
-	if on {
-		h = targetweight.WithAccountState(p, func(result targetweight.StateResult) (event.AccountStatePayload, error) {
-			p.builds++
-			return f.state(result.Input), nil
-		})
-	}
-	if _, ok := h.(journal.AccountStateWriter); ok != on {
-		t.Fatal("wrong writer opt-in")
-	}
 	file, err := os.CreateTemp(t.TempDir(), "encoding-*.log")
 	ambOK(t, err)
 	t.Cleanup(func() { _ = file.Close() })
 	sink := &encodingFile{ambFile: &ambFile{File: file}}
 	log, err := journal.CreateLog(sink, f.header)
 	ambOK(t, err)
-	r := &ambRun{probe: p, file: sink.ambFile, rec: &ambRecorder{Recorder: journal.NewDurableRecorder(h, log, journal.DefaultMaxRecords)}}
+	r := &ambRun{probe: p, file: sink.ambFile, rec: f.recorder(p, log, on)}
 	r.engine, err = replay.New(r.rec)
 	ambOK(t, err)
 	for i, in := range f.inputs {

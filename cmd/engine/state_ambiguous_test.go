@@ -307,7 +307,7 @@ func (c *ambCase) record(t *testing.T, enabled bool) *fsRun {
 	r.sink.SyncWriter = file
 	log, err := journal.CreateLog(&r.sink, logHeader(comp))
 	startCheck(t, err)
-	r.rec = journal.NewDurableRecorder(handler, log, durableRecordLimit)
+	r.rec = testRecorder(t, enabled, handler, log)
 	fwd := &ambForward{Recorder: r.rec}
 	engine, err := replay.New(fwd)
 	startCheck(t, err)
@@ -512,7 +512,7 @@ func (c *ambCase) driveGuard(t *testing.T, r *fsRun, enabled, refuse bool) {
 	r.sink.SyncWriter = file
 	log, err := journal.CreateLog(&r.sink, logHeader(comp))
 	startCheck(t, err)
-	rec := journal.NewDurableRecorder(handler, log, durableRecordLimit)
+	rec := testRecorder(t, enabled, handler, log)
 	r.rec = rec
 	engine, err := replay.New(rec)
 	startCheck(t, err)
