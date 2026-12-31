@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -731,5 +732,54 @@ func TestABreakThatBecomesARepeatedKeyClosesOnlyTheEarlierKind(t *testing.T) {
 	}
 	if open2, closed2 := fire(); len(open2) != 1 || len(closed2) != 2 || open2[0].number != open[0].number {
 		t.Fatalf("unreadable again: %d open, %d closed, want issue %d alone open", len(open2), len(closed2), open[0].number)
+	}
+}
+
+// TestASupersededBreakThatReturnsWhileGitHubIsSetAsideOpensAFreshIssue: a
+// break that changes kind and changes back while GitHub is set aside (its
+// token missing) keeps the first issue's close pending, so the first firing
+// with GitHub back closes it as current again and the next opens a fresh
+// issue that notifies (ADR 0019, "Alerting": once per incident;
+// alerts-and-dashboard.md, "How an issue closes").
+func TestASupersededBreakThatReturnsWhileGitHubIsSetAsideOpensAFreshIssue(t *testing.T) {
+	gh := &fakeGitHub{}
+	url := fakeGitHubServer(t, gh)
+	ntfyEnv, client := acceptingNtfy(t)
+	dir := t.TempDir()
+	first := filepath.Join(dir, "run1.log")
+	hash := writeChainedLog(t, first, approvalNaming("", ""))
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	args := []string{"-journal", current, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,github-issues"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	fire := func(aside bool) {
+		t.Helper()
+		environment := issuesEnv(url)
+		environment["TI_NTFY_TOPIC"], environment["TI_NTFY_SERVER"] = ntfyEnv("TI_NTFY_TOPIC"), ntfyEnv("TI_NTFY_SERVER")
+		if aside {
+			environment["TI_GITHUB_ISSUES_TOKEN"] = ""
+		}
+		if err := run(args, env(environment), now, io.Discard, client); aside != (err != nil) {
+			t.Fatalf("run error = %v with GitHub set aside = %v", err, aside)
+		}
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	fire(false)
+	writeWrongBackup(t, first, current)
+	fire(true)
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	fire(true)
+	fire(false)
+	open, closed := historyIssues(gh)
+	if len(open) != 0 || len(closed) != 1 || !slices.ContainsFunc(closed[0].comments, func(c string) bool { return strings.Contains(c, currentAgainLine) }) {
+		t.Fatalf("GitHub back: %d open and %d closed history issues, want the first closed as current again: %v", len(open), len(closed), closed)
+	}
+	fire(false)
+	if open, closed := historyIssues(gh); len(open) != 1 || len(closed) != 1 {
+		t.Fatalf("the next firing left %d open and %d closed history issues, want a fresh one open", len(open), len(closed))
 	}
 }

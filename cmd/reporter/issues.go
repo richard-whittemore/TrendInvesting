@@ -616,6 +616,21 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 	return due
 }
 
+// keepClosesPending records, with no try spent, the close of each GitHub
+// delivery whose key begins with one of prefixes or is one of exact, before
+// any save of the forget that makes it due. A firing that cannot close it
+// (GitHub set aside for any cause, or a stop before the close) leaves it
+// for the first firing that can, so a recurrence gets its own issue (ADR
+// 0019, "Alerting": once per incident; alerts-and-dashboard.md, "How an
+// issue closes").
+func keepClosesPending(prefixes, exact []string, seen map[string]bool, repeats map[string]int) {
+	for key := range forgottenIssues(prefixes, exact, seen) {
+		if _, pending := repeats[closeTriesKey(key)]; !pending {
+			repeats[closeTriesKey(key)] = 0
+		}
+	}
+}
+
 // closeForgotten closes, on every issue tracker, the issue of each alert
 // whose key begins with one of prefixes or is one of exact, the alerts the
 // run has forgotten (forget, forgetAlert), and of each whose close failed at an earlier firing, whether or
@@ -1403,7 +1418,8 @@ const (
 	// firing's break, of another kind.
 	supersededLine = "Closed: the break at this link is now of another kind. A newer alert carries the current advice; this alert's advice no longer applies."
 	// currentAgainLine closes an earlier close's issue whose alert is the
-	// current break again, so it opens a fresh issue at the next firing.
+	// current break again, or a restored-log or incomplete-read alert this
+	// firing finds again, so it opens a fresh issue at the next firing.
 	currentAgainLine = "Closed: an earlier close of this alert was pending. This alert is current again and opens a fresh issue at the next firing."
 	// pendingCloseLine closes an earlier close's issue when this firing
 	// neither found the chain whole nor found this break.

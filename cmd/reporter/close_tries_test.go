@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,19 +27,22 @@ import (
 // the event time and the account).
 const haltedEngineStateKey = "engine-state:Halted:risk-limit-breached:||:2024-01-02T21:00:00Z@joint"
 
-// A fault that clears and returns while an unrelated count sets GitHub
-// aside needs a fresh issue after repair (ADR 0019, "Alerting";
-// alerts-and-dashboard.md, "How an issue closes").
+// A fault that clears and returns while GitHub is set aside, by an
+// unrelated refused count or by its missing token, needs a fresh issue after
+// repair, and the old issue's close says the fault is current again (ADR
+// 0019, "Alerting"; alerts-and-dashboard.md, "How an issue closes").
 func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 	for _, tc := range []struct {
+		name  string
 		key   string
 		count int
 		want  error
 	}{
-		{closedCursorKey("old"), -1, errCountOutOfRange},
-		{channelKey(issuesChannel, "old"), 1, errCountWithoutKey},
+		{"cursor out of range", closedCursorKey("old"), -1, errCountOutOfRange},
+		{"count without key", channelKey(issuesChannel, "old"), 1, errCountWithoutKey},
+		{"token missing", "", 0, nil},
 	} {
-		t.Run(tc.want.Error(), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
 			b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
@@ -48,19 +52,24 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 			dir := t.TempDir()
 			path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
 			args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+			tokenless := tc.want == nil
 			fire := func(n int) error {
 				at := t0.Add(time.Duration(n) * time.Minute)
-				return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+				// Without its token, GitHub is set aside from firing 1 to 3.
+				return run(args, env(b.settings(tokenless && n >= 1 && n < 4)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
 			}
 			const notice = "cannot read the adapter's incomplete-read record"
 			writeFileT(t, path, "[]")
 			ranAs(t, false, fire(0))
 			b.want(t, "first incident", notice, true)
 
-			setStateCount(t, state, tc.key, tc.count)
+			if !tokenless {
+				setStateCount(t, state, tc.key, tc.count)
+			}
 			aside := func(n int) {
 				t.Helper()
-				if err := fire(n); !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "the "+issuesChannel+" channel is set aside") {
+				err := fire(n)
+				if tokenless && err == nil || !tokenless && (!errors.Is(err, tc.want) || !strings.Contains(err.Error(), "the "+issuesChannel+" channel is set aside")) {
 					t.Fatalf("firing %d: want GitHub set aside for %v, got %v", n, tc.want, err)
 				}
 			}
@@ -80,7 +89,7 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(st.refused) != 1 || st.refused[tc.key] != tc.count {
+			if wantRefused := map[bool]int{true: 0, false: 1}[tokenless]; len(st.refused) != wantRefused || !tokenless && st.refused[tc.key] != tc.count {
 				t.Fatalf("want only the original refused count, got %v", st.refused)
 			}
 			if tries, ok := st.repeats[closeTriesKey(report.IncompleteReadUnreadableKeyPrefix("boost"))]; !ok || tries != 0 {
@@ -92,6 +101,9 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 			}
 			ranAs(t, false, fire(4))
 			b.want(t, "repair", notice, false)
+			if closed := b.issues(notice)[0]; !slices.ContainsFunc(closed.comments, func(c string) bool { return strings.Contains(c, currentAgainLine) }) {
+				t.Errorf("the old issue closed without saying the fault is current again: %q", closed.comments)
+			}
 			ranAs(t, false, fire(5))
 			b.want(t, "next firing", notice, false, true)
 			ranAs(t, false, fire(6))
@@ -296,5 +308,31 @@ func TestAnOutOfRangeCloseRetryCountIsRefused(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// keepClosesPending writes a zero-try close only for a GitHub delivery it is
+// given, and never resets a close already pending (ADR 0019, "Alerting").
+func TestKeepClosesPending(t *testing.T) {
+	key := report.IncompleteReadUnreadableKeyPrefix("boost") + "x"
+	for _, tc := range []struct {
+		name            string
+		prefixes, exact []string
+		seen            map[string]bool
+		repeats, want   map[string]int
+	}{
+		{"nil", nil, nil, nil, map[string]int{}, map[string]int{}},
+		{"empty", []string{}, []string{}, map[string]bool{}, map[string]int{}, map[string]int{}},
+		{"no GitHub delivery", []string{key}, nil, map[string]bool{channelKey("ntfy", key): true}, map[string]int{}, map[string]int{}},
+		{"by prefix", []string{report.IncompleteReadUnreadableKeyPrefix("boost")}, nil, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{}, map[string]int{closeTriesKey(key): 0}},
+		{"by exact key", nil, []string{key}, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{}, map[string]int{closeTriesKey(key): 0}},
+		{"already pending", nil, []string{key}, map[string]bool{channelKey(issuesChannel, key): true}, map[string]int{closeTriesKey(key): 2}, map[string]int{closeTriesKey(key): 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keepClosesPending(tc.prefixes, tc.exact, tc.seen, tc.repeats)
+			if fmt.Sprint(tc.repeats) != fmt.Sprint(tc.want) {
+				t.Fatalf("repeats = %v, want %v", tc.repeats, tc.want)
+			}
+		})
 	}
 }

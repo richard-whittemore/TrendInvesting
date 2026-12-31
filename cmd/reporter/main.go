@@ -249,8 +249,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// Keep the original incident key across both causes until every refused
 	// tracker count is corrected (alerts-and-dashboard.md, "The delivery rules").
 	recordsErr := fmt.Errorf(recordsMessage, errCountOutOfRange)
-	trackerSetAside := trackerErr != nil && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
-	if trackerSetAside {
+	if trackerErr != nil && slices.ContainsFunc(senders, func(s sender) bool { return s.name() == issuesChannel }) {
 		senders = slices.DeleteFunc(senders, func(s sender) bool { return s.name() == issuesChannel })
 		fault := channelFault{channel: issuesChannel, records: true, err: fmt.Errorf(recordsMessage, trackerErr)}
 		faults = append(faults, fault)
@@ -470,6 +469,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if i := slices.IndexFunc(alerts, func(a report.Alert) bool { return a.Kind == report.KindHistoryUnavailable }); !waiting && refused == nil && history.Broken != nil && i >= 0 {
 		currentHistory = alerts[i].Key
 		superseded = report.HistorySupersededKeys(account, history.Broken)
+		// The close is pending before the forget is saved, so a stop between
+		// the two cannot lose it.
+		keepClosesPending(nil, superseded, seen, repeats)
 		if supersedeHistory(currentHistory, superseded, seen, sent, repeats) {
 			if err := record(); err != nil {
 				failures = append(failures, err)
@@ -478,7 +480,13 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	wholeChain := !waiting && refused == nil && history.Broken == nil
+	// A restored-log or incomplete-read issue whose alert this firing finds
+	// again closes as current again, never as cleared (alerts-and-dashboard.md,
+	// "How an issue closes").
 	closingLine := func(key string) string {
+		if retriedFamily(key) != string(report.KindHistoryUnavailable) && slices.ContainsFunc(alerts, func(a report.Alert) bool { return a.Key == key }) {
+			return currentAgainLine
+		}
 		return historyClosingLine(key, currentHistory, superseded, wholeChain)
 	}
 	if !waiting && refused == nil && examined && !slices.ContainsFunc(alerts, func(a report.Alert) bool { return a.Kind == report.KindRestoredLogNewer }) {
@@ -545,17 +553,12 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 		forgotten = append(forgotten, ended...)
 	}
-	// A fault can return before the count is repaired. Keep the old issue's
-	// close pending without spending a try, so the recurrence gets its own
-	// issue (ADR 0019, "Alerting"; alerts-and-dashboard.md, "How an issue closes").
-	if trackerSetAside {
-		for key := range forgottenIssues(forgotten, superseded, seen) {
-			k := closeTriesKey(key)
-			if _, pending := repeats[k]; !pending {
-				repeats[k] = 0
-			}
-		}
-	}
+	// A fault can return before GitHub can close its issue: a refused count
+	// or a missing token sets GitHub aside, or the firing stops after a
+	// delivery saves the forget. Keep the old issue's close pending without
+	// spending a try, so the recurrence gets its own issue (ADR 0019,
+	// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
+	keepClosesPending(forgotten, superseded, seen, repeats)
 	// Each delivery is saved as soon as a channel takes it, so a run stopped
 	// before it ends (systemd stops one at its TimeoutStartSec) makes the
 	// next run send again at most the one alert on the one channel that had
@@ -1983,8 +1986,9 @@ func supersedeHistory(current string, superseded []string, seen map[string]bool,
 // by a break of another kind at its link; the current break's own key, its
 // earlier close pending, is current again; a chain read whole has cleared;
 // any other history key's pending close says only that it was pending.
-// Keys of other families close as cleared, as before
-// (alerts-and-dashboard.md, "How an issue closes").
+// Keys of other families close as cleared, unless the firing's closing
+// line finds their alert current again (alerts-and-dashboard.md, "How an
+// issue closes").
 func historyClosingLine(key, current string, superseded []string, whole bool) string {
 	switch {
 	case retriedFamily(key) != string(report.KindHistoryUnavailable):
