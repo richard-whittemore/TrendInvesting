@@ -76,12 +76,14 @@ sample_case() (
   local sample=$reports/data-sample
   fail() { echo "FAIL: $*" >&2; exit 1; }
   printf 'ActiveState=failed\nInvocationID=%s\n' "$run" >"$sample"
+  # A finished oneshot is unloaded, so systemctl show reads its InvocationID
+  # back empty; the firing's own ExecStopPost= records it instead
+  # ("no-firing": it recorded nothing).
   systemctl() {
     case "$*" in
-      "show -p InvocationID --value ti-reporter@boost.service")
-        if test "$fault" = no-firing; then echo; else echo "$reporter_run"; fi
-        return ;;
-      "start ti-reporter@boost.service") ;;
+      "show -p InvocationID --value ti-reporter@boost.service") echo; return ;;
+      "start ti-reporter@boost.service")
+        if test "$fault" != no-firing; then echo "$reporter_run" >"$reports/reporter-firing"; fi ;;
       *) fail "unexpected systemctl $*" ;;
     esac
     case $fault in
@@ -104,13 +106,18 @@ sample_case() (
   : >"$reads"
   sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"; }
   # "unsynced": the reporter's error is stored only once journald is synced,
-  # after the end line was read.
+  # after the end line was read. "sync-fails": the sync itself fails;
+  # "reread-fails": the read after the sync fails.
   local synced=$reports/journal-synced
   rm -f "$synced"
   journalctl() {
-    if test "$*" = --sync; then : >"$synced"; return 0; fi
+    if test "$*" = --sync; then
+      if test "$fault" = sync-fails; then return 1; fi
+      : >"$synced"; return 0
+    fi
     test "$*" = "-q _SYSTEMD_INVOCATION_ID=$reporter_run -o cat --no-pager" || fail "unexpected journalctl $*"
     echo >>"$reads"
+    if test "$fault" = reread-fails && test -e "$synced"; then return 1; fi
     if test "$fault" = unsynced && test -e "$synced"; then
       echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
     fi
@@ -126,7 +133,7 @@ sample_case() (
 )
 sample_case ok || fail "refused a fresh failed sample"
 sample_case late || fail "refused a firing whose end line reached the journal late"
-for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced; do
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced sync-fails reread-fails; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
 done
 

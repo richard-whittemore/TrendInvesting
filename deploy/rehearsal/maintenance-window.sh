@@ -351,8 +351,12 @@ wait_hook() {
 # The reporter logs no line of its own at the end of every firing (a clean
 # firing may log nothing), so the rehearsal's drop-in on the reporter unit
 # adds one: an ExecStopPost= that runs once the reporter has exited, in the
-# same invocation, and prints this line (rehearse_data_hold).
+# same invocation, and prints this line (rehearse_data_hold). A second one
+# then records that invocation ($INVOCATION_ID, systemd.exec(5)) in the file
+# named by reporter_firing_id: a oneshot that has finished is unloaded, and
+# systemctl show then reads its InvocationID back empty.
 reporter_firing_end='rehearsal: reporter firing ended'
+reporter_firing_id() { echo "$reports/reporter-firing"; }
 
 # A resolve-only sample error is soft (cmd/reporter/unitfailed.go, unitStep).
 # Silence counts only if this firing queried the same still-failed run, got
@@ -363,8 +367,9 @@ reporter_firing_end='rehearsal: reporter firing ended'
 # end line, waited for up to 5 seconds, and is then synced and read again: an
 # empty or partly written journal proves nothing (ADR 0019, "Alerting": fail closed).
 second_data_firing() {
-  local run=$1 sample=$reports/data-sample firing log ended=no
-  rm -f "$sample" || fail "cannot clear the previous reporter sample"
+  local run=$1 sample=$reports/data-sample firing='' log='' ended=no idfile
+  idfile=$(reporter_firing_id)
+  rm -f "$sample" "$idfile" || fail "cannot clear the previous reporter sample"
   systemctl start ti-reporter@boost.service || fail "the second reporter firing after maintenance failed"
   awk -v run="$run" '
     { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
@@ -377,13 +382,18 @@ second_data_firing() {
     }
     END { exit !(!bad && props["ActiveState"] == "failed" && ("InvocationID" in props) && props["InvocationID"] == run) }
   ' "$sample" || fail "the second reporter firing did not sample failed ti-data.service/$run in an answer the reporter reads whole: $(cat "$sample")"
-  firing=$(systemctl show -p InvocationID --value ti-reporter@boost.service) || fail "cannot read the second reporter firing's invocation"
-  [[ $firing =~ ^[0-9a-f]{32}$ ]] || fail "invalid reporter invocation: $firing"
   for _ in $(seq 10); do
-    log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
-    if grep -qxF "$reporter_firing_end" <<<"$log"; then ended=yes; break; fi
+    if test -z "$firing" && test -s "$idfile"; then
+      firing=$(cat "$idfile") || fail "cannot read the second reporter firing's invocation"
+      [[ $firing =~ ^[0-9a-f]{32}$ ]] || fail "invalid reporter invocation: $firing"
+    fi
+    if test -n "$firing"; then
+      log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
+      if grep -qxF "$reporter_firing_end" <<<"$log"; then ended=yes; break; fi
+    fi
     sleep 0.5
   done
+  test -n "$firing" || fail "the second reporter firing recorded no invocation within 5 seconds"
   test "$ended" = yes || fail "the second reporter firing's journal has no end line within 5 seconds: $log"
   # The end line comes from its own process, and journald does not order
   # separate streams: sync it and read the firing's journal once more, so the
@@ -418,11 +428,16 @@ ExecStart=/bin/sh -c 'echo "ti-data: HTTP 403 for session 2026-10-23, marker-W" 
 UNIT
   install -D -m 0755 /deploy/rehearsal/data-sample.sh "$stand/systemctl"
   install -d "$dropin"
-  printf '[Service]\nEnvironment=PATH=%s:/usr/bin:/bin\nExecStopPost=/bin/echo %s\n' "$stand" "$reporter_firing_end" >"$dropin/data-sample.conf"
+  cat >"$dropin/data-sample.conf" <<UNIT
+[Service]
+Environment=PATH=$stand:/usr/bin:/bin
+ExecStopPost=/bin/echo $reporter_firing_end
+ExecStopPost=/bin/sh -c 'echo "\$\$INVOCATION_ID" >$(reporter_firing_id)'
+UNIT
   systemctl daemon-reload
   data_window "$1" /run/ti-maintenance/maintenance.json
   systemctl reset-failed ti-data.service
-  rm -f "$dropin/data-sample.conf" "$stand/systemctl" "$reports/data-sample"
+  rm -f "$dropin/data-sample.conf" "$stand/systemctl" "$reports/data-sample" "$(reporter_firing_id)"
   cp /deploy/systemd/ti-data.service /etc/systemd/system/ti-data.service
   rm -f "$reports/unit-failures.json"
   systemctl daemon-reload
