@@ -360,8 +360,8 @@ reporter_firing_end='rehearsal: reporter firing ended'
 # lines skipped, every other line a property name, '=' and a value, no
 # property twice), and logged no sampling error for the data job. The
 # absence of that error is read only from a journal that holds the firing's
-# end line, waited for up to 5 seconds: an empty or partly written journal
-# proves nothing (ADR 0019, "Alerting": fail closed).
+# end line, waited for up to 5 seconds, and is then synced and read again: an
+# empty or partly written journal proves nothing (ADR 0019, "Alerting": fail closed).
 second_data_firing() {
   local run=$1 sample=$reports/data-sample firing log ended=no
   rm -f "$sample" || fail "cannot clear the previous reporter sample"
@@ -385,6 +385,11 @@ second_data_firing() {
     sleep 0.5
   done
   test "$ended" = yes || fail "the second reporter firing's journal has no end line within 5 seconds: $log"
+  # The end line comes from its own process, and journald does not order
+  # separate streams: sync it and read the firing's journal once more, so the
+  # reporter's own lines are stored before their absence is trusted.
+  journalctl --sync || fail "cannot sync the journal after the second reporter firing"
+  log=$(journalctl -q _SYSTEMD_INVOCATION_ID="$firing" -o cat --no-pager) || fail "cannot read the second reporter firing's journal"
   if awk '/resolve-only unit/ && index($0, "systemctl show ti-data.service") { found = 1 } END { exit !found }' <<<"$log"; then
     fail "the second reporter firing could not sample ti-data.service: $log"
   fi

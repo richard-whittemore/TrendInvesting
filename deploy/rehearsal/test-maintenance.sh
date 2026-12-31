@@ -103,9 +103,17 @@ sample_case() (
   local naps=0 reads=$reports/journal-reads
   : >"$reads"
   sleep() { naps=$((naps + 1)); test "$naps" -le 10 || fail "the journal wait is not bounded"; }
+  # "unsynced": the reporter's error is stored only once journald is synced,
+  # after the end line was read.
+  local synced=$reports/journal-synced
+  rm -f "$synced"
   journalctl() {
+    if test "$*" = --sync; then : >"$synced"; return 0; fi
     test "$*" = "-q _SYSTEMD_INVOCATION_ID=$reporter_run -o cat --no-pager" || fail "unexpected journalctl $*"
     echo >>"$reads"
+    if test "$fault" = unsynced && test -e "$synced"; then
+      echo "reporter: a resolve-only unit's (a job's or the Gateway port guard's) page or resolve could not be completed and is retried at the next firing: reporter: systemctl show ti-data.service failed or its answer was unreadable: exit status 1"
+    fi
     if test "$fault" = empty; then return 0; fi
     if test "$fault" = late && test "$(wc -l <"$reads")" -lt 3; then echo "reporter: heartbeat withheld"; return 0; fi
     if test "$fault" = soft; then
@@ -118,7 +126,7 @@ sample_case() (
 )
 sample_case ok || fail "refused a fresh failed sample"
 sample_case late || fail "refused a firing whose end line reached the journal late"
-for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty; do
+for fault in skipped inactive other duplicate malformed bad-name soft journal no-firing empty unsynced; do
   if sample_case "$fault" 2>/dev/null; then fail "accepted a second firing with sample $fault"; fi
 done
 
