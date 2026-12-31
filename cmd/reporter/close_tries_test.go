@@ -29,8 +29,9 @@ const haltedEngineStateKey = "engine-state:Halted:risk-limit-breached:||:2024-01
 
 // A fault that clears and returns while GitHub is set aside, by an
 // unrelated refused count or by its missing token, needs a fresh issue after
-// repair, and the old issue's close says the fault is current again (ADR
-// 0019, "Alerting"; alerts-and-dashboard.md, "How an issue closes").
+// repair, and the old issue's close says the fault is current again
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
+// closes").
 func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -115,8 +116,8 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 // A firing in which a fault ends and nothing else is delivered saves the
 // pending close before GitHub closes the issue, so a firing stopped right
 // after the close (systemd's TimeoutStartSec) cannot lose it: the fault
-// returning before the next firing still gets a fresh issue (ADR 0019,
-// "Alerting": once per incident; alerts-and-dashboard.md, "How an issue
+// returning before the next firing still gets a fresh issue
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
 // closes").
 func TestACloseIsSavedPendingBeforeGitHubClosesTheIssue(t *testing.T) {
 	b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
@@ -171,6 +172,114 @@ func TestACloseIsSavedPendingBeforeGitHubClosesTheIssue(t *testing.T) {
 	}
 	ranAs(t, false, fire(3))
 	b.want(t, "recurrence", notice, false, true)
+}
+
+// closeBench is a bench whose GitHub hands each close request (a PATCH) to
+// atClose first, with the state file as it is at that moment.
+func closeBench(t *testing.T, state string, atClose func([]byte)) *asideBench {
+	t.Helper()
+	b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
+	b.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPatch && atClose != nil {
+			raw, err := os.ReadFile(state)
+			if err != nil {
+				t.Error(err)
+			}
+			atClose(raw)
+		}
+		w := httptest.NewRecorder()
+		b.gh.handler(w, httptest.NewRequestWithContext(req.Context(), req.Method, req.URL.String(), req.Body))
+		return w.Result(), nil
+	})
+	return b
+}
+
+// A firing whose save of a newly pending close fails leaves the issue open
+// rather than close it with the close unsaved: a stop after such a close
+// would leave the fault's delivery records on disk beside a closed issue,
+// and its return would reach neither the phone nor GitHub. The open issue
+// stands for the fault until a later firing closes it
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue closes").
+func TestACloseWhosePendingSaveFailedLeavesTheIssueOpen(t *testing.T) {
+	dir := t.TempDir()
+	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	b := closeBench(t, state, nil)
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+	fire := func(n int) error {
+		at := t0.Add(time.Duration(n) * time.Minute)
+		return run(args, env(b.settings(false)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	const notice = "cannot read the adapter's incomplete-read record"
+	writeFileT(t, path, "[]")
+	ranAs(t, false, fire(0))
+	b.want(t, "first incident", notice, true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// Every save of the firing fails before its rename, as a firing stopped
+	// after the close would leave the file.
+	saved := syncFile
+	syncFile = func(*os.File) error { return errors.New("disk full") }
+	err := fire(1)
+	syncFile = saved
+	if err == nil {
+		t.Fatal("a firing whose saves failed did not fail")
+	}
+	b.want(t, "pending close unsaved", notice, true)
+	writeFileT(t, path, "[]")
+	_ = fire(2)
+	b.want(t, "fault back after the failed save", notice, true)
+}
+
+// A second incident under a prefix whose close is already pending ends with
+// its forget saved before GitHub closes the issue, so a firing stopped right
+// after the close cannot leave the second incident's phone records on disk
+// and silence the third (alerts-and-dashboard.md, "One issue per alert" and
+// "How an issue closes").
+func TestAForgetIsSavedBeforeTheCloseWhenTheCloseWasAlreadyPending(t *testing.T) {
+	dir := t.TempDir()
+	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	var atClose []byte
+	watch := false
+	b := closeBench(t, state, func(raw []byte) {
+		if watch && atClose == nil {
+			atClose = raw
+		}
+	})
+	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
+	fire := func(n int, aside bool) error {
+		at := t0.Add(time.Duration(n) * time.Minute)
+		return run(args, env(b.settings(aside)), func() time.Time { return at }, io.Discard, &http.Client{Transport: b})
+	}
+	const notice = "cannot read the adapter's incomplete-read record"
+	writeFileT(t, path, "[]")
+	ranAs(t, false, fire(0, false))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	ranAs(t, true, fire(1, true))
+	writeFileT(t, path, "[]")
+	ranAs(t, true, fire(2, true))
+	if n := count(b.relay.to(ntfyHost), notice); n != 2 {
+		t.Fatalf("ntfy delivered %d notices, want one per incident", n)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	watch = true
+	ranAs(t, false, fire(3, false))
+	watch = false
+	b.want(t, "second incident ended", notice, false)
+	if atClose == nil {
+		t.Fatal("GitHub was never asked to close the issue")
+	}
+	// The firing stops right after the close: its last save never happens.
+	writeFileT(t, state, string(atClose))
+	writeFileT(t, path, "[]")
+	_ = fire(4, false)
+	if n := count(b.relay.to(ntfyHost), notice); n != 3 {
+		t.Errorf("ntfy delivered %d notices, want one per incident", n)
+	}
 }
 
 // A damaged state whose close-retry record names an active Halted incident
@@ -374,7 +483,7 @@ func TestAnOutOfRangeCloseRetryCountIsRefused(t *testing.T) {
 
 // keepClosesPending writes a zero-try close only for a GitHub delivery it is
 // given, never resets a close already pending, and says when it wrote one
-// (ADR 0019, "Alerting").
+// (alerts-and-dashboard.md, "How an issue closes").
 func TestKeepClosesPending(t *testing.T) {
 	key := report.IncompleteReadUnreadableKeyPrefix("boost") + "x"
 	for _, tc := range []struct {

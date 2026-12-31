@@ -604,7 +604,8 @@ func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]
 }
 
 // forgottenIssues finds the GitHub deliveries this firing must close, even
-// when a refused count has set the tracker aside (ADR 0019, "Alerting").
+// when a refused count has set the tracker aside (alerts-and-dashboard.md,
+// "How an issue closes").
 func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]bool {
 	due := map[string]bool{}
 	for k := range seen {
@@ -620,10 +621,10 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 // delivery whose key begins with one of prefixes or is one of exact, before
 // any save of the forget that makes it due. A firing that cannot close it
 // (GitHub set aside for any cause, or a stop before the close) leaves it
-// for the first firing that can, so a recurrence gets its own issue (ADR
-// 0019, "Alerting": once per incident; alerts-and-dashboard.md, "How an
-// issue closes"). It reports whether it recorded any, so the caller saves
-// them before GitHub is asked to close.
+// for the first firing that can, so a recurrence gets its own issue
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
+// closes"). It reports whether it recorded any, so the caller saves them
+// before GitHub is asked to close.
 func keepClosesPending(prefixes, exact []string, seen map[string]bool, repeats map[string]int) bool {
 	kept := false
 	for key := range forgottenIssues(prefixes, exact, seen) {

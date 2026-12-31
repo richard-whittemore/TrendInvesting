@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -739,8 +742,8 @@ func TestABreakThatBecomesARepeatedKeyClosesOnlyTheEarlierKind(t *testing.T) {
 // break that changes kind and changes back while GitHub is set aside (its
 // token missing) keeps the first issue's close pending, so the first firing
 // with GitHub back closes it as current again and the next opens a fresh
-// issue that notifies (ADR 0019, "Alerting": once per incident;
-// alerts-and-dashboard.md, "How an issue closes").
+// issue that notifies (alerts-and-dashboard.md, "One issue per alert" and
+// "How an issue closes").
 func TestASupersededBreakThatReturnsWhileGitHubIsSetAsideOpensAFreshIssue(t *testing.T) {
 	gh := &fakeGitHub{}
 	url := fakeGitHubServer(t, gh)
@@ -781,5 +784,110 @@ func TestASupersededBreakThatReturnsWhileGitHubIsSetAsideOpensAFreshIssue(t *tes
 	fire(false)
 	if open, closed := historyIssues(gh); len(open) != 1 || len(closed) != 1 {
 		t.Fatalf("the next firing left %d open and %d closed history issues, want a fresh one open", len(open), len(closed))
+	}
+}
+
+// unrecordedSupersededClose brings a link to a break of a new kind, told
+// everywhere, whose earlier kind's phone records are forgotten but whose
+// issue is open with no pending close on record (a state saved before closes
+// were kept pending), with the firings so far on channels. fire runs the next
+// firing on its channels, written to out, later than those;
+// atClose is the state file as GitHub is first asked to close an issue once
+// watch is set.
+func unrecordedSupersededClose(t *testing.T, channels string) (b *asideBench, fire func(channels string, out io.Writer, later time.Duration) error, watch *bool, atClose *[]byte) {
+	t.Helper()
+	dir := t.TempDir()
+	state := filepath.Join(dir, "s.json")
+	atClose, watch = new([]byte), new(bool)
+	b = closeBench(t, state, func(raw []byte) {
+		if *watch && *atClose == nil {
+			*atClose = raw
+		}
+	})
+	first := filepath.Join(dir, "run1.log")
+	hash := writeChainedLog(t, first, approvalNaming("", ""))
+	current := filepath.Join(dir, "run2.log")
+	writeChainedLog(t, current, approvalNaming("run1.log", hash))
+	fire = func(on string, out io.Writer, later time.Duration) error {
+		args := []string{"-journal", current, "-state", state, "-channel", on}
+		return run(args, env(b.settings(false)), func() time.Time { return t0.Add(time.Hour + later) }, out, &http.Client{Transport: b})
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	ranAs(t, false, fire(channels, io.Discard, 0))
+	writeWrongBackup(t, first, current)
+	b.gh.mu.Lock()
+	b.gh.patchFailures = 1
+	b.gh.mu.Unlock()
+	if err := fire(channels, io.Discard, 0); err == nil {
+		t.Fatal("a refused close did not fail the firing")
+	}
+	st, err := loadFiringState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := 0
+	for k := range st.repeats {
+		if strings.HasPrefix(k, closeTriesKey("")) {
+			delete(st.repeats, k)
+			pending++
+		}
+	}
+	if pending != 1 {
+		t.Fatalf("want the earlier kind's close pending once, got %v", st.repeats)
+	}
+	if err := saveState(state, st.seen, st.sent, st.repeats, st.baselines); err != nil {
+		t.Fatal(err)
+	}
+	return b, fire, watch, atClose
+}
+
+// TestASupersededCloseLeftUnrecordedIsSavedPendingBeforeTheClose: a quiet
+// firing on that link saves the zero-try close before GitHub is asked to
+// close the issue, so a stop right after the close cannot lose it
+// (alerts-and-dashboard.md, "One issue per alert" and "How an issue
+// closes").
+func TestASupersededCloseLeftUnrecordedIsSavedPendingBeforeTheClose(t *testing.T) {
+	b, fire, watch, atClose := unrecordedSupersededClose(t, "ntfy,github-issues")
+	*watch = true
+	ranAs(t, false, fire("ntfy,github-issues", io.Discard, 0))
+	*watch = false
+	if *atClose == nil {
+		t.Fatal("GitHub was never asked to close the earlier kind's issue")
+	}
+	if open, closed := historyIssues(b.gh); len(open) != 1 || len(closed) != 1 {
+		t.Fatalf("%d open and %d closed history issues, want the earlier kind closed", len(open), len(closed))
+	}
+	var at delivered
+	if err := json.Unmarshal(*atClose, &at); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(at.Repeats)), func(k string) bool { return strings.HasPrefix(k, closeTriesKey("")) && at.Repeats[k] == 0 }) {
+		t.Fatalf("the state saved before the close holds no pending close: %v", at.Repeats)
+	}
+}
+
+// TestAnUnsavedPendingCloseAloneDoesNotSayTheEarlierAlertMayReturn: when
+// only the close was left to save at that link and the save fails, the
+// break's page to a channel added then says the state could not be saved,
+// but not that the earlier
+// kind's alert may be sent again, since its forget was saved before (ADR
+// 0019, "Alerting": a state that cannot be saved is said).
+func TestAnUnsavedPendingCloseAloneDoesNotSayTheEarlierAlertMayReturn(t *testing.T) {
+	_, fire, _, _ := unrecordedSupersededClose(t, "github-issues")
+	saved := syncFile
+	syncFile = func(*os.File) error { return errors.New("disk full") }
+	var out bytes.Buffer
+	err := fire("stdout,ntfy,github-issues", &out, 0)
+	syncFile = saved
+	if err == nil {
+		t.Fatal("a firing whose saves failed did not fail")
+	}
+	if !strings.Contains(out.String(), "final record hash") || !strings.Contains(out.String(), stateNotWritten) {
+		t.Fatalf("the break was not told with its state not saved:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), historyStateNotSaved) {
+		t.Fatalf("the break says its earlier alert may be sent again, though only the close was unsaved:\n%s", out.String())
 	}
 }

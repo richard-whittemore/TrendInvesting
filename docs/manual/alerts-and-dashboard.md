@@ -1995,13 +1995,20 @@ the alert resolves:
   them so, so the same fault arising again opens a new issue that notifies
   you. The reporter saves each such close as pending, without spending a
   try, before it saves that the fault has ended and before it asks GitHub
-  to close the issue, so a GitHub set aside (a refused repeat count, or its
-  token or settings missing) or a firing stopped part way cannot lose it. A history break whose kind changes saves
-  the earlier kind's close the same way. Even if the fault returns before
-  GitHub works again, the reporter closes the old issue at the end of the
-  first firing in which it does; when that firing finds the fault again,
-  the closing comment says the alert is current again, not that it has
-  cleared, and the fresh issue opens at the next firing.
+  to close the issue, so a GitHub set aside (a refused repeat count, or
+  its token or settings missing) or a firing stopped part way cannot lose
+  it. A history break whose kind changes saves the earlier kind's close the
+  same way. That the fault has ended is saved before any close too, even
+  when its close was already pending. If that save fails, the firing
+  closes no issue of these four kinds: every page is still sent and says
+  the state could not be saved, the firing fails, and the issues stay open
+  for a later firing to close. Even if the fault returns before GitHub
+  works again, the reporter closes the old issue at the end of the first
+  firing in which it does, and the fresh issue opens at the next firing.
+  For each of the four kinds, when the closing comment is first posted at
+  a firing that finds the fault again, it says the alert is current again,
+  not that it has cleared; a close tried again keeps a closing comment an
+  earlier try already posted.
   If GitHub refuses a close, it is tried again at the end of each of
   the next firings, whether or not the fault is back; after 3 firings it is
   given up, and the fault's next incident opens a new issue that begins by

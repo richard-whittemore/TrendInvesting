@@ -578,8 +578,10 @@ One reporter fix awaits installation. If GitHub delivery is set aside (a
 damaged repeat count, or its token missing) or a firing stops part way while
 a history, restored-log or incomplete-read alert clears, the reporter
 [remembers to close the old issue](docs/manual/alerts-and-dashboard.md#alerts-as-github-issues)
-once GitHub works, so a recurrence can open a new one. A damaged close-retry
-count is set to 0, not removed, to keep that close.
+once GitHub works, so a recurrence can open a new one. If it cannot first
+save that the alert cleared, it leaves the issue open for a later firing to
+close. A damaged close-retry count is set to 0, not removed, to keep that
+close.
 
 **The data job in the daily summary (built, not yet installed on the
 server).** Each account's summary says when its data job last ran, whether it
