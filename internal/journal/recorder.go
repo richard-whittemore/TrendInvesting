@@ -121,16 +121,14 @@ type Recorder struct {
 	// expected is the recorded group the next input must reproduce while
 	// Resume rebuilds a run from its durable log, and nil otherwise.
 	expected []Entry
-	// Keep the first difference independent of handler error inspection
-	// and of clearing the expected group (ADR 0027 §6).
-	divergence *ResumeDivergenceError
+	// report lasts only through the current resumed input. Keep the
+	// recorder's evidence separate from the handler's error, which a
+	// panic can force resume to discard (ADR 0027 §6, ADR 0030 §3,
+	// docs/manual/engine.md, "Apply error inspection").
+	report resumeReport
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
-	// panicked is set once inspecting a handler error met an error that
-	// panicked or failed to unwrap. A later handler error may hold it
-	// again, so resume keeps none of that error (ADR 0027 §6).
-	panicked bool
 	// committed indexes each committed group by its input's ID, first
 	// occurrence kept, so the reply to an input can be served again.
 	committed map[string]committedGroup
@@ -363,6 +361,9 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// journal without the decisions it caused.
 	if len(r.entries) >= r.maxRecords {
 		r.failed = &RecordLimitError{Recorded: len(r.entries), Limit: r.maxRecords}
+		if r.expected != nil {
+			r.report.recording = r.failed
+		}
 		return nil, r.failed
 	}
 
@@ -372,14 +373,22 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	input = cloneEnvelope(input)
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
 	var walk errorWalk
-	applyErr, failures, invalid := walk.inspectApplyError(input, applyErr)
-	r.panicked = r.panicked || walk.met
+	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
+	if r.expected != nil && invalid != nil {
+		r.report.panicked = walk.met
+		if d := r.report.diagnostics.include(&walk); d != nil {
+			invalid = d
+		}
+	}
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
 	// handler chooses.
 	if len(decisions) > MaxEmissionsPerInput {
 		ceiling := &EmissionLimitError{Input: input.ID, Emitted: len(decisions), Limit: MaxEmissionsPerInput}
+		if r.expected != nil {
+			r.report.recording = errors.Join(ceiling, invalid)
+		}
 		r.failed = errors.Join(applyErr, ceiling, invalid)
 		return nil, r.failed
 	}
@@ -408,6 +417,9 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// reinspection keeps them even when the Apply error fills the
 		// limit. A live refusal keeps the Apply error first (ADR 0027 §6,
 		// ADR 0030 §§1, 3, docs/manual/engine.md, "Account state in tests").
+		if r.expected != nil {
+			r.report.recording = errors.Join(stampErr, invalid)
+		}
 		if r.expected != nil && stampErr != nil {
 			r.failed = errors.Join(stampErr, invalid, applyErr)
 		} else {
@@ -420,7 +432,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// difference from the source is a divergence (ADR 0027 §6).
 		if r.expected != nil {
 			if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
-				r.divergence = divergence
+				r.report.divergence = divergence
 				// The first difference from the source goes first, ahead
 				// of a handler's own mismatch (ADR 0027 §6).
 				r.failed = errors.Join(divergence, r.failed)
@@ -460,9 +472,10 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 // end of the run keeps it as evidence of what was decided, even if the log a
 // restart reads lacks it. Nothing of it was released.
 func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) error {
-	if r.expected != nil {
+	resuming := r.expected != nil
+	if resuming {
 		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
-			r.divergence = divergence
+			r.report.divergence = divergence
 			return divergence
 		}
 		r.expected = nil
@@ -472,6 +485,9 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 	r.entries = append(r.entries, group...)
 	if r.log != nil {
 		if err := r.log.Append(group); err != nil {
+			if resuming {
+				r.report.recording = &DurabilityError{Input: input.ID, Err: appendDiagnostic(err)}
+			}
 			return &DurabilityError{Input: input.ID, Err: err}
 		}
 	}
@@ -492,6 +508,26 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 		r.committed[input.ID] = g
 	}
 	return nil
+}
+
+// appendDiagnostic keeps the log's write or flush message for a failed
+// inspection (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+// Append's fmt wrapper has already captured the text. Only a plain
+// errors.New cause can be retained without trusting writer methods, and
+// any cause but that wrapper gets a fixed message.
+func appendDiagnostic(err error) error {
+	failure, ok := any(err).(*LogFailedError)
+	if !ok {
+		return err
+	}
+	if failure == nil || reflect.TypeOf(failure.Err) != reflect.TypeOf(fmt.Errorf("%w", errors.New(""))) {
+		return &LogFailedError{Err: errors.New("journal: log write failed")}
+	}
+	cause := failure.Err
+	if reflect.TypeOf(errors.Unwrap(cause)) != reflect.TypeOf(errors.New("")) {
+		cause = errors.New(cause.Error())
+	}
+	return &LogFailedError{Err: cause}
 }
 
 // Entries returns a copy of everything recorded, in recording order, each

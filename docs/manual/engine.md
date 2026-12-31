@@ -1664,6 +1664,8 @@ checking that each order ID is a string. In each case the engine records
 no clearance and leaves the next instruction pending without a note.
 The log reads cleanly to its previous commit.
 
+### Apply error inspection
+
 With account-state checks enabled, every processing failure must name
 the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
@@ -1680,17 +1682,35 @@ account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
-allows up to 1024 errors in the whole tree. If the same error appears
-more than once, the recorder inspects it each time and counts each
-occurrence toward that limit. Every slot in a list of causes counts,
-an empty one included. It reports a diagnostic in place of a
+allows up to 1024 errors in the whole tree. Each occurrence counts,
+including every slot in a list of causes, even an empty slot. The
+recorder inspects a repeated error each time until one of its methods
+panics. It skips that error on later visits, including in the outer
+handler's error on resume. It reports a diagnostic in place of a
 typed nil, a cycle or a branch past a limit, and keeps other causes it
-can inspect safely. An error can pass once and panic the next time, so
-once any error panics or cannot be unwrapped the recorder keeps no
-error at all, only the diagnostics. On resume, once the handler's error
-or the recorder's own failure holds such an error, or the recorder's
-own Apply met one, the other is not kept either: resume returns only the
-first difference and the diagnostics, and stops for a person.
+can inspect safely.
+
+An error can pass once and panic the next time. After a panic or a
+failed unwrap, the recorder discards the entire handler error, including
+its other causes. If this happens during Apply or either inspection on
+resume, replay discards the errors from both the inner and outer
+handlers and stops for a person. It reports the first difference from
+the log and keeps the recorder's own diagnostics, including a failed
+flush, the position of a bad stamp or an earlier inspection limit.
+After a panic, a write or flush failure keeps its recorded message
+but drops any custom error supplied by the writer. If reinspection
+runs out of room for the original diagnostics, replay keeps the
+recorder's complete report in place of the partial error tree.
+
+Replay reports a recorder failure once even if the outer handler
+wraps it several times. It also reports independent problems. For
+example, a nil processing failure still appears alongside a matcher
+that panicked. To recognize shared errors, replay uses Go equality
+only. An error that equality cannot compare, such as a slice, has no
+known identity. Replay stops on it before calling any of its methods,
+in the recorder's Apply, the outer handler's error and the writer's
+cause alike. The recorder refuses such an input before committing its
+group.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

@@ -542,6 +542,10 @@ func TestApplyErrorRefusesSelfUnwrappingErrorWithoutPanic(t *testing.T) {
 				return nil, nil
 			}), &disk{})
 			err := journal.Resume(t.Context(), handler, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if tc.name == "value" {
+				// Resume refuses an unknown identity before unwrapping it.
+				tc.want = "identity is unknown"
+			}
 			check(t, r, err)
 		})
 	}
