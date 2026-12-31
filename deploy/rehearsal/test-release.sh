@@ -5232,10 +5232,18 @@ for f in current.new previous.new; do
   else
     says "$f link planted after removal" "ALERT: the original build $arg is kept at $TI_PREFIX/releases/.replaced"
     cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "$f refusal lost the saved auto-only build"
+    # Both whole builds, programs, kept copies and checksums included, must
+    # survive the refused retry for the owner to compare.
+    for b in .replaced "$arg"; do
+      test -x "$TI_PREFIX/releases/$b/ti-reporter" || fail "$f refusal: releases/$b has no ti-reporter"
+    done
+    replaced_was=$(tree_sums "$TI_PREFIX/releases/.replaced")
+    build_was=$(tree_sums "$TI_PREFIX/releases/$arg")
     expect "$f cleared: the next run" 1 "$(synced "$arg")"
     says "$f cleared" "Do not move .replaced onto an existing"
     expect "$f cleared: still unfinished" marked "$(marked)"
-    cmp -s "$work/auto-tags" "$TI_PREFIX/releases/.replaced/.tags" || fail "$f retry lost the saved auto-only build"
+    expect "$f retry keeps the saved build" "$replaced_was" "$(tree_sums "$TI_PREFIX/releases/.replaced")"
+    expect "$f retry keeps the replacement build" "$build_was" "$(tree_sums "$TI_PREFIX/releases/$arg")"
   fi
 done
 
