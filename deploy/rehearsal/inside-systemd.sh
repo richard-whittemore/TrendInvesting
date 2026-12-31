@@ -362,16 +362,9 @@ instances() { if test -e "$reports/hook-instances"; then wc -l <"$reports/hook-i
 # The wait for the host's uptime to pass the network watchdog's boot grace.
 # shellcheck source=deploy/rehearsal/boot-grace.sh
 . /deploy/rehearsal/boot-grace.sh
-# wait_hook n: the hook has started n times and is no longer running.
-wait_hook() {
-  for _ in $(seq 150); do
-    if test "$(instances)" -ge "$1" && test "$(systemctl show -p ActiveState --value "$hook")" != activating; then
-      return 0
-    fi
-    sleep 0.1
-  done
-  fail "the hook did not run a ${1}th time"
-}
+# The maintenance drills share the hook completion and GitHub checks.
+# shellcheck source=deploy/rehearsal/maintenance-window.sh
+. /deploy/rehearsal/maintenance-window.sh
 fail_engine() { systemctl start "$engine" 2>/dev/null || true; }
 run_of() { systemctl show -p InvocationID --value "$engine"; }
 
@@ -390,14 +383,13 @@ chmod 0644 /etc/trend-investing/reporter.env
 # Run 1: the engine starts, writes its own line, and fails.
 touch "$probe/engine.env"
 fail_engine
-wait_hook 1
+wait_hook 1 "$hook"
 run1=$(run_of)
 systemctl list-units --all --no-legend "ti-unit-failed@*" | grep -q "$hook" || fail "systemd did not start $hook"
-test "$(systemctl show -p Result --value "$hook")" = success || fail "$hook did not succeed"
 test "$(sed -n 1p "$reports/hook-instances")" = "$engine $run1" ||
   fail "the hook was given '$(sed -n 1p "$reports/hook-instances")', want '$engine $run1' (%i and MONITOR_INVOCATION_ID)"
 { test "$(ntfy_pages)" = 1 && test "$(pushover_pages)" = 1; } || fail "the first failed run did not page each channel once"
-test "$(grep -c '^POST /gh/repos/owner/repo/issues$' "$probe/posts.github" || true)" = 1 || fail "the first failed run did not open one issue in the alerts repository"
+{ test "$(github_issues)" = 1 && test "$(github_comments)" = 0; } || fail "the first failed run did not open one GitHub issue without reminders"
 decoded_bodies | grep -q "$engine failed" || fail "the page does not name $engine"
 decoded_bodies | grep -q 'marker-A' || fail "the page's reason is not the failed run's own line"
 grep -q "unit-failed:$engine/$run1" "$reports/unit-failures.json" || fail "the record is not keyed by the failed run"
@@ -412,11 +404,11 @@ pass "systemd accepts $hook, starts it on the engine's failure with %i = $engine
 # no resolve of the first incident (ADR 0019, "Alerting": each incident once).
 touch "$probe/silent"
 fail_engine
-wait_hook 2
+wait_hook 2 "$hook"
 run2=$(run_of)
 test "$run2" != "$run1" || fail "the restarted engine kept its invocation"
 test "$(sed -n 2p "$reports/hook-instances")" = "$engine $run2" || fail "the second hook run was given '$(sed -n 2p "$reports/hook-instances")'"
-test "$(systemctl show -p Result --value "$hook")" = success || fail "$hook did not succeed on the second failed run"
+{ test "$(github_issues)" = 1 && test "$(github_comments)" = 0; } || fail "a second failed run of one episode notified GitHub again"
 { test "$(ntfy_pages)" = 1 && test "$(pushover_pages)" = 1; } ||
   fail "a second failed run of one episode paged again (ntfy $(ntfy_pages), Pushover $(pushover_pages))"
 pass "a unit that fails again before any firing saw it well is one episode: no second page"
@@ -433,7 +425,7 @@ new_episode() {
 # line about this run, not the first run's.
 new_episode
 fail_engine
-wait_hook 3
+wait_hook 3 "$hook"
 { test "$(ntfy_pages)" = 2 && test "$(pushover_pages)" = 2; } || fail "a failure after the episode ended did not page again"
 second=$(last_page)
 check_silent_run_page "$second"
@@ -444,7 +436,7 @@ pass "a failure after the episode ended pages again, keyed by its new run, with 
 new_episode
 rm -f "$probe/silent" "$probe/engine.env"
 fail_engine
-wait_hook 4
+wait_hook 4 "$hook"
 third=$(last_page)
 case $third in
   *"Failed to load environment files"*) ;;
@@ -455,9 +447,14 @@ pass "a start refused for a missing environment file pages with systemd's own re
 # The exact name, started by hand: the hook takes the same failed run and
 # sends nothing again.
 pages=$(wc -l <"$probe/posts")
-systemctl start "$hook" || fail "systemctl start $hook failed"
+issues=$(github_issues)
+comments=$(github_comments)
+# Queued without blocking, so wait_hook's 15 seconds bound the run.
+systemctl start --no-block "$hook" || fail "systemctl start $hook failed"
+wait_hook 5 "$hook"
 test "$(sed -n 5p "$reports/hook-instances" | cut -d' ' -f1)" = "$engine" || fail "the hook started by name was not given $engine"
 test "$(wc -l <"$probe/posts")" = "$pages" || fail "the hook started again for the same failed run paged again"
+{ test "$(github_issues)" = "$issues" && test "$(github_comments)" = "$comments"; } || fail "the hook started again for the same failed run notified GitHub again"
 pass "systemctl start $hook runs with %i = $engine and pages nothing new for a run already paged"
 
 # The data job's failure pages like the engine's: a stand-in ti-data.service
@@ -480,15 +477,10 @@ rm -f "$reports/unit-failures.json"
 before=$(instances)
 data_pushover=$(pushover_pages)
 systemctl start ti-data.service 2>/dev/null && fail "the stand-in data job did not fail"
-for _ in $(seq 150); do
-  if test "$(instances)" -gt "$before" && test "$(systemctl show -p ActiveState --value "$data_hook")" != activating; then break; fi
-  sleep 0.1
-done
-test "$(instances)" -gt "$before" || fail "systemd did not start $data_hook when ti-data failed"
+wait_hook "$((before + 1))" "$data_hook"
 data_run=$(systemctl show -p InvocationID --value ti-data.service)
 test "$(tail -n 1 "$reports/hook-instances")" = "ti-data.service $data_run" ||
   fail "the data job's hook was given '$(tail -n 1 "$reports/hook-instances")', want 'ti-data.service $data_run'"
-test "$(systemctl show -p Result --value "$data_hook")" = success || fail "$data_hook did not succeed"
 test "$(pushover_pages)" = "$((data_pushover + 1))" || fail "the failed data job did not page Pushover once"
 decoded_bodies | grep -q 'ti-data.service failed' || fail "the page does not name ti-data.service"
 decoded_bodies | grep -q 'marker-D' || fail "the page's reason is not the failed data job's own line"
@@ -517,15 +509,10 @@ rm -f "$reports/unit-failures.json"
 before=$(instances)
 data_pushover=$(pushover_pages)
 systemctl start ti-data@${ira}.service 2>/dev/null && fail "the stand-in IRA data job did not fail"
-for _ in $(seq 150); do
-  if test "$(instances)" -gt "$before" && test "$(systemctl show -p ActiveState --value "$ira_data_hook")" != activating; then break; fi
-  sleep 0.1
-done
-test "$(instances)" -gt "$before" || fail "systemd did not start $ira_data_hook when ti-data@${ira} failed"
+wait_hook "$((before + 1))" "$ira_data_hook"
 ira_run=$(systemctl show -p InvocationID --value ti-data@${ira}.service)
 test "$(tail -n 1 "$reports/hook-instances")" = "ti-data@${ira}.service $ira_run" ||
   fail "the IRA data job's hook was given '$(tail -n 1 "$reports/hook-instances")', want 'ti-data@${ira}.service $ira_run'"
-test "$(systemctl show -p Result --value "$ira_data_hook")" = success || fail "$ira_data_hook did not succeed"
 test "$(pushover_pages)" = "$((data_pushover + 1))" || fail "the failed IRA data job did not page Pushover once"
 check_ira_data_page "$ira" "$(last_page)"
 # Pushover's page carries the title, which names this account's unit, so an
@@ -541,8 +528,6 @@ cp /deploy/systemd/ti-data@.service /etc/systemd/system/ti-data@.service
 systemctl daemon-reload
 
 # The maintenance window, as the owner meets it (deploy/rehearsal/maintenance-window.sh).
-# shellcheck source=deploy/rehearsal/maintenance-window.sh
-. /deploy/rehearsal/maintenance-window.sh
 rehearse_maintenance_window
 
 # The network watchdog (deploy/rehearsal/network-watchdog.sh).
