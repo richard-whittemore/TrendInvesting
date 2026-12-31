@@ -1433,8 +1433,10 @@ The delivery rules:
   or an unknown or repeated field. Each key in `keys`, `sent` and `repeats`
   must have a channel or bookkeeping name before the first `|` and a
   nonempty identifier after it. Each channel send time needs a matching
-  delivery in `keys`. A channel's repeat count also needs that exact key,
-  except for GitHub close records and failed-unit bookkeeping.
+  delivery in `keys`. In this file, a channel's repeat count also needs that
+  exact key, except for GitHub close records and failed-unit bookkeeping.
+  The host clock and Gateway records don't check this yet; they refuse only
+  a count out of range.
   Bookkeeping times such as observations and escalation deadlines can
   stand alone. A Pushover emergency receipt (`receipt:...`) or its pending
   cancellation (`cancel:...`) is kept in `keys` only, never with a send

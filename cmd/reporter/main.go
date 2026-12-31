@@ -1604,6 +1604,10 @@ type firingState struct {
 	refused   map[string]int
 }
 
+// errCountWithoutKey is an ordinary channel repeat count in the account's
+// state with no matching delivery key, which would turn a due repeat into a
+// first delivery. It names no key, as errCountOutOfRange does
+// (alerts-and-dashboard.md, "The delivery rules").
 var errCountWithoutKey = errors.New("repeat count without a matching delivery key")
 
 // countRefusal reports the reasons for refusing counts on channel, or on
