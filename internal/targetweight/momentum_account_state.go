@@ -151,8 +151,9 @@ func (h *Handler) momentumOpeningApproval(r StateResult) error {
 		if errs := startingBookRefusals(approval.StartingBook, "Momentum"); len(errs) != 0 {
 			return errors.Join(errs...)
 		}
-		// Even a readable book cannot be shown to be the one the handler
-		// accepted, so the opening stops for a person (ADR 0030 §§1–2).
+		// Even a readable book is not yet checked against the handler's
+		// accepted-approval record, so the opening stops for a person
+		// (ADR 0030 §§1–2).
 		return fmt.Errorf("%s: %w", in.Type, errStartingBookUnestablished)
 	default:
 		return unsupported

@@ -1096,9 +1096,11 @@ with an empty release set.
 When Momentum accepts an approval, the handler keeps its input ID, schema
 version and the SHA-256 hash it computes from the payload bytes in memory.
 A refused approval, including a second approval after one was accepted,
-leaves that record unchanged. If the acceptance cannot be stamped (an
-approval with an empty input ID), the handler stays approved and keeps the
-record, but the start is unusable and every later input is refused. Replay
+leaves that record unchanged. If the acceptance cannot be stamped, the
+handler stays approved and keeps the record, but the start is unusable and
+the account-state writer refuses every later input. A test forces this by
+giving the writer an approval with an empty input ID directly; the engine
+itself rejects such an input before the handler sees it. Replay
 rebuilds the record from the recorded input (ADR 0030 §§1–2, 4). With the
 plain recorder, tests interleave two Momentum runs and match each log to
 its separate run, and to its resumed log, byte for byte.

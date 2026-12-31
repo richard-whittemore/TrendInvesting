@@ -171,8 +171,11 @@ type acceptedApproval struct {
 	payloadHash   string
 }
 
-// acceptedApproval returns a copy for the opening builder. Even an input
-// whose ID fails acceptance stamping has a nonempty payload hash.
+// acceptedApproval returns a copy for the opening builder. Presence identifies
+// the input the handler accepted; alone it establishes neither a usable start
+// nor a committed acceptance, since the record is set before the acceptance is
+// stamped (ADR 0030 §§1–3). Even an input whose ID fails acceptance stamping
+// has a nonempty payload hash.
 func (r *momentumRun) acceptedApproval() (acceptedApproval, bool) {
 	return r.accepted, r.accepted.payloadHash != ""
 }
