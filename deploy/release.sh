@@ -699,19 +699,55 @@ same_engine() {
 # own operator, matching its checksum: DIR (a fetched release), else the
 # current or the previous build. The hand-installed build (initial) is a copy
 # of whatever was in bin, so its operator counts only when its build stamp is
-# the engine's. Fails when none does.
+# the engine's, and one copied without an operator holds none. Fails (status
+# 1) when none does. When the engine's own build cannot vouch for its
+# operator (kept_operator_unsure), it prints why and fails with status 2:
+# that build is damaged, not absent, and callers refuse (fail closed,
+# docs/manual/server.md, "Installing by class").
 operator_source() {
-  local d name
-  if test "$#" -eq 2 && same_engine "$1" "$2" && operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
-  for name in current previous; do
-    d=$(build_named "$name") && test -n "$d" || continue
-    d=$releases/$d
+  local d name why
+  for name in given current previous; do
+    if test "$name" = given; then
+      if test "$#" -ne 2 || ! same_engine "$1" "$2"; then continue; fi
+      d=$1
+    else
+      d=$(build_named "$name") && test -n "$d" || continue
+      d=$releases/$d
+      same_engine "$d" || continue
+      if test "${d##*/}" = initial && test ! -e "$d/operator" && test ! -L "$d/operator"; then continue; fi
+    fi
+    why=$(kept_operator_unsure "$d")
+    if test -n "$why"; then printf '%s\n' "$why"; return 2; fi
     if test "${d##*/}" = initial && ! same_stamp "$d/operator"; then continue; fi
-    if same_engine "$d" && operator_intact "$d"; then printf '%s\n' "$d"; return 0; fi
+    if test "$(sha "$d/operator")" != "$(awk '$2 == "operator" { print $1 }' "$d/checksums.txt")"; then
+      printf '%s\n' "$d/operator does not match its checksum"
+      return 2
+    fi
+    printf '%s\n' "$d"
+    return 0
   done
   return 1
 }
-operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
+
+# kept_operator_unsure DIR: why the operator kept in DIR cannot vouch for
+# itself, else nothing. Both operator and checksums.txt are judged by type
+# before either is read, so a link or a FIFO is refused without being opened,
+# and checksums.txt must hold exactly one operator record of the form
+# check_dir requires: two fields, a 64-digit lower-case hex digest (fail
+# closed, docs/manual/server.md, "Installing by class").
+kept_operator_unsure() {
+  local f n
+  for f in "$1/operator" "$1/checksums.txt"; do
+    if test -L "$f"; then echo "$f is a symbolic link"; return 0; fi
+    if test ! -f "$f"; then echo "$f is missing or not a regular file"; return 0; fi
+  done
+  n=$(awk '$2 == "operator" { n++; if (NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/) bad = 1 } END { print (bad ? "bad" : n + 0) }' "$1/checksums.txt") || n=
+  test "$n" = 1 || echo "$1/checksums.txt does not hold exactly one well-formed operator record"
+}
+
+# irregular PATH: PATH is there as a link or as something other than a
+# regular file, judged without opening it, so a FIFO is never read.
+irregular() { test -L "$1" || { test -e "$1" && test ! -f "$1"; }; }
 
 # build_stamp FILE prints the one distinct linker identity and returns 0.
 # On failure it returns 1 and prints the reason (none, malformed, or more
@@ -1953,9 +1989,11 @@ install_from() {
 # the folder operator_source names, the same way install_from does; when there
 # is none, or it is already installed, operator is left as it is.
 match_operator() {
-  local src
-  src=$(operator_source "$@") || return 0
-  if ! cmp -s "$bin/operator" "$src/operator"; then
+  local src s=0
+  src=$(operator_source "$@") || s=$?
+  if test "$s" = 2; then echo "operator was not installed: $src" >&2; return 1; fi
+  test "$s" = 0 || return 0
+  if irregular "$bin/operator" || ! cmp -s "$bin/operator" "$src/operator"; then
     if test "$asks" = 2 && test "$asked_operator" != 1; then
       log "operator now needs replacing but was not in the confirmation request"
       return 1
@@ -2785,8 +2823,18 @@ if test "$mode" = release; then
   # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
   # own, else the installed engine's wherever a kept build holds it. With
   # previous naming the same build the records do not say what is installed.
-  if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test "$still_held" = 0 && test -z "$state_installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
-    || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
+  # The engine's own build that cannot vouch for operator names no build to
+  # put it back from: the same tag refuses before any read of the installed
+  # operator, and a link or a FIFO there is never read either, but refused
+  # below (docs/manual/server.md, "Installing by class").
+  src='' src_status=0
+  if test "$engine" = 0; then src=$(operator_source) || src_status=$?; fi
+  if test "$cur" = "$tag" && test "$src_status" = 2; then
+    die "$tag is recorded as installed, but the installed engine's own build cannot vouch for operator: $src, so no build is named to put operator back from; nothing was changed. Stop and ask the owner to check that build, then put operator back only as docs/manual/server.md, To compare operator with the engine, verifies it"
+  fi
+  if test "$src_status" != 0; then src=; fi
+  if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test "$still_held" = 0 && test -z "$state_installing" && { { test "$engine" = 0 && { test -z "$src" || irregular "$bin/operator" || cmp -s "$bin/operator" "$src/operator"; }; } \
+    || { test "$engine" = 1 && same_engine "$releases/$tag" && { irregular "$bin/operator" || irregular "$releases/$tag/operator" || cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; }; then
     # Matching bytes cannot vouch for the saved generation or finish a
     # pending engine install on their own (server.md, Installing by class).
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
@@ -2811,13 +2859,10 @@ if test "$mode" = release; then
       when=; if test "$p" = ti-engine; then when=", only at the approved fresh run"; fi
       test -z "$why" || die "$tag is recorded as installed, but the installed $p ($bin/$p) $why; nothing was changed. Put $p back by hand from the kept build in $releases/$cur$when, then run the same command again (docs/manual/server.md, Installing by class)"
     done
-    # The engine's own build is not checked by check_dir, so it is read, and
-    # named as the place to put operator back from, only while its operator
-    # and checksums.txt are regular files, not links (fail closed,
-    # docs/manual/server.md, "Installing by class").
+    # The engine's own build is not checked by check_dir; operator_source
+    # names it only once its operator and checksums.txt are regular files
+    # holding one well-formed operator record (kept_operator_unsure).
     if test "$engine" = 0 && test -n "$src"; then
-      { test ! -L "$src/operator" && test -f "$src/operator" && test ! -L "$src/checksums.txt" && test -f "$src/checksums.txt"; } \
-        || die "$tag is recorded as installed, but the installed engine's own build $src/operator or its checksums.txt is a link or not a regular file, so no build is named to put operator back from; nothing was changed. Stop and ask the owner to check $src, then put operator back only as docs/manual/server.md, To compare operator with the engine, verifies it"
       want=$(awk '$2 == "operator" { print $1 }' "$src/checksums.txt") && test -n "$want" \
         || die "$tag is recorded as installed, but the checksum of operator could not be read from $src/checksums.txt; nothing was changed. Check that file, then run the same command again (docs/manual/server.md, Installing by class)"
       why=$(installed_wrong operator "$want")
@@ -2888,6 +2933,14 @@ if test "$mode" = release; then
   drop_legacy_starter "$cur"
   check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing installed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
   if test -z "$state_installing" && left=$(left_kept "$cur"); then die "a copy kept with the current build ($cur) was left by a run that could not remove it ($left), so a later failed install could put that old copy back; nothing installed. Once the programs installed now are known good, remove it and its .sha256 by hand (docs/manual/server.md, If a release fails part way)"; fi
+  # operator is matched to the engine only from a build that vouches for it;
+  # one that cannot is refused here, before anything is replaced, never
+  # copied through (docs/manual/server.md, "Installing by class").
+  if test "$engine" = 0; then
+    src_status=0
+    src=$(operator_source "$stage" "$tag") || src_status=$?
+    test "$src_status" != 2 || die "the installed engine's own build cannot vouch for operator: $src, so operator cannot be matched to the engine; nothing installed. Stop and ask the owner to check that build, then put operator back only as docs/manual/server.md, To compare operator with the engine, verifies it"
+  fi
 
   open_window
   refuse_if_engine_busy
@@ -2899,7 +2952,7 @@ if test "$mode" = release; then
     # match_operator can also put the installed engine's own operator back.
     read -r -a replacements <<<"$moving"
     asked_operator=0
-    if src=$(operator_source "$stage" "$tag") && ! cmp -s "$bin/operator" "$src/operator"; then
+    if src=$(operator_source "$stage" "$tag") && { irregular "$bin/operator" || ! cmp -s "$bin/operator" "$src/operator"; }; then
       replacements+=(operator)
       asked_operator=1
     fi
@@ -3063,6 +3116,14 @@ test -z "$unknown" || die "rolling back to $prev is refused: its ti-reporter doe
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
+# A rollback matches operator to the engine as an install does, so an engine
+# build that cannot vouch for it is refused before anything moves
+# (docs/manual/server.md, "Installing by class").
+if test "$engine" = 0; then
+  src_status=0
+  src=$(operator_source) || src_status=$?
+  test "$src_status" != 2 || die "the installed engine's own build cannot vouch for operator: $src, so operator cannot be matched to the engine; nothing changed. Stop and ask the owner to check that build, then put operator back only as docs/manual/server.md, To compare operator with the engine, verifies it"
+fi
 if left=$(left_kept "$cur"); then die "a copy kept with the current build ($cur) was left by a run that could not remove it ($left), so a later failed install could put that old copy back; nothing changed. Once the programs installed now are known good, remove it and its .sha256 by hand (docs/manual/server.md, If a release fails part way)"; fi
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
 # Only what the last install moved is put back; the rest is left exactly as it

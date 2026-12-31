@@ -3538,10 +3538,12 @@ if test $(($(date +%s) - $(cat "$work/ctl.log.hang"))) -ge 4; then fail "a close
 last_is "a close that honours TERM" "$out_line$w_alert" "$work/out"
 # Start in a separate session with the signal enabled, including INT, which
 # a background shell job can inherit ignored. Signal only the child we hold.
+# TI_RELEASE_WAIT=1 keeps the failed dashboard start from using up the
+# 20 seconds the close is given to stall in.
 for sig in TERM HUP INT; do
   fresh_server
   s=0
-  TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 python3 -I -c '
+  TI_RELEASE_WAIT=1 TI_RELEASE_CLOSE_WAIT=3 FAKE_MAINT_HANG=1 python3 -I -c '
 import os, signal, subprocess, sys, time
 sig = getattr(signal, "SIG" + sys.argv[1])
 signal.signal(sig, signal.SIG_DFL)
@@ -4247,13 +4249,82 @@ mv "$TI_PREFIX/releases/v1.0.0/operator" "$work/linked-operator"
 ln -s "$work/linked-operator" "$TI_PREFIX/releases/v1.0.0/operator"
 on_disk >"$work/disk.before"
 expect "same tag over an operator whose kept build holds a link" 1 "$(run v1.1.0)"
-says "same tag over an operator whose kept build holds a link" "$TI_PREFIX/releases/v1.0.0/operator or its checksums.txt is a link or not a regular file, so no build is named"
+says "same tag over an operator whose kept build holds a link" "$TI_PREFIX/releases/v1.0.0/operator is a symbolic link, so no build is named"
 says "same tag over an operator whose kept build holds a link" "To compare operator with the engine"
 if grep -q 'from the kept build in' "$work/out"; then fail "same tag over an operator whose kept build holds a link: named it as the source"; fi
 on_disk | diff "$work/disk.before" - >/dev/null || fail "same tag over an operator whose kept build holds a link changed the disk"
 rm "$TI_PREFIX/releases/v1.0.0/operator"
 mv "$work/linked-operator" "$TI_PREFIX/releases/v1.0.0/operator"
 chmod 0755 "$TI_PREFIX/bin/operator"
+# The engine's own kept build is judged by the type of its operator and
+# checksums.txt before either is read, and its checksums.txt must hold one
+# well-formed operator record: a damaged one, a link or a FIFO refuses at
+# once, names no build, changes nothing and leaves no lock (fail closed,
+# docs/manual/server.md, "Installing by class"). Each case starts on a fresh
+# server with the engine on v1.0.0 and v1.1.0 current.
+kept_case() { fresh_server; run --engine v1.0.0 >/dev/null; run v1.1.0 >/dev/null; }
+# refused_kept DESCRIPTION SAYS NOTHING [TAG]: a run of TAG (default v1.1.0)
+# exits 1 within its bound, says SAYS and NOTHING, does not say nothing to
+# do, names no build when SAYS says it names none, changes nothing on disk,
+# fetches nothing on the same tag and leaves no lock.
+refused_kept() {
+  local tag=${4:-v1.1.0}
+  on_disk >"$work/disk.before"
+  : >"$work/curl.log"
+  expect "$1" 1 "$(RELEASE_TIMEOUT=20 run "$tag")"
+  says "$1" "$2"
+  says "$1" "$3"
+  if grep -q 'nothing to do' "$work/out"; then fail "$1: nothing to do"; fi
+  case $2 in *"no build is named"* | *"cannot be matched"*)
+    if grep -q 'from the kept build in' "$work/out"; then fail "$1: named a build as the source"; fi ;;
+  esac
+  on_disk | diff "$work/disk.before" - >/dev/null || fail "$1 changed the disk"
+  if test "$tag" = v1.1.0 && test -s "$work/curl.log"; then fail "$1 fetched the release"; fi
+  test ! -e "$TI_PREFIX/releases/.lock" || fail "$1 left the lock"
+}
+kept=$TI_PREFIX/releases/v1.0.0
+kept_case
+ln -sfn "$work/no-such-operator" "$kept/operator"
+refused_kept "same tag over a dangling operator link in the kept build" "$kept/operator is a symbolic link, so no build is named" "nothing was changed"
+kept_case
+rm "$kept/checksums.txt"
+refused_kept "same tag over a kept build with no checksums.txt" "$kept/checksums.txt is missing or not a regular file, so no build is named" "nothing was changed"
+kept_case
+rm "$kept/checksums.txt"
+mkfifo "$kept/checksums.txt"
+refused_kept "same tag over a FIFO checksums.txt in the kept build" "$kept/checksums.txt is missing or not a regular file, so no build is named" "nothing was changed"
+kept_case
+rm "$kept/operator"
+mkfifo "$kept/operator"
+refused_kept "same tag over a FIFO operator in the kept build" "$kept/operator is missing or not a regular file, so no build is named" "nothing was changed"
+kept_case
+rm "$TI_PREFIX/bin/operator"
+mkfifo "$TI_PREFIX/bin/operator"
+refused_kept "same tag over a FIFO installed operator" "the installed operator ($TI_PREFIX/bin/operator) is missing or not a regular file" "nothing was changed"
+kept_case
+awk '$2 == "operator" { print $0 " unexpected"; next } { print }' "$kept/checksums.txt" >"$work/sums" && cat "$work/sums" >"$kept/checksums.txt"
+refused_kept "same tag over a kept operator record with an extra field" "$kept/checksums.txt does not hold exactly one well-formed operator record, so no build is named" "nothing was changed"
+kept_case
+grep ' operator$' "$kept/checksums.txt" >"$work/sums" && cat "$work/sums" >>"$kept/checksums.txt"
+refused_kept "same tag over a kept build with two operator records" "$kept/checksums.txt does not hold exactly one well-formed operator record, so no build is named" "nothing was changed"
+# A linked kept operator is refused before the installed one is compared, so
+# other installed bytes are not replaced through the link, on the same tag or
+# on an install of another.
+for t in v1.1.0 v1.3.0; do
+  kept_case
+  mv "$kept/operator" "$work/linked-operator"
+  ln -s "$work/linked-operator" "$kept/operator"
+  fake_program "$TI_PREFIX/bin/operator" "echo operator by hand"
+  if test "$t" = v1.1.0; then
+    refused_kept "same tag over a linked kept operator and other installed bytes" "$kept/operator is a symbolic link, so no build is named" "nothing was changed"
+  else
+    refused_kept "an install over a linked kept operator and other installed bytes" "$kept/operator is a symbolic link, so operator cannot be matched to the engine" "nothing installed" "$t"
+  fi
+  expect "a linked kept operator ($t): operator" "echo operator by hand" "$(installed operator)"
+  expect "a linked kept operator ($t): current" v1.1.0 "$(state current)"
+  rm -f "$work/linked-operator"
+done
+kept_case
 # A checksum read that fails, even after printing the right digest, refuses:
 # an incomplete read authorizes nothing (fail closed). The stand-in awk fails
 # each read of ti-reporter's checksum after the first, which check_dir makes.
