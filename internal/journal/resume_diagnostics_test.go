@@ -1,0 +1,195 @@
+package journal_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+)
+
+// A handler can wrap the recorder's failure and join another error.
+// Each inspection problem must reach the person who reviews the stop
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func TestResumeKeepsIndependentJoinedDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		inner, outer          error
+		recorded, independent string
+	}{
+		{"panics", panicIs{errors.New("inner")}, panicAs{errors.New("outer"), new(*journal.DurabilityError)},
+			"journal_test.panicIs in the Apply error", "journal_test.panicAs in the Apply error"},
+		{"limit", leaves(1023), (*journal.DurabilityError)(nil),
+			"inspection limit of 1032 errors", "nil *journal.DurabilityError in Apply error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return invalidGroup(1), tc.inner
+			}), &disk{}, true)
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, err := r.Apply(ctx, in)
+				return nil, errors.Join(tc.outer, fmt.Errorf("handler: %w", err))
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if !r.Failed() || err == nil {
+				t.Fatal("resume did not stop")
+			}
+			for _, want := range []string{tc.recorded, tc.independent, "event evt-1 did not reproduce"} {
+				if n := strings.Count(err.Error(), want); n != 1 {
+					t.Errorf("got %d copies of %q, want 1", n, want)
+				}
+			}
+		})
+	}
+}
+
+// The same matcher can occur inside and outside the recorder's error.
+// Two independent matchers of the same type still need two diagnostics
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func TestResumeCountsInspectionFailuresByOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		at, calls, panics, nils int
+	}{
+		{"joined typed nil", 2, 2, 1, 1},
+		{"joined shared", 2, 3, 1, 0},
+		{"separate typed nil", 2, 2, 1, 1},
+		{"wrapped typed nil", 2, 2, 1, 1},
+		{"separate shared", 1, 2, 1, 0},
+		{"separate distinct", 1, 1, 2, 0},
+		{"separate repeated", 2, 3, 1, 0},
+		{"nil", 2, 2, 1, 0},
+		{"empty join", 2, 2, 1, 0},
+		{"wrapped", 2, 2, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &laterPanic{error: errors.New("inner"), at: tc.at, panicked: new(bool)}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return invalidGroup(1), m
+			}), &disk{})
+			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				_, err := r.Apply(ctx, in)
+				switch tc.name {
+				case "joined typed nil":
+					return nil, errors.Join(err, (*event.ProcessingFailedError)(nil))
+				case "joined shared":
+					return nil, errors.Join(err, m)
+				case "separate typed nil":
+					return nil, (*event.ProcessingFailedError)(nil)
+				case "wrapped typed nil":
+					return nil, fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", (*event.ProcessingFailedError)(nil)))
+				case "separate shared":
+					return nil, m
+				case "separate distinct":
+					return nil, &laterPanic{error: errors.New("inner"), at: 1, panicked: new(bool)}
+				case "separate repeated":
+					return nil, errors.Join(m, m)
+				case "nil":
+					return nil, nil
+				case "empty join":
+					return nil, errors.Join(nil, nil)
+				default:
+					return nil, fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", err))
+				}
+			})
+			err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			if !r.Failed() || err == nil {
+				t.Fatal("resume did not stop")
+			}
+			inspectSafely(t, err)
+			if got := strings.Count(err.Error(), "*journal_test.laterPanic in the Apply error cannot be inspected"); got != tc.panics {
+				t.Errorf("got %d matcher diagnostics, want %d", got, tc.panics)
+			}
+			if got := strings.Count(err.Error(), "event evt-1 at input 1 has a nil processing failure"); got != tc.nils {
+				t.Errorf("got %d nil processing failure diagnostics, want %d", got, tc.nils)
+			}
+			_, again := r.Apply(t.Context(), testEnvelope(2))
+			inspectSafely(t, again)
+			if m.calls != tc.calls {
+				t.Errorf("got %d matcher calls, want %d", m.calls, tc.calls)
+			}
+		})
+	}
+}
+
+// A matcher can pass Apply and panic during either guarded resume walk.
+// The recorder's own evidence must survive once, without the matcher or
+// its siblings (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name, diagnostic string
+	}{
+		{"flush", errSync.Error()},
+		{"limit", "inspection limit of 1024 errors"},
+		{"stamp", "emission 1 of event evt-1 cannot be journalled"},
+	} {
+		for _, path := range []string{"wrapped", "separate"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				m := &secondAsPanics{error: errors.New("matcher")}
+				sibling := errors.New("safe sibling")
+				d := &disk{}
+				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					switch tc.name {
+					case "limit":
+						return nil, errors.Join(m, sibling, leaves(1023))
+					case "stamp":
+						return invalidGroup(1), errors.Join(m, sibling)
+					default:
+						return nil, errors.Join(m, sibling)
+					}
+				}), d)
+				d.failSync = tc.name == "flush"
+				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					_, err := r.Apply(ctx, in)
+					if path == "separate" {
+						return nil, sibling
+					}
+					return nil, fmt.Errorf("apply: %w", err)
+				})
+				err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+				if !r.Failed() || err == nil {
+					t.Fatal("resume did not stop")
+				}
+				for _, want := range []string{tc.diagnostic, "*journal_test.secondAsPanics in the Apply error cannot be inspected"} {
+					if n := strings.Count(err.Error(), want); n != 1 {
+						t.Errorf("got %d copies of %q, want 1", n, want)
+					}
+				}
+				var durability *journal.DurabilityError
+				if tc.name == "flush" && (!errors.As(err, &durability) || durability.Input != "evt-1" || !errors.Is(err, errSync)) {
+					t.Errorf("lost flush cause: %v", err)
+				}
+				_, again := r.Apply(t.Context(), testEnvelope(2))
+				for _, got := range []error{err, again} {
+					inspectSafely(t, got)
+					if errors.Is(got, m) || errors.Is(got, sibling) || m.calls != 2 {
+						t.Fatalf("unsafe failure retained, matcher calls=%d", m.calls)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A handler that cannot be inspected must not hide why the recorder
+// refused the whole group (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+func TestResumeKeepsRecordLimitAfterHandlerPanic(t *testing.T) {
+	r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		t.Fatal("input reached the handler past the record limit")
+		return nil, nil
+	}), createLog(t, &disk{}), 0)
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, err := r.Apply(ctx, in)
+		return nil, errors.Join(err, panicIs{errors.New("handler")})
+	})
+	err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var limit *journal.RecordLimitError
+	if !r.Failed() || !errors.As(err, &limit) || strings.Count(err.Error(), limit.Error()) != 1 ||
+		strings.Count(err.Error(), "not recorded again") != 1 || strings.Count(err.Error(), "cannot be inspected") != 1 {
+		t.Fatalf("want record limit, missing input and inspection diagnostic once each, got %v", err)
+	}
+}

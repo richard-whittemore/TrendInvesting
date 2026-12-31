@@ -357,8 +357,26 @@ type errorWalk struct {
 	stop   bool // divergence or durability failure
 	// met is set when the walk meets an error that panicked or failed to
 	// unwrap. An error can pass at one occurrence and panic at the next,
-	// so after one no error is kept, only the diagnostics (ADR 0027 §6).
-	met bool
+	// so after one no error is kept, only the diagnostics (ADR 0027 §6,
+	// ADR 0030 §3, docs/manual/engine.md, "Apply error inspection").
+	met         bool
+	diagnostics []inspectionDiagnostic
+}
+
+// A diagnostic belongs to the error that failed inspection. A size
+// limit applies to the whole walk, even when different wrappers put
+// different nodes just beyond it (ADR 0027 §6).
+type inspectionDiagnostic struct {
+	origin  error
+	message string
+}
+
+// report records provenance during the bounded inspection. Only the
+// generated text can reach a caller through this error (ADR 0027 §6,
+// docs/manual/engine.md, "Apply error inspection").
+func (walk *errorWalk) report(origin error, message string) error {
+	walk.diagnostics = append(walk.diagnostics, inspectionDiagnostic{origin, message})
+	return errors.New(message)
 }
 
 // inspectApplyError checks every recorder's failure chain before exemptions
@@ -366,9 +384,11 @@ type errorWalk struct {
 // panic cannot reach callers through a retained wrapper.
 // An error can pass at one occurrence and panic at the next, so once
 // the walk meets an error that panics or fails to unwrap it keeps no
-// error at all, only the diagnostics (ADR 0027 §6, ADR 0030 §3).
+// error at all, only the diagnostics (ADR 0027 §6, ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection").
 func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe error, failures []*event.ProcessingFailedError, invalid error) {
 	walk.met = false
+	walk.diagnostics = nil
 	safe, failures, invalid = walk.inspectOnce(in, err)
 	if walk.met {
 		safe = nil
@@ -385,16 +405,16 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error) (safe error, fa
 		}
 		switch any(node) {
 		case (*DurabilityError)(nil), (*LogFailedError)(nil), (*LogReadError)(nil), (*ResumeDivergenceError)(nil):
-			return fmt.Errorf("journal: nil %T in Apply error", node)
+			return walk.report(node, fmt.Sprintf("journal: nil %T in Apply error", node))
 		case (*event.ProcessingFailedError)(nil):
-			return fmt.Errorf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence)
+			return walk.report(node, fmt.Sprintf("journal: event %s at input %d has a nil processing failure", in.ID, in.Sequence))
 		}
 		switch any(node).(type) {
 		case *ResumeDivergenceError, *DurabilityError:
 			walk.stop = true
 		}
 		if e, ok := any(node).(*LogReadError); ok && e.Err == nil {
-			invalid = errors.New("journal: LogReadError with nil cause in Apply error")
+			invalid = walk.report(node, "journal: LogReadError with nil cause in Apply error")
 		}
 		return nil
 	})
@@ -420,13 +440,14 @@ const resumeWrapperAllowance = 8
 // the walk used: 1024 for Apply, plus the wrapper allowance on resume
 // (ADR 0027 §6, docs/manual/engine.md, "Account state in tests").
 func (walk *errorWalk) errApplyErrorTooLarge() error {
-	return fmt.Errorf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes+walk.allowance)
+	return walk.report(nil, fmt.Sprintf("journal: Apply error exceeds inspection limit of %d errors, so it cannot be inspected", maxApplyErrorNodes+walk.allowance))
 }
 
 // inspectBranch keeps an intact error by identity. If a branch cannot be
 // inspected, discard it and every wrapper leading to it, retaining safe
 // siblings for diagnosis. After a panic or a failed unwrap the caller
-// keeps none of them (ADR 0027 §6, ADR 0030 §3).
+// keeps none of them (ADR 0027 §6, ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection").
 func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) error) (safe error, failures []*event.ProcessingFailedError, problem error) {
 	if node == nil {
 		return nil, nil, nil
@@ -439,10 +460,10 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
 	if len(path) >= maxApplyErrorDepth+walk.allowance {
-		return nil, nil, fmt.Errorf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance)
+		return nil, nil, walk.report(node, fmt.Sprintf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance))
 	}
 	if slices.ContainsFunc(path, func(seen error) bool { return sameError(seen, node) }) {
-		return nil, nil, fmt.Errorf("journal: cycle through %T in Apply error", node)
+		return nil, nil, walk.report(node, fmt.Sprintf("journal: cycle through %T in Apply error", node))
 	}
 	as, hasAs := any(node).(interface{ As(any) bool })
 	is, hasIs := any(node).(interface{ Is(error) bool })
@@ -450,7 +471,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if err := visit(node); err != nil {
 		return nil, nil, err
 	}
-	next, err := unwrapNode(node)
+	next, err := walk.unwrapNode(node)
 	if err != nil {
 		walk.met = true
 		return nil, nil, err
@@ -501,7 +522,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			walk.met = true
 			safe = nil
 			failures = nil
-			problem = fmt.Errorf("journal: %T in the Apply error cannot be inspected", node)
+			problem = walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be inspected", node))
 		}
 	}()
 	if hasIs {
@@ -557,10 +578,10 @@ func sameError(a, b error) (same bool) {
 // unwrapNode stops recording when a wrapper's Unwrap panics, for example
 // on a nil receiver: an error tree that cannot be walked cannot prove a
 // valid failure chain (ADR 0030 §3). It never formats the wrapper itself.
-func unwrapNode(node error) (next []error, err error) {
+func (walk *errorWalk) unwrapNode(node error) (next []error, err error) {
 	defer func() {
 		if recover() != nil {
-			next, err = nil, fmt.Errorf("journal: %T in the Apply error cannot be unwrapped", node)
+			next, err = nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be unwrapped", node))
 		}
 	}()
 	switch e := any(node).(type) {

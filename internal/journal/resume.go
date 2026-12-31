@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -136,16 +137,26 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 	return nil
 }
 
+// resumeReport separates the first difference and recorder-generated
+// diagnostics from the untrusted Apply error. The diagnostic origins are
+// used only to count reports for this input (ADR 0027 §6, ADR 0030 §3).
+type resumeReport struct {
+	divergence  error
+	recording   error
+	panicked    bool
+	diagnostics inspectionDiagnostics
+}
+
 // resumeError classifies the handler's error within the same bounds and
 // panic guards as Apply. Keep the recorder's first difference ahead of a
 // missing group or a separate handler failure (ADR 0027 §6). Its
 // diagnostics name the recovered input in.
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
+	report := r.report
+	r.report = resumeReport{}
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
 	_, failures, problem := walk.inspectApplyError(in, applyErr)
-	if problem != nil {
-		applyErr = problem
-	} else if r.failed == nil && r.expected == nil {
+	if problem == nil && r.failed == nil && r.expected == nil {
 		if walk.stop || len(failures) != 0 {
 			return applyErr
 		}
@@ -156,60 +167,74 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		r.expected = nil
 		// A difference the recorder already found is the report; the
 		// input is not also called missing (ADR 0027 §6).
-		if r.divergence == nil {
+		if report.divergence == nil {
 			missing = &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
-			applyErr = errors.Join(missing, applyErr)
 		}
 	}
 	if r.failed == nil {
-		r.failed = applyErr
+		if problem != nil {
+			applyErr = report.diagnostics.include(&walk)
+		}
+		r.failed = errors.Join(missing, applyErr)
 		return r.failed
 	}
-	if problem == nil && r.panicked {
-		// The recorder's own Apply met an error that panicked, which the
-		// handler's error may hold again, so only the recorder's report
-		// is returned (ADR 0027 §6).
-		return errors.Join(r.failed, missing)
-	}
-	if problem == nil && walk.found {
+	if problem == nil && walk.found && !report.panicked {
 		// A safe wrapper already carries the recorder failure once.
+		if missing != nil {
+			return errors.Join(missing, applyErr)
+		}
 		return applyErr
 	}
 
-	// A matcher in the recorder's own failure can panic on a second
-	// call. The recorder joins an append failure first, so the safe
-	// prefix kept here holds it. The first difference is added only
-	// when that prefix lost it, so it is reported once (ADR 0027 §6).
-	var divergence error
-	if r.divergence != nil {
-		divergence = r.divergence
-	}
-	if walk.met {
-		// An error in the handler's tree panicked, and the recorder's
-		// failure may hold it too: neither is kept, only the first
-		// difference and the diagnostics (ADR 0027 §6).
-		r.failed = errors.Join(divergence, applyErr)
+	// A matcher can panic on a second call. After any panic or failed
+	// unwrap, neither tree is safe to keep or inspect again. Keep only
+	// the first difference and the diagnostics (ADR 0027 §6, ADR 0030 §3,
+	// docs/manual/engine.md, "Apply error inspection").
+	if report.panicked || walk.met {
+		r.failed = errors.Join(report.divergence, missing, report.recording, report.diagnostics.include(&walk))
 		return r.failed
 	}
-	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance}
+	recorder := errorWalk{target: report.divergence, allowance: resumeWrapperAllowance}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
-		if recorder.found && safe != nil {
-			divergence = nil
+		if recorder.met {
+			safe = report.recording
+		} else if recorder.found && safe != nil {
+			// The safe prefix already carries the first difference.
+			report.divergence = nil
 		}
-		r.failed = errors.Join(divergence, safe, issue)
+		r.failed = errors.Join(report.divergence, safe, report.diagnostics.include(&recorder))
+	}
+	if problem != nil || recorder.met {
+		// An independent handler problem survives even when the handler
+		// also carries the recorder's failure (ADR 0027 §6).
+		return errors.Join(r.failed, missing, report.diagnostics.include(&walk))
+	}
+	if missing != nil {
+		applyErr = errors.Join(missing, applyErr)
 	}
 	if applyErr == nil {
 		return r.failed
 	}
-	if walk.found && issue != nil || problem == nil && recorder.met {
-		// The handler's error carries the recorder's failure, whose
-		// diagnostic is already reported, or may hold an error that
-		// panicked in that failure, so only the recorder's report is
-		// returned (ADR 0027 §6).
-		return errors.Join(r.failed, missing)
-	}
 	return errors.Join(r.failed, applyErr)
+}
+
+type inspectionDiagnostics []inspectionDiagnostic
+
+// include reports each failure once across the guarded walks for one
+// resumed input. Compare only the generated message and origin identity,
+// without calling methods on the original errors (ADR 0027 §6).
+func (reported *inspectionDiagnostics) include(walk *errorWalk) error {
+	var extra []error
+	for _, d := range walk.diagnostics {
+		if !slices.ContainsFunc(*reported, func(other inspectionDiagnostic) bool {
+			return d.message == other.message && sameError(d.origin, other.origin)
+		}) {
+			*reported = append(*reported, d)
+			extra = append(extra, errors.New(d.message))
+		}
+	}
+	return errors.Join(extra...)
 }
 
 // groupsOf splits recovered entries into the groups the log committed them
