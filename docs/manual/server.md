@@ -3117,12 +3117,15 @@ unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
 notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
 secrets) and the manual row to read. ntfy and the alerts repository have it
-usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 3 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
+usually within a minute of the stop, not after two sessions of silence. The worst case, with a slow journal and a held record lock, is about 3.5 minutes (counted below), bounded by the hook unit's `TimeoutStartSec`.
 
 The hook unit is given 4 minutes to finish (`TimeoutStartSec=4min`; it was 2
-minutes). Its worst case, counted from its own bounds, is about 3 minutes:
+minutes). Its worst case, counted from its own bounds, is about 3.5 minutes:
 up to 15 seconds for `systemctl` to name the failed run, 10 seconds for the
-record's lock, then under it the reason with the wait for the run's own late
+record's lock, then under it up to 30 seconds for cancelling one Pushover
+emergency of this failure that the route asks to cancel (an emergency lasts
+35 minutes at most and reminders are an hour apart, so there is never more
+than one), the reason with the wait for the run's own late
 line (the run's own line and systemd's, read first, about 3 seconds of
 re-reads and one more read, then systemd's again for a run with no line of
 its own: four journal reads of up to 15 seconds each), then
@@ -3215,7 +3218,8 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   run's own last line again, under the record's lock, until it has stayed
   the same for a second, for at most about 3 seconds plus one more read; a
   read that fails, or finds nothing after a line was seen, ends the wait
-  with the last line seen. The page then gives the run's latest line, or
+  with the last line seen; a read that fails with no line seen, and no line
+  of systemd's either, makes the page say the journal could not be read. The page then gives the run's latest line, or
   systemd's line if the run has none (read again after the wait, else the
   one read before it). The hook waits only when it is about to send that
   run's page, and only after saving its sight of the failure, so a hook
@@ -3223,8 +3227,14 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   to page; a later run of a failure already paged, a held failure or one
   with no working channel never waits. No firing can begin the failure
   episode during the wait, so Pushover's deadline still counts from the
-  hook's first sight of the failure, and the page's route is decided again
-  after the wait. The page is sent either way. A reporter firing that pages
+  hook's first sight of the failure, and the page's route (and, for a
+  failure already paged on some channel, its reminder's) is decided again
+  after the wait. That second decision only routes: it asks Pushover to
+  cancel nothing, so a maintenance window begun during the wait has its
+  cancellations made by the next reporter firing. The page still counts as
+  taken when the hook first saw the failure, not when the wait ended, so a
+  firing that saw the unit well during the wait ends the failure, and the
+  next one pages afresh. The page is sent either way. A reporter firing that pages
   a run the hook did not reads the reason once, without this wait.
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the

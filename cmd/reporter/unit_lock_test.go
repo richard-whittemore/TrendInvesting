@@ -259,12 +259,14 @@ func TestAnUnrecordedFiringPagesARepeatedUnitOnce(t *testing.T) {
 // the wait for the run's own late line (the run's own line and systemd's
 // read first, about unitReasonWait of re-reads and one more read, then
 // systemd's again for a run with no line of its own), each command's second
-// to end after its timeout, and a full send attempt on each of the three
-// channels, one after another. So a held lock or a slow journal never costs a
-// channel its attempt. Closing the incidents of earlier episodes comes after
-// the page is sent and saved (closeOver) and is not counted: one cut off by
-// the timeout is tried again by the next firing. The Gateway's bound is its
-// own.
+// to end after its timeout, the cancellation of a Pushover emergency the
+// route before the wait retries (one at most: a receipt's life is shorter
+// than the reminders' spacing, and the route after the wait retries none),
+// and a full send attempt on each of the three channels, one after another.
+// So a held lock or a slow journal never costs a channel its attempt. Closing
+// the incidents of earlier episodes comes after the page is sent and saved
+// (closeOver) and is not counted: one cut off by the timeout is tried again
+// by the next firing. The Gateway's bound is its own.
 func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 	values := directive(t, hookUnitPath, "[Service]", "TimeoutStartSec")
 	if len(values) != 1 {
@@ -275,10 +277,14 @@ func TestTheUnitFailureLockBoundLeavesThePageItsDeliveryBudget(t *testing.T) {
 		t.Fatalf("%s: TimeoutStartSec=%s: %v", hookUnitPath, values[0], err)
 	}
 	const commands = 5 // systemctl show, the run's own line, systemd's, one more read of the run's own and systemd's again
-	budget := unitLockWait + unitReasonWait + commands*(unitCommandTimeout+time.Second) + 3*unitSendTimeout
+	const cancels = 1  // a Pushover emergency of this page's key, cancelled before the page
+	if pushoverExpire+receiptMargin >= unitReminderInterval {
+		t.Errorf("a Pushover receipt lives %s, not less than the reminders' spacing %s: more than one can be cancelled before a page", pushoverExpire+receiptMargin, unitReminderInterval)
+	}
+	budget := unitLockWait + unitReasonWait + commands*(unitCommandTimeout+time.Second) + (cancels+3)*unitSendTimeout
 	if budget >= timeout {
-		t.Errorf("worst case: unitLockWait %s + unitReasonWait %s + %d commands of %s (and a second each to end) + three %s sends = %s, not inside %s TimeoutStartSec %s",
-			unitLockWait, unitReasonWait, commands, unitCommandTimeout, unitSendTimeout, budget, hookUnitPath, timeout)
+		t.Errorf("worst case: unitLockWait %s + unitReasonWait %s + %d commands of %s (and a second each to end) + %d cancellation and three sends of %s = %s, not inside %s TimeoutStartSec %s",
+			unitLockWait, unitReasonWait, commands, unitCommandTimeout, cancels, unitSendTimeout, budget, hookUnitPath, timeout)
 	}
 	if gatewayBookkeepingWait != 10*time.Second {
 		t.Errorf("the Gateway's bound changed to %s", gatewayBookkeepingWait)

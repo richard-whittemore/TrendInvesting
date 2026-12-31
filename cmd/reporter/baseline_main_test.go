@@ -28,9 +28,10 @@ var durableSync = syncFile
 func TestMain(m *testing.M) {
 	channelBaseline = func(time.Time) time.Time { return time.Unix(0, 0).UTC() }
 	syncFile = func(*os.File) error { return nil }
-	// The hook's wait for a run's late journal line (settleOwnLines) runs
-	// on a clock only its own pauses move, so no hook test spends real
-	// seconds in it or depends on wall time.
+	// The hook's wait for a run's late journal line (settledReason;
+	// docs/manual/server.md, "A failed unit") runs on a clock only its own
+	// pauses move, so no hook test spends real seconds in it or depends on
+	// wall time.
 	var reasonClock struct {
 		sync.Mutex
 		at time.Time

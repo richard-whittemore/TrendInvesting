@@ -602,7 +602,16 @@ func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []
 		if !remindsUnit(unit) {
 			return errors.Join(errs...)
 		}
-		return errors.Join(append(errs, remindRun(u, unit, episode, "", senders, at, policy))...)
+		// The hook's own run may have waited for its late line (pageRun): its
+		// reminder is routed at the clock after that wait, as the page was,
+		// so a quiet window begun during it holds the reminder too. No later
+		// run is counted here, so no failure is ordered by that clock
+		// (alerts-and-dashboard.md, "Maintenance windows").
+		remindAt := at
+		if u.settleRun == episode && u.settleNow != nil {
+			remindAt = u.settleNow()
+		}
+		return errors.Join(append(errs, remindRun(u, unit, episode, "", senders, remindAt, policy))...)
 	}
 	// A channel that has not yet taken the episode's page is sent it first.
 	errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
@@ -763,10 +772,14 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 }
 
 // pageRun pages the failed run of unit on each channel that has not taken it.
+// at is when the failure was observed: it orders the page against a firing's
+// sample of systemd. The hook's own run is routed and delivered at the clock
+// after its wait for the run's late line.
 func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
 	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
 	base, all := a, senders
+	deliverAt := at
 	var policyErr error
 	if policy != nil {
 		senders, a, every, policyErr = policy.routeAndCancel(senders, a, u.seen, u.sent, at, every)
@@ -782,14 +795,18 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		// failure known to the next firing, the run's own late line is
 		// waited for under the lock, so no firing begins the episode
 		// meanwhile, and the route is decided again after the wait, so a
-		// deadline passed during it is kept (docs/manual/server.md, "A
-		// failed unit"; alerts-and-dashboard.md, "Paging invariant"; ADR
-		// 0019, "Alerting": delivery state is durable).
+		// deadline passed during it is kept. That second decision only
+		// routes: it retries no cancellation, so it makes no cancellation
+		// state to save and adds no request to the page's budget; one a
+		// quiet window begun during the wait calls for is made by the next
+		// firing (docs/manual/server.md, "A failed unit";
+		// alerts-and-dashboard.md, "Paging invariant"; ADR 0019, "Alerting":
+		// delivery state is durable).
 		policyErr = errors.Join(policyErr, u.record())
 		reason = settledReason(journalctl, unit, invocation, secrets)
-		if at = u.settleNow(); policy != nil {
+		if deliverAt = u.settleNow(); policy != nil {
 			var routeErr error
-			senders, a, every, routeErr = policy.routeAndCancel(all, base, u.seen, u.sent, at, every)
+			senders, a, every, _, routeErr = policy.route(all, base, u.sent, deliverAt, every)
 			policyErr = errors.Join(policyErr, routeErr)
 		}
 	} else {
@@ -799,11 +816,13 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
 	a = withUnitRecordUnsaved(u, a)
-	// Each channel's taking is stamped with the page's time, which deliver
-	// keeps only for a repeating alert: a firing resolves no page stamped at
-	// or after its own sample of systemd. A channel that had taken it before
-	// is sent nothing here and gets no time: one without a time keeps an
-	// earlier episode's incident and is still to be reminded (remindRun).
+	// Each channel's taking is stamped with the failure's observation (at),
+	// never the delivery's time after a wait, which deliver keeps only for a
+	// repeating alert: a firing resolves no page stamped at or after its own
+	// sample of systemd, so a sample taken during the wait still resolves it.
+	// A channel that had taken it before is sent nothing here and gets no
+	// time: one without a time keeps an earlier episode's incident and is
+	// still to be reminded (remindRun).
 	before := maps.Clone(u.seen)
 	record := func() error {
 		for _, s := range senders {
@@ -815,7 +834,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	}
 	// No paging policy here: it has already routed this page above, and its
 	// senders, text and interval are the ones passed on.
-	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil, policy.nearAt(at), nil), u.record())
+	return errors.Join(policyErr, deliverClassified(senders, a, u.seen, u.sent, u.repeats, deliverAt, every, record, nil, policy.nearAt(deliverAt), nil), u.record())
 }
 
 // unitReason is the failed run's own last journal line
@@ -875,7 +894,9 @@ var (
 // nothing after a line was seen, ends the wait with the last line seen, so a
 // line once read is never lost. A run with no line of its own is explained
 // by PID 1's first "Failed" line, read again after the wait, or else the one
-// read before it (docs/manual/server.md, "A failed unit").
+// read before it; with neither, a read that failed during the wait means the
+// journal could not be read, not that the run wrote nothing
+// (docs/manual/server.md, "A failed unit").
 func settledReason(journalctl, unit, invocation string, secrets []string) string {
 	if !invocationShape.MatchString(invocation) {
 		return unitReason(journalctl, unit, invocation, secrets)
@@ -893,10 +914,12 @@ func settledReason(journalctl, unit, invocation string, secrets []string) string
 	}
 	start := unitReasonNow()
 	changed := start
+	var readErr error
 	for unitReasonNow().Sub(start)+unitReasonPause <= unitReasonWait {
 		unitReasonSleep(unitReasonPause)
 		line, err := ownLastLine(journalctl, unit, invocation)
 		if err != nil || line == "" && last != "" {
+			readErr = err
 			break
 		}
 		if line != last {
@@ -914,7 +937,7 @@ func settledReason(journalctl, unit, invocation string, secrets []string) string
 	switch {
 	case err == nil && again != "":
 		failed = again
-	case err != nil && failed == "":
+	case failed == "" && (err != nil || readErr != nil):
 		return "(the unit's journal could not be read)"
 	}
 	return report.UnitFailedReason(failed, secrets)
