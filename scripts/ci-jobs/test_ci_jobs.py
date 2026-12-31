@@ -987,8 +987,8 @@ class CIJobsTest(unittest.TestCase):
         matrix = "        shard:\n" + "\n".join("          - " + n for n in SHARD_IDS)
         for old, new in ((matrix, "        shard:\n          - 1"),
                          (matrix, matrix + "\n        exclude: [{shard: 1}]"),
-                         (matrix, matrix + "\n\n        exclude: [{shard: 7}]"),
-                         (matrix, matrix + "\n\n        include: [{shard: 8}]"),
+                         (matrix, matrix + "\n\n        exclude: [{shard: 9}]"),
+                         (matrix, matrix + "\n\n        include: [{shard: 10}]"),
                          ("      - deploy-amd64-shard\n", "      - go-amd64\n"),
                          ("SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}", "SHARDS_RESULT: success")):
             with self.subTest(new=new):
@@ -1041,7 +1041,7 @@ class CIJobsTest(unittest.TestCase):
         with self.subTest(case="duplicate across pages"):
             self.check_summary("success", pages([go, *shards[:3]], shards[2:]), False)
         with self.subTest(case="unexpected shard"):
-            extra = {"name": "deploy-amd64-shard (8)", "status": "completed", "conclusion": "success"}
+            extra = {"name": "deploy-amd64-shard (10)", "status": "completed", "conclusion": "success"}
             self.check_summary("success", pages([*shards, extra]), False)
         with self.subTest(case="a page is missing"):
             whole = pages([go, *shards[:3]], shards[3:])
@@ -1052,11 +1052,12 @@ class CIJobsTest(unittest.TestCase):
             whole = pages([go, *shards[:3]], shards[3:])
             whole[1]["total_count"] += 1
             self.check_summary("success", whole, False)
-        for malformed in ({}, [], [{"jobs": shards}], [{"total_count": "8", "jobs": shards}],
-                          [{"total_count": 7, "jobs": "x"}], [{"total_count": 7, "jobs": [*shards[:-1], "x"]}],
-                          [{"total_count": 7.0, "jobs": shards}], [{"total_count": True, "jobs": shards[:1]}],
-                          [{"total_count": 8, "jobs": [*shards, "x"]}],
-                          [{"total_count": 8, "jobs": [*shards, {"conclusion": "success"}]}]):
+        count = len(shards)
+        for malformed in ({}, [], [{"jobs": shards}], [{"total_count": str(count), "jobs": shards}],
+                          [{"total_count": count, "jobs": "x"}], [{"total_count": count, "jobs": [*shards[:-1], "x"]}],
+                          [{"total_count": float(count), "jobs": shards}], [{"total_count": True, "jobs": shards[:1]}],
+                          [{"total_count": count + 1, "jobs": [*shards, "x"]}],
+                          [{"total_count": count + 1, "jobs": [*shards, {"conclusion": "success"}]}]):
             with self.subTest(malformed=malformed):
                 self.check_summary("success", malformed, False)
 
@@ -1069,7 +1070,7 @@ class CIJobsTest(unittest.TestCase):
         shards = [{"name": f"deploy-amd64-shard ({n})", "status": "completed", "conclusion": "success",
                    "started_at": start, "completed_at": ends.get(n, "2026-12-31T10:05:00Z")} for n in SHARD_IDS]
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "deploy-jobs.json").write_text(json.dumps([{"total_count": 7, "jobs": shards}]))
+            Path(folder, "deploy-jobs.json").write_text(json.dumps([{"total_count": len(shards), "jobs": shards}]))
             run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
                                  env=dict(os.environ, SHARDS_RESULT="success", RUNNER_TEMP=folder))
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -1090,7 +1091,7 @@ class CIJobsTest(unittest.TestCase):
         # An end before the start is no usable time either; it must not pass as a negative duration.
         shards[5]["completed_at"] = "2026-12-31T09:59:00Z"
         with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "deploy-jobs.json").write_text(json.dumps([{"total_count": 7, "jobs": shards}]))
+            Path(folder, "deploy-jobs.json").write_text(json.dumps([{"total_count": len(shards), "jobs": shards}]))
             run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
                                  env=dict(os.environ, SHARDS_RESULT="success", RUNNER_TEMP=folder))
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -1245,7 +1246,7 @@ class CIJobsTest(unittest.TestCase):
     def test_a_draft_starts_at_most_five_jobs_and_a_ready_one_starts_them_all(self):
         found = jobs(self.workflow)
         everything = started(found, pull_request_event("synchronize", False))
-        self.assertEqual(len(everything), 26)
+        self.assertEqual(len(everything), 28)
         self.assertEqual(started(found, push_event()), [job for job in everything if job != ON_PULL_REQUESTS])
         for action in ("opened", "synchronize", "reopened"):
             with self.subTest(action=action):
@@ -1323,9 +1324,9 @@ exit "$STATUS"
         self.assertEqual(sorted(started(found, docs)), sorted(["go", *LIGHT_SET_JOBS, *deploy, "deploy-amd64"]))
         self.assertEqual(started(found, dict(docs, draft=True)), started(found, pull_request_event("opened", True)))
         self.assertEqual(interpolate(found["go"]["name"], docs), "go")
-        self.assertEqual(len(started(found, dict(push_event(), docs_only="true"))), 25)
+        self.assertEqual(len(started(found, dict(push_event(), docs_only="true"))), 27)
         for output in ("", "false", "unknown"):
-            self.assertEqual(len(started(found, dict(ready, docs_only=output))), 26)
+            self.assertEqual(len(started(found, dict(ready, docs_only=output))), 28)
 
     def test_the_required_check_is_named_go_only_where_it_can_merge(self):
         name = jobs(self.workflow)["go"]["name"]

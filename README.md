@@ -867,7 +867,7 @@ refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. On `main` and ready pull requests
 that require the full suite, CI splits `make check` across parallel
 amd64 jobs. It checks that each test in `make deploy-test` belongs to
-exactly one of seven shards. It also runs
+exactly one of nine shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. Each shard's time limit is warn 12 /
@@ -880,7 +880,7 @@ of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.
 On amd64, CI merges the shards' coverage with that of the other packages
 before checking the floor.
-Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
+Each of the nine [deploy shards](docs/development.md#deploy-shards) has a
 25-minute timeout, and a shard over 12 minutes gets a warning annotation on
 the run while the check stays green.
 
@@ -888,7 +888,7 @@ Drafts run `go-amd64` (including `manualaudit` and `coverageaudit`),
 `workflow-and-shell-lint`, `rule-surface-append-only` and `go (draft)`.
 Marking a draft ready starts a fresh [CI run](docs/development.md#what-ci-runs)
 with the required `go` check. A ready docs-only pull request
-also runs all seven deploy shards and `deploy-amd64` to check the runbooks.
+also runs all nine deploy shards and `deploy-amd64` to check the runbooks.
 Both drafts and docs-only runs skip the engine shards, their summaries,
 the coverage floor, `marketdata-amd64` and `go-arm64`. A ready pull request
 runs the full suite if the diff is uncertain or it changes any of the

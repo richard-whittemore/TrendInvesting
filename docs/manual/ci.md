@@ -6,7 +6,7 @@ ready starts a new run. CodeQL's separate `Analyze (go)` check still applies.
 
 ## When a skipped job is expected
 
-A ready docs-only pull request runs 12 jobs in the CI workflow. The deploy
+A ready docs-only pull request runs 14 jobs in the CI workflow. The deploy
 tests check instructions in the README and runbooks, including the Gateway
 and remote-access safeguards.
 
@@ -15,8 +15,8 @@ and remote-access safeguards.
 | `go-amd64` | Runs `make check-main-ci`, including the manual and uncovered-branch audits (`manualaudit` and `coverageaudit`). |
 | `workflow-and-shell-lint` | Checks the workflows and shell scripts. |
 | `rule-surface-append-only` | Classifies the changed paths and checks that released rule surfaces are intact. |
-| Seven `deploy-amd64-shard` jobs | Run the complete deploy test suite. |
-| `deploy-amd64` | Requires all seven shards to pass in this attempt. |
+| Nine `deploy-amd64-shard` jobs | Run the complete deploy test suite. |
+| `deploy-amd64` | Requires all nine shards to pass in this attempt. |
 | `go` | Requires the first three checks and `deploy-amd64` to pass and its remaining dependencies to be skipped. |
 
 The engine shards on both architectures, their summaries (including the

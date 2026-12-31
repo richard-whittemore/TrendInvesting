@@ -433,11 +433,50 @@ make_six_full_sums() { # TAG: the saved build with all eight checksum lines
   rm -f "$d/.tags" "$d/shadow-replay.txt" "$d/shadow-replay.sha256"
 }
 
-if section engine; then
+# Both engine sections start with the hand build and check failed recovery
+# against the same release (docs/manual/server.md, "The engine snapshot").
+engine_setup() {
+  fresh_server
+  before_dir=$TI_PREFIX/releases/.engine-before
+  owner_check="Stop for the owner to check $before_dir against the installed engine before any retry"
+  printf 'v1.2.0\n' >"$work/build-v1.2.0"
+  WANT_ENGINE=$(sha "$work/rel/v1.2.0/ti-engine")
+  WANT_OPERATOR=$(sha "$work/rel/v1.2.0/operator")
+  WANT_BUILD=$(sha "$work/build-v1.2.0")
+}
+
+# keep_engine records what it kept in engine-set, last in the snapshot, and
+# put_back trusts nothing in a snapshot that the record does not vouch for
+# (docs/manual/server.md, "If a release fails part way").
+# snap_setup: a completed --engine v1.0.0 (its snapshot holds the hand build
+# and engine-set), marked pending as if that install had not finished.
+snap_setup() {
+  fresh_server
+  run --engine v1.0.0 >/dev/null
+  snap=$TI_PREFIX/releases/.engine-before/initial
+  test -f "$snap/engine-set" || fail 'a completed --engine install kept no engine-set'
+  : >"$TI_PREFIX/releases/.engine-before/pending"
+}
+# refused DESCRIPTION [ARGS...]: the run fails, says recovery failed, keeps
+# pending and leaves the engine, operator and BUILD as the failed install left
+# them (WANT_ENGINE, WANT_OPERATOR, WANT_BUILD: their digests).
+refused() {
+  local what=$1; shift
+  test "$#" -gt 0 || set -- --engine v1.2.0
+  expect "$what fails" nonzero "$(nonzero "$(run "$@")")"
+  says "$what" 'could NOT be put back'
+  test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "$what dropped the pending marker"
+  if grep -q 'there was no engine before this install' "$work/out"; then fail "$what reads as no engine before"; fi
+  expect "$what leaves the engine" "$WANT_ENGINE" "$(sha "$TI_PREFIX/bin/ti-engine")"
+  expect "$what leaves the operator" "$WANT_OPERATOR" "$(sha "$TI_PREFIX/bin/operator")"
+  expect "$what leaves BUILD" "$WANT_BUILD" "$(test -f "$TI_PREFIX/bin/BUILD" && sha "$TI_PREFIX/bin/BUILD" || echo missing)"
+}
+
+if section engine-snapshots; then
 
 # Engine installation is an explicit fresh-run step (ADR 0027 §6;
 # docs/manual/server.md, Installing a release).
-fresh_server
+engine_setup
 engine_before=$(sha "$TI_PREFIX/bin/ti-engine")
 expect "plain release installs" 0 "$(FAKE_ENGINE_ACTIVE=ti-engine@boost run v1.0.0)"
 expect "plain release preserves engine bytes" "$engine_before" "$(sha "$TI_PREFIX/bin/ti-engine")"
@@ -614,34 +653,6 @@ for damage in no-list unlisted-engine listed-operator stray-operator linked-engi
   test -f "$TI_PREFIX/bin/ti-engine" || fail "a $damage snapshot removed the installed engine"
 done
 
-# keep_engine records what it kept in engine-set, last in the snapshot, and
-# put_back trusts nothing in a snapshot that the record does not vouch for
-# (docs/manual/server.md, "If a release fails part way").
-# snap_setup: a completed --engine v1.0.0 (its snapshot holds the hand build
-# and engine-set), marked pending as if that install had not finished.
-snap_setup() {
-  fresh_server
-  run --engine v1.0.0 >/dev/null
-  snap=$TI_PREFIX/releases/.engine-before/initial
-  test -f "$snap/engine-set" || fail 'a completed --engine install kept no engine-set'
-  : >"$TI_PREFIX/releases/.engine-before/pending"
-}
-# refused DESCRIPTION [ARGS...]: the run fails, says recovery failed, keeps
-# pending and leaves the engine, operator and BUILD as the failed install left
-# them (WANT_ENGINE, WANT_OPERATOR, WANT_BUILD: their digests).
-refused() {
-  local what=$1; shift
-  test "$#" -gt 0 || set -- --engine v1.2.0
-  expect "$what fails" nonzero "$(nonzero "$(run "$@")")"
-  says "$what" 'could NOT be put back'
-  test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "$what dropped the pending marker"
-  if grep -q 'there was no engine before this install' "$work/out"; then fail "$what reads as no engine before"; fi
-  expect "$what leaves the engine" "$WANT_ENGINE" "$(sha "$TI_PREFIX/bin/ti-engine")"
-  expect "$what leaves the operator" "$WANT_OPERATOR" "$(sha "$TI_PREFIX/bin/operator")"
-  expect "$what leaves BUILD" "$WANT_BUILD" "$(test -f "$TI_PREFIX/bin/BUILD" && sha "$TI_PREFIX/bin/BUILD" || echo missing)"
-}
-printf 'v1.2.0\n' >"$work/build-v1.2.0"
-WANT_ENGINE=$(sha "$work/rel/v1.2.0/ti-engine") WANT_OPERATOR=$(sha "$work/rel/v1.2.0/operator") WANT_BUILD=$(sha "$work/build-v1.2.0")
 # Trap reads of the snapshot list and installed BUILD that would block on
 # a FIFO (docs/manual/server.md, "If a release fails part way").
 mkdir "$work/guard"
@@ -779,7 +790,6 @@ snap_setup
 what="initial replaced during the same-tag retry"
 expect "$what" 1 "$(SWAP_INITIAL=yes PATH=$work/during-hash:$PATH run --engine v1.0.0)"
 test -d "$TI_PREFIX/original" || fail "$what missed the swap"
-owner_check="Stop for the owner to check $TI_PREFIX/releases/.engine-before against the installed engine before any retry"
 says "$what" "$snap changed or could not be checked. Refusing to clear pending. The engine install is still unfinished. $owner_check"
 test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
 
@@ -901,7 +911,6 @@ chmod +x "$work/inspect/python3"
 fresh_server
 expect "prepare engine mark checks after a wait" 0 "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 run --engine v1.0.0)"
 grep -qx 'SLEEP 31' "$work/ctl.log" || fail "the engine install did not wait for the short window to end"
-before_dir=$TI_PREFIX/releases/.engine-before
 for bad in parent-file parent-stat mark-stat directory fifo dangling; do
   entry=$before_dir/pending
   case $bad in
@@ -1199,6 +1208,12 @@ for damage in operator-deleted operator-changed set-deleted set-short set-malfor
     extra-program) says "a retry over a snapshot with $damage" 'has a missing or damaged checksums.txt' ;;
   esac
 done
+
+fi
+
+if section engine-recovery; then
+
+engine_setup
 # A pending snapshot from an older ti-release has no engine-set: recovery
 # refuses and names the roll-forward, which clears pending without restoring it.
 snap_setup
@@ -1250,7 +1265,6 @@ done
 bin_sums() { for f in ti-engine operator BUILD; do echo "$f $(sha "$TI_PREFIX/bin/$f")"; done; }
 for path in install rollback; do
   fresh_server
-  before_dir=$TI_PREFIX/releases/.engine-before
   run --engine v1.0.0 >/dev/null
   if test "$path" = install; then args=(--engine v1.1.0); else run --engine v1.1.0 >/dev/null; args=(--engine --rollback); fi
   snap_sums=$(tree_sums "$before_dir/initial")
@@ -1300,7 +1314,6 @@ STUB
 chmod +x "$work/digest/sha256sum"
 for fault in digest list removal build-directory; do
   fresh_server
-  before_dir=$TI_PREFIX/releases/.engine-before
   expect "setup for a failed snapshot $fault" 0 "$(run --engine v1.0.0)"
   snap_sums=$(tree_sums "$before_dir/initial")
   if test "$fault" = build-directory; then
@@ -1329,7 +1342,6 @@ done
 # decided by a second lookup of the staged engine (docs/manual/server.md,
 # "If a release fails part way").
 fresh_server
-before_dir=$TI_PREFIX/releases/.engine-before
 run --engine v1.0.0 >/dev/null
 operator_was=$(sha "$TI_PREFIX/bin/operator")
 expect "a staged engine lookup that fails" 0 "$(PATH=$work/digest:$PATH FAULT=hide run --engine v1.1.0)"
@@ -1339,7 +1351,6 @@ expect "the operator kept after a failed staged engine lookup" "$operator_was" "
 # BUILD are still checked as regular files: a BUILD directory stops the run
 # and the pending snapshot and its mark stay as they were (AGENTS.md rule 5).
 fresh_server
-before_dir=$TI_PREFIX/releases/.engine-before
 run --engine v1.0.0 >/dev/null
 : >"$before_dir/pending"
 snap_sums=$(tree_sums "$before_dir/initial")
@@ -1358,7 +1369,6 @@ test -e "$before_dir/pending" || fail "$what removed pending"
 # one leaves no pending, so nothing trusts either name, and bin unchanged; the
 # next run rebuilds the snapshot from bin.
 fresh_server
-before_dir=$TI_PREFIX/releases/.engine-before
 run --engine v1.0.0 >/dev/null
 bin_was=$(bin_sums)
 expect "a failed snapshot rename" nonzero "$(nonzero "$(FAKE_MV_FAIL=$before_dir/initial run --engine v1.1.0)")"
@@ -4963,7 +4973,27 @@ on "rollback once the current tag is back" v1.0.0 v1.0.0
 
 fi
 
-if section durability; then
+# own_weekend [BUILD]: the weekend programs put in by hand, with BUILD's bytes when given.
+own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p ${1:-own}"; done; }
+# These failures occur after both records name the intended builds. Stand
+# in for the owner verifying the replacement and parking the original
+# before continuing (docs/manual/server.md, "Release state").
+park_original() {
+  parked=$((parked + 1))
+  says "$1" "$TI_PREFIX/releases/.replaced"
+  expect "$1: replacement is current" v1.1.0 "$(state current)"
+  expect "$1: original tag" v1.1.0 "$(state .replaced/TAG)"
+  mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-original-$parked"
+}
+still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
+  expect "$1" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
+  park_original "$1"
+  run --status >/dev/null
+  says "status after $1" "until sudo ti-release --auto-only <tag> completes"
+}
+
+if section durability-records; then
+parked=0
 
 # A successful flush of bin can outlive ownership of the mark (server.md,
 # "Installing a build"). Neither completion may remove the new holder's mark.
@@ -5372,25 +5402,6 @@ expect "an --auto-only put-back not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 mar
 says "an --auto-only put-back not flushed" "run sudo ti-release --auto-only <a good tag>"
 # So is one whose retry fails as well, though the last whole move was between
 # the same two builds; its rollback still leaves the weekend programs alone.
-# own_weekend [BUILD]: the weekend programs put in by hand, with BUILD's bytes when given.
-own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p ${1:-own}"; done; }
-# These failures occur after both records name the intended builds. Stand
-# in for the owner verifying the replacement and parking the original
-# before continuing (docs/manual/server.md, "Release state").
-parked=0
-park_original() {
-  parked=$((parked + 1))
-  says "$1" "$TI_PREFIX/releases/.replaced"
-  expect "$1: replacement is current" v1.1.0 "$(state current)"
-  expect "$1: original tag" v1.1.0 "$(state .replaced/TAG)"
-  mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-original-$parked"
-}
-still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
-  expect "$1" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
-  park_original "$1"
-  run --status >/dev/null
-  says "status after $1" "until sudo ti-release --auto-only <tag> completes"
-}
 fresh_server
 run v1.0.0 >/dev/null
 run v1.1.0 >/dev/null
@@ -5548,8 +5559,14 @@ expect "the printed --auto-only command, moved.next unreadable" 0 "$(run --auto-
 on "the printed --auto-only command, moved.next unreadable" v1.1.0 v1.1.0
 expect "the rollback after it, moved.next unreadable" 0 "$(run --rollback)"
 on "the rollback after it, moved.next unreadable" v1.0.0 v1.0.0
-# Nor does that older list make the rollback undo more: weekend programs
-# replaced by hand stay when the last install left them alone.
+
+fi
+
+if section durability-copies; then
+parked=0
+
+# An older move list cannot make rollback undo more than the last install.
+# Weekend programs replaced by hand stay when that install left them alone.
 for away in killed "put back"; do
   fresh_server
   run v1.0.0 >/dev/null

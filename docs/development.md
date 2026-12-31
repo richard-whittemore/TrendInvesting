@@ -265,16 +265,16 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 CI splits `make check` across parallel amd64 runners.
 
-A draft starts four jobs. A ready docs-only pull request starts 12 jobs,
-including all seven deploy shards and their summary. Other ready pull
-requests run 26 jobs. A push to `main` runs the full suite (25 jobs).
+A draft starts four jobs. A ready docs-only pull request starts 14 jobs,
+including all nine deploy shards and their summary. Other ready pull
+requests run 28 jobs. A push to `main` runs the full suite (27 jobs).
 CodeQL's `CodeQL` and `Analyze (go)` checks run separately under GitHub's
 default setup.
 
 | Set | Jobs | Runs on |
 |---|---|---|
 | Light | `go-amd64` (including `manualaudit`, `coverageaudit` and the other race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only` and `go` | Every run. The rule-surface job skips pushes to `main`. |
-| Deploy | Seven `deploy-amd64-shard` jobs and `deploy-amd64` | Every ready pull request and push to `main`. Deploy tests check runbook instructions in the README and manuals. |
+| Deploy | Nine `deploy-amd64-shard` jobs and `deploy-amd64` | Every ready pull request and push to `main`. Deploy tests check runbook instructions in the README and manuals. |
 | Full suite additions | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine` and `marketdata-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
 On docs-only pull requests, CI skips `go-arm64` even when its tests read
@@ -350,7 +350,7 @@ draft or a docs-only change.
 | `go-amd64-engine-shard` | Five runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
 | `go-amd64-coverage` | Requires `go-amd64` and all five engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
-| `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. Each shard has a 25-minute timeout, and the summary warns about a shard over its 12-minute budget ("Deploy shards"). |
+| `deploy-amd64` | Requires all nine `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-9`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. Each shard has a 25-minute timeout, and the summary warns about a shard over its 12-minute budget ("Deploy shards"). |
 | `go-arm64` | Runs the race-enabled Go tests outside `cmd/engine` with `--select rest`, then `make adapter-test`. |
 | `go-arm64-engine-shard` | Five arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
 | `go-arm64-engine` | Requires all five arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
@@ -406,7 +406,7 @@ test expects, or when a job is missing from its `needs`. So a new shared check i
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`,
 and to its light, deploy or full set there. The same test evaluates each job's
 condition, the summary's name and every concurrency setting for each event.
-It checks the four draft jobs, all 12 jobs on ready docs-only runs and the
+It checks the four draft jobs, all 14 jobs on ready docs-only runs and the
 full suite on other ready runs. It checks that `go` has the required name
 only where it can merge and runs the summary script with every result for
 each dependency. A push or marking the draft ready cancels only unfinished
@@ -488,35 +488,34 @@ floor fails.
 
 ### Deploy shards
 
-`make deploy-test` is split into seven targets, `deploy-test-1` through
-`deploy-test-7`, and each runs in its own `deploy-amd64-shard` job. A release
-section of `deploy/rehearsal/test-release.sh` is the smallest unit a shard can
-take, because each section sets up its own server and runs whole. The split
-is below. Step times are from the `make` step's log of main CI run 52979975170
-(2026-12-31) where it was read, otherwise the job median less about 1.3 minutes
-of setup; the job medians are from the six main runs 52961844652 to
-52986717777 (2026-12-31).
+Each of the nine targets in `make deploy-test` runs in its own
+`deploy-amd64-shard` job. A section of `deploy/rehearsal/test-release.sh`
+is the smallest unit a shard can take. Each section sets up its own server.
+The two engine sections share `engine_setup` and the snapshot helpers. Both
+durability sections start their own count of parked originals.
 
 | Target | Runs | Step time | Expected job time |
 |---|---|---|---|
-| `deploy-test-1` | release section `engine` | 14.2 min | about 15.5 min |
+| `deploy-test-1` | release section `engine-snapshots` | estimated 7.1 min | estimated 8.4 min |
 | `deploy-test-2` | release section `maintenance` | 9.0 min | about 10 min |
 | `deploy-test-3` | the other shell tests and Python modules (3.5 min), including `test-build.sh`, the only deploy test that builds Go, then release section `verification` | about 6 min | about 7.5 min, an estimate that includes `test-build.sh`'s Go build, not yet measured in this shard |
 | `deploy-test-4` | release sections `rollback` and `confirm` (1.6 min) | about 7.5 min | about 8.5 min |
 | `deploy-test-5` | release section `classes` | about 4.5 min | about 6 min |
 | `deploy-test-6` | release section `state` | about 6.5 min | about 8 min |
-| `deploy-test-7` | release section `durability` | 15.7 min | about 17 min |
+| `deploy-test-7` | release section `durability-records` | estimated 7.9 min | estimated 9.2 min |
+| `deploy-test-8` | release section `engine-recovery` | estimated 7.1 min | estimated 8.4 min |
+| `deploy-test-9` | release section `durability-copies` | estimated 7.9 min | estimated 9.2 min |
 
-Before this split, shard 1 also ran the other shell tests and Python modules
-(job median 19.7 min) and shard 2 also ran `confirm` (10.8 min). Shards 1 and 7
-are still over the budget below, because the `engine` and `durability`
-sections are each longer than 12 minutes on their own; bringing them under it
-means splitting each section in two, with every helper, stand-in and file the
-second half uses set up inside that half, and running both halves before the
-change merges.
+Step times come from the `make` log of main CI run 52979975170
+(2026-12-31) where available. Other step times use job medians from the six
+main runs 52961844652 to 52986717777 that day, less about 1.3 minutes of
+setup. The four new sections have not been timed yet. Their estimates split
+the former `engine` step (14.2 minutes) and `durability` step (15.7 minutes)
+in half and add setup to each job. Check the job medians against the budget
+once CI has run the new split.
 
 The budget for one deploy shard's job is 12 minutes of wall time, as the jobs
-API reports it. After all seven shards pass, the `deploy-amd64` summary
+API reports it. After all nine shards pass, the `deploy-amd64` summary
 (`scripts/ci-jobs/check_shards.py`) prints a warning annotation for each
 shard over it, `deploy shard N took Xm (budget 12m): rebalance the deploy-test
 targets in the Makefile or split the slow release section`, with the time in
