@@ -1,0 +1,115 @@
+package targetweight
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+)
+
+var (
+	errEarlierGroupUndecided = errors.New("earlier group undecided")
+	errUnsupportedOpening    = errors.New("not yet stated by this slice")
+)
+
+// MomentumState builds the complete opening after Apply (ADR 0030 §§1–2).
+// Bind it to the same fresh Momentum handler as WithAccountState on every run and replay.
+func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, error) {
+	return func(r StateResult) (event.AccountStatePayload, error) {
+		in := r.Input
+		approval, err := h.momentumOpeningApproval(r)
+		if err != nil {
+			return event.AccountStatePayload{}, err
+		}
+		g := h.gate.StandingSnapshot()
+		standing := event.StateStanding{AccountID: g.AccountID, State: g.State, MarginLevel: g.AlarmLevel,
+			ScopeInstrumentIDs: g.ScopeInstrumentIDs, ScopeCashComponents: g.ScopeCashComponents,
+			ScopeOrderIDs: g.ScopeOrderIDs, ScopeOrderInstruments: g.ScopeOrderInstruments, OrdersUnknown: g.OrdersUnknown}
+		if g.IncidentID != "" {
+			standing.IncidentID = &g.IncidentID
+		}
+		// An IRA restores no incident sale (ADR 0026, point 4). Every
+		// opening has its own empty release set (ADR 0030 §2).
+		return event.AccountStatePayload{
+			AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID,
+			InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
+			Standing: []event.StateStanding{standing},
+			Strategy: event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}},
+			Orders:   []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
+			Sales: []event.StateSale{}, PendingCash: []event.StatePendingCash{}, Releases: []event.StateRelease{},
+			CashAccount: []event.StateCashAccount{h.momentum.openingCash()}, Book: momentumOpeningBooks(in, approval),
+		}, nil
+	}
+}
+
+// Before the first snapshot U and its as-of are unknown (ADR 0030 §2).
+func (r *momentumRun) openingCash() event.StateCashAccount {
+	c := event.StateCashAccount{AccountID: r.h.cfg.AccountID, CashRule: r.exec.CashRule}
+	if r.exec.AccountType != "" {
+		c.AccountType = new(r.exec.AccountType)
+	}
+	if c.CashRule == event.CashRuleCashAccount {
+		c.Settlement = &event.StateSettlement{WindowDays: int64(event.CashAccountSettlementWindow / (24 * time.Hour)), FillIDs: []string{}}
+	}
+	return c
+}
+
+// The owner's book supports both comparisons at its stated cutoff. Keep
+// whole shares even on D7-F. The gate has no snapshot (ADR 0030 §2).
+func momentumOpeningBooks(in event.Envelope, approval event.OperatorRunApprovedPayload) []event.StateBook {
+	books := []event.StateBook{{Basis: "cumulative"}, {Basis: "daily"}, {Basis: "gate"}}
+	for i := range books {
+		b := &books[i]
+		b.Positions = []event.StatePosition{}
+		b.InterveningCashlessSnapshotIDs = []string{}
+		b.FillsThroughBasis = []event.StateFillReference{}
+		b.WindowFills = []event.StateFillReference{}
+		if book := approval.StartingBook; book != nil && b.Basis != "gate" {
+			b.SourceID, b.SourceSequence, b.Cutoff = new(in.ID), new(in.Sequence), new(approval.ApprovedAt)
+			b.Currency, b.TotalCashRead, b.TotalCash = new(book.Currency), true, new(book.TotalCash)
+			for _, p := range book.Positions {
+				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
+			}
+		}
+	}
+	return books
+}
+
+// Only an accepted approval can supply a book. The independent acceptance
+// decision stays in the prefix before the state (ADR 0030 §§2–3).
+func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunApprovedPayload, error) {
+	in := r.Input
+	var a event.OperatorRunApprovedPayload
+	unsupported := fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
+	if h.momentum == nil || in.Sequence != 2 {
+		return a, unsupported
+	}
+	switch {
+	case r.ApprovalDisposition == "required-approval-not-accepted" && r.Err != nil && !h.approved &&
+		(in.Type == event.OperatorRunApprovedEventType || (in.Type == event.SessionCalendarEventType && h.awaiting)):
+		// The handler restored nothing. Never decode refused facts (ADR 0030 §2).
+		return a, nil
+	case in.Type == event.SessionCalendarEventType && r.ApprovalDisposition == "dry" && h.cfg.Mode == event.TradingModeDryRun && r.Err == nil:
+		return a, nil
+	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "accepted" && r.Err == nil && h.approved:
+		if len(r.Decisions) != 1 || r.Decisions[0].Type != event.RunApprovalAcceptedEventType {
+			return a, unsupported
+		}
+		approval, err := event.DecodeRecordedOperatorRunApproved(in.Payload, in.SchemaVersion)
+		if err != nil {
+			return a, err
+		}
+		// The approval link alone cannot identify the committed group
+		// that supplied each fact (ADR 0030 §2).
+		if h.momentum.carried != nil {
+			return a, fmt.Errorf("%s not yet stated by this slice: %w for carried rebalance", in.Type, errEarlierGroupUndecided)
+		}
+		if approval.StartingBook == nil {
+			return a, fmt.Errorf("%s not yet stated by this slice: %w for comparison basis", in.Type, errEarlierGroupUndecided)
+		}
+		return approval, nil
+	default:
+		return a, unsupported
+	}
+}

@@ -116,6 +116,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the recorder stops without committing that input or delivering any
   decisions, even a release triggered by a broker snapshot. Interleaved
   runs keep separate logs even when both starts use `account-state:2`.
+  The Momentum opening builder records the risk gate's standing and the
+  configured cash rule after a dry session calendar or an approval. An
+  accepted starting book supplies both comparisons. A carried rebalance
+  or a comparison that needs an earlier log stops the recorder before
+  commit. The approval alone cannot identify the earlier group.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a

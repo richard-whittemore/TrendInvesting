@@ -1086,8 +1086,34 @@ writer. Each opening log matches its isolated run byte for byte. Both
 logs can use `account-state:2` because each start has a null predecessor
 and carries only its own strategy's fields.
 
+The Momentum opening builder reads the handler and gate after input 2.
+A dry run can start with a session calendar. The state names the configured
+account type, if any, and cash rule. Under `cash-account` it records the
+seven-day settlement window and an empty fill list. Unsettled proceeds and
+their snapshot time stay null until a reading exists. Every run starts
+with an empty release set.
+
+When Momentum accepts an approval with a starting book and no carried
+rebalance, the daily and cumulative comparisons both start at the approval
+time. They keep the owner's whole shares, even on D7-F, and total cash,
+including zero. The gate has no snapshot and the holdings earn no fill
+credit. On a fresh run the state records the incident the gate restored.
+Halted covers the whole account. Degraded retains its instrument, cash and
+order scope, order assignments and any unknown orders. Neither restores
+a sale. Tests replay these starts and dry calendars byte for byte.
+
+If Momentum refuses the approval, or refuses a calendar while waiting for
+approval, the writer records an unusable start with no inherited facts.
+A later approval cannot repair it. If Momentum accepts a carried rebalance
+or needs a comparison book from an earlier log, the recorder stops before
+committing the approval or its acceptance. The previous log's name and
+final hash alone cannot identify the group that supplied each fact.
+Only the configuration remains. Other inputs that reach this builder
+also stop before commit. For example, after a successful opening, a failed
+build at input 3 leaves the log unchanged through `account-state:2`.
+
 Other tests still use synthetic account facts to check how the writer
-records inherited sales, Momentum and later inputs.
+records inherited sales, carried rebalances and later inputs.
 
 - **Configuration alone** is still a start cut short. The log contains
   no account state or clean stop marker. A requested stop also writes
