@@ -204,7 +204,8 @@ from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, Incomplete
 from margin_reading import MarginReadings, delivery_part_sent
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
-from outbox_guard import WhileRunningRefused, check_at_start, check_while_running
+from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
+                          check_while_running)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
                    OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
@@ -3070,6 +3071,27 @@ class AdapterLoop:
                 "configuration_hash": engine_log.configuration_hash,
                 "payload_hash": hashlib.sha256(encoded).hexdigest(), "payload": entry["payload"]}
 
+    @staticmethod
+    def _is_settled_copy(entry, settled):
+        """Whether an ordinary or batch outbox entry is the settled input settled, as _envelope builds one from it.
+
+        The fields _envelope copies from an entry without an envelope are
+        compared, each through relay._same_json, type for type: the settled
+        input states source as this adapter (ADR 0025 point 3), and its id,
+        type, schema_version, event_time and payload equal the entry's id,
+        event_type, schema_version, event_time and payload. A field the
+        settled input does not state equals nothing, null included; it is
+        looked for before any comparison. The entry's run and the input's
+        send-time fields (its sequence, recorded time, identity and hash) are
+        not compared: _envelope makes them anew at each send.
+        """
+        for field, value in (("source", SOURCE), ("id", entry["id"]), ("type", entry["event_type"]),
+                             ("schema_version", entry["schema_version"]), ("event_time", entry["event_time"]),
+                             ("payload", entry["payload"])):
+            if field not in settled or not _same_json(settled[field], value):
+                return False
+        return True
+
     def _settle_waiting(self):
         """Ask again, byte for byte, for the reply to the input a stop left awaiting one; strike it off the outbox.
 
@@ -3124,7 +3146,19 @@ class AdapterLoop:
                 if entry["id"] in {e["input"]["id"] for e in settled} | {o["id"] for e in settled
                                                                         for o in e["outbox"]}:
                     # Settled as left by an earlier run, or recorded behind
-                    # an input so settled: never sent.
+                    # an input so settled: never sent. An ordinary or batch
+                    # entry under a settled input's ID is struck only when it
+                    # is that input, under every line settling it; any other
+                    # content is neither struck nor sent: a person decides
+                    # which is right (ADR 0025 point 3; ADR 0027, the restart
+                    # model; docs/manual/redelivery.md, "What can go wrong").
+                    # Checked before the batch drop and the committed check,
+                    # so neither removes it first.
+                    if "envelope" not in entry and not all(self._is_settled_copy(entry, e["input"]) for e in settled
+                                                           if e["input"]["id"] == entry["id"]):
+                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                        raise OutboxInvalid("outbox {} differs from .run-ended, kept unsent: {}{}".format(
+                            _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
