@@ -3820,12 +3820,20 @@ fake_program "$TI_PREFIX/bin/ti-reporter" "echo ti-reporter changed"
 expect "repair changed bytes" 0 "$(run --auto-only v1.0.0)"
 cmp -s "$TI_PREFIX/bin/ti-reporter" "$work/rel/v1.0.0/ti-reporter" || fail "same tag left changed bytes"
 
+chmod 0755 "$work/rel/v1.0.0/ti-reporter"
+ln -sf "$work/rel/v1.0.0/ti-reporter" "$TI_PREFIX/bin/ti-reporter"
+expect "repair a link to the right bytes" 0 "$(run --auto-only v1.0.0)"
+if grep -Fq "already installed" "$work/out"; then fail "accepted a linked reporter"; fi
+test ! -L "$TI_PREFIX/bin/ti-reporter" && test -f "$TI_PREFIX/bin/ti-reporter" || fail "reporter is not a regular file"
+cmp -s "$TI_PREFIX/bin/ti-reporter" "$work/rel/v1.0.0/ti-reporter" || fail "wrong reporter after replacing a link"
+
 repair_mode() {
   local file=$TI_PREFIX/bin/$1 what="same tag with $1 mode $2"
   chmod "$2" "$file"
   shift 2
   expect "$what" 0 "$(run "$@" v1.0.0)"
   expect "$what" 755 "$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file")"
+  says "$what" "${file##*/}: changed"
 }
 repair_mode universe-rank 0644 --auto-only
 chmod 0700 "$TI_PREFIX/bin/ti-gateway-heal"
@@ -3843,6 +3851,88 @@ repair_mode operator 0644 --auto-only --confirm "$work/confirm-mode"
 expect "confirm the operator mode repair" "v1.0.0 $auto_names operator" "$(cat "$work/ctl.log.args" 2>/dev/null || true)"
 expect "repeat after mode repairs" 0 "$(run --engine v1.0.0)"
 says "repeat after mode repairs" "already installed; nothing to do"
+
+# A repair cannot supply the lost move history of a completed weekday
+# install (docs/manual/server.md, "Installing by class").
+fresh_server
+expect "before the weekday install" 0 "$(run v1.0.0)"
+expect "weekday install" 0 "$(run --auto-only v1.1.0)"
+rm "$TI_PREFIX/releases/moved"
+chmod 0644 "$TI_PREFIX/bin/ti-reporter"
+expect "repair without move history" 1 "$(run --auto-only v1.1.0)"
+says "repair without move history" "cannot tell what to put back"
+test ! -e "$TI_PREFIX/releases/moved" || fail "repair invented a move list"
+expect "rollback after refusing the repair" 1 "$(run --rollback)"
+says "rollback after refusing the repair" "cannot tell what to put back"
+on "unknown move history" v1.1.0 v1.0.0
+printf 'v1.0.0 v1.1.0 1\nti-engine\n' >"$TI_PREFIX/releases/moved"
+expect "repair with an engine-only list" 1 "$(run --auto-only v1.1.0)"
+expect "rollback still refuses an engine-only list" 1 "$(run --rollback)"
+says "engine-only list after a refused repair" "names no auto or weekend program"
+
+# Keep the verified PASS available for rollback if a repair cannot fetch
+# it again (docs/manual/server.md, "Installing a release").
+fresh_server
+expect "install with a verified PASS" 0 "$(run --engine v1.0.0)"
+chmod 0644 "$TI_PREFIX/bin/ti-reporter"
+mv "$work/rel/v1.0.0/shadow-replay.txt" "$work/unavailable"
+expect "repair without a replacement replay" 1 "$(run --auto-only v1.0.0)"
+says "repair without a replacement replay" "shadow-replay"
+mv "$work/unavailable" "$work/rel/v1.0.0/shadow-replay.txt"
+for f in shadow-replay.txt shadow-replay.sha256; do
+  cmp -s "$TI_PREFIX/releases/v1.0.0/$f" "$work/rel/v1.0.0/$f" || fail "repair lost $f"
+done
+expect "newer engine after a refused repair" 0 "$(run --engine v1.1.0)"
+expect "rollback to the preserved PASS" 0 "$(run --engine --rollback)"
+all_are "rollback to the preserved PASS" v1.0.0
+
+# Fail the first engine inventory read during publication, or publish the
+# right bytes with the wrong mode even during put-back (server.md, "If a
+# release fails part way").
+fresh_server
+mkdir "$work/fault"
+cat >"$work/fault/awk" <<STUB
+#!/bin/bash
+if test -e "$TI_PREFIX/releases/installing" && test "\${*: -1}" = "$TI_PREFIX/releases/\$FAULT_LIST" &&
+  test "\${2:-}" = "f=\$FAULT_PROGRAM" && test ! -e "$work/read-failed"; then
+  touch "$work/read-failed"
+  exit 2
+fi
+exec "$(command -v awk)" "\$@"
+STUB
+chmod +x "$work/fault/awk"
+expect "install before an inventory error" 0 "$(run --engine v1.0.0)"
+chmod 0644 "$TI_PREFIX/bin/ti-engine"
+: >"$TI_PREFIX/releases/.engine-before/pending"
+expect "engine inventory error" 1 "$(PATH=$work/fault:$PATH FAULT_LIST=.staging/checksums.txt FAULT_PROGRAM=ti-engine run --engine v1.0.0)"
+test -e "$work/read-failed" || fail "did not inject the inventory error"
+# A saved build also uses its tag list to decide which programs it
+# carries. A failed read must not silently hold back the reporter.
+fresh_server
+expect "before the rollback inventory error" 0 "$(run v1.0.0)"
+expect "newer release before the rollback inventory error" 0 "$(run v1.1.0)"
+rm "$work/read-failed"
+expect "rollback inventory error" 1 "$(PATH=$work/fault:$PATH FAULT_LIST=v1.0.0/.tags FAULT_PROGRAM=ti-reporter run --rollback)"
+test -e "$work/read-failed" || fail "did not inject the rollback inventory error"
+expect "rollback inventory error keeps current" v1.1.0 "$(state current)"
+rm "$work/fault/awk"
+
+cat >"$work/fault/mv" <<STUB
+#!/bin/bash
+"$(command -v mv)" "\$@" || exit 1
+if test "\${*: -1}" = "$TI_PREFIX/bin/ti-engine"; then chmod 0644 "$TI_PREFIX/bin/ti-engine"; fi
+STUB
+chmod +x "$work/fault/mv"
+for snapshot in present absent; do
+  fresh_server
+  if test "$snapshot" = absent; then rm "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/operator"; fi
+  expect "install with saved engine $snapshot" 0 "$(run --engine v1.0.0)"
+  chmod 0644 "$TI_PREFIX/bin/ti-engine"
+  : >"$TI_PREFIX/releases/.engine-before/pending"
+  expect "bad engine mode with saved engine $snapshot" 1 "$(PATH=$work/fault:$PATH run --engine v1.0.0)"
+  says "bad engine mode with saved engine $snapshot" "ti-engine does not match the build just installed"
+  test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "bad engine mode cleared pending with saved engine $snapshot"
+done
 
 # A held-back program cannot claim the incoming tag with its older digest
 # (server.md, Installing by class).
