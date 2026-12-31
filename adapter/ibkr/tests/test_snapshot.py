@@ -548,6 +548,49 @@ class PostCloseReadingTests(unittest.TestCase):
         account = account_snapshot_record(reading, CLOSE, net_liquidation=at_close).payload
         self.assertEqual(account["net_liquidation"], 8530.0)
 
+    def test_close_valuation_refuses_lost_digits_even_when_cents_agree(self):
+        # With 147 SPY and $4,700 borrowed, the exact total is
+        # 78204.484634335333564. The record would state 78204.48463433533.
+        reading = read_account(scripted().conn)
+        with self.assertRaisesRegex(ValueError, "would be written as 78204.48463433533"):
+            close_valuation(reading, {"SPY": Decimal("563.976085947859412")})
+
+    def test_close_valuation_with_cent_cash_and_four_place_price_reads_back_exactly(self):
+        h = scripted()
+        h.fake.summary = [(a, t, "-4700.13" if t == "TotalCashValue" else v, c) for a, t, v, c in h.fake.summary]
+        reading = read_account(h.conn)
+        total = close_valuation(reading, {"SPY": Decimal("90.1234")})
+        self.assertEqual(total, Decimal("8548.0098"))
+        record = account_snapshot_record(reading, CLOSE, net_liquidation=total)
+        written = json.loads(json.dumps(record.payload))["net_liquidation"]
+        self.assertEqual(Decimal(repr(written)), total)
+
+    def test_snapshots_refuse_an_inexact_supplied_close_valuation(self):
+        reading = read_account(scripted().conn)
+        total = Decimal("8530.0000000000001")
+        with self.assertRaisesRegex(ValueError, "would be written as 8530.0"):
+            account_snapshot_record(reading, CLOSE, net_liquidation=total)
+        with self.assertRaisesRegex(ValueError, "would be written as 8530.0"):
+            broker_snapshot_record(reading, market_open=False, close=CLOSE, net_liquidation=total)
+
+    def test_a_valuation_that_round_trips_but_is_unset_keeps_the_cents_refusal(self):
+        # Both read back exactly as floats, so only values.is_unset_figure refuses them (ADR 0019).
+        reading = read_account(scripted().conn)
+        for total in (Decimal("1.7E308"), Decimal("1E-310")):
+            with self.subTest(total=total):
+                with self.assertRaisesRegex(ValueError, "cannot be sent to the engine to the cent"):
+                    account_snapshot_record(reading, CLOSE, net_liquidation=total)
+                with self.assertRaisesRegex(ValueError, "cannot be sent to the engine to the cent"):
+                    broker_snapshot_record(reading, market_open=False, close=CLOSE, net_liquidation=total)
+
+    def test_read_time_net_liquidation_is_not_held_to_the_close_exactness_check(self):
+        h = scripted()
+        h.fake.summary = [(a, t, "8530.0000000000001" if t == "NetLiquidation" else v, c)
+                          for a, t, v, c in h.fake.summary]
+        reading = read_account(h.conn)
+        record = account_snapshot_record(reading, reading.as_of)
+        self.assertEqual(record.payload["net_liquidation"], 8530.0)
+
     def test_a_valuation_at_the_close_whose_cents_the_engines_float_cannot_hold_is_refused(self):
         # Readable cash 512.3049999999998 and 147 SPY at their $90 close make
         # 13742.3049999999998, which reaches the engine as 13742.305: the

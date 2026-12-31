@@ -914,9 +914,8 @@ class AdapterLoop:
             # awaiting a reply is asked for again (_settle_waiting below), so
             # that answer counts toward it (delivery.Deliverer.resume).
             self.delivery.resume()
-        # Before the report journal can release a held report: its outbox
-        # write rewrites every queued entry from what was read, which can
-        # round a difference away before cleanup compares the original texts
+        # Before the report journal can release a held report into the
+        # outbox, so cleanup judges the entries the start check judged
         # (ADR 0019; docs/manual/ibkr-adapter.md, "Never late").
         self._drop_unsent(at_start=True)
         # The earlier runs' reports too: IBKR replays the day's executions

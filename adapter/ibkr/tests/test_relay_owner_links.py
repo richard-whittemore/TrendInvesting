@@ -407,7 +407,8 @@ class OwnerLinkTests(unittest.TestCase):
             with self.subTest(waiting=waiting):
                 self.pending = relay.PendingInput(str(self.folder / f"pending-{waiting}"))
                 original, journal, outbox, retirement = self.queued_retirement()
-                outbox._write([dict(retirement, schema_version=True)])
+                damaged = [dict(retirement, schema_version=True)]
+                outbox._write_text(json.dumps(damaged, separators=(",", ":")), outbox.path)
                 Path(self.pending.lock_path).touch()
                 with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
                     with self.assertRaisesRegex(OSError, "disk full"):
@@ -632,7 +633,7 @@ class OwnerLinkTests(unittest.TestCase):
     def test_run_ended_retry_refuses_a_changed_recorded_outbox_entry(self):
         original, journal, outbox, entry = self.stop_before_strike()
         entry["payload"]["detail"] = "different retirement"
-        outbox._write([entry])
+        outbox._write_text(json.dumps([entry], separators=(",", ":")), outbox.path)
         before = self.files()
         with self.assertRaisesRegex(relay.ResolveRefused, "outbox entry .* does not match"):
             relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today)
@@ -641,7 +642,7 @@ class OwnerLinkTests(unittest.TestCase):
     def malformed_retirement_and_replacement(self, rewrite=None):
         original, journal, outbox, entry = self.queued_retirement()
         entry["schema_version"] = True
-        outbox._write([entry])
+        outbox._write_text(json.dumps([entry], separators=(",", ":")), outbox.path)
         [(_, text)] = outbox.load_texts()
         strike_all = relay.Outbox.strike_all
 

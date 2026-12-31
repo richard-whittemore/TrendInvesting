@@ -1,13 +1,16 @@
 """Tests for the bar history, corporate-action recording and adjustment.
 Synthetic data only."""
+import builtins
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 import weakref
+from decimal import Decimal
 from unittest import mock
 
 from marketdata import adjust, encode, history, massive, record, steps
@@ -640,8 +643,10 @@ class ActionsTest(unittest.TestCase):
                 split = dict(id="S", ticker="A", execution_date=str(REUSED), split_from=1, split_to=2, extra=extra)
                 client, _, _ = make_client(dict(status="OK", results=[split]), dict(status="OK", results=[]))
                 if depth == 65:
+                    # The row's 62 containers are refused as it is spooled,
+                    # before the install's own depth check would see the file.
                     with mock.patch.object(os, "link", wraps=os.link) as link, self.assertRaisesRegex(
-                            record.Corrupt, "64"):
+                            ValueError, "row nesting exceeds {} containers".format(record.MAX_DEPTH)):
                         history.record_actions(client, REUSED, REUSED, d, now=lambda: NOW)
                     link.assert_not_called()
                     self.assertEqual(os.listdir(d), [])
@@ -949,6 +954,492 @@ class ActionsTest(unittest.TestCase):
             self.assertIn(os.path.join(d, "dividends_2026-03-01_2026-03-27.json"), str(cm.exception))
             self.assertIn("sha256 digest mismatch", str(cm.exception))
             self.assertTrue(os.path.exists(os.path.join(d, "splits_2026-03-01_2026-03-27.json")))
+
+    def test_a_window_another_job_records_first_must_be_that_kind_and_window(self):
+        sp = {"status": "OK", "results": [dict(id="SA", ticker="A", execution_date="2026-03-10",
+                                               split_from=1, split_to=2)]}
+        dv = {"status": "OK", "results": [dict(id="DA", ticker="A", ex_dividend_date="2026-03-12",
+                                               currency="USD", cash_amount=0.5)]}
+        for field, kind, first, last in (("matching", "dividends", "2026-03-01", "2026-03-27"),
+                                         ("kind", "splits", "2026-03-01", "2026-03-27"),
+                                         ("from", "dividends", "2026-02-01", "2026-03-27"),
+                                         ("session", "dividends", "2026-03-01", "2026-03-20")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as elsewhere:
+                client, _, _ = make_client(sp, dv)
+                fetch = client.all_dividends
+                destination = os.path.join(d, "dividends_2026-03-01_2026-03-27.json")
+
+                def racing_fetch(start, end):
+                    # A digest-valid recording, installed at this window's name first.
+                    pages = fetch(start, end)
+                    other = write_window(elsewhere, kind, first, last, [{"id": "DB", "ticker": "B"}])
+                    os.link(other, destination)
+                    return pages
+                client.all_dividends = racing_fetch
+                if field == "matching":
+                    paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                    self.assertEqual(paths[1], destination)
+                    self.assertEqual(record.read(destination)["rows"], [{"id": "DB", "ticker": "B"}])
+                    continue
+                with self.assertRaises(record.Corrupt) as cm:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertIn(destination, str(cm.exception))
+                self.assertIn("its {} is".format(field), str(cm.exception))
+                self.assertTrue(os.path.exists(os.path.join(d, "splits_2026-03-01_2026-03-27.json")))
+
+
+def spool_pages(path, *pages):
+    """A synthetic paged answer: each list of rows is one page, chained by cursors."""
+    out = []
+    for n, rows in enumerate(pages):
+        page = {"status": "OK", "results": rows}
+        if n + 1 < len(pages):
+            page["next_url"] = massive.BASE + path + "?cursor=" + str(n + 1)
+        out.append(page)
+    return out
+
+
+# Rows with what can change the text between encodings: unicode and escapes,
+# floats, negative zero, a large integer, nesting, booleans and null.
+SPOOL_SPLITS = [[dict(id="S1", ticker="A", execution_date="2026-03-10", split_from=1, split_to=2)],
+                [dict(id="S2", ticker="B\u00e9", execution_date="2026-03-11", split_from=0.1, split_to=1e-7)]]
+SPOOL_DIVIDENDS = [[dict(id="D{}".format(n), ticker="X\u2028\"{}\\".format(n), ex_dividend_date="2026-03-12",
+                         cash_amount=n / 3, currency="USD", frequency=-0.0, big=2 ** 70,
+                         nested={"z": [1, {"b": None, "a": True}], "a": "\u00e9"}) for n in range(40)],
+                   [dict(id="DZ", ticker="Z", ex_dividend_date="2026-03-13", cash_amount=1e300)]]
+
+
+class SpooledActionsTest(unittest.TestCase):
+    """record_actions spools each page's rows as it arrives (docs/manual/market-data.md,
+    "Memory the data job needs") and installs the same recording record.write gives."""
+
+    def test_a_spooled_window_has_the_bytes_and_digest_of_the_written_record(self):
+        for name, splits, dividends in (("rows", SPOOL_SPLITS, SPOOL_DIVIDENDS), ("empty", [[]], [[]])):
+            with self.subTest(answer=name), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as expected:
+                client, _, _ = make_client(*spool_pages(massive.SPLITS, *splits),
+                                           *spool_pages(massive.DIVIDENDS, *dividends))
+                paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                for path, kind, pages in zip(paths, history.KINDS, (splits, dividends)):
+                    want = record.write(expected, {"kind": kind, "source": steps.SOURCE, "session": "2026-03-27",
+                                                   "from": "2026-03-01", "fetched_at": steps._stamp(lambda: NOW),
+                                                   "rows": [row for page in pages for row in page]})
+                    self.assertEqual(os.path.basename(path), os.path.basename(want))
+                    self.assertEqual(slurp(path), slurp(want))
+                self.assertEqual(sorted(os.listdir(d)), sorted(os.listdir(expected)))
+
+    def spools(self):
+        """Patches the spool's temporary file and returns the list of those opened."""
+        opened = []
+
+        def temporary(*args, **kwargs):
+            f = real(*args, **kwargs)
+            opened.append(f)
+            return f
+        real = record.tempfile.TemporaryFile
+        patcher = mock.patch.object(record.tempfile, "TemporaryFile", side_effect=temporary)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return opened
+
+    def test_a_failure_mid_answer_publishes_nothing_and_closes_its_spools(self):
+        dividends = spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS)
+        for name, answers, message in (
+                ("bad page", [dividends[0], {"status": "ERROR"}], "unusable response from dividends"),
+                ("http error", [dividends[0], 500], "HTTP 500 from dividends")):
+            with self.subTest(failure=name), tempfile.TemporaryDirectory() as d:
+                opened = self.spools()
+                client, opener, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS), *answers)
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(str(caught.exception), message)
+                self.assertEqual(len(opener.requests), 4)
+                self.assertEqual(os.listdir(d), [])
+                self.assertEqual(len(opened), 2)
+                self.assertTrue(all(f.closed for f in opened))
+
+    def test_a_split_over_the_spool_depth_limit_stops_before_fetching_dividends(self):
+        value = 1
+        for _ in range(64):
+            value = [value]
+        row = dict(SPOOL_SPLITS[0][0], extra=value)
+        client, opener, _ = make_client({"status": "OK", "results": [row]}, 500)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "exceeds {} containers".format(record.MAX_DEPTH)):
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(len(opener.requests), 1)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_split_at_the_install_depth_limit_installs_and_one_past_it_stops_at_once(self):
+        # The recording file adds three containers around a row (document,
+        # record, row list), so the deepest row it can install has
+        # STREAM_DEPTH - 3 containers, the row included.
+        limit = record.STREAM_DEPTH - 3
+        for depth in (limit, limit + 1):
+            value = 1
+            for _ in range(depth - 1):
+                value = [value]
+            row = dict(SPOOL_SPLITS[0][0], extra=value)
+            dv = {"status": "OK", "results": []}
+            with self.subTest(depth=depth), tempfile.TemporaryDirectory() as d:
+                client, opener, _ = make_client({"status": "OK", "results": [row]}, dv)
+                if depth == limit:
+                    paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                    self.assertEqual(record.read(paths[0])["rows"], [row])
+                    continue
+                with self.assertRaisesRegex(ValueError, "row nesting exceeds"):
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(len(opener.requests), 1)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_a_page_whose_results_are_not_a_list_is_refused(self):
+        # Pages are decoded by json.loads, so results is a plain list or the
+        # page is refused (massive.check_page); a dict, even an empty one,
+        # or a string is never read as rows.
+        for results in ({}, {"S1": SPOOL_SPLITS[0][0]}, "", "S1"):
+            with self.subTest(results=results), tempfile.TemporaryDirectory() as d:
+                client, opener, _ = make_client({"status": "OK", "results": results}, 500)
+                with self.assertRaises(massive.MarketDataError) as caught:
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                self.assertEqual(str(caught.exception), "invalid results from splits")
+                self.assertEqual(len(opener.requests), 1)
+                self.assertEqual(os.listdir(d), [])
+
+    def test_a_failed_install_closes_its_spools(self):
+        with tempfile.TemporaryDirectory() as d:
+            opened = self.spools()
+            client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS),
+                                       *spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+            with mock.patch.object(os, "link", side_effect=OSError("synthetic link failure")), \
+                    self.assertRaisesRegex(OSError, "synthetic link failure"):
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(os.listdir(d), [])
+            self.assertTrue(opened and all(f.closed for f in opened))
+
+    def close_fails_once(self):
+        """Patches RowSpool.close to close the spool's file and then raise, the first time only."""
+        real, failed = record.RowSpool.close, []
+
+        def close(spool):
+            real(spool)
+            if not failed:
+                failed.append(spool)
+                raise OSError("synthetic close failure")
+        patcher = mock.patch.object(record.RowSpool, "close", close)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return failed
+
+    def test_a_spool_that_cannot_be_closed_still_raises_the_original_failure(self):
+        with tempfile.TemporaryDirectory() as d:
+            opened = self.spools()
+            failed = self.close_fails_once()
+            client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS), {"status": "ERROR"})
+            with self.assertRaises(massive.MarketDataError) as caught:
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(str(caught.exception), "unusable response from dividends")
+            self.assertTrue(any("synthetic close failure" in note for note in caught.exception.__notes__))
+            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(len(failed), 1)
+            self.assertTrue(len(opened) == 2 and all(f.closed for f in opened))
+
+    def assert_retry_records_the_window(self, d):
+        """A rerun with a sound answer installs both kinds, as record.write would."""
+        client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS),
+                                   *spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+        paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+        with tempfile.TemporaryDirectory() as expected:
+            for path, kind, pages in zip(paths, history.KINDS, (SPOOL_SPLITS, SPOOL_DIVIDENDS)):
+                want = record.write(expected, {"kind": kind, "source": steps.SOURCE, "session": "2026-03-27",
+                                               "from": "2026-03-01", "fetched_at": steps._stamp(lambda: NOW),
+                                               "rows": [row for page in pages for row in page]})
+                self.assertEqual(slurp(path), slurp(want))
+
+    def test_a_spool_that_cannot_be_closed_before_the_link_installs_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            opened = self.spools()
+            failed = self.close_fails_once()
+            client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS),
+                                       *spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+            with self.assertRaisesRegex(OSError, "synthetic close failure"):
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(os.listdir(d), [])
+            self.assertEqual(len(failed), 1)
+            self.assertTrue(len(opened) == 2 and all(f.closed for f in opened))
+            self.assert_retry_records_the_window(d)
+
+    def tamper(self, change, kinds=history.KINDS):
+        """Patches write_spooled to apply ``change(data)`` to the bytes of each spool of one of ``kinds``
+        before the recording is written."""
+        real = record.write_spooled
+
+        def write_spooled(directory, header, key, spool):
+            if header["kind"] in kinds:
+                f = spool._file
+                f.flush()
+                f.seek(0)
+                data = change(f.read())
+                f.seek(0)
+                f.truncate()
+                f.write(data)
+            return real(directory, header, key, spool)
+        patcher = mock.patch.object(record, "write_spooled", write_spooled)
+        patcher.start()
+        return patcher
+
+    def test_a_spool_that_no_longer_holds_the_rows_added_installs_nothing(self):
+        for name, change in (
+                ("truncated at a row boundary", lambda data: data[:data.index(b"\n") + 1]),
+                ("a value changed in place", lambda data: data.replace(b'"split_to":2', b'"split_to":9')
+                 .replace(b'"cash_amount":1e+300', b'"cash_amount":9e+300')),
+                ("an incomplete last row", lambda data: data[:-1]),
+                ("cut inside a row", lambda data: data[:data.index(b"\n") + 5]),
+                ("a row appended", lambda data: data + data[:data.index(b"\n") + 1])):
+            with self.subTest(spool=name), tempfile.TemporaryDirectory() as d:
+                opened = self.spools()
+                patcher = self.tamper(change)
+                client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS),
+                                           *spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+                try:
+                    with self.assertRaisesRegex(record.Corrupt, "row spool"):
+                        history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                finally:
+                    patcher.stop()
+                self.assertEqual(os.listdir(d), [])
+                self.assertTrue(opened and all(f.closed for f in opened))
+                self.assert_retry_records_the_window(d)
+
+    def test_a_corrupt_dividend_spool_keeps_the_installed_splits_and_a_retry_fetches_only_dividends(self):
+        # Splits are installed before the dividends are replayed, so only the dividend recording is
+        # refused (docs/manual/market-data.md, "Memory the data job needs").
+        with tempfile.TemporaryDirectory() as d:
+            opened = self.spools()
+            patcher = self.tamper(lambda data: data[:-1], kinds=("dividends",))
+            client, _, _ = make_client(*spool_pages(massive.SPLITS, *SPOOL_SPLITS),
+                                       *spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+            try:
+                with self.assertRaisesRegex(record.Corrupt, "row spool"):
+                    history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            finally:
+                patcher.stop()
+            splits = os.path.join(d, "splits_2026-03-01_2026-03-27.json")
+            self.assertEqual(os.listdir(d), [os.path.basename(splits)])
+            self.assertTrue(opened and all(f.closed for f in opened))
+            before = slurp(splits)
+            client, opener, _ = make_client(*spool_pages(massive.DIVIDENDS, *SPOOL_DIVIDENDS))
+            paths = history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: LATER)
+            self.assertTrue(opener.requests and all(massive.DIVIDENDS in r.full_url for r in opener.requests))
+            self.assertEqual(paths[0], splits)
+            self.assertEqual(slurp(splits), before)
+            with tempfile.TemporaryDirectory() as expected:
+                want = record.write(expected, {"kind": "dividends", "source": steps.SOURCE, "session": "2026-03-27",
+                                               "from": "2026-03-01", "fetched_at": steps._stamp(lambda: LATER),
+                                               "rows": [row for page in SPOOL_DIVIDENDS for row in page]})
+                self.assertEqual(slurp(paths[1]), slurp(want))
+
+    def test_an_oversized_row_cut_short_installs_no_dividends(self):
+        # An oversized row is copied a piece at a time, so its end of file is found while copying.
+        for name, change in (("cut by a few bytes", lambda data: data[:-3]),
+                             ("cut by more than one piece", lambda data: data[:-(record.CHUNK + 7)]),
+                             ("its newline stripped", lambda data: data[:-1])):
+            with self.subTest(spool=name), tempfile.TemporaryDirectory() as d:
+                opened = self.spools()
+                patcher = self.tamper(change, kinds=("dividends",))
+                client, _, _ = make_client({"status": "OK", "results": []},
+                                           *spool_pages(massive.DIVIDENDS, [OVERSIZED_DIVIDEND]))
+                try:
+                    with self.assertRaisesRegex(record.Corrupt, "row spool does not hold the rows added to it: "
+                                                                "its last row has no newline"):
+                        history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+                finally:
+                    patcher.stop()
+                self.assertEqual(os.listdir(d), ["splits_2026-03-01_2026-03-27.json"])
+                self.assertTrue(opened and all(f.closed for f in opened))
+
+
+# One row far over the serialized value limit (record.MAX_VALUE_BYTES),
+# nested, of non-ASCII text whose escapes make its encoding six times its
+# length: about 8.4 MB of canonical text.
+OVERSIZED_DIVIDEND = dict(id="DBIG", ticker="A", ex_dividend_date="2026-03-12", cash_amount=1, currency="USD",
+                          notes=[{"n": n, "text": "\u00e9" * 1000} for n in range(1400)])
+
+
+class SpooledOversizedRowTest(unittest.TestCase):
+    """A spooled row over the serialized value limit is refused as record.write refuses it, and is never
+    held whole on the way (docs/manual/market-data.md, "Memory the data job needs")."""
+
+    def test_an_oversized_row_is_refused_with_the_written_records_refusal(self):
+        header = {"kind": "dividends", "source": steps.SOURCE, "session": "2026-03-27", "from": "2026-03-01",
+                  "fetched_at": steps._stamp(lambda: NOW)}
+        with tempfile.TemporaryDirectory() as expected:
+            with self.assertRaises(record.Corrupt) as written:
+                record.write(expected, {**header, "rows": [OVERSIZED_DIVIDEND]})
+            want = str(written.exception).replace(expected, "<dir>")
+        self.assertIn("value exceeds {} bytes".format(record.MAX_VALUE_BYTES), want)
+        with tempfile.TemporaryDirectory() as d:
+            client, _, _ = make_client({"status": "OK", "results": []},
+                                       *spool_pages(massive.DIVIDENDS, [dict(OVERSIZED_DIVIDEND, id="D0")],
+                                                    [OVERSIZED_DIVIDEND]))
+            with self.assertRaises(record.Corrupt) as caught:
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(str(caught.exception).replace(d, "<dir>"), want)
+            self.assertEqual(sorted(os.listdir(d)), ["splits_2026-03-01_2026-03-27.json"])
+        with tempfile.TemporaryDirectory() as d:
+            # A refused page still comes first, as when every page is fetched before the write.
+            client, _, _ = make_client({"status": "OK", "results": []},
+                                       {"status": "OK", "results": [OVERSIZED_DIVIDEND],
+                                        "next_url": massive.BASE + massive.DIVIDENDS + "?cursor=1"},
+                                       {"status": "ERROR"})
+            with self.assertRaisesRegex(massive.MarketDataError, "unusable response from dividends"):
+                history.record_actions(client, D(2026, 3, 1), D(2026, 3, 27), d, now=lambda: NOW)
+            self.assertEqual(os.listdir(d), [])
+
+    def test_a_row_copied_in_pieces_has_the_written_records_text(self):
+        # An oversized row is copied without decoding, so its text in the file, and with it the
+        # whole-file size checked first, is the text record.write gives.
+        small = (1, 2, 7, record.CHUNK)
+        for row, sizes in ((OVERSIZED_DIVIDEND, (record.CHUNK - 1, record.CHUNK)), *(
+                (row, small) for row in (*SPOOL_SPLITS[1], *SPOOL_DIVIDENDS[0][:2], {"a": "\\\"", "b": [[], {}]}))):
+            text = record.canonical(row).encode()
+            for size in sizes:
+                spaced = record._Spaced()
+                got = "".join(spaced.feed(text[at:at + size]) for at in range(0, len(text), size))
+                self.assertEqual(got, json.dumps(row, sort_keys=True), "pieces of {} bytes".format(size))
+
+    def test_an_oversized_row_is_spooled_and_replayed_without_being_held_whole(self):
+        # Holding the row whole, adding it peaked at 16.9 MB and replaying it at 33.9 MB; a piece at a
+        # time they peak at about 0.02 MB and 2.2 MB, the recording's own check included.
+        import tracemalloc
+        header = {"kind": "dividends", "source": steps.SOURCE, "session": "2026-03-27", "from": "2026-03-01",
+                  "fetched_at": steps._stamp(lambda: NOW)}
+        bound = 4 * record.MAX_VALUE_BYTES
+        with tempfile.TemporaryDirectory() as d, record.RowSpool(d) as spool:
+            tracemalloc.start()
+            try:
+                spool.add(OVERSIZED_DIVIDEND)
+                added = tracemalloc.get_traced_memory()[1]
+                tracemalloc.reset_peak()
+                with self.assertRaisesRegex(record.Corrupt, "value exceeds"):
+                    record.write_spooled(d, header, "rows", spool)
+                replayed = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(os.listdir(d), [])
+        self.assertLess(added, bound, "add peak {:.1f} MB".format(added / 1e6))
+        self.assertLess(replayed, bound, "replay peak {:.1f} MB".format(replayed / 1e6))
+
+    def test_a_row_encoded_in_pieces_has_canonicals_text_and_refusals(self):
+        circular = []
+        circular.append(circular)
+        shared = [1]
+        long = "\u00e9\U0001f600\ud800\"\\\n" * (record.CHUNK // 3)
+        for row in (*SPOOL_SPLITS[1], *SPOOL_DIVIDENDS[0][:2], {1: "a", 2.5: "b", 3: "c"}, {None: "c"}, {False: "d"},
+                    {"t": (1, [], {}), "s": [shared, shared], long: long, "f": float("nan"), "i": -float("inf")}):
+            self.assertEqual("".join(record._canonical_pieces(row)), record.canonical(row))
+        for row in ({(1,): 1}, {1: 1, "a": 2}, {"a": object()}, circular, {"a": [{"b": circular}]}):
+            with self.assertRaises((TypeError, ValueError)) as want:
+                "".join(record._CANONICAL.iterencode(row))
+            with self.assertRaises(type(want.exception)) as got:
+                "".join(record._canonical_pieces(row))
+            self.assertEqual(str(got.exception), str(want.exception))
+
+    def test_spooling_refuses_non_builtin_values_before_encoding_them(self):
+        class SubstitutingDict(dict):
+            def __getitem__(self, key):
+                return 7
+
+            def items(self):
+                return [("cash_amount", 8)]
+
+        class Text(str):
+            pass
+
+        class Amount(float):
+            def __eq__(self, other):
+                raise AssertionError("compared a float subclass")
+
+        values = [SubstitutingDict(cash_amount=1), Text("A"), Amount(2), object(), Decimal("1.25")]
+        if hasattr(builtins, "frozendict"):
+            values.append(builtins.frozendict(notes="x" * (record.CHUNK + 1)))
+        for value in values:
+            name = type(value).__name__
+            for row in (value, {"extra": value}):
+                with self.subTest(kind=name, nested=row is not value), \
+                        mock.patch.object(record._CANONICAL, "encode", side_effect=AssertionError("whole value")), \
+                        self.assertRaisesRegex(TypeError, name):
+                    "".join(record._canonical_pieces(row))
+
+    def test_spooling_refuses_an_integer_subclass_key_before_sorting(self):
+        class Key(int):
+            def __lt__(self, other):
+                raise AssertionError("compared an integer subclass")
+
+        with self.assertRaisesRegex(TypeError, "Key"):
+            "".join(record._canonical_pieces({Key(2): "b", Key(1): "a"}))
+
+    def test_spooling_counts_up_to_max_depth_containers_including_the_row(self):
+        long = "x" * (record.CHUNK + 1)
+        for name, leaf in (("short", "x"), ("long", long), ("list", [long]), ("empty", []), ("number", 1)):
+            with self.subTest(leaf=name):
+                value = leaf
+                # The row and any list at the leaf each count as one container.
+                for _ in range(record.MAX_DEPTH - 1 - isinstance(leaf, list)):
+                    value = [value]
+                row = {"extra": value}
+                self.assertEqual("".join(record._canonical_pieces(row)).encode(), record.canonical(row).encode())
+                with self.assertRaisesRegex(ValueError, "exceeds {} containers".format(record.MAX_DEPTH)):
+                    "".join(record._canonical_pieces({"extra": [value]}))
+
+    def spool_and_replay(self, row):
+        """Adds ``row`` to a spool and installs it; returns the peaks of each, the refusal asserted."""
+        import tracemalloc
+        header = {"kind": "dividends", "source": steps.SOURCE, "session": "2026-03-27", "from": "2026-03-01",
+                  "fetched_at": steps._stamp(lambda: NOW)}
+        with tempfile.TemporaryDirectory() as d, record.RowSpool(d) as spool:
+            tracemalloc.start()
+            try:
+                spool.add(row)
+                added = tracemalloc.get_traced_memory()[1]
+                tracemalloc.reset_peak()
+                with self.assertRaisesRegex(record.Corrupt, "value exceeds {} bytes".format(record.MAX_VALUE_BYTES)):
+                    record.write_spooled(d, header, "rows", spool)
+                replayed = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(os.listdir(d), [])
+        return added, replayed
+
+    def test_one_oversized_string_field_is_spooled_without_being_held_whole(self):
+        # Encoded as one chunk, the 8.4 MB escaped string peaked at 16.8 MB while added.
+        bound = 4 * record.MAX_VALUE_BYTES
+        for name, row in (("value", dict(OVERSIZED_DIVIDEND, notes="\u00e9" * 1400000)),
+                          ("key", {"\u00e9" * 1400000: 1, "id": "DKEY"})):
+            with self.subTest(field=name):
+                spooled = io.BytesIO()
+                with tempfile.TemporaryDirectory() as d, record.RowSpool(d) as spool:
+                    spool.add(row)
+                    spool._file.seek(0)
+                    spooled.write(spool._file.read())
+                self.assertEqual(spooled.getvalue(), record.canonical(row).encode() + b"\n")
+                added, replayed = self.spool_and_replay(row)
+                self.assertLess(added, bound, "add peak {:.1f} MB".format(added / 1e6))
+                self.assertLess(replayed, bound, "replay peak {:.1f} MB".format(replayed / 1e6))
+
+    def test_a_wide_object_is_spooled_without_a_tuple_per_field(self):
+        # Trace the sort and encoding only, after the page has been decoded.
+        row = {"id": "DWIDE", "notes": {str(n): n for n in range(125000)}}
+        added, _ = self.spool_and_replay(row)
+        self.assertLess(added, 4 * record.MAX_VALUE_BYTES, "add peak {:.1f} MB".format(added / 1e6))
+
+    def test_a_row_within_the_canonical_limit_but_over_the_written_one_is_not_decoded_whole(self):
+        # The file's separator spaces take this row's 810,023 canonical bytes to 1,080,025; decoded
+        # whole, its replay peaked at 19.5 MB.
+        row = {"id": "DARR", "notes": [[] for _ in range(270000)]}
+        self.assertLess(len(record.canonical(row)), record.MAX_VALUE_BYTES)
+        self.assertGreater(len(json.dumps(row, sort_keys=True)), record.MAX_VALUE_BYTES)
+        _, replayed = self.spool_and_replay(row)
+        self.assertLess(replayed, 4 * record.MAX_VALUE_BYTES, "replay peak {:.1f} MB".format(replayed / 1e6))
 
 
 class SettleTest(unittest.TestCase):
