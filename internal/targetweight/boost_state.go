@@ -63,7 +63,12 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 			return approval, err
 		}
 	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "required-approval-not-accepted" && r.Err != nil && !h.approved:
-		// Never decode a refused approval, even to recover a single field.
+		// Never decode a refused approval, even to recover a single field,
+		// but recovery checks its keys at every depth before reading the
+		// log (ADR 0030 §4). The check reads keys only.
+		if err := event.RefuseAmbiguousPayload(in.Type, in.Payload); err != nil {
+			return approval, err
+		}
 	case in.Type == event.OperatorRunApprovedEventType && r.ApprovalDisposition == "accepted" && r.Err == nil && h.approved:
 		// Only the engine records approvals (docs/manual/restart.md, "Resuming after a crash").
 		if in.Source != "engine" {

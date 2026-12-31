@@ -1049,8 +1049,9 @@ commit. This happens on a refused first dry bar, a recovered decision
 or an accepted approval that needs a book from an earlier run. The
 builder also stops in these cases.
 
-- The first dry bar repeats a key or uses a non-ASCII key, even inside
-  a price view. Recovery would refuse the whole log.
+- The first dry bar or a refused approval repeats a key or uses a
+  non-ASCII key, even inside a price view or the starting book. Recovery
+  would refuse the whole log.
 - The dry bar or accepted approval has a different configuration hash
   or strategy version from this run. The build must match too.
 - The accepted approval names a source other than the engine.

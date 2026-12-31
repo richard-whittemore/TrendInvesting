@@ -180,6 +180,33 @@ func TestBoostDryOpeningAmbiguousPayload(t *testing.T) {
 	}
 }
 
+// A refused approval at the opening must pass the same key checks as log
+// recovery, unread (ADR 0030 §4).
+func TestBoostRefusedApprovalAmbiguousPayload(t *testing.T) {
+	for _, tc := range []struct{ name, key, extra string }{
+		{"top_level", `"account_id":`, `"account_id":"other",`},
+		{"nested", `"total_cash":`, `"total_cash":1,`},
+		{"non_ascii", `"approved_by":`, `"é":1,`},
+		{"malformed", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+			w.AwaitApproval()
+			in := boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
+			in.Payload = []byte(strings.Replace(string(in.Payload), tc.key, tc.extra+tc.key, 1))
+			if tc.key == "" {
+				in.Payload = []byte("{")
+			}
+			in.PayloadHash = event.HashPayload(in.Payload)
+			err := event.RefuseAmbiguousPayload(in.Type, in.Payload)
+			if err == nil {
+				t.Fatal("fixture must fail the durable reader's key check")
+			}
+			checkBoostOpeningRefusal(t, h, w, opening, in, "required-approval-not-accepted", true, err.Error())
+		})
+	}
+}
+
 // Resume binds both starts to the run, including the build. Only the engine
 // records approvals (ADR 0030 §§1, 4, docs/manual/restart.md, "Resuming after a crash").
 func TestBoostOpeningInputIdentity(t *testing.T) {
@@ -384,7 +411,8 @@ func testBoostRejected(t *testing.T) {
 			case "foreign_hash", "unarmed_with_defect":
 				in.ConfigurationHash = event.HashPayload([]byte("foreign"))
 			case "undecodable":
-				in.Payload = []byte("{")
+				// Well-formed JSON passes the key walk; the decoder refuses it.
+				in.Payload = []byte("[]")
 				in.PayloadHash = event.HashPayload(in.Payload)
 			}
 			out, err := w.Apply(t.Context(), in)
