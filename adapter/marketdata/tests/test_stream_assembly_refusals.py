@@ -279,6 +279,26 @@ class StreamAssemblyTest(unittest.TestCase):
         self.assertEqual(job.ranker.requests, [])
         self.assertFalse(job.path(LAST).exists())
 
+    def test_nasdaq_sector_content_is_read_from_the_file_opened_for_verification(self):
+        job = self.job()
+        newest = job.data / "sectors-nasdaq_2026-11-30.json"
+        other = job.data / "other"
+
+        def swapped(path, *args, **kwargs):
+            if path == str(newest):
+                # The path keeps the good recording; only the opened file is damaged.
+                doc = json.loads(newest.read_bytes())
+                doc["sha256"] = "0" * 64
+                other.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")))
+                return open(other, *args, **kwargs)
+            return open(path, *args, **kwargs)
+
+        with mock.patch.object(sectors, "open", swapped, create=True):
+            result = job.main(after_settle(LAST), *BACKFILL)
+        self.assert_refused(result, "sha256 digest mismatch")
+        self.assertEqual(job.ranker.requests, [])
+        self.assertFalse(job.path(LAST).exists())
+
     def test_unlisted_stream_refuses_a_change_to_verified_sectors_even_for_an_omission(self):
         job = self.job()
         (job.data / "universe_2026-11-30.json").unlink()

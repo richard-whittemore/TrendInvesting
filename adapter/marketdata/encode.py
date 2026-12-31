@@ -1056,7 +1056,10 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
     span (docs/manual/market-data.md, "Two recordings give different figures
     for one dividend"). Every pass reads only those recordings, so a
     recording written meanwhile is not read and one removed or replaced
-    meanwhile refuses the stream. Passes 1 and 2 run before this returns
+    meanwhile refuses the stream. ``check_listing``, when given, is called
+    on the full listing before the ``without_universe`` snapshots are
+    removed from it, so its caller can compare the universe recordings of
+    omitted days too (ADR 0027). Passes 1 and 2 run before this returns
     and raise what encode raises, in the
     order it raises them, so the generator only writes. The envelopes are
     byte for byte encode's own before it read this way (the recorded
