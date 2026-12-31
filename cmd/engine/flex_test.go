@@ -192,6 +192,24 @@ func TestALedgerLineNotAsTheReaderWritesItDeliversNothingFromTheLedger(t *testin
 	}
 }
 
+func TestInexactFlexLedgerDeliversCostsButNoTransfers(t *testing.T) {
+	logPath, ledgerPath := instanceDirs(t, "trad-ira")
+	inexact := strings.Replace(ledgerRecord("T2"), "1000.0", "1.0049999999999999", 1)
+	writeFile(t, ledgerPath, ledgerRecord("T1")+inexact)
+	writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false))
+	out := &bytes.Buffer{}
+	decide, recorder := flexWiring(t, logPath, ledgerPath, nil, out)
+	if _, err := decide(adapterInput(t, "adapter:1", 2, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	if ids := inputIDs(recorder); !slices.Equal(ids, []string{"configuration", "ibkr-flex:C1", "adapter:1"}) {
+		t.Errorf("want the cost and neither transfer, got %q", ids)
+	}
+	if !strings.Contains(out.String(), "the Flex ledger line 2") {
+		t.Errorf("refusal does not name the inexact line: %q", out.String())
+	}
+}
+
 func TestALedgerOrCostsLineNotUTF8DeliversNothingFromItsLedger(t *testing.T) {
 	logPath, ledgerPath := instanceDirs(t, "trad-ira")
 	writeFile(t, ledgerPath, ledgerRecord("T1")+ledgerRecord("T\xff2"))
