@@ -141,6 +141,9 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // missing group or a separate handler failure (ADR 0027 §6). Its
 // diagnostics name the recovered input in.
 func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
+	// The handler can return the recorder's own failure unchanged; its
+	// inspection problem is then the one reinspection reports.
+	own := r.failed != nil && sameError(applyErr, r.failed)
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
 	_, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem != nil {
@@ -151,12 +154,13 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		}
 		return nil
 	}
+	var missing error
 	if r.expected != nil {
 		r.expected = nil
 		// A difference the recorder already found is the report; the
 		// input is not also called missing (ADR 0027 §6).
 		if r.divergence == nil {
-			missing := &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
+			missing = &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
 			applyErr = errors.Join(missing, applyErr)
 		}
 	}
@@ -171,19 +175,25 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 
 	// A matcher in the recorder's own failure can panic on a second
 	// call. The recorder joins an append failure first, so the safe
-	// prefix kept here holds it, and the first difference is kept
-	// apart from the prefix (ADR 0027 §6).
-	recorder := errorWalk{allowance: resumeWrapperAllowance}
+	// prefix kept here holds it. The first difference is added only
+	// when that prefix lost it, so it is reported once (ADR 0027 §6).
+	var divergence error
+	if r.divergence != nil {
+		divergence = r.divergence
+	}
+	recorder := errorWalk{target: divergence, allowance: resumeWrapperAllowance}
 	safe, _, issue := recorder.inspectApplyError(in, r.failed)
 	if issue != nil {
-		var divergence error
-		if r.divergence != nil {
-			divergence = r.divergence
+		if recorder.found && safe != nil {
+			divergence = nil
 		}
 		r.failed = errors.Join(divergence, safe, issue)
 	}
 	if applyErr == nil {
 		return r.failed
+	}
+	if own && issue != nil {
+		return errors.Join(r.failed, missing)
 	}
 	return errors.Join(r.failed, applyErr)
 }

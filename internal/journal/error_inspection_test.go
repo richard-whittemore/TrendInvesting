@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -208,5 +209,117 @@ func TestResumeErrorHonorsCustomMatches(t *testing.T) {
 		if got := r.resumeError(event.Envelope{ID: "evt-1"}, handler); any(got) != handler {
 			t.Errorf("resume ignored custom match for %T", cause)
 		}
+	}
+}
+
+// zeroArrError passes reflect's Comparable check, but == on it panics.
+type zeroArrError [0]struct{ B []byte }
+
+func (zeroArrError) Error() string { return "zero-length uncomparable array" }
+
+// Matching the recorder's failure by identity never panics, for a value
+// or a pointer failure: an error == cannot compare is not a match
+// (ADR 0027 §6).
+func TestInspectApplyErrorIdentityNeverPanics(t *testing.T) {
+	pointer := errors.New("failure")
+	for _, tc := range []struct {
+		name   string
+		target error
+		err    error
+		found  bool
+	}{
+		{"value", zeroArrError{}, errors.Join(zeroArrError{}), false},
+		{"pointer", pointer, errors.Join(zeroArrError{}, pointer), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			walk := errorWalk{target: tc.target}
+			if _, _, problem := walk.inspectApplyError(event.Envelope{}, tc.err); problem != nil || walk.found != tc.found {
+				t.Errorf("found=%t problem=%v, want found=%t and no problem", walk.found, problem, tc.found)
+			}
+		})
+	}
+}
+
+// Recorder identity follows Unwrap only. A custom As can supply the
+// failure without the error carrying it, so that is not a match
+// (ADR 0027 §6).
+func TestInspectApplyErrorIdentityIgnoresAsMatch(t *testing.T) {
+	failure := &event.ProcessingFailedError{Err: errors.New("failed")}
+	walk := errorWalk{target: failure}
+	_, failures, problem := walk.inspectApplyError(event.Envelope{}, preferredFailure{errors.New("other"), failure})
+	if problem != nil || walk.found || !slices.Equal(failures, []*event.ProcessingFailedError{failure}) {
+		t.Errorf("found=%t failures=%v problem=%v, want the As match only as a failure", walk.found, failures, problem)
+	}
+}
+
+// Every child slot, nil included, counts toward the 1024-error limit, so
+// a list of nils cannot make the walk unbounded (ADR 0030 §3).
+func TestInspectApplyErrorCountsNilChildren(t *testing.T) {
+	for _, tc := range []struct {
+		nils    int
+		limited bool
+	}{{maxApplyErrorNodes - 1, false}, {maxApplyErrorNodes, true}} {
+		t.Run(fmt.Sprint(tc.nils), func(t *testing.T) {
+			_, _, problem := inspectApplyError(event.Envelope{}, make(errorList, tc.nils))
+			if limited := problem != nil && strings.Contains(problem.Error(), "inspection limit of 1024 errors"); limited != tc.limited {
+				t.Errorf("problem = %v, want limit diagnostic %t", problem, tc.limited)
+			}
+		})
+	}
+}
+
+// A wide child list past the limit is cut without copying or scanning
+// the children the walk never inspects (ADR 0030 §3).
+func TestInspectApplyErrorDoesNotCopyUninspectedChildren(t *testing.T) {
+	leaf := errors.New("leaf")
+	wide := make(errorList, 1<<20)
+	for i := range wide {
+		wide[i] = leaf
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	safe, _, problem := inspectApplyError(event.Envelope{}, wide)
+	runtime.ReadMemStats(&after)
+	if problem == nil || !strings.Contains(problem.Error(), "inspection limit") {
+		t.Fatalf("problem = %v, want the limit diagnostic", problem)
+	}
+	if kept := len(safe.(interface{ Unwrap() []error }).Unwrap()); kept != maxApplyErrorNodes-1 {
+		t.Errorf("kept %d children, want the %d inspected", kept, maxApplyErrorNodes-1)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 {
+		t.Errorf("inspection allocated %d bytes, want well under the %d-byte child list", grew, len(wide)*16)
+	}
+}
+
+type panicZeroArr [0]struct{ B []byte }
+
+func (panicZeroArr) Error() string { return "unidentifiable" }
+func (panicZeroArr) Is(error) bool { panic("Is") }
+
+// An unsafe error that cannot be told apart by identity could also sit
+// elsewhere in the tree, so no error is kept, only the diagnostic
+// (ADR 0027 §6).
+func TestInspectApplyErrorKeepsNothingBesideAnUnidentifiableUnsafeError(t *testing.T) {
+	safe, _, problem := inspectApplyError(event.Envelope{}, errors.Join(panicZeroArr{}, errors.New("sibling")))
+	if safe != nil || problem == nil || !strings.Contains(problem.Error(), "panicZeroArr in the Apply error cannot be inspected") {
+		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
+	}
+}
+
+// freshPanics unwraps to a new panicking error on every call, so each
+// walk finds an unsafe error the one before it did not.
+type freshPanics struct{}
+
+func (freshPanics) Error() string { return "fresh" }
+func (freshPanics) Unwrap() []error {
+	return []error{panicMatcher{errors.New("new")}, errors.New("sibling")}
+}
+
+// The second walk is the last: if it finds an unsafe error the first did
+// not, no error is kept (ADR 0027 §6).
+func TestInspectApplyErrorStopsAfterTheSecondWalk(t *testing.T) {
+	safe, _, problem := inspectApplyError(event.Envelope{}, freshPanics{})
+	if safe != nil || problem == nil || !strings.Contains(problem.Error(), "cannot be inspected") {
+		t.Errorf("safe=%v problem=%v, want nothing kept and an inspection diagnostic", safe, problem)
 	}
 }

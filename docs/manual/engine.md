@@ -1630,8 +1630,12 @@ also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
 allows up to 1024 errors in the whole tree. If the same error appears
 more than once, the recorder inspects it each time and counts each
-occurrence toward that limit. It reports a diagnostic in place of a
+occurrence toward that limit. Every slot in a list of causes counts,
+an empty one included. It reports a diagnostic in place of a
 typed nil or an unsafe branch and keeps other causes it can inspect safely.
+An error that fails once is dropped everywhere it appears, with every
+wrapper around it. If the recorder cannot tell such an error apart from
+others, it keeps only the diagnostics.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

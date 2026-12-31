@@ -496,3 +496,79 @@ func TestApplyErrorRefusesUncomparableValueWithoutPanic(t *testing.T) {
 		check(t, err)
 	})
 }
+
+// selfZeroArr is a zeroArr whose Unwrap returns a value of its own type,
+// so a cycle check that compares it with == panics.
+type selfZeroArr [0]struct{ B []byte }
+
+func (selfZeroArr) Error() string   { return "self-unwrapping zero-length array" }
+func (e selfZeroArr) Unwrap() error { return e }
+
+type selfPointer struct{}
+
+func (*selfPointer) Error() string   { return "self-unwrapping pointer" }
+func (e *selfPointer) Unwrap() error { return e }
+
+// A self-unwrapping error stops recording with a bounded diagnostic on
+// Apply and on resume, whether == can compare it or not, and never
+// panics (ADR 0027 §6, ADR 0030 §3).
+func TestApplyErrorRefusesSelfUnwrappingErrorWithoutPanic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"value", selfZeroArr{}, "exceeds inspection depth"},
+		{"pointer", &selfPointer{}, "cycle through *journal_test.selfPointer"},
+	} {
+		handler := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return nil, tc.err
+		})
+		check := func(t *testing.T, r *journal.Recorder, err error) {
+			t.Helper()
+			if !r.Failed() || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("failed=%t, want a refusal containing %q, got %v", r.Failed(), tc.want, err)
+			}
+		}
+		t.Run(tc.name+"/apply", func(t *testing.T) {
+			r := durableRecorder(t, handler, &disk{})
+			_, err := r.Apply(t.Context(), testEnvelope(1))
+			check(t, r, err)
+		})
+		t.Run(tc.name+"/resume", func(t *testing.T) {
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return nil, nil
+			}), &disk{})
+			err := journal.Resume(t.Context(), handler, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			check(t, r, err)
+		})
+	}
+}
+
+// An error that passes inspection once and panics the next time is
+// removed everywhere it appears, with every wrapper leading to it, so a
+// caller's later errors.As cannot panic (ADR 0027 §6, ADR 0030 §3).
+func TestApplyErrorDropsEveryOccurrenceOfAnUnsafeError(t *testing.T) {
+	plain := errors.New("handler")
+	shared := &repeatAs{error: plain}
+	sibling := errors.New("sibling")
+	r := journal.NewRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(1, 0)}, errors.Join(fmt.Errorf("wrap: %w", error(shared)), sibling, shared)
+	}))
+	_, err := r.Apply(t.Context(), testEnvelope(1))
+	if !r.Failed() || err == nil || !strings.Contains(err.Error(), "*journal_test.repeatAs in the Apply error cannot be inspected") {
+		t.Fatalf("failed=%t err=%v, want an inspection diagnostic", r.Failed(), err)
+	}
+	var divergence *journal.ResumeDivergenceError
+	func() {
+		defer func() {
+			if recover() != nil {
+				t.Fatalf("errors.As panicked on the recorder's error %v", err)
+			}
+		}()
+		errors.As(err, &divergence)
+	}()
+	if !errors.Is(err, sibling) || strings.Contains(err.Error(), "wrap:") {
+		t.Fatalf("want the safe causes kept and the wrapper dropped, got %v", err)
+	}
+}

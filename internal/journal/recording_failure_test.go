@@ -654,11 +654,7 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 				errors.Is(err, handlerErr) != (tc.inner != nil) {
 				t.Fatalf("want first mismatch without a missing group and %q, got %.500v", tc.want, err)
 			}
-			// When the recorder's own failure fails reinspection, its safe
-			// prefix can repeat the difference; telling the copies apart
-			// would compare error values by identity, so only the other
-			// paths pin a single report (ADR 0030 §3).
-			if tc.name != "recorder_panic" && strings.Count(err.Error(), got.Error()) != 1 {
+			if strings.Count(err.Error(), got.Error()) != 1 {
 				t.Fatalf("want exactly one recorder divergence, got %.500v", err)
 			}
 			if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
@@ -728,6 +724,9 @@ func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
 				!strings.Contains(err.Error(), "event source is required") || !strings.Contains(err.Error(), want) ||
 				!strings.Contains(err.Error(), "inspection limit of 1032 errors") {
 				t.Fatalf("want indexed stamp failure and the limit diagnostic: %.350v", err)
+			}
+			if strings.Count(err.Error(), first.Error()) != 1 || strings.Count(err.Error(), "inspection limit of 1032 errors") != 1 {
+				t.Fatalf("want the divergence and the limit diagnostic once each: %.600v", err)
 			}
 		})
 	}
