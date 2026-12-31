@@ -1,9 +1,12 @@
 """Owner commands use the files they inspected (docs/manual/redelivery.md, "Who runs the commands")."""
+import errno
 import io
 import json
 import os
+import shutil
 import signal
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,6 +17,216 @@ if tests_dir not in sys.path:
 
 import relay
 import test_relay
+
+
+class RelayLockTests(unittest.TestCase):
+    """Both callers must lock the file at the pending lock path (docs/manual/ibkr-adapter.md)."""
+
+    def setUp(self):
+        test_relay.RelayTests.setUp(self)
+        self.lock = Path(self.pending.lock_path)
+        self.other = self.lock.with_name("other")
+
+    def start(self):
+        test_relay.RelayTests.relay(self, None)
+
+    def owner(self):
+        fd, _ = relay._lock_for_owner(self.pending, "resolves an order")
+        self.addCleanup(os.close, fd)
+
+    def check_change(self, change, acquire=None, refusal=relay.PendingInUse):
+        acquire = acquire or self.start
+        flock = relay.fcntl.flock
+        opened = []
+
+        def lock_then_change(fd, flags):
+            flock(fd, flags)
+            opened.append(fd)
+            with mock.patch.object(relay.fcntl, "flock", flock):
+                change()
+
+        with mock.patch.object(relay.fcntl, "flock", lock_then_change):
+            with self.assertRaisesRegex(refusal, "check the adapter's folder") as caught:
+                acquire()
+        self.assertIn(self.pending.lock_path, str(caught.exception))
+        with self.assertRaises(OSError) as closed:
+            os.fstat(opened[0])
+        self.assertEqual(closed.exception.errno, errno.EBADF)
+
+    def test_relay_refuses_replacement_and_releases_descriptor(self):
+        self.other.touch()
+        self.check_change(lambda: self.other.replace(self.lock))
+
+    def test_relay_refuses_removed_lock(self):
+        self.check_change(self.lock.unlink)
+
+    def test_relay_refuses_symlink_to_locked_inode(self):
+        self.check_change(lambda: self.lock.symlink_to(self.lock.rename(self.other)))
+
+    def test_relay_refuses_added_hard_link(self):
+        self.check_change(lambda: os.link(self.lock, self.other))
+
+    def test_relay_refuses_hard_link_before_flock(self):
+        self.other.touch()
+        os.link(self.other, self.lock)
+        with mock.patch.object(relay.fcntl, "flock") as flock:
+            with self.assertRaisesRegex(relay.PendingInUse, "hard link"):
+                self.start()
+            flock.assert_not_called()
+
+    def test_relay_releases_descriptor_on_flock_error(self):
+        with mock.patch.object(relay.fcntl, "flock", side_effect=OSError("disk error")) as flock:
+            with self.assertRaisesRegex(OSError, "disk error"):
+                self.start()
+        fd = flock.call_args.args[0]
+        with self.assertRaises(OSError) as closed:
+            os.fstat(fd)
+        self.assertEqual(closed.exception.errno, errno.EBADF)
+
+    def test_relay_never_follows_lock_symlink_at_open(self):
+        self.lock.symlink_to(self.other)
+        with self.assertRaisesRegex(relay.PendingInUse, "cannot open the lock"):
+            self.start()
+        self.assertFalse(self.other.exists())
+
+    def test_relay_refuses_fifo_without_blocking(self):
+        def timed_out(signum, frame):
+            self.fail("blocked on lock FIFO")
+
+        os.mkfifo(self.lock)
+        previous = signal.signal(signal.SIGALRM, timed_out)
+        self.addCleanup(signal.signal, signal.SIGALRM, previous)
+        signal.alarm(5)
+        self.addCleanup(signal.alarm, 0)
+        # An O_RDWR open of a FIFO returns at once whatever O_NONBLOCK says,
+        # so the flag itself is checked as well.
+        with mock.patch.object(relay.os, "open", wraps=os.open) as opened:
+            with self.assertRaisesRegex(relay.PendingInUse, "not a regular file"):
+                self.start()
+        [flags] = [c.args[1] for c in opened.call_args_list if c.args[0] == self.pending.lock_path]
+        self.assertTrue(flags & os.O_NONBLOCK, "the lock is opened without waiting")
+
+    @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+    def test_owner_refuses_lock_whose_owner_changed_during_flock(self):
+        lstat = relay._owner_stat
+
+        def other_owner(path, **options):
+            found = lstat(path, **options)
+            if path != self.pending.lock_path or found is None:
+                return found
+            fields = list(found[:10])
+            fields[4] += 1
+            return os.stat_result(fields)
+
+        def change():
+            patcher = mock.patch.object(relay, "_owner_stat", other_owner)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.check_change(change, self.owner, relay.ResolveRefused)
+
+    def test_relay_refuses_lock_whose_owner_changed_during_flock(self):
+        lstat = relay._owner_stat
+
+        def other_owner(path, **options):
+            found = lstat(path, **options)
+            if path != self.pending.lock_path or found is None:
+                return found
+            fields = list(found[:10])
+            fields[4] += 1
+            return os.stat_result(fields)
+
+        def change():
+            patcher = mock.patch.object(relay, "_owner_stat", other_owner)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.check_change(change)
+
+    @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+    def test_relay_refuses_replacement_held_by_owner(self):
+        def replace():
+            self.lock.rename(self.other)
+            self.owner()
+
+        self.check_change(replace)
+
+    @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+    def test_owner_refuses_replacement_held_by_relay(self):
+        def replace():
+            self.lock.rename(self.other)
+            self.start()
+
+        self.check_change(replace, self.owner, relay.ResolveRefused)
+
+
+class LockIntactTests(unittest.TestCase):
+    """A held lock is still the single regular file at its path (docs/manual/ibkr-adapter.md)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.lock = self.dir / "pending.lock"
+        self.other = self.dir / "other"
+        self.fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, self.fd)
+
+    def refused(self):
+        with self.assertRaisesRegex(relay.ResolveRefused, str(self.lock)):
+            relay._lock_intact(self.fd, str(self.lock))
+
+    def test_intact_lock_passes(self):
+        relay._lock_intact(self.fd, str(self.lock))
+        relay._lock_intact(self.fd, str(self.lock), owner=os.getuid())
+
+    def test_refuses_missing_path(self):
+        self.lock.unlink()
+        self.refused()
+
+    def test_refuses_replaced_inode(self):
+        self.other.touch()
+        self.other.replace(self.lock)
+        self.refused()
+
+    def test_refuses_extra_hard_link(self):
+        os.link(self.lock, self.other)
+        self.refused()
+
+    def test_refuses_non_regular(self):
+        self.lock.unlink()
+        self.lock.mkdir()
+        self.refused()
+
+    def test_refuses_symlink_to_held_inode(self):
+        self.lock.rename(self.other)
+        self.lock.symlink_to(self.other)
+        self.refused()
+
+    def held_shows(self, field, delta):
+        fstat = os.fstat
+
+        def changed(fd):
+            found = fstat(fd)
+            if fd != self.fd:
+                return found
+            fields = list(found[:10])
+            fields[field] += delta
+            return os.stat_result(fields)
+
+        return mock.patch.object(relay.os, "fstat", changed)
+
+    def test_refuses_extra_link_seen_on_held_descriptor(self):
+        with self.held_shows(3, 1):
+            self.refused()
+
+    def test_refuses_other_owner_seen_on_held_descriptor(self):
+        with self.held_shows(4, 1):
+            with self.assertRaisesRegex(relay.ResolveRefused, str(self.lock)):
+                relay._lock_intact(self.fd, str(self.lock), owner=os.getuid())
+
+    def test_refuses_other_owner(self):
+        with self.assertRaisesRegex(relay.ResolveRefused, str(self.lock)):
+            relay._lock_intact(self.fd, str(self.lock), owner=os.getuid() + 1)
 
 
 @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
