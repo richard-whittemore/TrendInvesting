@@ -145,6 +145,9 @@ type hostGateway struct {
 	Held *time.Time `json:"held_in_maintenance_until,omitempty"`
 }
 
+// loadHostGateway reads a Gateway record. A refused repeat count is reported
+// with errCountOutOfRange along with the record as read, which the check
+// still uses (countsRefused).
 func loadHostGateway(path string) (hostGateway, error) {
 	var h hostGateway
 	raw, err := os.ReadFile(path)
@@ -152,7 +155,15 @@ func loadHostGateway(path string) (hostGateway, error) {
 		return h, nil
 	}
 	if err == nil {
+		err = countMembersValid(raw, "quiet", "restarts", "baseline")
+	}
+	if err == nil {
 		err = json.Unmarshal(raw, &h)
+	}
+	if err == nil {
+		if _, refused := splitRepeats(h.Repeats); len(refused) > 0 {
+			err = errCountOutOfRange
+		}
 	}
 	if err != nil {
 		return h, fmt.Errorf("reporter: the gateway state %s is unreadable and is not reset, since a reset forgets a page already sent: %w", path, err)
@@ -191,10 +202,19 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		}
 		return fmt.Errorf("reporter: the gateway state's lock: %w", err)
 	}
-	h, err := loadHostGateway(path)
-	if err != nil {
-		return err
+	h, loadErr := loadHostGateway(path)
+	if loadErr != nil && !countsRefused(loadErr) {
+		return loadErr
 	}
+	// A refused repeat count is set aside, kept in every save and never used:
+	// the check still runs and pages, and the firing fails afterwards (ADR
+	// 0019, "Alerting": a page is never withheld; alerts-and-dashboard.md,
+	// "The delivery rules"). One under the issue tracker sets it aside
+	// (trackerAside).
+	defer func() { retErr = errors.Join(retErr, loadErr) }()
+	_, refusedRead := splitRepeats(h.Repeats)
+	senders, setAside, asideErr := trackerAside(refusedRead, senders, setAside)
+	defer func() { retErr = errors.Join(retErr, asideErr) }()
 	now := clock()
 	unit, sampleErr := sample()
 	// Owner intent gates instance evidence before reading old login failures
@@ -249,7 +269,8 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	for k, at := range h.Sent {
 		sent[k] = at
 	}
-	for k, n := range h.Repeats {
+	repeatsRead, refused := splitRepeats(h.Repeats)
+	for k, n := range repeatsRead {
 		repeats[k] = n
 	}
 	// A restart-only incident (RestartOnly) never gives the hand restart and
@@ -332,7 +353,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	recorded := false
 	record := func() error {
 		state := h
-		state.delivered = deliveredOf(seen, sent, repeats, nil)
+		state.delivered = deliveredOf(seen, sent, keepRefused(repeats, refused), nil)
 		raw, err := json.Marshal(state)
 		if err != nil {
 			return err
@@ -700,7 +721,15 @@ func (h *hostGateway) advanceRestartRule(unit gatewayUnitSample) (open, closed b
 	}
 	quiet := unit.active && cur == prev
 	if quiet {
-		h.Quiet++
+		// A streak that is not a count (refusedCount), or that an open
+		// failing start cannot have, since reaching gatewayQuietToClose
+		// closes it, counts from zero: a damaged streak never closes a
+		// failing start sooner than two quiet firings in a row
+		// (alerts-and-dashboard.md, "The delivery rules").
+		if refusedCount(h.Quiet) || (h.StartFailing && h.Quiet >= gatewayQuietToClose) {
+			h.Quiet = 0
+		}
+		h.Quiet = nextCount(h.Quiet)
 	} else {
 		h.Quiet = 0
 	}

@@ -746,33 +746,35 @@ detector, as the full refresh below measures.
 After a successful run, merge the printed entries into `engine-times.json`
 in name order, keeping the other entries and two decimal places.
 
-The current file uses relative weights. The local measurements used
+The current file uses relative weights. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
-The weights were first scaled from the partition of CI run `52866168997`
-(2026-12-30 UTC). They were rescaled from the partitions of two later
-runs, `52885817375` and `52902935117` (both 2026-12-31 UTC), the second
-using the weights the first produced. These are the `cmd/engine`
-package times in seconds from those runs, before rebalancing.
+They were last rescaled from three CI runs made after
+`TestStateCrashReplay` was split into seven top-level tests:
+`52926948720`, `52925401376` and `52925599697` (all 2026-12-31 UTC).
+All three used the same weights and partition. These are their
+`cmd/engine` package times in seconds, before rebalancing.
 
 | Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
 |---|---|---:|---:|---:|---:|
-| `52885817375` | amd64 | 380.124 | 941.482 | 806.240 | 296.223 |
-| `52885817375` | arm64 | 437.258 | 805.134 | 571.337 | 365.001 |
-| `52902935117` | amd64 | 794.711 | 663.080 | 557.293 | 468.298 |
-| `52902935117` | arm64 | 708.357 | 588.433 | 653.478 | 536.707 |
+| `52926948720` | amd64 | 396.286 | 536.699 | 567.510 | 1144.093 |
+| `52926948720` | arm64 | 269.377 | 586.078 | 574.732 | 1028.635 |
+| `52925401376` | amd64 | 373.224 | 541.438 | 628.267 | 976.475 |
+| `52925401376` | arm64 | 339.999 | 578.434 | 467.288 | 1028.791 |
+| `52925599697` | amd64 | 325.353 | 642.606 | 512.969 | 1128.212 |
+| `52925599697` | arm64 | 332.635 | 468.071 | 577.132 | 1034.881 |
 
 Each run gives every test an implied CI time: its weight times its
-shard's larger CI time, divided by that shard's total weight. For a
-test that shared a shard in both runs, the two estimates differed by up
-to 25%, so each test now carries the larger of its two estimates. That
-time is divided by the reference scale, shard 3 of the second run (653.478
-CI seconds for 270.47 weight seconds), and rounded to two decimal places.
-In effect the second run's groups were multiplied by 1.2161 (shard 1),
-1.0147 to 1.3250 (shard 2), 1.0000 to 1.1392 (shard 3) and 0.8213 to
-1.3250 (shard 4). The new partition predicts about 687 CI seconds
-(11.5 minutes) for each shard, a quarter of the summed estimates.
-One test, `TestStateCrashReplay`, accounts for about 514 of them.
+shard's larger CI time, divided by that shard's total weight. Each test
+carries the largest of its three estimates, divided by the reference
+scale, shard 3 of run `52925599697` (577.132 CI seconds for 298.56 weight
+seconds), and rounded to two decimal places. The 22 tests that had no
+entry in those runs started from the default weight, 4.23, so their
+entries are rougher than the rest. The new partition predicts at most
+about 703 CI seconds (11.7 minutes) for each shard on either
+architecture. That is close to the 12-minute budget, so check the shard
+times of later runs. The largest test, `TestAmbiguousPayloadInStateLog`,
+accounts for about 366 of those seconds.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
@@ -808,7 +810,10 @@ It counts top-level pass, fail and skip events. Subtest time is already
 included in the parent's elapsed time. It refuses a log of more than one
 package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
-whether that ranking holds under `-race`.
+whether that ranking holds under `-race`. The runner never splits a test, so
+one that dominates its shard is split into separate top-level tests. Until
+the next full refresh, the new entries share the old weight in proportion
+to their measured times.
 
 Each shard runs in its own `go test -run '^(...)$'` process. Local runs
 start one `go test` of every other package alongside the shards.

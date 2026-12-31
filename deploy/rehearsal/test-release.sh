@@ -4147,7 +4147,8 @@ fi
 # the installed reporter's build, whether the mark is there, and the current
 # build at that moment. A flush of .engine-before adds "pending" when the
 # engine mark is present. It fails for a line matching FAKE_SYNC_FAIL, and, when
-# FAKE_SYNC_GONE names a file, only once that file is gone.
+# FAKE_SYNC_GONE names a file, only once that file is gone, and, when
+# FAKE_SYNC_PREVIOUS names a build, only while releases/previous names it.
 mkdir -p "$work/shim3"
 cat >"$work/shim3/sync" <<'SHIM'
 #!/bin/bash
@@ -4177,7 +4178,8 @@ for a in "$@"; do
     esac
   fi
   # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
-  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]] && { test -z "${FAKE_SYNC_GONE:-}" || test ! -e "$FAKE_SYNC_GONE"; }; then echo "sync: error syncing $a" >&2; s=1; fi
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]] && { test -z "${FAKE_SYNC_GONE:-}" || test ! -e "$FAKE_SYNC_GONE"; } &&
+    { test -z "${FAKE_SYNC_PREVIOUS:-}" || test "$(cat "$TI_PREFIX/releases/previous" 2>/dev/null)" = "$FAKE_SYNC_PREVIOUS"; }; then echo "sync: error syncing $a" >&2; s=1; fi
 done
 exit "$s"
 SHIM
@@ -4316,6 +4318,25 @@ fi
 exec "$REAL_PYTHON" "$@"
 STUB
 chmod +x "$work/path/python3"
+# An early snapshot read failure may release only this run's lock, even
+# with keep_replaced inherited (docs/manual/server.md, "Release state").
+for inherited in 0 1; do
+  fresh_server
+  cp -R "$work/saved-server/." "$TI_PREFIX"
+  mv "$release_dir/v1.1.0" "$release_dir/.replaced"
+  snap=$release_dir/.engine-before/initial
+  mkdir -p "$snap"
+  engine_set "$snap"
+  : >"$snap/checksums.txt"
+  what="snapshot read failure with inherited keep_replaced=$inherited"
+  server_files >"$work/before"
+  expect "$what" 1 "$(keep_replaced=$inherited FAIL_RECORD=$snap/checksums.txt FAIL_AT=f.read run --engine v1.3.0)"
+  says "$what" "$snap/checksums.txt changed or could not be checked. Nothing installed."
+  if grep -Eq 'release lock|maintenance window' "$work/out"; then fail "$what reported cleanup: $(cat "$work/out")"; fi
+  test -d "$release_dir/.replaced" || fail "$what deleted the kept build at .replaced"
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "$what changed the saved release state"
+done
 # Fail a read instead of blocking the rehearsal on a FIFO.
 real_awk=$(command -v awk)
 cat >"$work/path/awk" <<STUB
@@ -6061,12 +6082,132 @@ run --auto-only v1.1.0 >/dev/null
 run v1.3.0 >/dev/null
 expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
 says "$what" "the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
+# previous already names the build being left, so the message says what
+# --status shows: the build rolled back to as current, through the mark.
+says "$what" "so previous names v1.3.0, current is still v1.3.0 on disk, and $TI_PREFIX/releases/installing is kept: sudo ti-release --status shows v1.1.0 as current: and the rollback counts as unfinished"
+says "$what" "finish it: sudo ti-release v1.1.0"
+if grep -qF "the records still name v1.3.0" "$work/out"; then fail "$what says the records still name v1.3.0: $(cat "$work/out")"; fi
 expect "$what: current" v1.3.0 "$(state current)"
+expect "$what: previous" v1.3.0 "$(state previous)"
 expect "$what: the mark" marked "$(marked)"
+expect "$what: --status" 0 "$(run --status)"
+says "$what: --status" "current: v1.1.0"
 test ! -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "$what: a used copy was left"
 expect "$what: the next run" 1 "$(run --rollback)"
 says "$what: the next run" "now recorded as the current build"
 expect "$what: current after the next run" v1.1.0 "$(state current)"
+# With no copy kept with the build rolled back to, none was removed, and the
+# message does not say so.
+what="a rollback with no kept copies whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_PREVIOUS=v1.1.0 FAKE_SYNC_FAIL="releases/v1.0.0 v1.0.0 marked v1.1.0" synced --rollback)"
+says "$what" "ALERT: the folder $TI_PREFIX/releases/v1.0.0 could not be forced to disk, so previous names v1.1.0"
+says "$what" "finish it: sudo ti-release v1.0.0"
+if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
+if grep -qF "at a weekend" "$work/out"; then fail "$what says to run at a weekend: $(cat "$work/out")"; fi
+expect "$what: finished" 0 "$(run v1.0.0)"
+expect "$what: current after it" v1.0.0 "$(state current)"
+expect "$what: previous after it" v1.1.0 "$(state previous)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# A copy that could not be removed is named as left, not as removed.
+what="a rollback whose kept copy is left and whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_PREVIOUS=v1.3.0 FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
+says "$what" "could not be forced to disk after a kept copy or its checksum could not be removed (see the WARNING or ALERT above"
+if grep -qF "were removed" "$work/out"; then fail "$what says copies were removed: $(cat "$work/out")"; fi
+expect "$what: the mark" marked "$(marked)"
+# The copy is left without its checksum, so the finishing command stops for
+# the owner, and removing that copy by hand would pass over that stop: the
+# message says to keep everything in place and ask the owner, and never to
+# remove it (fail closed, docs/manual/server.md, "After an install or rollback
+# that died").
+says "$what" "Check the disk, keep every copy and checksum left in $TI_PREFIX/releases/v1.1.0 in place, and stop and ask the owner to decide which program should be installed: a copy kept with v1.1.0 has no checksum, so the finishing command, sudo ti-release v1.1.0, stops until then"
+if grep -qF "remove what" "$work/out"; then fail "$what says to remove what is left: $(cat "$work/out")"; fi
+if grep -qF "by hand once the installed programs are known good" "$work/out"; then fail "$what says to remove a copy by hand: $(cat "$work/out")"; fi
+# The finishing command replaces the weekend programs put back from the copies
+# kept with v1.1.0, so the message says to run it at a weekend
+# (docs/manual/server.md, "After an install or rollback that died").
+says "$what" "it also replaces the weekend programs put back from the copies kept with v1.1.0 with that tag's own, so run it at a weekend"
+expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
+says "$what: the finishing command before the removal" "no checksum was recorded for that copy"
+expect "$what: the mark before the removal" marked "$(marked)"
+# Only once the owner has decided is the copy removed by hand.
+rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed"
+expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
+expect "$what: current after it" v1.1.0 "$(state current)"
+expect "$what: previous after it" v1.3.0 "$(state previous)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# A copy left without its checksum for a program the rollback did not move is
+# passed over by the finishing run (restored_kept checks only the moved
+# programs), so it does not stop for the owner: the message says to remove it
+# first (docs/manual/server.md, "After an install or rollback that died").
+what="a rollback whose untouched program's copy is left without its checksum and whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+k=$TI_PREFIX/releases/v1.0.0/.starter-installed
+cp "$TI_PREFIX/bin/ti-gateway-start" "$k"
+sha "$k" >"$k.sha256"
+expect "$what" 1 "$(FAKE_RM_FAIL=$k FAKE_SYNC_PREVIOUS=v1.1.0 FAKE_SYNC_FAIL="releases/v1.0.0 v1.0.0 marked v1.1.0" synced --rollback)"
+test -e "$k" && test ! -e "$k.sha256" || fail "$what: the case did not leave the copy without its checksum"
+if grep -qF "stop and ask the owner" "$work/out"; then fail "$what stops for the owner over a program it did not move: $(cat "$work/out")"; fi
+says "$what" "remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release --auto-only v1.0.0"
+rm -f "$k"
+expect "$what: the finishing command after the removal" 0 "$(run --auto-only v1.0.0)"
+expect "$what: current after it" v1.0.0 "$(state current)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# A copy removed whose checksum is left is named as left too, and the
+# finishing command stops on that checksum until it is gone.
+what="a rollback whose kept checksum is left and whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256 FAKE_SYNC_PREVIOUS=v1.3.0 FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --rollback)"
+says "$what" "removed the kept copy $TI_PREFIX/releases/v1.1.0/.starter-installed but not its checksum"
+says "$what" "could not be forced to disk after a kept copy or its checksum could not be removed"
+# Only a checksum is left, which the installed program can be checked against,
+# so the message still puts its removal first.
+says "$what" "Check the disk, remove what the WARNING or ALERT above names (the copy, its .sha256, or both) by hand once the installed programs are known good, then finish it: sudo ti-release v1.1.0, which records it and finishes the rollback"
+expect "$what: the finishing command before the removal" 1 "$(run v1.1.0)"
+says "$what: the finishing command before the removal" "its copy is missing, though its checksum was recorded"
+rm -f "$TI_PREFIX/releases/v1.1.0/.starter-installed.sha256"
+expect "$what: the finishing command after the removal" 0 "$(run v1.1.0)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# Under --engine --rollback the engine mark stays too, and the finishing
+# command is the --engine install, run at the approved fresh run (ADR 0027
+# section 6).
+what="an --engine rollback whose folder cannot be flushed after its kept copies are dropped"
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_GONE=$TI_PREFIX/releases/v1.1.0/.starter-installed FAKE_SYNC_FAIL="releases/v1.1.0 v1.1.0 marked v1.3.0" synced --engine --rollback)"
+says "$what" "the folder $TI_PREFIX/releases/v1.1.0 could not be forced to disk after the copies kept with it were removed"
+says "$what" "finish it: sudo ti-release --engine v1.1.0 at the approved fresh run"
+says "$what" "engine install stays unfinished"
+says "$what" "it also replaces the weekend programs put back from the copies kept with v1.1.0 with that tag's own, so run it at a weekend"
+expect "$what: the mark" marked "$(marked)"
+expect "$what: the engine mark" pending "$(pending)"
+expect "$what: finished" 0 "$(run --engine v1.1.0)"
+expect "$what: current after it" v1.1.0 "$(state current)"
+expect "$what: previous after it" v1.3.0 "$(state previous)"
+expect "$what: the engine mark after it" "done" "$(pending)"
+expect "$what: the mark after it" unmarked "$(marked)"
+# Rolled back to the hand-installed build, there is no tag to finish with.
+what="a rollback to the hand-installed build whose folder cannot be flushed"
+fresh_server
+run v1.0.0 >/dev/null
+expect "$what" 1 "$(FAKE_SYNC_PREVIOUS=v1.0.0 FAKE_SYNC_FAIL="releases/initial * marked v1.0.0" synced --rollback)"
+says "$what" "sudo ti-release --status shows initial as current:"
+says "$what" "Check the disk, keep any copies and checksums left in $TI_PREFIX/releases/initial, and stop and ask the owner: there is no tag to finish it with"
+if grep -qF "remove what" "$work/out"; then fail "$what says to remove what is left: $(cat "$work/out")"; fi
+expect "$what: the mark" marked "$(marked)"
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose

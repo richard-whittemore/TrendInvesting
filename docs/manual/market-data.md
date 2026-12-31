@@ -1529,6 +1529,7 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    encodes again byte for byte. Before taking it in, the job checks the
    sector files from seven calendar days before its first session through
    its last, even for sessions written without a universe. A bad recording
+   or a change to that set of files before the encoder lists them
    keeps the file unlisted and stops the job for a person even after the
    next session settles. When the checks pass, the job syncs the folders
    and writes the entry to the manifest before linking any other file.
@@ -1605,6 +1606,23 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    and on a month's last session the 500 ranked stocks' histories, to
    `/var/lib/trend-investing/data/streams/trad-ira/<TI_RUN>/trad-ira-<YYYY-MM-DD>.jsonl`.
    Here `<TI_RUN>` stays the first run's name after a crash resume.
+   Before ranking, the job compares the encoder's listing with the sector
+   files it checked in step 5, including the seven-day look-back. If a file
+   appeared, disappeared or changed identity (inode, size or modification
+   time), the job refuses the stream even if older labels are still valid.
+   For a new stream the encoder lists the universe recordings itself, once,
+   before its first pass, and the job compares the sessions missing a
+   universe in that listing with the omissions it proposed. If a universe
+   arrived or disappeared after the job proposed omissions and before the
+   encoder took its listing, for example while the job recorded splits and
+   dividends, the job refuses the stream. A universe that arrives after the
+   encoder's listing is not read, under the compact stream's rule that
+   every read uses the listing taken at the start ("The compact stream
+   (`--ranker`)", above), so it changes nothing; one listed and then
+   removed or replaced before one of its reads refuses the stream ("...
+   disappeared during the encode", "... changed during the encode").
+   Only replay of a published file keeps its original omissions regardless
+   of later arrivals.
    Before the adapter can see the file, the job compares the sessions
    missing a universe in the temporary stream with the list it will put in
    the manifest. If they differ, for example because a universe file
@@ -1728,6 +1746,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   failed. `... is missing despite labels from both sources` means a session
   that should have a universe lacks one. Stop every data timer, keep the
   recordings unchanged and show the owner the named path.
+- `the encoder's sector listing disagrees` or `the encoder's listing
+  disagrees with the proposed without_universe` means the named recording
+  changed or its presence differs between checks. Stop every data timer,
+  keep the recordings unchanged and show the owner the error.
 - `cannot read recordings for the stream` means the encoder could not read
   its inputs. `without_universe does not match the temporary stream` means
   the missing snapshots differ from the omissions the job would record.
