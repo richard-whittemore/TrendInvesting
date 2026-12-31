@@ -1647,15 +1647,43 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertNotIn("not a cost as this reader writes it", status["reason"])
         self.assertTrue(self.read(FakeFlex()), "the ledger is still one both readers accept")
 
-    def test_a_cost_that_does_not_round_trip_through_a_float_is_not_restated_every_reading(self):
-        long = "-1234567890.12345678901"
-        statement = fixture("statement.xml").replace(b'amount="-10" transactionID', 'amount="{}" transactionID'.format(long).encode())
-        self.assertTrue(self.read(FakeFlex(statements=(statement,))))
-        first = self.costs_ledger.read_bytes()
-        for _ in range(2):
-            self.assertTrue(self.read(FakeFlex(statements=(statement,))))
-            self.assertEqual(self.costs_ledger.read_bytes(), first, "the same statement adds nothing")
-            self.assertEqual(self.costs_status().get("restated", 0), 0)
+    # Amounts the ledger's JSON number cannot hold exactly: one that underflows to 0, one that a float makes the
+    # same as -1.005, and one with more places than a float carries.
+    INEXACT_AMOUNTS = ("1e-400", "-1.0049999999999999", "-1234567890.12345678901")
+
+    def test_a_new_cost_the_ledger_cannot_hold_exactly_sets_the_costs_aside_writing_nothing(self):
+        for amount in self.INEXACT_AMOUNTS:
+            with self.subTest(amount):
+                statement = fixture("statement.xml").replace(b'amount="-10" transactionID',
+                                                             'amount="{}" transactionID'.format(amount).encode())
+                self.assert_costs_set_aside(statement, "900000107", str(Decimal(amount)), "exactly")
+                self.assertFalse(self.costs_ledger.exists(), "no cost of the statement is written")
+
+    def test_a_cost_restated_to_an_amount_the_ledger_cannot_hold_exactly_sets_the_costs_aside(self):
+        self.read(FakeFlex())
+        for amount in self.INEXACT_AMOUNTS:
+            with self.subTest(amount):
+                self.assert_costs_set_aside(self.restated_statement(amount), "900000107", str(Decimal(amount)),
+                                            "exactly")
+        self.assertTrue(self.read(FakeFlex()), "the ledger is still one both readers accept")
+
+    def test_a_cost_restated_from_1_005_to_1_0049999999999999_is_never_read_as_unchanged(self):
+        self.read(FakeFlex())
+        self.assertTrue(self.read(FakeFlex(statements=(self.restated_statement("-1.005"),))))
+        self.assertEqual(self.costs_status()["restated"], 1)
+        self.assert_costs_set_aside(self.restated_statement("-1.0049999999999999"), "900000107",
+                                    "-1.0049999999999999")
+        self.assertTrue(self.read(FakeFlex(statements=(self.restated_statement("-1.0050"),))),
+                        "the same value in other digits is unchanged")
+        self.assertEqual(self.costs_status().get("restated", 0), 0)
+
+    def test_a_cost_amount_that_is_not_finite_refuses_the_statement(self):
+        for amount in ("NaN", "-Infinity", "sNaN"):
+            with self.subTest(amount):
+                statement = fixture("statement.xml").replace(b'amount="-10" transactionID',
+                                                             'amount="{}" transactionID'.format(amount).encode())
+                with self.assertRaisesRegex(flex.StatementRefused, "900000107.*not (finite|a number)"):
+                    flex.parse_statement(statement, ACCOUNT)
 
     def test_a_field_written_twice_in_the_costs_ledger_sets_the_costs_aside_and_is_never_appended_to(self):
         self.read(FakeFlex())
@@ -2888,6 +2916,51 @@ class DividendTests(ReadOnceHarness):
                 self.dividends_file.write_text(good.replace("SPY", "SPY" + escaped))
                 (record,) = flex.read_dividends(str(self.dividends_file)).values()
                 self.assertEqual(record["payload"]["symbol"], "SPY" + text)
+
+    # Amounts the file's JSON number cannot hold exactly: one that underflows to 0, one that a float makes the same
+    # as 1.005, and one with more places than a float carries.
+    INEXACT_AMOUNTS = ("1e-400", "1.0049999999999999", "1234567890.12345678901")
+
+    def test_a_dividend_the_file_cannot_hold_exactly_sets_the_dividends_aside_alone(self):
+        for ibkr_type in ("Dividends", "Withholding Tax"):
+            for amount in self.INEXACT_AMOUNTS:
+                if ibkr_type == "Withholding Tax":
+                    amount = "-" + amount
+                with self.subTest(ibkr_type=ibkr_type, amount=amount):
+                    self.assert_dividends_alone_set_aside(
+                        self.with_dividends(("900000301", ibkr_type, "20270113", amount, "SPY")),
+                        "900000301", str(Decimal(amount)), "exactly")
+                    self.assertFalse(self.dividends_file.exists())
+
+    def test_a_dividend_restated_to_an_amount_the_file_cannot_hold_exactly_sets_the_dividends_aside_alone(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        for amount in self.INEXACT_AMOUNTS:
+            with self.subTest(amount):
+                self.assert_dividends_alone_set_aside(
+                    self.with_dividends(("900000301", "Dividends", "20270113", amount, "SPY")),
+                    "900000301", str(Decimal(amount)), "exactly")
+        self.assertEqual(len(self.dividends()), 1, "nothing written")
+
+    def test_a_dividend_restated_from_1_005_to_1_0049999999999999_is_never_read_as_unchanged(self):
+        for amount in ("100.00", "1.005"):
+            self.assertTrue(self.read_dividends(self.with_dividends(
+                ("900000301", "Dividends", "20270113", amount, "SPY"))), self.out.getvalue())
+        self.assertEqual(len(self.dividends()), 2)
+        self.assert_dividends_alone_set_aside(
+            self.with_dividends(("900000301", "Dividends", "20270113", "1.0049999999999999", "SPY")),
+            "900000301", "1.0049999999999999")
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "1.0050", "SPY"))), "the same value in other digits is unchanged")
+        self.assertEqual(len(self.dividends()), 2)
+        self.assertEqual(self.dividends_status().get("restated", 0), 0)
+
+    def test_a_dividend_amount_that_is_not_finite_refuses_the_statement(self):
+        for amount in ("NaN", "Infinity", "sNaN"):
+            with self.subTest(amount):
+                with self.assertRaisesRegex(flex.StatementRefused, "900000301.*not (finite|a number)"):
+                    flex.parse_statement(self.with_dividends(("900000301", "Dividends", "20270113", amount, "SPY")),
+                                         ACCOUNT)
 
     def test_a_dividend_whose_id_reads_as_a_restatement_sets_the_dividends_aside_alone(self):
         for ibkr_type, amount in (("Dividends", "100.00"), ("Withholding Tax", "-15.00")):
