@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -60,7 +61,27 @@ func (p *redeliveryPlan) runRedelivery(t *testing.T, socket, enabled bool) [][]b
 	return r.frames
 }
 
+func (p *redeliveryPlan) writerRun(t *testing.T) *redeliveryRun {
+	q := &replyProbe{plan: p.replyPlan, enabled: true}
+	return &redeliveryRun{replyRun: &replyRun{replyProbe: q, opts: p.isolated(t)}, p: p}
+}
+
 func (r *redeliveryRun) directGuard(t *testing.T) {
+	r.withGuard(t, nil, func(t *testing.T) {
+		for _, in := range r.p.inputs[:r.p.requests[0].sent.Sequence-1] {
+			_, err := r.engine.Apply(t.Context(), in)
+			startCheck(t, err)
+		}
+		r.drive(t)
+		x := r.evidence(t)
+		cp := conclusionPlan{comp: r.p.comp}
+		cp.journal(t, x.rendered, r.want)
+	})
+}
+
+// withGuard opens a fresh durable engine. The driver supplies the startup
+// inputs or resumes a recovered log before making requests (ADR 0027 §§4–5).
+func (r *redeliveryRun) withGuard(t *testing.T, recovery *journal.Recovery, drive func(*testing.T)) {
 	p, o := r.p, r.opts
 	c := p.compose(t)
 	r.guard.identity = servingIdentity(c)
@@ -69,7 +90,7 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 	if o.operatorDir != "" {
 		r.inbox, err = openOperatorInbox(o, c, io.Discard)
 		startCheck(t, err)
-		r.guard.ledger, err = openFlexLedger(o, c, nil, io.Discard)
+		r.guard.ledger, err = openFlexLedger(o, c, recovery, io.Discard)
 		startCheck(t, err)
 	}
 	h := r.handler(c)
@@ -89,10 +110,6 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 	}
 	r.engine, err = replay.New(r.rec)
 	startCheck(t, err)
-	for _, in := range p.inputs[:p.requests[0].sent.Sequence-1] {
-		_, err = r.engine.Apply(t.Context(), in)
-		startCheck(t, err)
-	}
 	decide := newDecider(&r.guard, r.engine, r.rec, c.strategyVersion, c.configurationHash, r.inbox)
 	r.exchange = func(t *testing.T, in event.Envelope, _ []byte, next uint64) []byte {
 		reply, cause := decide(t.Context(), in)
@@ -116,10 +133,7 @@ func (r *redeliveryRun) directGuard(t *testing.T) {
 		}
 		return append(startJSON(t, response), '\n')
 	}
-	r.drive(t)
-	x := r.evidence(t)
-	cp := conclusionPlan{comp: c}
-	cp.journal(t, x.rendered, r.want)
+	drive(t)
 }
 
 // Only the atomic completed count is read from the sink while serving.
@@ -177,6 +191,14 @@ func (r *redeliveryRun) socket(t *testing.T) {
 	}
 }
 
+func (r *redeliveryRun) queueSecond(t *testing.T) {
+	p, o := r.p, r.opts
+	if p.second.ID != "" {
+		startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
+		appendFile(t, o.cashLedger, ledgerRecord("T2"))
+	}
+}
+
 func (r *redeliveryRun) drive(t *testing.T) {
 	p, o := r.p, r.opts
 	send := func(t *testing.T, in event.Envelope, want []byte, next uint64) []byte {
@@ -221,10 +243,7 @@ func (r *redeliveryRun) drive(t *testing.T) {
 	}
 	fresh := p.requests[p.checkpoint]
 	next := fresh.sent.Sequence
-	if p.second.ID != "" {
-		startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
-		appendFile(t, o.cashLedger, ledgerRecord("T2"))
-	}
+	r.queueSecond(t)
 	// Between probes no other work runs. Each after-snapshot is also
 	// the next probe's before-snapshot, including for the long paper month.
 	before := r.evidence(t)
@@ -235,7 +254,7 @@ func (r *redeliveryRun) drive(t *testing.T) {
 		before = after
 		return got
 	}
-	p.probe(t, checked, next, first)
+	p.probe(t, checked, next, first, false)
 	for _, req := range p.requests[p.checkpoint:] {
 		send(t, req.sent, req.frame, req.at+1)
 	}
@@ -304,7 +323,7 @@ func (r *redeliveryRun) evidence(t *testing.T) redeliveryEvidence {
 	x.replySnapshot = r.snapshot(t, journal.Committed{})
 	if r.inbox != nil {
 		pairs := 1
-		if x.next > r.p.requests[r.p.checkpoint].sent.Sequence {
+		if o.resumePath == "" && x.next > r.p.requests[r.p.checkpoint].sent.Sequence {
 			pairs++
 		}
 		if len(x.operators) != pairs || len(x.transfers) != pairs {
@@ -339,7 +358,7 @@ func (r *redeliveryRun) evidence(t *testing.T) redeliveryEvidence {
 			if v.input.Source == event.FlexSource {
 				delivered = x.transfers
 			}
-			if !reflect.DeepEqual(delivered[v.input.ID], loggedInput{input: v.input, log: filepath.Base(o.logPath)}) {
+			if !reflect.DeepEqual(delivered[v.input.ID], loggedInput{input: v.input, log: filepath.Base(cmp.Or(o.resumePath, o.logPath))}) {
 				t.Fatalf("wrong delivery for %s", v.input.ID)
 			}
 		}
@@ -392,9 +411,24 @@ func (r *redeliveryRun) handler(c composition) replay.Handler {
 	var h replay.Handler = r.replyProbe
 	if r.enabled {
 		probe := fsProbe{c: r.p.fill}
+		original := make(map[string]string)
 		h = targetweight.WithAccountState(r.replyProbe, func(s targetweight.StateResult) (event.AccountStatePayload, error) {
 			r.builds = append(r.builds, s.Input.ID)
-			return probe.build(s)
+			state, err := probe.build(s)
+			if err != nil || len(state.Fills) == 0 {
+				return state, err
+			}
+			// Each fixture has one account. Only accepted executions can
+			// supply the original input for a repeat (ADR 0030 §2).
+			fill := state.Fills[0]
+			if id, ok := original[fill.FillID]; ok {
+				state.Report.Outcome = "repeated"
+				state.Report.OriginalInputID = &id
+				state.Fills = []event.StateFill{}
+			} else {
+				original[fill.FillID] = fill.InputID
+			}
+			return state, nil
 		})
 	}
 	if _, ok := h.(journal.AccountStateWriter); ok != r.enabled {

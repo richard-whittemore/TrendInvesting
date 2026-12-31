@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -142,19 +145,23 @@ type redeliveryPlan struct {
 	dual       bool
 }
 
+func (p *redeliveryPlan) secondClearance(t *testing.T) operator.Record {
+	var clearance event.RebalanceClearedPayload
+	startCheck(t, event.DecodeStrict(p.clearance.Payload, &clearance))
+	clearance.AsOf = clearance.AsOf.Add(time.Second)
+	record, err := operator.RebalanceCleared(clearance)
+	startCheck(t, err)
+	return record
+}
+
 // extend advances only the independent, unwrapped handler. Probes never
 // enter this history or spend input or output numbers (ADR 0030 §1).
 func (p *redeliveryPlan) extend(t *testing.T, id string, pending bool) {
 	sent := uint64(len(p.inputs) + 1)
 	at := p.inputs[sent-2].EventTime.Add(time.Minute)
 	if pending {
-		var clearance event.RebalanceClearedPayload
-		startCheck(t, event.DecodeStrict(p.clearance.Payload, &clearance))
-		clearance.AsOf = clearance.AsOf.Add(time.Second)
-		record, err := operator.RebalanceCleared(clearance)
-		startCheck(t, err)
-		p.second = record
-		op := record.Envelope(sent, p.comp.strategyVersion, p.comp.configurationHash)
+		p.second = p.secondClearance(t)
+		op := p.second.Envelope(sent, p.comp.strategyVersion, p.comp.configurationHash)
 		transfers, err := event.DecodeFlexLedger([]byte(ledgerRecord("T2")))
 		startCheck(t, err)
 		if len(transfers) != 1 || transfers[0].ID != "ibkr-flex:T2" {
@@ -219,7 +226,7 @@ type redeliverySend func(*testing.T, event.Envelope, []byte, uint64) []byte
 
 // The original input fixes reply bytes. Only progress on a refusal
 // depends on which allowed sequence was requested (ADR 0027 §4).
-func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, first []byte) {
+func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, first []byte, resumed bool) {
 	q := p.target
 	r := p.original[q.at-1]
 	repeat := func(t *testing.T, seq uint64) {
@@ -256,7 +263,14 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 	}
 	sequence("below", s-1)
 	for n := s + 1; n < a; n++ {
-		sequence("interior", n)
+		// Only the open run remembers the sent number. After resume
+		// the preceding operator and Flex inputs bound the possible
+		// numbers (docs/manual/engine.md, "After a crash").
+		if resumed {
+			t.Run("repeat/interior", func(t *testing.T) { repeat(t, n) })
+		} else {
+			sequence("interior", n)
+		}
 	}
 	sequence("above", a+1)
 	if next != a+1 {
@@ -271,7 +285,7 @@ func (p *redeliveryPlan) probe(t *testing.T, send redeliverySend, next uint64, f
 			for _, pos := range []string{"next", "recorded"} {
 				t.Run("conflict/content/prelude/"+id+"/"+pos, func(t *testing.T) {
 					in := p.requests[len(p.requests)-1].sent
-					in.ID = prelude.ID
+					in.ID, in.Sequence = prelude.ID, next
 					if pos == "recorded" {
 						in.Sequence = prelude.Sequence
 					}
@@ -577,4 +591,189 @@ func validateDualClose(t *testing.T, in event.Envelope) {
 	startCheck(t, json.Unmarshal(in.Payload, &calendar))
 	startCheck(t, closePayload.Validate())
 	startCheck(t, calendar.Validate())
+}
+
+// TestStateRedeliveryAfterResume checks that a replayed group answers
+// repeats and conflicts without another Apply, state or write (ADR 0027
+// §§4–5 and ADR 0030 §1).
+func TestStateRedeliveryAfterResume(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		setup                 func(*testing.T, *replyPlan)
+		sent, applied, stored uint64
+	}{
+		{"boost_dry", boostRelease, 6, 6, 6},
+		{"operator_flex", shiftedRelease, 5, 7, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: firstFixture(t, "boost", "config")}}
+			p.comp = p.compose(t)
+			p.inputs = []event.Envelope{p.comp.configEnvelope}
+			tc.setup(t, p.replyPlan)
+			p.freeze(t)
+			p.checkNumbers(t, tc.sent, tc.applied, 2, tc.stored)
+			p.checkResume(t)
+		})
+	}
+}
+
+func (p *redeliveryPlan) checkResume(t *testing.T) {
+	p.target = p.requests[len(p.requests)-1]
+
+	first := &replyProbe{plan: p.replyPlan, enabled: true}
+	o := p.isolated(t)
+	if p.clearance.ID != "" {
+		o.logPath, o.cashLedger = instanceDirs(t, "joint")
+		o.operatorDir = filepath.Join(t.TempDir(), "operator")
+		makeOperatorInbox(t, o.operatorDir)
+	}
+	frames := first.direct(t, o, false)
+	first.check(t, o, false)
+	reply := frames[len(frames)-1]
+	startCheck(t, frameMismatch(p.target.frame, reply))
+	source := readFile(t, o.logPath)
+	recovery := readStart(t, source, false, false)
+
+	r := p.writerRun(t)
+	r.want = p.predicted(t, true)
+	if p.clearance.ID != "" {
+		r.opts.resumePath = o.logPath
+		r.opts.logPath = filepath.Join(filepath.Dir(o.logPath), "run-2.log")
+		r.opts.cashLedger = o.cashLedger
+		// A restarted engine is pointed at the same operator inbox, so the
+		// first clearance's record and its notes stay beside the second.
+		r.opts.operatorDir = o.operatorDir
+		p.second = p.secondClearance(t)
+	}
+	firstInbox := inboxFiles(t, r.opts.operatorDir)
+	r.withGuard(t, &recovery, func(t *testing.T) {
+		startCheck(t, resumeRun(t.Context(), r.engine, r.rec, recovery))
+		// Resume delivers nothing again (ADR 0027 §4): the first
+		// clearance's record and notes are as the first run left them.
+		if !maps.Equal(firstInbox, inboxFiles(t, r.opts.operatorDir)) {
+			t.Fatal("resume changed the first run's operator inbox")
+		}
+		r.queueSecond(t)
+		before := r.evidence(t)
+		if !bytes.Equal(before.raw, source) || before.groups[len(before.groups)-1].Sent != 0 {
+			t.Fatal("resume must reproduce the original log without a sent sequence")
+		}
+		p.probe(t, func(t *testing.T, in event.Envelope, want []byte, next uint64) []byte {
+			t.Helper()
+			got := r.exchange(t, in, nil, next)
+			startCheck(t, frameMismatch(want, got))
+			before.unchanged(t, r.evidence(t), in)
+			return got
+		}, before.next, reply, true)
+	})
+	r.check(t, r.opts, false)
+}
+
+// TestStateRepeatedExecution compares the handler's books with a run
+// without the repeat, independently of the builder's report (ADR 0019,
+// ADR 0026 point 2 and ADR 0030 §2).
+func TestStateRepeatedExecution(t *testing.T) {
+	for _, strategy := range []string{"boost", "momentum"} {
+		t.Run(strategy, func(t *testing.T) {
+			c, order := fsReleased(t, strategy, false)
+			one := event.QuantityUnits(order.QuantityScale)
+			if order.Quantity <= one {
+				t.Fatal("need a partial fill")
+			}
+			at := c.last().EventTime.Add(time.Minute)
+			c.fill(t, order, "part", one, at)
+			first := c.last()
+			c.fill(t, order, "rest", order.Quantity-one, at.Add(time.Minute))
+			// The unwrapped handler sees each execution once. Compare after
+			// the remainder, when both handlers have closed the buy and only
+			// actual spending counts against the budget (ADR 0026, point 2).
+			once := c.comp.handler
+			startCheck(t, armApproval(once, &c.approval))
+			for _, in := range fsCopy(c.inputs) {
+				_, err := once.Apply(t.Context(), in)
+				startCheck(t, err)
+			}
+
+			repeat := first
+			repeat.ID = "fill:repeat"
+			repeat.Sequence++
+			c.inputs = slices.Insert(c.inputs, len(c.inputs)-1, repeat)
+			c.inputs[len(c.inputs)-1].Sequence++
+			c.fill(t, order, "extra", one, at.Add(2*time.Minute))
+
+			p := &redeliveryPlan{replyPlan: &replyPlan{startFixture: c.startFixture}, fill: c}
+			r := p.writerRun(t)
+			r.sink.recordOnly = true
+			r.withGuard(t, nil, func(t *testing.T) {
+				for _, in := range c.inputs[:first.Sequence-1] {
+					_, err := r.engine.Apply(t.Context(), in)
+					startCheck(t, err)
+				}
+				for _, in := range c.inputs[first.Sequence-1:] {
+					reason := ""
+					if in.ID == "fill:extra" {
+						reason = fmt.Sprintf("targetweight: execution.fill fill:extra: risklimit: fill execution:extra takes order %s past its %s shares",
+							order.ClientOrderID, event.FormatQuantity(order.Quantity, order.QuantityScale))
+						if strategy == "momentum" {
+							reason = fmt.Sprintf("targetweight: execution.fill fill:extra reports on order %s, which is already terminal", order.ClientOrderID)
+						}
+					}
+					frame := r.exchange(t, in, nil, in.Sequence+1)
+					if err := frameMismatch(expectedFrame(t, in, in.Sequence, nil, reason), frame); err != nil {
+						t.Fatalf("%s: %v", in.ID, err)
+					}
+					if in.ID == "fill:rest" && !reflect.DeepEqual(r.Handler, once) {
+						t.Fatal("handler state (including books and buy budget) differs after the remainder from the run without the repeat")
+					}
+				}
+			})
+			startCheck(t, r.defect)
+			recorded := r.snapshot(t, journal.Committed{})
+			if len(recorded.groups) != len(c.inputs) {
+				t.Fatalf("got %d groups, want %d", len(recorded.groups), len(c.inputs))
+			}
+			for _, in := range c.inputs[first.Sequence-1:] {
+				group := recorded.groups[in.Sequence-1]
+				compareStartEnvelope(t, group.Input, in)
+				if !group.WritesAccountState || len(group.Decisions) == 0 {
+					t.Fatalf("missing state for %s", in.ID)
+				}
+				last := group.Decisions[len(group.Decisions)-1]
+				s, err := event.DecodeAccountState(last.Payload, last.SchemaVersion)
+				startCheck(t, err)
+				if last.Type != event.AccountStateEventType || s.InputID != in.ID || s.InputSequence != in.Sequence {
+					t.Fatalf("wrong state for %s", in.ID)
+				}
+				if in.ID != repeat.ID {
+					c.checkFill(t, in, s, []string{order.ClientOrderID})
+					continue
+				}
+				report := s.Report
+				if report == nil || report.Outcome != "repeated" || !slices.Equal(report.ClientOrderIDs, []string{order.ClientOrderID}) ||
+					report.OriginalInputID == nil || *report.OriginalInputID != first.ID ||
+					report.ExecutionID == nil || *report.ExecutionID != "execution:part" || len(s.Fills) != 0 {
+					t.Fatalf("want repeat of %s without credit, got %+v, fills %+v", first.ID, report, s.Fills)
+				}
+			}
+		})
+	}
+}
+
+// inboxFiles reads every file in an operator inbox and its notes folder;
+// an empty path (no operator inbox) reads nothing.
+func inboxFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	if dir == "" {
+		return files
+	}
+	for _, d := range []string{dir, operatorNotesDir(dir)} {
+		entries, err := os.ReadDir(d)
+		startCheck(t, err)
+		for _, e := range entries {
+			path := filepath.Join(d, e.Name())
+			files[path] = string(readFile(t, path))
+		}
+	}
+	return files
 }

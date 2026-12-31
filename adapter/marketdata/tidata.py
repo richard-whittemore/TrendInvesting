@@ -1142,6 +1142,12 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             continue
         except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
+        except sectors.RefusedRecording as e:
+            # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
+            # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job
+            # for the IRAs").
+            raise Refused("the sector recording of {} is refused: {}; this stops the job for a person: {}".format(
+                session, e, _owner_stop("keep the sector recording as it is"))) from None
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return

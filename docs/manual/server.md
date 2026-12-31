@@ -489,7 +489,7 @@ Two things it never does. It never stops or starts an engine. And nothing is eve
 
 **Release state.** Before an install or rollback, `ti-release` checks `current` and `previous` in `/opt/trend-investing/releases/`. Each file that exists must be a readable, regular file with one line naming a release tag or `initial` (the build installed by hand). Each named build folder that exists must be a real directory. The move lists `moved` and `moved.next` and the `installing` mark, if present, must be regular files that can be read to the end, and `.engine-before/pending`, if present, must be a regular file. `.engine-before` and the engine snapshot `.engine-before/initial`, if present, must be real directories, never symbolic links, because an unfinished `--engine` install puts the engine back from that snapshot. No entry directly in `releases/` may be a symbolic link, whatever its name, even one made only of newlines (the refusal shows such a name escaped, for example `\n`). A first install saves the programs in `bin/` as `initial` only when `current`, `previous`, `installing` and `moved` are all absent and there is no `initial/` or release-tag folder.
 
-For malformed or inconsistent state, the run stops with the programs, records and saved builds unchanged, unless the row below says otherwise. `sudo ti-release --status` names the problem and still exits zero. `ti-release --installed` writes the reason to standard error and still prints one line per program on standard output, with every tag `unknown`.
+For malformed or inconsistent state, the run stops with the programs, records and saved builds unchanged, except after `could not write <path>.new`, which can come after the programs were replaced (its row below says what to check). `sudo ti-release --status` names the problem and still exits zero. `ti-release --installed` writes the reason to standard error and still prints one line per program on standard output, with every tag `unknown`.
 
 | What you see | What to check |
 | --- | --- |
@@ -2478,9 +2478,10 @@ If the reporter cannot save the outage start, it pages without the ten-minute
 grace or any duration set in `TI_ESCALATE_AFTER`. The default `session`
 setting still waits for a nearby session. Restart windows, maintenance holds
 and scheduled IBKR quiet periods still apply. If a scheduled window is
-removed or a reset wait ends early, the delay still counts from the end
-the reporter saved for that hold, so Pushover can wait up to the delay past
-the old end. This is a known limitation.
+removed or a reset wait ends early, the reporter moves the saved end time
+back to the first check that finds the hold has ended, and a
+`TI_ESCALATE_AFTER` duration counts afresh from that check. Detection grace,
+the default `session` setting and any later window or hold still apply.
 
 If the reporter cannot save the first restart baseline or replace a
 missing, invalid or reset count, the firing fails with the

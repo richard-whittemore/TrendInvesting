@@ -20,6 +20,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+import connection
 import outbox_guard
 import test_loop as loop_fixtures
 import test_margin_reading as margin
@@ -40,7 +41,6 @@ from orders import AccountNotNamed
 from test_delivery import RUN, SPY_CON_ID
 from test_loop import SUMMARY, Ids
 from scenario_harness import close_id
-from test_scenarios import ScenarioTest
 from urgent_snapshot import CLAIM_SUFFIX, PLANNED, episode
 
 ny, WEDNESDAY = margin.ny, margin.WEDNESDAY
@@ -301,6 +301,35 @@ class ExtraSnapshotTests(unittest.TestCase):
         snap, = self.full()
         self.assertEqual([o["broker_order_id"] for o in snap["payload"]["open_orders"]], ["order:12:7"])
         self.assertTrue(loop.ready())
+
+    def test_the_last_list_must_be_quiet_before_the_urgent_snapshot_is_sent(self):
+        """An unrelated callback neither ends nor restarts the list's quiet wait (ADR 0019, one cutoff)."""
+        loop = self.started()
+        self.withheld_only(loop)
+        conn = loop.conn
+        resync, get = conn.resync_open_orders, conn.inbox.get
+        quiet = min(connection.VOLUNTEER_QUIET, conn.config.request_timeout)
+
+        def settle():
+            deadline = self.clock() + quiet
+
+            def wake(timeout):
+                self.assertEqual(self.full(), [])
+                self.assertLess(self.clock(), deadline)
+                self.assertAlmostEqual(timeout, deadline - self.clock())
+                self.clock.now = deadline - 0.001 if self.clock() < deadline - 0.001 else deadline + 0.001
+                self.fake.callbacks.managed_accounts(ACCOUNT)
+                return get(0)
+
+            with mock.patch.object(conn.inbox, "get", wake):
+                result = resync()
+            self.assertGreater(self.clock(), deadline)
+            return result
+
+        with mock.patch.object(conn, "resync_open_orders", side_effect=settle) as settled:
+            loop.step()
+        settled.assert_called_once_with()
+        self.assertEqual((len(self.full()), len(self.planned())), (1, 1))
 
     def test_a_link_lost_while_pumped_quiet_after_the_last_list_sends_no_urgent_snapshot(self):
         # ADR 0019 (one cutoff): the link going while the last list's late messages are awaited voids the reading.
@@ -1105,7 +1134,7 @@ class EpisodeTests(unittest.TestCase):
             self.assertEqual(episode(self.opened() + [snap]).answered, answered)
 
 
-class RealEngineTests(ScenarioTest):
+class RealEngineTests(margin.MarginScenarioTest):
     """The adapter's start command and the real engine, built here, on one clock (docs/manual/scenario-tests.md)."""
 
     def test_an_urgent_reading_sells_within_the_session_and_the_next_close_is_still_decided(self):
@@ -1120,15 +1149,8 @@ class RealEngineTests(ScenarioTest):
         s.gateway.marks = {SPY_CON_ID: 650.0}
         s.gateway.summary = [(a, t, str(round({"NetLiquidation": net, "ExcessLiquidity": net / 10}.get(t, Decimal(v)), 2)), c)
                              for a, t, v, c in healthy]
-        steps = [0]
-
-        def until():
-            steps[0] += 1
-            if steps[0] == 30:
-                s.clock.set(ny(monday, 10))
-            return bool(s.gateway.placed) and s.outbox_empty() and steps[0] > 200
         snapshots = len(s.of(BROKER_SNAPSHOT_TYPE))
-        self.assertEqual(s.adapter(until), 0, s.log_tail())
+        self.read_ticks([(ny(monday, 10), s.gateway.summary)], sale=True)
         urgent = s.of(MARGIN_READING_TYPE)[0]
         self.assertEqual([(d["type"], d["payload"].get("level") or d["payload"].get("reason"))
                           for d in s.decisions(urgent["id"])],
@@ -1172,14 +1194,7 @@ class RealEngineTests(ScenarioTest):
                     s.gateway.summary = [(a, t, str(round({"NetLiquidation": net, "ExcessLiquidity": net / 10}.get(
                         t, Decimal(v)), 2)), c) for a, t, v, c in s.gateway.summary]
                 s.at(tuesday, 9, 59)
-                steps = [0]
-
-                def until():
-                    steps[0] += 1
-                    if steps[0] == 30:
-                        s.clock.set(ny(tuesday, 10))
-                    return steps[0] > 200 and s.outbox_empty()
-                self.assertEqual(s.adapter(until), 0, s.log_tail())
+                self.read_ticks([(ny(tuesday, 10), s.gateway.summary)], sale=urgent)
                 self.assertEqual(len(s.gateway.placed), int(urgent))
                 placed = list(s.gateway.placed)
                 s.at(tuesday, 11)

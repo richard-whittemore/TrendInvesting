@@ -163,6 +163,64 @@ func TestStateRecordingUnmarkedFailure(t *testing.T) {
 	newStateRun(t, steps, true, intact).commit(t, steps, intact)
 }
 
+// A typed failure on the opening configuration that names that input
+// commits with neither a mark nor a state (ADR 0030 §3).
+func TestStateRecordingOpeningFailureMatching(t *testing.T) {
+	steps := stateSteps(t, "unmarked_error_with_prefix")[:1]
+	first := &steps[0]
+	first.err = stateFailure(t, event.ProcessingFailedError{InputID: first.in.ID, InputType: first.in.Type, Err: errors.New("synthetic failure")})
+	newStateRun(t, steps, true, intact).commit(t, steps, intact)
+}
+
+// Even without a mark, every processing failure must describe this
+// input. The emitted decisions alone still match on resume (ADR 0030 §§1, 3–4).
+func TestStateRecordingUnmarkedFailureIdentity(t *testing.T) {
+	for _, name := range []string{"bar_id", "bar_joined_type", "bar_conflict", "opening_id"} {
+		t.Run(name, func(t *testing.T) {
+			steps := unmarkedFailureSteps(t)
+			if name == "opening_id" {
+				steps = steps[:1]
+			}
+			step := &steps[len(steps)-1]
+			in := step.in
+			source := newStateRun(t, steps, true, intact)
+			source.commit(t, steps, intact)
+			recorded := source.Entries()
+			start := len(recorded) - 1 - len(step.prefix)
+			prior, group := recorded[:start], recorded[start:]
+
+			wrong := event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: errors.New("synthetic failure")}
+			switch name {
+			case "bar_joined_type":
+				wrong.InputType = event.SessionClosedEventType
+			case "bar_conflict":
+				wrong.Refused = true
+			case "bar_id", "opening_id":
+				wrong.InputID += "-other"
+			}
+			failure := stateFailure(t, wrong)
+			want := fmt.Sprintf("journal: event %s at input %d has type %s but the processing failure names %s of type %s",
+				in.ID, in.Sequence, in.Type, wrong.InputID, wrong.InputType)
+			if wrong.Refused {
+				want = fmt.Sprintf("journal: event %s at input %d has conflicting processing failure Refused flags", in.ID, in.Sequence)
+			}
+			// checkStateCause checks the first failure, which still
+			// matches when a later failure in the join is wrong.
+			fault := intact
+			if wrong.InputID != in.ID {
+				step.err = failure
+				fault = wrongFailureInput
+			} else {
+				step.err = errors.Join(step.err, failure)
+			}
+			diagnostic := func(err error, _ string) bool {
+				return errors.Is(err, failure) && exactStateError(err, step.err, want)
+			}
+			source.checkRejectedEmissions(t, steps, fault, step.prefix, prior, group, matchingPrefix, diagnostic, want)
+		})
+	}
+}
+
 func TestStateRecordingNilWrapper(t *testing.T) {
 	for _, wrapper := range []error{(*journal.DurabilityError)(nil), (*journal.LogFailedError)(nil), (*journal.LogReadError)(nil)} {
 		t.Run(fmt.Sprintf("%T", wrapper), func(t *testing.T) {
