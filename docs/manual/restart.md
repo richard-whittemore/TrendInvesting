@@ -410,7 +410,9 @@ runbook has the template; the file must also hold the key `starting_book`,
   IBKR after your last change has filled and type the approval right
   after: its time is the book's cutoff. The cash is IBKR's `TotalCashValue` in USD, the currency the
   adapter reads IBKR's cash in; `operator approve` refuses another, and the
-  adapter never compares a book stated in one.
+  adapter never compares a book stated in one. The approval reader accepts
+  an explicit zero balance. It refuses a nonzero `total_cash` that rounds
+  to zero, both in an approval file and on replay.
 
 **A previous close whose total cash was not recorded** cannot be used by
 the adapter. When the previous log's latest `account.snapshot` input, whatever

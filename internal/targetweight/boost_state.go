@@ -73,6 +73,10 @@ func (h *Handler) boostOpeningApproval(r StateResult, standing event.StateStandi
 		missing = append(missing, errors.New("the Boost comparison bases require the earlier group identity"))
 	}
 	if book := approval.StartingBook; book != nil {
+		// Both bases compare like currencies (ADR 0019, docs/manual/ibkr-adapter.md, "The book basis").
+		if book.Currency != "USD" {
+			missing = append(missing, errors.New("the Boost comparison books require starting cash in USD"))
+		}
 		// A finite amount can still be IBKR's unset marker or subnormal.
 		// Keep explicit zero (docs/manual/ibkr-adapter.md, "The book basis",
 		// adapter/ibkr/values.py, is_unset_figure).

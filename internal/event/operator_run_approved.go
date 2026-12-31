@@ -675,6 +675,7 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 			return OperatorRunApprovedPayload{}, err
 		}
 	}
+	var rawCash json.RawMessage
 	if statesBook {
 		var book map[string]json.RawMessage
 		if err := json.Unmarshal(keys[startingBookKey], &book); err != nil {
@@ -690,6 +691,7 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		if len(missing) > 0 {
 			return OperatorRunApprovedPayload{}, fmt.Errorf("the approval states no %s; a starting book states its holdings, total cash and currency, none of them null", strings.Join(missing, ", "))
 		}
+		rawCash = book["total_cash"]
 	}
 	var incident map[string]json.RawMessage
 	if err := json.Unmarshal(keys["incident_in_force"], &incident); err != nil {
@@ -724,6 +726,16 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 	var p OperatorRunApprovedPayload
 	if err := DecodeStrict(raw, &p); err != nil {
 		return OperatorRunApprovedPayload{}, fmt.Errorf("decode the approval: %w", err)
+	}
+	// Only a stated zero is a zero balance (ADR 0019). Exponent digits
+	// do not count when checking the original JSON number for underflow.
+	if p.StartingBook != nil && p.StartingBook.TotalCash == 0 {
+		if i := bytes.IndexAny(rawCash, "eE"); i >= 0 {
+			rawCash = rawCash[:i]
+		}
+		if bytes.ContainsAny(rawCash, "123456789") {
+			return OperatorRunApprovedPayload{}, errors.New("the approval's starting_book.total_cash underflows to zero")
+		}
 	}
 	if err := p.ValidateSchema(schemaVersion); err != nil {
 		return OperatorRunApprovedPayload{}, err

@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
-func boostOpening(t *testing.T, armed bool) (*Handler, *stateWriter) {
+func newBoostOpening(t *testing.T, mode string) (*Handler, *stateWriter, event.Envelope) {
 	t.Helper()
 	raw, err := os.ReadFile("../../cmd/engine/testdata/boost-dry-run.json")
 	if err != nil {
@@ -23,15 +25,26 @@ func boostOpening(t *testing.T, armed bool) (*Handler, *stateWriter) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
+	cfg.Mode = mode
+	if mode == event.TradingModePaper {
+		cfg.AccountID = event.PaperAccountPrefix + "fixture"
+	}
 	h, err := New("boost/"+BoostRulesVersion+"+fixture", cfg, Options{DecideFrom: refusalAt})
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := WithAccountState(h, BoostState(h))
+	opening := reportOf(t, h, "config", event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), cfg)
+	opening.Source = "engine"
+	return h, w, opening
+}
+
+func boostOpening(t *testing.T, armed bool) (*Handler, *stateWriter) {
+	t.Helper()
+	h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
 	if armed {
 		w.AwaitApproval()
 	}
-	opening := reportOf(t, h, "config", event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), cfg)
 	if out, err := w.Apply(t.Context(), opening); err != nil || len(out) != 0 {
 		t.Fatalf("configuration: %d decisions, %v", len(out), err)
 	}
@@ -107,20 +120,69 @@ func TestBoostFirstState(t *testing.T) {
 	t.Run("refused", testBoostRefused)
 	t.Run("dry/bar", func(t *testing.T) {
 		h, w := boostOpening(t, false)
-		view := func(name string) event.PriceView {
-			return event.PriceView{View: name, Open: 100, High: 100, Low: 100, Close: 100, Volume: 1e6}
-		}
-		bar := event.CompletedBarAdjustedPayload{CompletedBarPayload: event.CompletedBarPayload{InstrumentID: h.cfg.Boost.InstrumentID, PeriodEnd: refusalAt,
-			SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
-			Adjusted: view(event.ViewAdjusted), AdjustedBase: "2024-12-31"}
-		in := reportOf(t, h, "bar", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
-		in.Sequence = 2
+		in := boostOpeningBar(t, h, h.cfg.Boost.InstrumentID)
 		out, err := w.Apply(t.Context(), in)
 		if err != nil || !h.started || h.approved || h.latched {
 			t.Fatalf("dry start: %v", err)
 		}
 		checkOpeningBooks(t, checkBoostStart(t, h, in, out, "dry"), nil)
 	})
+}
+
+func boostOpeningBar(t *testing.T, h *Handler, instrument string) event.Envelope {
+	t.Helper()
+	view := func(name string) event.PriceView {
+		return event.PriceView{View: name, Open: 100, High: 100, Low: 100, Close: 100, Volume: 1e6}
+	}
+	bar := event.CompletedBarAdjustedPayload{CompletedBarPayload: event.CompletedBarPayload{InstrumentID: instrument, PeriodEnd: refusalAt,
+		SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
+		Adjusted: view(event.ViewAdjusted), AdjustedBase: "2024-12-31"}
+	in := reportOf(t, h, "bar", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
+	in.Sequence = 2
+	return in
+}
+
+// Only a successful first bar in dry-run mode can start without approval
+// (ADR 0030 §§1–2). The recorder must leave only the configuration committed.
+func TestBoostDryOpeningRefused(t *testing.T) {
+	const reason = "unsupported Boost opening input or disposition"
+	for _, mode := range []string{event.TradingModeDryRun, event.TradingModePaper} {
+		t.Run(mode, func(t *testing.T) {
+			h, w, opening := newBoostOpening(t, mode)
+			var buf durableLog
+			log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+			if _, err := rec.Apply(t.Context(), opening); err != nil {
+				t.Fatal(err)
+			}
+			before := buf.Len()
+			instrument := h.cfg.Boost.InstrumentID
+			if mode == event.TradingModeDryRun {
+				instrument = "OTHER"
+			}
+			in := boostOpeningBar(t, h, instrument)
+			var result StateResult
+			build := w.build
+			w.build = func(r StateResult) (event.AccountStatePayload, error) {
+				result = r
+				return build(r)
+			}
+			out, err := rec.Apply(t.Context(), in)
+			if result.ApprovalDisposition != "dry" || (result.Err != nil) != (mode == event.TradingModeDryRun) {
+				t.Fatalf("unexpected disposition %q or bar result %v", result.ApprovalDisposition, result.Err)
+			}
+			if s, err := w.build(result); err == nil || !strings.Contains(err.Error(), reason) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+				t.Errorf("builder returned state or missed refusal %q: %v", reason, err)
+			}
+			checkNoBoostStart(t, w, in, out, err, reason)
+			if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || buf.Len() != before {
+				t.Error("bar must fail before commit")
+			}
+		})
+	}
 }
 
 func checkNoBoostStart(t *testing.T, w *stateWriter, in event.Envelope, out []event.Envelope, err error, reason string) {
@@ -293,6 +355,24 @@ func testBoostOpeningBook(t *testing.T) {
 	}
 }
 
+// Both comparisons require the account's exact currency (ADR 0019,
+// docs/manual/ibkr-adapter.md, "The book basis").
+func TestBoostOpeningCurrency(t *testing.T) {
+	for _, currency := range []string{"EUR", "usd"} {
+		t.Run(currency, func(t *testing.T) {
+			h, w := boostOpening(t, true)
+			a := boostApproval(h, "first_holdings")
+			a.StartingBook.Currency = currency
+			in := boostApprovalInput(t, h, a)
+			out, err := w.Apply(t.Context(), in)
+			if !h.approved {
+				t.Fatalf("approval did not reach the builder as accepted: %v", err)
+			}
+			checkNoBoostStart(t, w, in, out, err, "the Boost comparison books require starting cash in USD")
+		})
+	}
+}
+
 // Match the adapter's readable range (docs/manual/ibkr-adapter.md,
 // "The book basis", adapter/ibkr/values.py, is_unset_figure).
 func TestBoostOpeningCash(t *testing.T) {
@@ -424,13 +504,16 @@ func TestBoostStandingPart(t *testing.T) {
 func TestBoostOpeningResult(t *testing.T) {
 	for _, tc := range []struct{ fault, reason string }{
 		{"control", ""},
+		{"foreign_hash", "accepted approval does not match this Boost handler"},
 		{"foreign_book", "accepted approval does not match this Boost handler"},
+		{"absent_latch", "accepted approval does not match this Boost handler"},
 		{"different_latch", "accepted approval does not match this Boost handler"},
 		{"broken_payload", "decode the approval"},
 		{"wrong_disposition", "unsupported Boost opening input or disposition"},
 		{"unexpected_decision", "unsupported Boost opening state"},
 		{"wrong_count", "rejection count disagrees with its order history"},
 		{"prior_switch", "cannot state switch or reading evidence"},
+		{"broker_and_alarm", "cannot state switch or reading evidence"},
 		{"watched", "cannot state order history"},
 		{"undecided", "cannot state order history"},
 		{"rejected", "cannot state order history"},
@@ -444,8 +527,15 @@ func TestBoostOpeningResult(t *testing.T) {
 			}
 			r := StateResult{Opening: w.opening, Input: in, ApprovalDisposition: "accepted"}
 			switch tc.fault {
+			case "foreign_hash":
+				r.Input.ConfigurationHash = event.HashPayload([]byte("foreign"))
 			case "foreign_book":
 				a.AccountID = "other"
+				r.Input = boostApprovalInput(t, h, a)
+			case "absent_latch":
+				// Only an IRA approval can omit the latch (ADR 0026 point 5).
+				a.Boost.Latched = nil
+				a.Momentum = &event.MomentumStateInForce{}
 				r.Input = boostApprovalInput(t, h, a)
 			case "different_latch":
 				r.Input = boostApprovalInput(t, h, boostApproval(h, "fresh_with_book_latched"))
@@ -460,6 +550,26 @@ func TestBoostOpeningResult(t *testing.T) {
 			case "prior_switch":
 				if err := h.gate.SetKillSwitch("off", event.KillSwitchPayload{AccountID: a.AccountID, AsOf: refusalAt, Operator: "owner", Detail: "off"}); err != nil {
 					t.Fatal(err)
+				}
+			case "broker_and_alarm":
+				obs, err := h.gate.ObserveBroker("reading", event.BrokerSnapshotPayload{
+					AccountID: a.AccountID, AsOf: refusalAt, NetLiquidation: 10000, ExcessLiquidity: 100,
+					Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}, Unreadable: []string{},
+				})
+				if err != nil || !obs.Urgent {
+					t.Fatalf("expected an urgent margin alarm, got %+v, %v", obs, err)
+				}
+				// Each piece of evidence alone rules out a fresh gate (ADR 0030 §2).
+				g := h.gate.StandingSnapshot()
+				for field, one := range map[string]risklimit.StandingSnapshot{
+					"broker":      {Broker: g.Broker, AlarmLevel: event.MarginAlarmClear},
+					"broker_id":   {BrokerID: g.BrokerID, AlarmLevel: event.MarginAlarmClear},
+					"alarm_level": {AlarmLevel: g.AlarmLevel},
+					"alarm_id":    {AlarmID: g.AlarmID, AlarmLevel: event.MarginAlarmClear},
+				} {
+					if _, err := boostOpeningStanding(one); err == nil || !strings.Contains(err.Error(), tc.reason) {
+						t.Errorf("%s alone: want refusal containing %q, got %v", field, tc.reason, err)
+					}
 				}
 			case "watched":
 				h.watch = &watched{order: event.OrderReleasedPayload{ClientOrderID: "watched"}}
