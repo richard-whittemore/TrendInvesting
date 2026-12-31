@@ -670,7 +670,8 @@ package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**:
-a shard that takes more than 12 minutes prints a warning and still passes,
+a shard that takes more than 12 minutes prints a warning in its job's log
+(no annotation; the check stays green) and still passes,
 and one that takes more than 14 minutes fails (supervisor decision
 2026-12-31 12:35Z). The 20-minute `go test` timeout is unchanged. The fail
 line is to come down to 12 minutes once the rebalance holds for three runs
@@ -681,7 +682,7 @@ share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). It checks the budget
 after Go exits and reports Go's output and exit status for failed tests.
-With or without `--times`, and with an empty timing file, the same lines
+With or without `--times`, and with a timing file of `{}`, the same lines
 apply. If a passing shard took more than 12 minutes, the runner prints a
 warning and writes the profile and manifest as usual. If it took more
 than 14 minutes, the runner fails before writing them. Both messages give
