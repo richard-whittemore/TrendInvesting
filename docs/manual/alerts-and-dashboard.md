@@ -2032,11 +2032,44 @@ the alert resolves:
 - a broken history that is whole again, a restored-log alert whose folder
   no longer holds a newer log, an incomplete-read page whose adapter record
   is gone (the read completed), and an unreadable-record notice whose record
-  can be read again close their issues at the end of the firing that finds
-  them so, so the same fault arising again opens a new issue that notifies
-  you. The reporter saves each such close as pending, without spending a
-  try, before it saves that the fault has ended and before it asks GitHub
-  to close the issue, so a GitHub set aside (a refused repeat count, or
+  can be read again are closed at the very end of the firing that finds
+  them so, after every page, and only once the reporter has flushed its
+  state folder to disk, so the same fault arising again opens a new issue
+  that notifies you. A save whose folder flush failed has already replaced
+  the state file, so a close a later firing finds pending in that file is
+  trusted only after the flush. The flush comes after every delivery
+  attempt of the firing, so it delays none of the pages that firing sends.
+  If it fails, no issue of these four kinds is closed at that firing (the
+  reporter's log says "no forgotten issue closed"; with no GitHub channel,
+  or nothing to close, it says only that the state folder could not be
+  flushed to disk), no close try is spent, the firing fails, and a later
+  firing closes them. A known gap: a folder that cannot be flushed also
+  fails the save of the host clock record (`host-clock.json` sits beside
+  the state file by default), and today a clock check whose save fails
+  sends no clock-drift page at that firing, so on such a disk a failing
+  clock may not page. What still shows it: the firing fails; the reporter's
+  failure hook (`OnFailure=`) pages under the usual maintenance and paging
+  rules, so a [maintenance window](#maintenance-windows) can hold that
+  page; and the reporter that owns the outside heartbeat (Boost's; the
+  others run with `TI_HEARTBEAT=off`) sends no ping at a failed firing, so
+  Healthchecks pages only once its grace has passed. Another instance's
+  failure shows only through its own failure hook.
+  Only these four kinds
+  wait for this flush; the other closes in this section do not yet. A
+  known limit, not a guarantee: when the power is cut after a failed
+  flush, or when every save fails before the rename, the ended fault's
+  delivery records may survive (a later firing's save that works can still
+  make the forget stick before the cut). The same alert coming back before
+  a firing sees the fault end may then get no new message from the
+  reporter at all: these four kinds are sent once and not repeated, so a
+  return under the old key counts as already delivered ("may": whether the
+  new incident takes the old one's key varies by kind). Any emergency
+  still sounding on the phone is the old incident's, not a reminder from
+  the reporter. Its issue stays open, since no close
+  was made. A disk that misreports a flush can still lose the rename
+  (server.md, "What can still undo a correction"). The reporter saves
+  each such close as pending, without spending a try, before it saves
+  that the fault has ended and before it asks GitHub to close the issue, so a GitHub set aside (a refused repeat count, or
   its token or settings missing) or a firing stopped part way cannot lose
   it. A history break whose kind changes saves the earlier kind's close the
   same way. That the fault has ended is saved before any close too, even

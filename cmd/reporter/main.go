@@ -649,16 +649,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err := closeAcknowledged(senders, alerts, seen); err != nil {
 		failures = append(failures, err)
 	}
-	// A forgotten alert closes its issue, so its next incident is a new one.
-	// No issue is closed while the save before the closes has failed: a stop
-	// after such a close would leave the fault's phone records on disk beside
-	// a closed issue, and its return would reach no one (alerts-and-dashboard.md,
-	// "How an issue closes").
-	if closesUnsaved {
-		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no issue is closed at this firing; a later firing closes them")
-	} else if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
-		failures = append(failures, err)
-	}
 	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
@@ -755,6 +745,29 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	failures = append(failures, cancelAsideReceipts(senders, asideKeys, seen, now())...)
+	// A forgotten alert closes its issue, so its next incident is a new one.
+	// The closes come after every delivery attempt of the firing, so the
+	// flush before them delays no delivery attempt (ADR 0019, "Alerting").
+	// No issue is closed while the save before the closes has failed, nor
+	// until the state folder is flushed: a save whose folder flush failed has
+	// already replaced the file, so a close loaded from it may stand on no
+	// flushed save. A power cut after such a close would leave the fault's
+	// phone records on disk beside a closed issue, and its return would
+	// reach no one. A flush that fails fails the firing and spends no close
+	// try; a later firing closes them (alerts-and-dashboard.md, "How an
+	// issue closes"; server.md, "What can still undo a correction").
+	if closesUnsaved {
+		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
+	} else if err := syncDir(*statePath); err != nil {
+		failures = append(failures, err)
+		if closesDue(senders, forgotten, superseded, seen, repeats) {
+			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
+		} else {
+			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk at the end of the firing")
+		}
+	} else if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
+		failures = append(failures, err)
+	}
 	if err := record(); err != nil {
 		failures = append(failures, err)
 	}

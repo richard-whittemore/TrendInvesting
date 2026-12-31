@@ -1083,6 +1083,34 @@ rewrites the log byte for byte and rebuilds the identity from the
 recorded approval bytes, including an approval whose keys arrived in
 another order.
 
+The writer gives the handler its own copy of the input's bytes, as the
+recorder gives the writer, so a handler or wrapper that edits its
+argument in place cannot change what the builder states. For each input
+the writer also hands the handler a fresh, private note, in memory only,
+in which the handler names itself when it moves from unapproved to
+approved with no error during that call. The note ends when the writer's
+call returns, so a saved result or context cannot authorize an opening
+later. Nothing outside the engine's own package can write the note,
+and it adds nothing to the log. The opening builder states the books
+only if the note names exactly one handler, the one it is bound to.
+Otherwise it stops before commit with "this Boost handler did not accept
+this approval in this Apply". Tests check a wrapper that sends the
+approval to another handler, drops or reuses an earlier call's context,
+lets two handlers accept in either order, or returns acceptance without
+calling the handler, a handler approved earlier that accepts another
+input in the call, and a builder bound to a handler that accepted the
+same input outside the writer. A Momentum handler, like a Boost one,
+returns the same records and errors with or without the note. A replay
+makes a fresh note for each call, so a committed opening still resumes
+byte for byte.
+
+One case is a known limit (ADR 0030 §1): a wrapper that embeds the bound
+handler can send the honest approval to another handler under a context
+of its own and the recorded approval to the bound handler under the
+writer's. The note then names the bound handler alone and the opening
+commits the recorded approval's book. The note cannot check how a
+wrapper delegates; that is settled before the first reader.
+
 A refused approval leaves both comparisons empty.
 
 Only the configuration remains for replay if the builder stops before
@@ -1096,6 +1124,9 @@ builder also stops in these cases.
 - The dry bar or accepted approval has a different configuration hash
   or strategy version from this run. The build must match too.
 - The accepted approval names a source other than the engine.
+- An approval this builder's handler did not accept in this Apply: the
+  writer's note for the call names no handler, another handler, or more
+  than one.
 - The risk gate already took a margin reading, even if the alarm stayed clear.
 - The starting book's `currency` differs from `USD`, even in case.
 - Starting cash is [IBKR's unset marker of either sign or a nonzero
@@ -1673,6 +1704,8 @@ checking that each order ID is a string. In each case the engine records
 no clearance and leaves the next instruction pending without a note.
 The log reads cleanly to its previous commit.
 
+### Apply error inspection
+
 With account-state checks enabled, every processing failure must name
 the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
@@ -1689,17 +1722,35 @@ account-state checks. A nil `*ProcessingFailedError`, a nil journal error
 wrapper or a `LogReadError` with no cause stops recording. The recorder
 also stops if a branch contains a cycle, exceeds 64 errors along one
 path, or panics during unwrapping, formatting or matching. The recorder
-allows up to 1024 errors in the whole tree. If the same error appears
-more than once, the recorder inspects it each time and counts each
-occurrence toward that limit. Every slot in a list of causes counts,
-an empty one included. It reports a diagnostic in place of a
+allows up to 1024 errors in the whole tree. Each occurrence counts,
+including every slot in a list of causes, even an empty slot. The
+recorder inspects a repeated error each time until one of its methods
+panics. It skips that error on later visits, including in the outer
+handler's error on resume. It reports a diagnostic in place of a
 typed nil, a cycle or a branch past a limit, and keeps other causes it
-can inspect safely. An error can pass once and panic the next time, so
-once any error panics or cannot be unwrapped the recorder keeps no
-error at all, only the diagnostics. On resume, once the handler's error
-or the recorder's own failure holds such an error, or the recorder's
-own Apply met one, the other is not kept either: resume returns only the
-first difference and the diagnostics, and stops for a person.
+can inspect safely.
+
+An error can pass once and panic the next time. After a panic or a
+failed unwrap, the recorder discards the entire handler error, including
+its other causes. If this happens during Apply or either inspection on
+resume, replay discards the errors from both the inner and outer
+handlers and stops for a person. It reports the first difference from
+the log and keeps the recorder's own diagnostics, including a failed
+flush, the position of a bad stamp or an earlier inspection limit.
+After a panic, a write or flush failure keeps its recorded message
+but drops any custom error supplied by the writer. If reinspection
+runs out of room for the original diagnostics, replay keeps the
+recorder's complete report in place of the partial error tree.
+
+Replay reports a recorder failure once even if the outer handler
+wraps it several times. It also reports independent problems. For
+example, a nil processing failure still appears alongside a matcher
+that panicked. To recognize shared errors, replay uses Go equality
+only. An error that equality cannot compare, such as a slice, has no
+known identity. Replay stops on it before calling any of its methods,
+in the recorder's Apply, the outer handler's error and the writer's
+cause alike. The recorder refuses such an input before committing its
+group.
 
 None of these failures releases decisions. The group stays out of the
 durable log unless a decision also fails to stamp and the recorder runs

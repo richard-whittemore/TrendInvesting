@@ -383,7 +383,9 @@ or name the exact text of a set-aside entry that no earlier line for
 that input has named under any run. Either alone is enough. For example,
 a new report from IBKR can add a second line while a report on the first
 line is still queued. The retry removes both reports and lists only the
-new one on the second line. An unchanged retry adds no line.
+new one on the second line. An unchanged retry adds no line. For an
+input that is one of IBKR's reports, a second line is to be refused
+("A retry for a report", below; designed, not built yet).
 
 If the final check just before removal finds a change or cannot read the
 file, the command reports **“input … is settled”** even though it exits
@@ -410,6 +412,104 @@ The adapter must be able to read both `.handover` and `.handover.decisions`
 at startup. It can replace read-only files in its writable directory, but
 if it cannot read either record it stops. Never edit or delete the records
 to get past a stop.
+
+### A retry for a report: what a settlement may write (designed 2026-12-31, not built yet)
+
+These rules are designed and not built: until they are, the commands do
+what the paragraphs above say. Each only adds a refusal. None lets through
+anything refused today, and none changes an order, a size, an amount or a
+setting (ADR 0025, note of 2026-12-31). A *report* here is IBKR's word on
+an order as the adapter records it: a status report
+(`execution.order.lifecycle`) or a fill (`execution.fill`).
+
+1. **How a report is known.** A report has two names, each with one use.
+   Its input ID (`id`) names the report itself. Its client order ID
+   (`client_order_id`: `tw-` then letters, digits and hyphens, the engine's
+   name for the order) names the order it is on; every status report and
+   every fill carries one. The settlement never tells a report's order by
+   IBKR's order number (`order:<client>:<number>` in a status report's
+   `order_id`), because a fill does not carry it; but the adapter's report
+   journal keeps each order's latest status by that number, so its form is
+   checked too. A report is refused if its client order ID is missing, not
+   text, empty, has a space at either end or is not of that form, or, for a
+   status report, if its `order_id` is not of that form or its number is 0
+   or less, or above 2147483647 (the adapter sends order IDs 1 to
+   2147483647). `resolve --run-ended` refuses such a report
+   wherever it finds one (the pending file, the outbox or `.run-ended`),
+   and a start stops on one in `.run-ended`.
+2. **Every queued copy must match what it is a copy of.** Before writing
+   anything, the first settlement and every retry compare each outbox entry
+   under the ID of the waiting input, of an input in `.run-ended`, or of an
+   entry a settlement lists, with the input or listed entry it is a copy of.
+   Under an input's ID the
+   comparison is the drain's (above): the source, ID, type, schema version,
+   event time and payload equal as JSON, each value's type included, and a
+   market-data copy by the warm-up rule. Under a listed ID it is the whole
+   entry. Any difference refuses, with nothing set aside, recorded, struck
+   or cleared. Today the first settlement and every retry strike the
+   outbox's copy of the waiting input unseen, and an entry under another settlement's ID is left
+   for the drain to stop on.
+3. **A retry for a report adds nothing.** Once `.run-ended` holds a line for
+   the waiting input and that input is a report, a retry writes no new line.
+   It may only finish what the stop left: strike the waiting input's copy,
+   the entries that line lists and each queued entry whose exact text that
+   line names as set aside, after rule 2's check, and clear the pending
+   file. A retry that would list a new entry or name a new set-aside
+   text refuses, changing nothing. A retry for any other input is as today.
+4. **A report is settled on one line only.** If `.run-ended` holds one
+   report's input ID as the input of more than one line, the file itself is
+   refused wherever it is read. Every start stops before any status is
+   taken from it or anything is sent, with no command run, and every relay
+   command that reads it refuses, changing nothing. The check is in the
+   adapter's reading of the file, not in a command, because every start
+   reads the file, and a repeated line replays the report's older status
+   after a later one: an order cancelled at IBKR would read as still
+   working. Rule 3 means no build that has it writes such a file, but an
+   earlier build may have, and an earlier build also accepts a line rule 1
+   refuses. So before each build that adds rule 1's or rule 4's check to the
+   `.run-ended` reader is installed, the server's `.run-ended` files are
+   read, read-only, for a repeat and for any report rule 1 refuses; if one
+   holds either, the install waits for the owner. If rules 1 and 4 come in
+   different builds, the files are read again before the later one. Until
+   rule 4's check is installed, no start or command reports such a repeat
+   already in a file, and each start replays it. Whether the files should
+   also be read earlier than the first such build is an open point, not
+   decided.
+
+**Until these are built**, rerun `resolve --run-ended` for a report input
+only straight after its stop, with no start of the adapter and no `retire`
+in between. If either happened and the input still waits, do not run the
+command again and do not start the adapter; if it is running, stop it.
+Keep the files as step 2 below says. Read the client order ID
+(`client_order_id` in the payload) in a copy of the pending file, check
+IBKR for it as step 4 below says, and give the developer what IBKR shows
+and when the command first stopped.
+
+**What to do when it refuses** (rules 1 to 4, or a start that stops on them):
+
+1. Leave the adapter stopped. Do not run the command again in the hope it
+   passes, and do not start the adapter to get past it.
+2. Keep every file in the adapter's folder as it is, among them the pending
+   file and its `.run`, `.run-ended`, `.outbox`, `.outbox.set-aside`,
+   `.refused`, `.held`, `.never-sent`, `.handover` and `.handover.decisions`
+   files, and the engine's logs. They are the evidence
+   of what happened (AGENTS.md rule 6). Never edit, empty, delete, move or
+   restore any of them to make a command pass. Copying one elsewhere to
+   read it is fine.
+3. Keep the message: the `refused:` line the command printed, or the stop
+   in the adapter's systemd journal (`journalctl -u` the adapter's unit).
+   It names the file, the input or entry ID and the field or line at fault.
+4. Find the order: read the client order ID (`client_order_id` in the
+   payload) in a copy of the entry the message names; for a rule 4 refusal,
+   that is the input on the lines at fault. Check IBKR for it: open orders,
+   today's executions and order history, by that ID (the order's
+   `orderRef`); if the entry has none, or the one it has is not of the form
+   rule 1 gives, check every open order and today's executions for the
+   account. Write down what IBKR shows. Place nothing and cancel nothing by
+   hand to make the files agree.
+5. Give the developer the message, what IBKR shows and when the stop came.
+   No command gets past these refusals: the developer compares the copies
+   with the engine's logs and IBKR, and the owner decides the way forward.
 
 ## Why
 

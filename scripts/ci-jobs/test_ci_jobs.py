@@ -126,6 +126,8 @@ def targets_run(job):
 # The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
 # them, is then refused without having to be recognised.
 SHARD_JOB_KEYS = ["name", "if", "strategy", "concurrency", "runs-on", "steps"]
+# A deploy shard also carries its timeout (docs/development.md, "Deploy shards").
+DEPLOY_SHARD_JOB_KEYS = ["name", "if", "strategy", "concurrency", "runs-on", "timeout-minutes", "steps"]
 SHARD_TEST_STEP = """      - name: Run the deploy tests
         run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
 
@@ -166,8 +168,8 @@ def deploy_targets(found):
     job = found["deploy-amd64-shard"]
     if gate != expected_deploy_gate():
         return set()
-    if (list(job) != SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})"
-            or job["if"] != FULL_SET):
+    if (list(job) != DEPLOY_SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})"
+            or job["if"] != FULL_SET or job["timeout-minutes"] != "25"):
         return set()
     if job["strategy"] != {"fail-fast": "false", "matrix": {"shard": list(SHARD_IDS)}}:
         return set()
@@ -810,9 +812,14 @@ class CIJobsTest(unittest.TestCase):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
 
     def test_only_the_build_shard_caches_go(self):
+        # The shard whose target runs test-build.sh is the one that builds Go (docs/development.md, "Deploy shards").
+        builds = [name for name, _, recipe in shard_rules(read_makefile(ROOT))
+                  if "\t./deploy/rehearsal/test-build.sh" in recipe]
+        self.assertEqual(len(builds), 1, builds)
+        shard = builds[0].removeprefix("deploy-test-")
         job = jobs(self.workflow)["deploy-amd64-shard"]
         self.assertEqual([step["with"]["cache"] for step in job["steps"] if "cache" in step.get("with", {})],
-                         ["${{ matrix.shard == 1 }}"])
+                         ["${{ matrix.shard == " + shard + " }}"])
 
     def check_summary(self, result, pages, passes):
         gate = jobs(self.workflow)["deploy-amd64"]
@@ -869,6 +876,51 @@ class CIJobsTest(unittest.TestCase):
                           [{"total_count": 8, "jobs": [*shards, {"conclusion": "success"}]}]):
             with self.subTest(malformed=malformed):
                 self.check_summary("success", malformed, False)
+
+    def test_a_deploy_shard_over_its_budget_is_reported_and_passes(self):
+        # Over 12 minutes warns and stays green (docs/development.md, "Deploy shards").
+        gate = jobs(self.workflow)["deploy-amd64"]
+        command = gate["steps"][-1]["run"]
+        start = "2026-12-31T10:00:00Z"
+        ends = {"1": "2026-12-31T10:19:54Z", "7": "2026-12-31T10:12:01Z", "3": "2026-12-31T10:12:00Z"}
+        shards = [{"name": f"deploy-amd64-shard ({n})", "status": "completed", "conclusion": "success",
+                   "started_at": start, "completed_at": ends.get(n, "2026-12-31T10:05:00Z")} for n in SHARD_IDS]
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "deploy-jobs.json").write_text(json.dumps([{"total_count": 7, "jobs": shards}]))
+            run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
+                                 env=dict(os.environ, SHARDS_RESULT="success", RUNNER_TEMP=folder))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "::warning::deploy shard 1 took 19.9m (budget 12m): rebalance the deploy-test targets in the "
+            "Makefile or split the slow release section",
+            "::warning::deploy shard 7 took 12.1m (budget 12m): rebalance the deploy-test targets in the "
+            "Makefile or split the slow release section"])
+
+    def test_a_deploy_shard_without_its_times_is_reported_and_passes(self):
+        # A job the API gives no usable times cannot be checked against the budget (docs/development.md,
+        # "Deploy shards"); the check says so rather than passing it silently.
+        command = jobs(self.workflow)["deploy-amd64"]["steps"][-1]["run"]
+        shards = [{"name": f"deploy-amd64-shard ({n})", "status": "completed", "conclusion": "success",
+                   "started_at": "2026-12-31T10:00:00Z", "completed_at": "2026-12-31T10:05:00Z"} for n in SHARD_IDS]
+        del shards[1]["started_at"]
+        shards[4]["completed_at"] = None
+        # An end before the start is no usable time either; it must not pass as a negative duration.
+        shards[5]["completed_at"] = "2026-12-31T09:59:00Z"
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "deploy-jobs.json").write_text(json.dumps([{"total_count": 7, "jobs": shards}]))
+            run = subprocess.run(["sh", "-ec", command], cwd=ROOT, capture_output=True, text=True,
+                                 env=dict(os.environ, SHARDS_RESULT="success", RUNNER_TEMP=folder))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "::warning::deploy shard 2 has no usable start or end time, so its budget was not checked",
+            "::warning::deploy shard 5 has no usable start or end time, so its budget was not checked",
+            "::warning::deploy shard 6 has no usable start or end time, so its budget was not checked"])
+
+    def test_a_deploy_shard_times_out(self):
+        job = jobs(self.workflow)["deploy-amd64-shard"]
+        self.assertEqual(job["timeout-minutes"], "25")
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "    timeout-minutes: 25\n", "")),
+                         set(SHARDS))
 
     def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
         # go-arm64 runs the same suite on the shorter fixture.

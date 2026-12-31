@@ -662,7 +662,9 @@ states differently is recorded again as a numbered restatement
 latest value counts; a restatement to zero is a reversal, so the dividend
 then counts as nothing, and a reversal IBKR posts as a row of its own is one
 more record that nets the first to zero. A row dated before the New York day
-you approved the first run is not written.
+you approved the first run is not written. An amount is kept exact as a cost's
+is ("Amounts are kept exact", below): a row whose amount the file cannot hold
+exactly sets the dividends aside, nothing written.
 
 The dividends file keeps **its own period**, as the costs ledger does
 (`dividends.jsonl.coverage.json`), so it never has a hole. Its first reading
@@ -708,19 +710,25 @@ that the saved query's Cash Transactions section exports **Symbol** ("What
 you set up once", step 1), then adding `--dividends` to the `ti-flex@`
 unit's command, after that engine is in.
 
-**The engine's side (the decoder built 2026-12-16, not connected).** The
-engine's code has a strict decoder for the dividends file
-(`internal/event/flex_dividends.go`). It reads each row as its own record,
-the dividend and the tax withheld from it apart, and refuses the whole file,
-naming the line, when one line is not as the reader writes it, when the last
-line is not whole (a reader stopped part way), or when a record's ID is
-written twice, with the same figure or another. A numbered restatement is
-read as its own record. **Nothing calls the decoder yet**: no program turns
-a record into the engine's journalled dividend, so a dividend is still a
-cash difference the engine cannot explain. How it does so is left open by
-ADR 0019 (amended 2026-12-12) and needs its own amendment first: the
-journalled dividend holds only a positive amount, so it cannot hold a
-withholding or a reversal on its own.
+**The engine's side (built, not connected).** The engine reads neither
+`dividends.jsonl` nor its status. The file decoder checks each row and
+refuses the whole file for a damaged or incomplete line, a duplicate ID
+or a restatement out of order. The mapping to `account.dividend` version 1
+keeps each signed row separate, including withholding, corrections and
+zero reversals. No running component delivers those inputs.
+
+Boost and Momentum still refuse **every** `account.dividend`. A malformed
+input gets the reason it failed validation. A valid one is also refused
+and never reaches reconciliation. Its cash remains unexplained, including
+when a pending difference is reconsidered. Leave `--dividends` off.
+
+Both decoders reject amounts that lose precision when read. The Python
+writer can lose digits before either check runs. Before enabling delivery,
+verify the writer preserves statement amounts and check precision against
+the first real dividend row at installation. Neither strategy changes
+rules version here. The upgrade that first accepts postings will change
+both. Follow [the full Boost installation checks](restart.md#what-the-approval-says)
+for that upgrade (ADR 0019, amended 2026-12-31).
 
 **The costs ledger.** Each commission, fee and broker-interest posting not
 already recorded becomes one cost (`account.cost`, version 1) in
@@ -834,6 +842,37 @@ unmatched commission, the total falls by that amount; for interest received, the
 net cost rises by it; a commission already counted on a fill still counts once,
 from the fill. A cost IBKR restates to an amount too large
 to record is not written: the costs are set aside with the transaction named.
+
+**Amounts are kept exact (built 2026-12-31).** The ledger writes each cost's
+amount as a number, and the engine reads that number back as its shortest
+decimal. The reader writes a cost, new or restated, only when that number is
+exactly IBKR's figure. An amount it cannot hold exactly is never rounded into
+another figure. Instead the costs are set aside with the transaction and IBKR's
+own digits named, and nothing is written. That covers a figure so small it would
+be written as 0 (`1e-400`), one with more places than the number carries
+(`1.0049999999999999`, which would be written the same as `1.005`), and one
+too large to record. The reader compares IBKR's figure with the one already
+recorded exactly, so `1.0050` is unchanged from a recorded `1.005`, and
+`1.0049999999999999` never is. Every amount that already fit is written byte
+for byte as before. The dividends file follows the same rule, and setting it
+aside leaves the dividends aside alone.
+
+A refused amount stays refused: each reading that holds the row sets the
+costs (or dividends) aside again, and the reason names IBKR's figure and, for a
+restatement, the recorded line ("recorded: ..."). The same happens to a line
+recorded before this rule was built from a figure that did not fit (it was
+written rounded, so IBKR's figure now reads as a restatement). While a row is
+refused, the reading records no new cost (or dividend) of that statement at all.
+No command clears a refused row, and what follows once its day leaves the
+statement's window is not yet decided: until it is, treat any such refusal as
+needing the developer.
+
+None is expected, since IBKR states these amounts to a few places. If you see
+one, don't edit the ledger (recorded evidence is never rewritten): report it as
+a defect, and treat the cash it leaves unexplained as in the row "A dividend,
+interest charge, fee or fill the journal has not recorded" ("What can go
+wrong").
+
 A row whose amount is not a number at all has the whole statement refused,
 deposits and withdrawals included ("What can go wrong"). The reporter and the dashboard count each cost once, at its
 latest value. The costs text counts every restatement line, so a cost restated

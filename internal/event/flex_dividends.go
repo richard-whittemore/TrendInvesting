@@ -90,21 +90,24 @@ type flexDividendLine struct {
 // CashAmount is a pointer so a missing amount is refused: read as 0, it
 // would turn a restatement into a reversal.
 type flexDividendLineRow struct {
-	Kind          string   `json:"kind"`
-	Posting       string   `json:"posting"`
-	Symbol        string   `json:"symbol"`
-	EffectiveAt   string   `json:"effective_at"`
-	CashAmount    *float64 `json:"cash_amount"`
-	Currency      string   `json:"currency"`
-	TransactionID string   `json:"transaction_id"`
+	Kind          string          `json:"kind"`
+	Posting       string          `json:"posting"`
+	Symbol        string          `json:"symbol"`
+	EffectiveAt   string          `json:"effective_at"`
+	CashAmount    *dividendAmount `json:"cash_amount"`
+	Currency      string          `json:"currency"`
+	TransactionID string          `json:"transaction_id"`
 }
 
 // DecodeFlexDividends reads the Flex reader's dividends file, raw, one
 // record a line in the file's order, each checked as the reader writes it
 // (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
 // what the reader never writes: a field stated twice is refused even when
-// both agree, and so are a time not in flexStampLayout and the first second
-// of the year 1, Go's zero time. A
+// both agree, and so are a time not in flexStampLayout, the first second
+// of the year 1, Go's zero time, and an amount whose stated decimal value
+// differs from the shortest round-trip decimal of the float64 it decodes to
+// (dividendAmount, DecimalRat, ADR 0019): 1.00 is read, 0.1000000000000000055
+// is refused. A
 // dividend and its withholding are two records, never netted here (ADR 0019,
 // amended 2026-12-12). A row's first record is under its own ID, and each
 // restatement after it is numbered in turn, so an ID written twice is refused
@@ -194,7 +197,7 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 	}
 	return FlexDividendRecord{ID: l.ID, Restatement: restatement, Row: FlexDividendRow{
 		Kind: p.Kind, Posting: p.Posting, Symbol: p.Symbol, EffectiveAt: effectiveAt,
-		CashAmount: *p.CashAmount, Currency: p.Currency, TransactionID: p.TransactionID,
+		CashAmount: float64(*p.CashAmount), Currency: p.Currency, TransactionID: p.TransactionID,
 	}}, nil
 }
 
@@ -233,8 +236,8 @@ func (p flexDividendLineRow) validate(restated bool) error {
 	switch {
 	case p.CashAmount == nil:
 		errs = append(errs, errors.New("it states no cash amount"))
-	case !isFinite(*p.CashAmount) || (*p.CashAmount == 0 && !restated):
-		errs = append(errs, fmt.Errorf("cash amount %v is not finite, or is 0 on a record that restates nothing", *p.CashAmount))
+	case *p.CashAmount == 0 && !restated:
+		errs = append(errs, fmt.Errorf("cash amount %v is 0 on a record that restates nothing", *p.CashAmount))
 	}
 	if !flexCurrency.MatchString(p.Currency) {
 		errs = append(errs, fmt.Errorf("currency %q is not three capital letters", p.Currency))

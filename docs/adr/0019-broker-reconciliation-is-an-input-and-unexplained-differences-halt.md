@@ -1,6 +1,6 @@
 # ADR 0019: Broker reconciliation is an input, and unexplained differences halt
 
-- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell; note 2026-12-25: a fresh run's approval reads every reconciliation group whole; note 2026-12-26 by the owner: a fill's own commission covers the restart chain's fills)
+- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch; note 2026-12-25: no incident sale beside any listed sell; note 2026-12-25: a fresh run's approval reads every reconciliation group whole; note 2026-12-26 by the owner: a fill's own commission covers the restart chain's fills; amended 2026-12-31: signed Flex dividend postings, still refused)
 - Date: 2026-09-17
 
 ## In plain English
@@ -1604,8 +1604,8 @@ schema version 1, kind `dividend`, never ADR 0024's `market.corporate-action`.
 It holds facts as IBKR states them, a row at a time, and so admits what ADR
 0024's journalled dividend does not (a negative amount, a restatement to
 zero, a symbol rather than an instrument ID, two rows at one instant on one
-symbol). The engine upgrade that reads the file maps these records to ADR
-0024's dividends; ADR 0024 is not changed by this amendment:
+symbol). The amendment of 2026-12-31 below specifies the separate
+engine input for these records. ADR 0024 still governs the backtest.
 
 - **One record per IBKR row.** A dividend's credit and the tax withheld from
   it are two records, each carrying `symbol` (the ticker IBKR names, not
@@ -1621,12 +1621,8 @@ symbol). The engine upgrade that reads the file maps these records to ADR
   records.** A dividend at or before the last applied to the instrument, and
   a dividend with nothing held, are refused by ADR 0024's reducer; a
   dividend and its withholding, or two dividends on one symbol and day,
-  share one `effective_at` here by design. How the engine upgrade turns one
-  symbol's records of one day into journalled dividends (one net dividend
-  per symbol and day, or otherwise), what a day netting to zero or below
-  becomes, how a symbol is mapped to an instrument ID, and what a record on
-  a symbol not held becomes, are left open for that upgrade's own amendment;
-  until it settles them the switch stays off.
+  share one `effective_at` here by design. The amendment of 2026-12-31
+  settles the four questions this left open.
 - **A symbol the account does not hold** is recorded all the same, and the
   reader names it in what it says: the reader cannot see the book, and a
   payment for something not held is evidence for the reconciliation, never
@@ -1686,11 +1682,66 @@ exactly as the amendment of 2026-12-04 states.
 
 What does not change: the costs ledger, its kinds and its readers; the cash
 ledger; the engine, its reconciliation and the target-weight rules version
-(no journal yet holds a dividend from the reader). The engine-side reader,
-which maps the records to `market.corporate-action` inputs (the open
-questions above) and lets a dividend and its withholding explain cash to the
-cent, is not part of this amendment and needs its own, with its
-rules-version move (ADR 0016).
+(no journal yet holds a dividend from the reader). The new input is
+specified below.
+
+## Amendment (2026-12-31, owner decision of 2026-12-17) — signed Flex dividend postings
+
+**One input per IBKR row.** The engine shape is `account.dividend`, schema
+version 1, from `ibkr-flex`. A dividend (including a payment in lieu) and
+its withholding are separate signed postings. Once counting is enabled,
+the day's change is simply the sum of the latest values of its rows in
+the account currency, including a zero or negative total. The symbol needs
+no mapping to an instrument. Cash counts even if the account no longer
+holds that symbol. A posting affects cash alone.
+
+**The recorded contract.** The payload is one UTF-8 JSON object with
+exactly six fields, each present once, spelled as shown and never null.
+Reject malformed text, including unpaired surrogate escapes, and any
+trailing data.
+
+- `posting` is `dividend` or `withholding-tax`. `symbol` and
+  `transaction_id` are nonempty, unpadded strings from the row.
+  The transaction ID cannot contain `:restated:`.
+- `amount` is the signed JSON number from `cash_amount`. `currency` is
+  three uppercase ASCII letters. The sign comes from the row. A valid
+  currency code authorizes no currency conversion.
+- `as_of` preserves `effective_at`. It is a nonzero RFC 3339 timestamp
+  with a valid offset and at most nine fractional digits. The envelope's
+  event time must name that same instant.
+- The first ID is `ibkr-flex:<transaction_id>` and its amount is nonzero.
+  Append `:restated:N` for a correction, with N a positive decimal integer
+  starting at 1, without leading zeros. Each successive correction replaces
+  that row's value. An explicit zero reverses it. Decoding checks the ID
+  spelling and binding. Checking the sequence requires a history of
+  accepted rows and belongs to the counting change.
+
+**Precision.** Both Go decoders require the exact rational value of the
+number token to equal the shortest round-trip decimal of its finite
+float64 value. Refuse an unparseable value or any loss of precision,
+including underflow to zero. This admits fractional cents and equivalent
+spellings such as `1.00` and `1e0`. The handler also checks that the
+amount fits a signed 64-bit count of cents under the existing rounding
+rule. Before delivery, check the Python writer's conversion from the
+statement decimal to float. A file cannot reveal digits lost before it
+was written. Verify precision against the first real Flex dividend row
+at installation.
+
+**Built, disconnected and still refused.** In slice 1 both Boost and
+Momentum strictly decode the input on dispatch and refuse it even if
+valid. Both leave the gate untouched, emit no refusal mark and count no
+cash. The normal approval checks still apply. No production path
+reads the file or delivers these inputs. The switch stays off.
+
+Under ADR 0016 neither rules version moves in slice 1. The diagnostic
+changes, but durable groups and decisions are byte-identical. Batch replay
+still stops at the dividend. With the same rules, shadow replay of a
+synthetic log containing one still fails for an unmatched refusal.
+Slice 2 must bump both versions when it first accepts dividends. An
+overflowing correction must never leave the old figure available as a
+complete explanation of either a direct or a pending cash difference.
+Follow the full [Boost rules-change installation procedure](../manual/restart.md#what-the-approval-says)
+for that upgrade.
 
 ## Amendment (2026-12-14, owner decision): an incomplete start-up or reconnect read waits and retries when no order is due
 

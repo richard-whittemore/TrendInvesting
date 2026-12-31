@@ -518,8 +518,8 @@ func crashSelect(names []string, listed map[string][]string, rest string) (map[s
 
 // TestStateCrashReplaySelections checks that the selections the tests above
 // run cover the reply and fill tables exactly once, that every selection key
-// has its own top-level test to run it, and that crashSelect rejects a bad
-// selection.
+// is in one table and has its own top-level test calling that table's helper,
+// and that crashSelect rejects a bad selection.
 func TestStateCrashReplaySelections(t *testing.T) {
 	if _, err := crashSelect(crashReplyNames(), crashReplyTests, "Boost"); err != nil {
 		t.Error(err)
@@ -531,22 +531,62 @@ func TestStateCrashReplaySelections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var funcs []string
+	// calls holds, for each top-level function, the names of the functions it
+	// calls anywhere in its body; direct holds those called as a statement of
+	// the body itself, so a call inside a closure or a branch is not direct.
+	calls := map[string][]string{}
+	direct := map[string][]string{}
 	for _, decl := range file.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
-			funcs = append(funcs, fn.Name.Name)
+			calls[fn.Name.Name] = []string{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+						calls[fn.Name.Name] = append(calls[fn.Name.Name], id.Name)
+					}
+				}
+				return true
+			})
+			for _, stmt := range fn.Body.List {
+				if expr, ok := stmt.(*ast.ExprStmt); ok {
+					if call, ok := expr.X.(*ast.CallExpr); ok {
+						if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+							direct[fn.Name.Name] = append(direct[fn.Name.Name], id.Name)
+						}
+					}
+				}
+			}
 		}
 	}
-	keys := []string{"Boost"}
+	count := func(names []string, want string) int {
+		n := 0
+		for _, name := range names {
+			if name == want {
+				n++
+			}
+		}
+		return n
+	}
+	// A key in two tables would run only the cases of the one its test's
+	// helper reads, so each key belongs to one table and its test calls that
+	// table's helper.
+	helper := map[string]string{"Boost": "crashReplies"}
 	for key := range crashReplyTests {
-		keys = append(keys, key)
+		helper[key] = "crashReplies"
 	}
 	for key := range crashFillTests {
-		keys = append(keys, key)
+		if _, ok := helper[key]; ok {
+			t.Errorf("crash case selection %s is in more than one table", key)
+		}
+		helper[key] = "crashMomentumFills"
 	}
-	for _, key := range keys {
-		if !slices.Contains(funcs, crashTestPrefix+key) {
+	for key, want := range helper {
+		got, ok := calls[crashTestPrefix+key]
+		switch {
+		case !ok:
 			t.Errorf("crash case selection %s has no test %s%s to run it", key, crashTestPrefix, key)
+		case count(got, want) != 1 || count(direct[crashTestPrefix+key], want) != 1:
+			t.Errorf("%s%s does not call %s exactly once, directly, for its selection", crashTestPrefix, key, want)
 		}
 	}
 	names := []string{"a", "b", "c"}
