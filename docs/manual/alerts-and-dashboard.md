@@ -2929,7 +2929,8 @@ read (GET or HEAD) is refused with "405 Method Not Allowed" and the text
 "read-only dashboard". Every request reads and checks the log afresh. If a log
 does not verify the page says "journal does not verify"; if it cannot be read
 for any other reason (missing, not readable, a record that fails its checks)
-it says "journal unavailable". Neither shows paths or figures. With several
+it says "journal unavailable", even when that reason's text, such as a
+record's ID, happens to contain the words "does not verify". Neither shows paths or figures. With several
 `-journal` files one bad file blanks the whole page, not just its section. An
 `-engine-dir` account's trouble shows on its own card, named for the folder
 ("<account>: journal unavailable", "<account>: journal does not verify", "no

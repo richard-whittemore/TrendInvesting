@@ -27,6 +27,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/maintenance"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
@@ -355,14 +356,15 @@ var errAbandoned = errors.New("the engine directory holds only abandoned starts"
 
 // reason says why a journal is not shown, without naming the server's paths.
 // A broken chain of runs never reaches it: the page shows it on the equity
-// card (load).
+// card (load). Only the reader's refusal of a file that does not verify is
+// named so (journalquery.ErrDoesNotVerify), never an error whose text says it.
 func reason(err error) string {
 	switch {
 	case errors.Is(err, errNoRun):
 		return "no run yet: the engine has not started a run"
 	case errors.Is(err, errAbandoned):
 		return "the engine started a run but recorded nothing past its header"
-	case strings.Contains(err.Error(), "does not verify"):
+	case errors.Is(err, journalquery.ErrDoesNotVerify):
 		return "journal does not verify"
 	}
 	return "journal unavailable"

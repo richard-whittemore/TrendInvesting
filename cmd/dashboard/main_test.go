@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -192,6 +193,28 @@ func TestDashboardRefusesAJournalThatDoesNotVerify(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), dir) {
 		t.Error("an error page must not leak the server's paths")
+	}
+}
+
+// TestReasonNamesOnlyAVerificationFailureAsOne: the page says a journal does
+// not verify only for the reader's own refusal of a file that does not
+// verify, however it is wrapped, never for another error whose text happens
+// to say so, such as one naming a record by its ID.
+func TestReasonNamesOnlyAVerificationFailureAsOne(t *testing.T) {
+	_, _, err := report.LoadEntries([]byte("garbage"))
+	if err == nil {
+		t.Fatal("garbage loaded")
+	}
+	if got := reason(fmt.Errorf("account: %w", err)); got != "journal does not verify" {
+		t.Errorf("a wrapped verification failure = %q", got)
+	}
+	unrelated := report.RefuseInputReconciliation([]journal.Record{{Kind: journal.KindInput,
+		Envelope: event.Envelope{Type: event.ReconciliationResultEventType, ID: "result: does not verify"}}})
+	if unrelated == nil {
+		t.Fatal("the reconciliation result recorded as an input was not refused")
+	}
+	if got := reason(unrelated); got != "journal unavailable" {
+		t.Errorf("an error naming a record %q = %q, want journal unavailable", unrelated, got)
 	}
 }
 
