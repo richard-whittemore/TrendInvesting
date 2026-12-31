@@ -522,6 +522,13 @@ def adapter_suites(makefile):
     return found
 
 
+def raw_change(path, status=b"M", old=b"100644", new=b"100644"):
+    """One git diff --raw --no-abbrev -z record (docs/development.md, "What CI runs")."""
+    before = (b"0" if old == b"000000" else b"a") * 40
+    after = (b"0" if new == b"000000" else b"b") * 40
+    return b":" + b" ".join((old, new, before, after, status)) + b"\0" + path + b"\0"
+
+
 class ChangedPathsTest(unittest.TestCase):
     """Check the step output against a NUL-delimited Git diff (docs/development.md, "What CI runs")."""
 
@@ -546,17 +553,25 @@ exit "$STATUS"
             self.assertEqual(run.stdout, f"docs_only={expected}\n")
             if event == "pull_request":
                 self.assertEqual(Path(folder, "args").read_text().strip(),
-                                 f"diff --no-renames --name-only -z {base}...{head} --")
+                                 f"diff --no-renames --raw --no-abbrev -z {base}...{head} --")
 
     def test_documentation_paths(self):
-        self.check_output("true", b"docs/manual/chart.svg\0docs/a.png\0docs/b.jpg\0some/notes.md\0README\0sub/README.md\0")
+        paths = (b"docs/manual/chart.svg", b"docs/a.png", b"docs/b.jpg", b"some/notes.md", b"README", b"sub/README.md")
+        self.check_output("true", b"".join(raw_change(path) for path in paths))
+
+    def test_only_regular_non_executable_files_on_each_side_qualify(self):
+        for mode in (b"100755", b"120000", b"160000"):
+            for status, old, new in ((b"A", b"000000", mode), (b"D", mode, b"000000"),
+                                     (b"M", mode, mode), (b"M", mode, b"100644"), (b"M", b"100644", mode)):
+                with self.subTest(status=status, old=old, new=new):
+                    self.check_output("false", raw_change(b"README.md", status, old, new))
 
     def test_program_inputs_and_readme_prefixes_require_the_full_set(self):
         for path in (b"cmd/triage/prompt.md", b"internal/pkg/spec.md", b"adapter/ibkr/README.md",
                      b"cmd/engine/README_arm64.s", b"README_arm64.s", b"sub/README.txt",
                      b"sub/README_extra.md", b"docs/README_old.md"):
             with self.subTest(path=path):
-                self.check_output("false", path + b"\0")
+                self.check_output("false", raw_change(path))
 
     def test_embed_directives_stay_in_trees_excluded_from_documentation(self):
         # Go embed patterns can select any descendant of their package directory
@@ -571,11 +586,12 @@ exit "$STATUS"
         for path in (b"testdata/golden.md", b"docs/testdata/image.svg", b"some/testdata/README",
                      b"docs/a.json", b"docs/a.yaml", b"docs/a.csv", b"docs/script", b"docs/README"):
             with self.subTest(path=path):
-                self.check_output("false", path + b"\0")
+                self.check_output("false", raw_change(path))
 
     def test_every_recorded_shadow_reference_requires_the_full_set(self):
         import changed_paths
-        fixtures = ROOT / "cmd/engine/testdata"
+        engine = ROOT / "cmd/engine"
+        fixtures = engine / "testdata"
         files = list((fixtures / "shadow-replay-declared").glob("*.json"))
         self.assertTrue(files)
         expected = fixtures / "shadow-replay/expected.json"
@@ -584,32 +600,48 @@ exit "$STATUS"
         references = {entry["reference"].split("#", 1)[0].encode()
                       for file in files for entry in json.loads(file.read_text())["declarations"]}
         self.assertTrue(references)
+        # Include inline declarations and quoted paths in source and tests
+        # (docs/development.md, "What CI runs"). The synthetic ADRs in
+        # shadow_test.go only belong to temporary candidate trees.
+        literal = re.compile(r'["`](docs/[^"`#\n]+\.md|[\w.-]+\.md(?=#))(?=[#"`])')
+        for source in engine.glob("*.go"):
+            for name in literal.findall(source.read_text()):
+                paths = [ROOT / name] if name.startswith("docs/") else (ROOT / "docs").rglob(name)
+                references.update(path.relative_to(ROOT).as_posix().encode() for path in paths if path.is_file())
         for path in references:
             with self.subTest(path=path):
-                self.check_output("false", path + b"\0")
                 self.assertIn(path, changed_paths.SHADOW_REFERENCES)
+                self.check_output("false", raw_change(path))
+
+    def test_arm64_manifest_directory_requires_the_full_set(self):
+        self.check_output("false", raw_change(b"arm64-manifests/README.md"))
 
     def test_any_code_or_workflow_requires_the_full_set(self):
         for path in (b"main.go", b"tools/a.py", b"run.sh", b"Makefile", b"go.mod",
                      b".github/workflows/ci.yml", b"docs-old/file", b"README-folder/file",
                      b"docs/example.go", b"README.sh", b"unknown"):
             with self.subTest(path=path):
-                self.check_output("false", b"CHANGELOG.md\0" + path + b"\0")
+                self.check_output("false", raw_change(b"CHANGELOG.md") + raw_change(path))
 
     def test_push_and_unknown_events_always_run_everything(self):
         for event in ("push", ""):
-            self.check_output("false", b"README.md\0", event=event)
+            self.check_output("false", raw_change(b"README.md"), event=event)
 
     def test_missing_or_ambiguous_diff_requires_the_full_set(self):
-        for data in (b"", b"\0", b"README.md", b"docs/a.md\0\0"):
+        record = raw_change(b"README.md")
+        for data in (b"", b"\0", b"README.md\0", record[:-1], record + b"\0", raw_change(b""),
+                     record + b"bad\0docs/a.md\0", raw_change(b"a.md", b"R100"), raw_change(b"a.md", b"T"),
+                     raw_change(b"a.md", b"A"), raw_change(b"a.md", b"D"), raw_change(b"a.md", old=b"000000"),
+                     record.replace(b"a" * 40, b"0" * 40), record.replace(b"b" * 40, b"xyz")):
             with self.subTest(data=data):
                 self.check_output("false", data)
-        self.check_output("false", b"README.md\0", status=1)
-        self.check_output("false", b"README.md\0", warning="multiple merge bases")
+        self.check_output("false", record, status=1)
+        self.check_output("false", record, warning="multiple merge bases")
 
     def test_rename_checks_both_paths_even_with_newlines(self):
-        self.check_output("false", b"src/old\nname.py\0docs/new.md\0")
-        self.check_output("true", b"old.md\0docs/new\nname.md\0")
+        added = raw_change(b"docs/new\nname.md", b"A", old=b"000000")
+        self.check_output("false", raw_change(b"src/old\nname.py", b"D", new=b"000000") + added)
+        self.check_output("true", raw_change(b"old.md", b"D", new=b"000000") + added)
 
 
 class CIJobsTest(unittest.TestCase):

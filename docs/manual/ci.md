@@ -25,10 +25,13 @@ also skips deploy. It runs the first three checks and `go (draft)`.
 
 Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
 `docs/`. A filename starting with `README` must be exactly `README.md`
-or, outside `docs/`, exactly `README`.
+or, outside `docs/`, exactly `README`. Each file must be a regular,
+non-executable file on each side of the change where it exists.
 The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
-any `testdata/` directory and files cited by recorded shadow-replay
-declarations (currently [engine](engine.md) and [Momentum](momentum.md)).
+`arm64-manifests/` and any `testdata/` directory. It also excludes the
+[engine](engine.md), [Momentum](momentum.md) and [shadow replay](shadow-replay.md)
+chapters that engine tests read, plus three runbooks whose paths the tests
+quote (`durable-log.md`, `first-dry-run-day.md` and `first-paper-order.md`).
 Both names of a moved file count. If any path falls outside these rules
 or the list is empty or uncertain, a ready pull request runs the full
 suite. Every push to `main` runs the full suite.

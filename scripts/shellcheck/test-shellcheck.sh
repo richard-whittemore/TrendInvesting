@@ -116,13 +116,12 @@ check_line=$(printf '%s\n' "$steps" | grep -n 'make check-main-ci' | head -n 1 |
 [ "$install_line" -lt "$check_line" ] \
   || fail "the go-amd64 job installs the verified shellcheck after the step that runs make check-main-ci"
 
-# A push to a pull request cancels the unfinished jobs of the head it replaced,
-# and marking a draft ready cancels its light-set jobs, which the ready run
-# repeats; a re-run keeps its event, so re-running an older run does the same
-# to the newer run, which only blocks the merge. No other event cancels a job:
-# a reopened pull request's jobs are for the same head, and they and a run on
-# main have groups of their own. A pull
-# request's groups are on the jobs and never on the whole workflow or on `go`:
+# Pushing to a pull request or marking a draft ready can cancel only
+# unfinished jobs that both runs start in the same concurrency group.
+# A re-run keeps its event, so re-running an older run can cancel matching
+# jobs in a newer run and block the merge. Reopened pull requests and runs
+# on main have groups of their own. A pull request's groups are on the jobs
+# and never on the whole workflow or on `go`:
 # `go` always runs, so a cancelled run would last until `go` got a runner, and
 # the new head's jobs would wait for it (docs/development.md, "Local checks").
 needed_jobs() {
