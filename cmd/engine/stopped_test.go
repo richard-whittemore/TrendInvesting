@@ -316,8 +316,9 @@ func TestADecisionThatStartsAfterTheStopRecordsNothing(t *testing.T) {
 	_, hash := testIdentity(t)
 	guard := &wireGuard{}
 	guard.close()
-	if _, _, ok, err := guard.answer(context.Background(), engine, recorder, adapterInput(t, "late", 1, hash), nil); ok || err == nil {
-		t.Fatalf("a late decision was answered: ok = %t, err = %v", ok, err)
+	decide := newDecider(guard, engine, recorder, "test", hash, nil)
+	if reply, err := decide(context.Background(), adapterInput(t, "late", 1, hash)); reply.ID != "" || err == nil {
+		t.Fatalf("a late decision was answered: reply = %q, err = %v", reply.ID, err)
 	}
 	if applied != 0 || len(recorder.Entries()) != 0 {
 		t.Fatalf("a late decision was applied %d time(s) and recorded %d entries, want none", applied, len(recorder.Entries()))

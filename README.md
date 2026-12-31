@@ -104,10 +104,16 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   Boost crash, repeating the request reproduces the original adapter
   reply byte for byte. The durable log still numbers every decision,
   including account states.
+  If the engine cannot number or encode the committed decisions for a first or
+  repeated reply, it refuses every later input before applying it.
   While the engine is still serving, the tests ask again immediately and
   after newer inputs. A matching request gets its saved decisions or
-  refusal without another log entry. In paper tests for both strategies,
-  repeating an accepted partial fill counts the execution only once.
+  refusal without another log entry. After a dry Boost restart, the
+  same close returns the same filtered reply even when operator and
+  Flex inputs shifted its number. A conflicting request is refused.
+  Neither writes another group. In paper tests for both strategies,
+  a repeated partial fill under a new input ID leaves the same books
+  as a single delivery, including Momentum's buy budget.
   A request that passes the source, type and run-identity checks and
   reuses a committed ID with different content or at a disallowed
   sequence gets only a conflict. Both repeats and conflicts leave pending
@@ -367,6 +373,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   IBKR for orders it may already have released. At startup an unreadable
   delivery record can stop the adapter before that warning. Check IBKR
   for any orders a pending input may have released even then.
+  If `.run-ended` names the ID of a pending input awaiting the current
+  run's reply, the adapter stops for a person before replaying that input.
+  Before replay, it checks the pending ID and every input and outbox ID
+  in `.run-ended` for lone surrogates that the engine would replace.
+  Whenever the drain chooses an outbox entry, it checks that entry's ID
+  and those settlement IDs, even with no input pending. Either check
+  stops the adapter if it finds a lone surrogate.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any
@@ -458,8 +471,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   cannot lock or read `unit-failures.json`: that page goes to every channel, routed
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   If the reporter cannot save a Gateway outage start, it skips grace and
-  any configured duration delay. If a quiet period ends early, the delay
-  still counts from the saved end of that period (a known limitation).
+  any configured duration delay. If a scheduled window is removed or a
+  reset wait ends early, the delay still counts from the end the reporter
+  saved for that hold (a known limitation).
   If the reporter cannot save the restart baseline, the check fails.
   [Check the Gateway unit by hand](docs/manual/server.md#the-gateway-is-logged-out)
   until saves work again. A page can repeat at every eligible check

@@ -208,7 +208,8 @@ from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pe
                           check_while_running)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
-                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, Outbox, OutboxInvalid, PendingInput,
+                   OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
+                   Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
                    _stated_twice, released_orders, released_quantity, run_logs)
@@ -563,6 +564,14 @@ def _stamp(at):
 
 def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
+
+
+def _engine_safe_id(ident):
+    """A nonempty ID the engine reads unchanged on replay or drain (docs/manual/redelivery.md, "What can go wrong").
+
+    Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
+    """
+    return _is_text(ident) and not any(0xD800 <= ord(c) <= 0xDFFF for c in ident)
 
 
 class CallbacksUnsettled(EngineUnavailable):
@@ -3098,14 +3107,31 @@ class AdapterLoop:
         Only this run's input is asked for again (ADR 0027, the restart
         model: a crash resumes the same run; any other restart is a fresh
         run): one an earlier run left stops the adapter for a person
-        (EarlierRunInput), and nothing of it is sent.
+        (EarlierRunInput), and nothing of it is sent. A settlement naming
+        this run's pending ID contradicts the replay even if the copies
+        match. Check every ID for lone surrogates before comparing them
+        (docs/manual/redelivery.md, "What can go wrong").
         """
+        def stop(reason):
+            raise HandoverRecordInvalid("{}: replay stopped. {} {}, {}".format(
+                reason, _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery), self.pending.run_path))
+
         waiting = self.pending.load()
         if waiting is None:
             return
+        input_id = waiting.get("id")
+        if not _engine_safe_id(input_id):
+            stop("pending input ID must be nonempty UTF-8 text")
         ended = earlier_run(self.pending, self._engine_log_path)
         if ended is not None:
             raise EarlierRunInput(ended, self._pending_path, self._engine_log_path)
+        settled = self.pending.run_ended()
+        settled_ids = [e["input"]["id"] for e in settled]
+        settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
+        if not all(_engine_safe_id(ident) for ident in settled_ids):
+            stop("ID in .run-ended is not valid UTF-8 text")
+        if input_id in settled_ids:
+            stop("input {} is in .run-ended".format(_shown_id(input_id)))
         self._exchange(waiting)
 
     def _exchange(self, envelope):
@@ -3143,8 +3169,13 @@ class AdapterLoop:
                     return
                 entry = _next_entry(entries)
                 settled = self.pending.run_ended()
-                if entry["id"] in {e["input"]["id"] for e in settled} | {o["id"] for e in settled
-                                                                        for o in e["outbox"]}:
+                settled_ids = [e["input"]["id"] for e in settled]
+                settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
+                if not _engine_safe_id(entry["id"]) or not all(_engine_safe_id(ident) for ident in settled_ids):
+                    check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                    raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
+                                        "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                if entry["id"] in settled_ids:
                     # Settled as left by an earlier run, or recorded behind
                     # an input so settled: never sent. An ordinary or batch
                     # entry under a settled input's ID is struck only when it
