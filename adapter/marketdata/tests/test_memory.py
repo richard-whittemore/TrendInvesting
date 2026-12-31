@@ -564,7 +564,8 @@ def traced(call):
 # two parsed pages, whatever the number of pages: the runs peaked at
 # 23.80 MB (plain) and 23.78 MB (one 429) for these 390,000 synthetic
 # dividends (a 50.3 MB recording). Holding every parsed page until the
-# write, as before 2026-12-31, peaked at 189.52 MB. About 40% headroom pins
+# write, as before 2026-12-31, peaked at 189.52 MB (figures in MB of 10^6
+# bytes). The 32 MiB budget, about 40% over the spooled peak, pins
 # the spooled cost while catching any return to holding the answer, which
 # grows with every page. A retry may add at most about one page.
 ACQUISITION_PAGES = 20

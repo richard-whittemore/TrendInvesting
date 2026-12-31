@@ -1027,6 +1027,15 @@ holding every page until the write, as before 2026-12-31, peaked at about
 190 MB. The temporary file is about the size of the recording, so the data
 directory's disk briefly holds both.
 
+The job keeps its own count and SHA-256 of what it wrote to the temporary
+file, and checks the file against them as it writes the recording. A file
+that has lost a row, gained one, had a value changed or ends partway through
+a row is refused as corrupt ("the row spool does not hold the rows added to
+it") and nothing is installed; the next run fetches the window again. A
+single row larger than the 1 MiB value limit (below) is refused exactly as
+it would be without the temporary file, with the same message, and is
+copied a piece at a time on the way, never held whole.
+
 **Time spent reading actions.** Each stream encoding makes two passes over
 each action recording, one to find the ids it needs and one to read their
 rows. Each pass counts the nesting once before streaming (below). On a
@@ -1138,13 +1147,13 @@ about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 
 (the two years from 2025-01-02), where before it grew with the history, to
 about 1.1 GB at only 150 sessions. The budget is 100 MB for the job.
 Fetching and recording 390,000 synthetic dividends (20 pages, 50.3 MB on
-disk) peaked above that budget at about 190 MB of Python memory because
-the job still holds all the parsed rows until the write and cannot yet save
-each page to disk as it arrives. Retrying the eleventh page after a 429
-gave the same peak, well within the extra page (10 MiB) the test allows.
-The peak grows with the answer, at about 3.7 times its size on disk, so
-fetching the server's two-year dividend recording (96 MB, above) would peak
-at roughly 350 MB of Python memory.
+disk) now peaks at about 24 MB of Python memory, with or without a 429
+retry of the eleventh page, because each page's rows are saved to disk as
+they arrive (above). Historical measurement: until 2026-12-31 the job held
+all the parsed rows until the write, and the same fetch peaked at about
+190 MB, above the budget, growing with the answer at about 3.7 times its
+size on disk (roughly 350 MB for the server's two-year dividend recording,
+96 MB, above).
 The 477 MB measured on the server on 2026-12-01 was before the job read those
 recordings a row at a time. The batch jobs are still the kernel's first
 victims when memory runs out ([the

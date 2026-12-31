@@ -156,24 +156,76 @@ class RowSpool:
     no newline). The file is in ``directory`` when it exists, on the
     recordings' own disk, else in the system's temporary directory; it has no
     name there once created (POSIX), so nothing is left behind if the job
-    dies. Use it as a context manager: on leaving, the file is closed, and
-    if that fails while another exception is leaving, that exception is
-    raised with a note, never the close failure."""
+    dies. The spool keeps its own count and SHA-256 of the bytes it wrote,
+    and write_spooled refuses (Corrupt, nothing installed) a spool whose file
+    no longer holds exactly those bytes, since a lost or altered row would
+    otherwise become a complete-looking recording (AGENTS.md rules 5 and 6).
+    Use it as a context manager: on leaving, the file is closed, and if that
+    fails while another exception is leaving, that exception is raised with
+    a note, never the close failure."""
 
     def __init__(self, directory):
         self._file = tempfile.TemporaryFile(dir=directory if os.path.isdir(directory) else None)
+        self._digest, self._count = hashlib.sha256(), 0
 
     def add(self, row):
-        """Spools one row; a row JSON cannot encode fails here, before anything is installed."""
-        self._file.write(canonical(row).encode())
+        """Spools one row, its canonical text encoded and written a piece at a
+        time so a large row is never held whole as text. A row JSON cannot
+        encode fails here, before anything is installed; the count and digest
+        cover only rows added whole, so its partial text fails the replay."""
+        digest = self._digest.copy()
+        for chunk in _CANONICAL.iterencode(row):
+            data = chunk.encode()
+            digest.update(data)
+            self._file.write(data)
+        digest.update(b"\n")
         self._file.write(b"\n")
+        self._digest, self._count = digest, self._count + 1
 
-    def lines(self):
-        """The spooled rows' canonical text, as bytes, in the order added."""
+    def replay(self, digest, f):
+        """Writes the spooled rows, in the order added, to ``f`` in the
+        recording file's form, separated as write separates them, feeding
+        their canonical text to ``digest``. A row whose canonical text is
+        within MAX_VALUE_BYTES is decoded once; a longer one, which the
+        recording's check refuses whatever else it holds, is copied a piece
+        at a time and never held whole. Raises Corrupt, before anything is
+        installed, unless the file holds exactly the rows added: the same
+        count and SHA-256, every row ending in its newline."""
         self._file.flush()
         self._file.seek(0)
-        for line in self._file:
-            yield line[:-1]
+        check, count = hashlib.sha256(), 0
+        try:
+            while line := self._file.readline(MAX_VALUE_BYTES + 1):
+                check.update(line)
+                if count:
+                    digest.update(b",")
+                    f.write(", ")
+                if line.endswith(b"\n"):
+                    digest.update(line[:-1])
+                    f.write(_FILE.encode(json.loads(line[:-1])))
+                elif len(line) <= MAX_VALUE_BYTES:
+                    raise Corrupt("the row spool does not hold the rows added to it: its last row has no "
+                                  "newline; nothing installed")
+                else:
+                    spaced = _Spaced()
+                    while not line.endswith(b"\n"):
+                        digest.update(line)
+                        for at in range(0, len(line), CHUNK):
+                            f.write(spaced.feed(line[at:at + CHUNK]))
+                        line = self._file.readline(CHUNK)
+                        if not line:
+                            raise Corrupt("the row spool does not hold the rows added to it: its last row has "
+                                          "no newline; nothing installed")
+                        check.update(line)
+                    digest.update(line[:-1])
+                    f.write(spaced.feed(line[:-1]))
+                count += 1
+        except (ValueError, RecursionError) as e:   # altered text; the digest check would refuse it too
+            raise Corrupt("the row spool does not hold the rows added to it: row {} is not canonical JSON ({}); "
+                          "nothing installed".format(count + 1, e)) from e
+        if count != self._count or check.digest() != self._digest.digest():
+            raise Corrupt("the row spool does not hold the rows added to it: {} rows read of {} added, or their "
+                          "bytes differ; nothing installed".format(count, self._count))
 
     def close(self):
         self._file.close()
@@ -191,14 +243,51 @@ class RowSpool:
         return False
 
 
+# Outside a string, canonical's text and the file's differ only in the
+# space after each comma and colon (json.dumps's default separators).
+_SEPARATOR = re.compile(r'[",:]')
+
+
+class _Spaced:
+    """Turns canonical's text into the recording file's, a piece at a time:
+    the same ASCII text with a space after each comma and colon outside
+    strings, as write's json.dump gives it. Keeps the string and escape state
+    between pieces."""
+
+    def __init__(self):
+        self.quoted = self.escaped = False
+
+    def feed(self, data):
+        text, out, pos, last = data.decode("ascii"), [], 0, 0
+        if self.escaped and text:   # the character after a backslash that ended the last piece
+            pos, self.escaped = 1, False
+        while pos < len(text):
+            match = (_STRING_STOP if self.quoted else _SEPARATOR).search(text, pos)
+            if match is None:
+                break
+            pos, char = match.end(), match.group()
+            if char == '"':
+                self.quoted = not self.quoted
+            elif char == "\\":
+                if pos < len(text):
+                    pos += 1
+                else:
+                    self.escaped = True
+            else:
+                out.append(text[last:pos] + " ")
+                last = pos
+        out.append(text[last:])
+        return "".join(out)
+
+
 def write_spooled(directory, header, key, spool):
     """Install the record ``header`` with ``spool``'s rows (a RowSpool) as
     its ``key`` list, byte for byte the file write would install for that
     record, digest included, and return its path (ADR 0018, as write). The
-    rows are re-read from the spool a line at a time: the canonical text
-    feeds the digest and each row is decoded once to write it in the file's
-    form. The spool is closed before the link, so a failure to close it
-    installs nothing."""
+    rows are re-read from the spool (RowSpool.replay): their canonical text
+    feeds the digest, and a spool that no longer holds the rows added to it
+    is refused before the link. The spool is closed before the link, so a
+    failure to close it installs nothing."""
     if key in header:
         raise ValueError("the header holds the {} the spool supplies".format(key))
     names = sorted([*header, key])
@@ -216,12 +305,7 @@ def write_spooled(directory, header, key, spool):
                 continue
             digest.update(b"[")
             f.write("[")
-            for i, line in enumerate(spool.lines()):
-                if i:
-                    digest.update(b",")
-                    f.write(", ")
-                digest.update(line)
-                f.write(_FILE.encode(json.loads(line)))
+            spool.replay(digest, f)
             digest.update(b"]")
             f.write("]")
         digest.update(b"}")

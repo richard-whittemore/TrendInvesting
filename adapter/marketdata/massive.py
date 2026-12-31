@@ -364,10 +364,10 @@ def iter_page_rows(path, pages, adjusted=None):
     """page_rows's rows a page at a time, from a list of pages or an iterator
     over them (Client.iter_pages), so a long answer is never held whole
     (manual, Market data, "Memory the data job needs"). The checks and their
-    order are page_rows's: each page's rows are yielded only once it and
-    the page after it (or the end of the chain) are checked, but a refusal can
-    still follow rows already yielded, so the caller uses none of them until
-    the iteration ends without one."""
+    order are page_rows's: each page's rows are yielded once that page is
+    checked and the page after it (or the end of the chain) is fetched, so a
+    refusal can still follow rows already yielded, and the caller uses none of
+    them until the iteration ends without one."""
     endpoint = _endpoint(path)
     if isinstance(pages, list):
         pages = iter(pages)
@@ -458,12 +458,14 @@ class Client:
 
     def iter_pages(self, path, params):
         """The pages of one paged answer, each requested once the one before
-        it is consumed. Refuses the whole answer, before yielding the page
-        that crosses it and before requesting another, once its pages'
-        summed raw size passes MAX_PAGED_BYTES or it reaches MAX_PAGES and
-        still points onward. The cap counts downloaded bytes; a caller that
-        keeps the parsed pages holds a few times more (manual, Market data,
-        Recording)."""
+        it is consumed. Refuses the whole answer once its pages' summed raw
+        size passes MAX_PAGED_BYTES, before yielding the page that crosses
+        it. A page that reaches MAX_PAGES and still points onward, or points
+        to a cursor already seen, is yielded, and the refusal comes when the
+        next page is asked for, before it is requested; so the caller uses no
+        page until the iteration ends without a refusal. The cap counts
+        downloaded bytes; a caller that keeps the parsed pages holds a few
+        times more (manual, Market data, Recording)."""
         endpoint = _endpoint(path)
         page, total = self._fetch(_request_url(path, params))
         count, seen = 1, set()
