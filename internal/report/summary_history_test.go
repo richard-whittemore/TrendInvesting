@@ -185,6 +185,38 @@ func TestARepeatedKeyBreakIsANewIncidentAtTheSameLink(t *testing.T) {
 	}
 }
 
+// TestAReconciliationInputBreakIsANewIncidentAtTheSameLink: an earlier log
+// refused for a reconciliation result recorded as an input shares its cause
+// with an ordinary unreadable one, but its remedy is the opposite (leave it,
+// never restore over it: AGENTS.md rule 6), so a break whose reason becomes
+// that refusal, or stops being it, is told afresh under its own key, apart
+// from the repeated-key break's too.
+func TestAReconciliationInputBreakIsANewIncidentAtTheSameLink(t *testing.T) {
+	unreadable := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read (torn line)"}
+	input := *unreadable
+	input.Reason = restart.ReconciliationInputReason + " (result:run1): no backup mends it"
+	repeats := *unreadable
+	repeats.Reason = restart.RepeatedKeyReason + " (line 2, at envelope)"
+	first := report.HistoryUnavailableAlert("joint", report.History{Broken: unreadable}, day(1))
+	later := report.HistoryUnavailableAlert("joint", report.History{Broken: &input}, day(2))
+	other := report.HistoryUnavailableAlert("joint", report.History{Broken: &repeats}, day(2))
+	if later.Key == first.Key || later.Key == other.Key {
+		t.Fatalf("the reconciliation-input break's key %q is the unreadable break's %q or the repeated key's %q", later.Key, first.Key, other.Key)
+	}
+	if !strings.HasPrefix(later.Key, report.HistoryUnavailableKeyPrefix("joint")) {
+		t.Fatalf("key %q does not begin with the account's prefix", later.Key)
+	}
+	if fresh := report.Fresh([]report.Alert{later}, map[string]bool{first.Key: true}); len(fresh) != 1 {
+		t.Fatalf("the reconciliation-input break after the unreadable one is not fresh: %+v", fresh)
+	}
+	if fresh := report.Fresh([]report.Alert{first}, map[string]bool{later.Key: true}); len(fresh) != 1 {
+		t.Fatalf("the unreadable break after the reconciliation-input one is not fresh: %+v", fresh)
+	}
+	if again := report.HistoryUnavailableAlert("joint", report.History{Broken: &input}, day(3)); again.Key != later.Key {
+		t.Fatalf("the same reconciliation-input break changed key: %q then %q", later.Key, again.Key)
+	}
+}
+
 // TestARepeatedKeyBreakGivesOnlyTheLeaveItRemedy: a break the chain tells
 // as an earlier log that repeats a key carries no restore advice at all, as
 // that log is evidence never restored over (AGENTS.md rule 6;
@@ -336,10 +368,11 @@ func TestHistoryUnavailableAtALogItselfNeverAdvisesARestore(t *testing.T) {
 // "The history across restarts").
 func TestHistoryUnavailableAlertWithdrawsTheEarlierKindAtItsLink(t *testing.T) {
 	for name, broken := range map[string]*restart.ChainError{
-		"unreadable":    {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read"},
-		"hash mismatch": {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseHashMismatch, Reason: "not the log approved"},
-		"at a log":      {Run: "run2.log", Cause: restart.CauseApproval, Reason: "two approvals"},
-		"repeats a key": {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason},
+		"unreadable":           {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read"},
+		"hash mismatch":        {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseHashMismatch, Reason: "not the log approved"},
+		"at a log":             {Run: "run2.log", Cause: restart.CauseApproval, Reason: "two approvals"},
+		"repeats a key":        {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason},
+		"reconciliation input": {Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.ReconciliationInputReason},
 	} {
 		body := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, day(1)).Body
 		if !strings.Contains(body, report.HistoryEarlierKindWithdrawn) {
@@ -349,8 +382,8 @@ func TestHistoryUnavailableAlertWithdrawsTheEarlierKindAtItsLink(t *testing.T) {
 			t.Errorf("%s: the body claims the close is done: %q", name, body)
 		}
 		restore := strings.Contains(body, "If an earlier alert for this link gave restore advice, that advice no longer applies: do not restore over this log")
-		if restore != restart.RepeatsKey(broken) {
-			t.Errorf("%s: the restore-advice sentence is there = %v, want %v", name, restore, restart.RepeatsKey(broken))
+		if want := restart.RepeatsKey(broken) || restart.RecordsReconciliationAsInput(broken); restore != want {
+			t.Errorf("%s: the restore-advice sentence is there = %v, want %v", name, restore, want)
 		}
 	}
 }
@@ -363,12 +396,13 @@ func TestHistorySupersededKeysAreTheLinksOtherKeysExactly(t *testing.T) {
 	u := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: "that log cannot be read"}
 	r := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.RepeatedKeyReason}
 	h := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseHashMismatch, Reason: "not the log approved"}
+	c := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.ReconciliationInputReason}
 	key := func(b *restart.ChainError) string {
 		return report.HistoryUnavailableAlert("joint", report.History{Broken: b}, day(1)).Key
 	}
-	for _, current := range []*restart.ChainError{u, r, h} {
+	for _, current := range []*restart.ChainError{u, r, h, c} {
 		keys := report.HistorySupersededKeys("joint", current)
-		for _, other := range []*restart.ChainError{u, r, h} {
+		for _, other := range []*restart.ChainError{u, r, h, c} {
 			want := other != current
 			if got := slices.Contains(keys, key(other)); got != want {
 				t.Errorf("current %s: superseded keys hold %s = %v, want %v", key(current), key(other), got, want)
@@ -379,8 +413,8 @@ func TestHistorySupersededKeysAreTheLinksOtherKeysExactly(t *testing.T) {
 				t.Errorf("current %s: %s is not at its link", key(current), k)
 			}
 		}
-		if len(keys) != 2*len(report.HistoryCauses)-1 {
-			t.Errorf("current %s: %d superseded keys, want %d", key(current), len(keys), 2*len(report.HistoryCauses)-1)
+		if len(keys) != 3*len(report.HistoryCauses)-1 {
+			t.Errorf("current %s: %d superseded keys, want %d", key(current), len(keys), 3*len(report.HistoryCauses)-1)
 		}
 	}
 }

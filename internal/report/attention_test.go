@@ -12,6 +12,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // declaredKinds are the values of every Kind constant the package declares,
@@ -251,6 +252,33 @@ func TestWhatToDoAboutAnyOtherKindIsWhatItsTitleSays(t *testing.T) {
 		a := report.Alert{Kind: k, NoAction: true, Title: "joint: reconciliation pending-cash-read (close:reconciliation:1)"}
 		if got, want := report.WhatToDoAbout(a), reconciliationLine; got != want || got != report.WhatToDo(a.Title) {
 			t.Errorf("%q: WhatToDoAbout = %q, want %q", k, got, want)
+		}
+	}
+}
+
+// TestWhatToDoAboutAReconciliationInputBreakSaysLeaveItNeverRestore: a break
+// at an earlier log refused for a reconciliation result recorded as an input
+// gets, after the every-alert opener, only the stop that leaves that log
+// exactly as it is, never its title's restore advice (AGENTS.md rule 6;
+// alerts-and-dashboard.md, "The history across restarts").
+func TestWhatToDoAboutAReconciliationInputBreakSaysLeaveItNeverRestore(t *testing.T) {
+	broken := &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable, Reason: restart.ReconciliationInputReason + " (result:run1)"}
+	a := report.HistoryUnavailableAlert("joint", report.History{Broken: broken}, time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+	opener, _, ok := strings.Cut(reconciliationLine, "; otherwise ")
+	if !ok {
+		t.Fatalf("reconciliationLine %q has no every-alert opener", reconciliationLine)
+	}
+	want := opener + "; otherwise the engine wrote the earlier log that way, so no backup mends it: leave it exactly as it is and stop for a person: never restore over it, edit, delete, resume, move or quarantine it (alerts and dashboard, \"The history across restarts\")."
+	got := report.WhatToDoAbout(a)
+	if got != want {
+		t.Errorf("WhatToDoAbout = %q, want %q", got, want)
+	}
+	if got == report.WhatToDo(a.Title) {
+		t.Errorf("WhatToDoAbout is the title's instruction %q", got)
+	}
+	for _, never := range []string{"otherwise restore", "from a backup", "rsync", "cp -p"} {
+		if strings.Contains(got, never) {
+			t.Errorf("WhatToDoAbout says %q: %q", never, got)
 		}
 	}
 }

@@ -172,6 +172,19 @@ type withheldError struct {
 func (w withheldError) Error() string { return w.message }
 func (w withheldError) Unwrap() error { return w.err }
 
+// ErrDoesNotVerify is matched, by errors.Is, by every refusal of a file
+// whose chain, commits or records do not verify (ADR 0017; ADR 0027), and by
+// no other error, so a reader names a verification failure by its type and
+// never by text a record could also hold (docs/manual/alerts-and-dashboard.md,
+// "The history across restarts").
+var ErrDoesNotVerify = errors.New("journalquery: the file does not verify")
+
+// unverifiedError is a withheldError refusing a file that does not verify.
+type unverifiedError struct{ withheldError }
+
+// Is matches ErrDoesNotVerify; the cause is still reached by Unwrap.
+func (unverifiedError) Is(target error) bool { return target == ErrDoesNotVerify }
+
 // Load verifies data as a journal and returns it. The chain is checked before
 // anything else is trusted, so a tampered or truncated-in-the-middle file is
 // refused with the record at which it breaks.
@@ -204,9 +217,9 @@ func Load(name string, data []byte) (Journal, error) {
 	var broken *journal.ChainBrokenError
 	if errors.As(err, &broken) {
 		location := chainBreakLocation(broken.Sequence, records, journalLines(data))
-		return Journal{}, withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at %s", name, location), err}
+		return Journal{}, unverifiedError{withheldError{fmt.Sprintf("%s: refused, the hash chain does not verify: broken at %s", name, location), err}}
 	}
-	return Journal{}, withheldError{name + ": refused, the journal does not verify", err}
+	return Journal{}, unverifiedError{withheldError{name + ": refused, the journal does not verify", err}}
 }
 
 // repeatedKeyRefusal is the refusal of a file the shared reader refused for
