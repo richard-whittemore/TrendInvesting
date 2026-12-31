@@ -793,11 +793,14 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 }
 
 // unitReasonWait and unitReasonPause bound how long the hook waits, before the
-// record's lock, for a run's own lines that the journal has not taken in yet, and unitReasonNow and
-// unitReasonSleep are its clock and pause; tests replace them.
+// record's lock, for a run's own lines that the journal has not taken in yet;
+// unitReasonQuiet is how long the run's own last line must stay the same to
+// count as its final one. unitReasonNow and unitReasonSleep are its clock and
+// pause; tests replace them.
 const (
 	unitReasonWait  = 3 * time.Second
 	unitReasonPause = 250 * time.Millisecond
+	unitReasonQuiet = time.Second
 )
 
 var (
@@ -844,9 +847,9 @@ func unitReason(journalctl, unit, invocation string, secrets []string) string {
 // journald can take in after PID 1's own result line and after the hook's
 // first read: the hook cannot force the journal to catch up (journalctl
 // --sync needs root). So for a run that executed, its own last line is read
-// again, unitReasonPause apart, until a read finds a line and the next read
-// finds the same one (a run that had logged earlier lines may still have its
-// final line to come), or the time is up. A start systemd refused wrote
+// again, unitReasonPause apart, until a read finds a line that has stayed the
+// same for unitReasonQuiet (a run that had logged earlier lines may still have
+// its final line to come, more than one pause later), or the time is up. A start systemd refused wrote
 // nothing to wait for and is not waited on. A read that fails ends the wait.
 // The hook runs it before it takes the record's lock, so the lock covers only
 // the record and the sends; the page is sent either way
@@ -864,13 +867,20 @@ func settleOwnLines(journalctl, unit, invocation string) {
 		return
 	}
 	start := unitReasonNow()
+	changed := start
 	for unitReasonNow().Sub(start)+unitReasonPause <= unitReasonWait {
 		unitReasonSleep(unitReasonPause)
 		line, err := ownLastLine(journalctl, unit, invocation)
-		if err != nil || (line != "" && line == last) {
+		if err != nil {
 			return
 		}
-		last = line
+		if line != last {
+			last, changed = line, unitReasonNow()
+			continue
+		}
+		if line != "" && unitReasonNow().Sub(changed) >= unitReasonQuiet {
+			return
+		}
 	}
 }
 

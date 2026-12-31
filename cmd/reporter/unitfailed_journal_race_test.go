@@ -128,6 +128,47 @@ func TestUnitReasonWaitsWhileTheRunsOwnLineChanges(t *testing.T) {
 	}
 }
 
+// A final line that lands more than one pause after an earlier line is still
+// waited for: the run's own last line counts as settled only once it has
+// stayed the same for unitReasonQuiet, within the same bounded wait.
+func TestUnitReasonWaitsForAFinalLineSeveralPausesLate(t *testing.T) {
+	const unit = "ti-data@roth-ira.service"
+	for _, after := range []int{2, 3, 4} {
+		systemd := newStandInSystemd(t)
+		systemd.invoke(secondRun)
+		systemd.systemdSays(
+			unit+": Main process exited, code=exited, status=1/FAILURE",
+			unit+": Failed with result 'exit-code'.",
+		)
+		_ = os.WriteFile(filepath.Join(systemd.dir, "own-"+systemd.current()), []byte("marker-early\n"), 0o600)
+		lateJournal(t, systemd, "marker-final", after)
+		if got := hookReason(systemd.journalctl(), unit, secondRun); !strings.Contains(got, "marker-final") {
+			t.Errorf("final line at pause %d: the reason is an older line of the run: %q", after, got)
+		}
+	}
+}
+
+// A run whose own last line stays the same ends the wait once it has been
+// quiet for unitReasonQuiet, not at the end of unitReasonWait.
+func TestUnitReasonSettledLineEndsTheWaitAfterTheQuietPeriod(t *testing.T) {
+	const unit = "ti-data@roth-ira.service"
+	systemd := newStandInSystemd(t)
+	systemd.invoke(secondRun)
+	systemd.systemdSays(
+		unit+": Main process exited, code=exited, status=1/FAILURE",
+		unit+": Failed with result 'exit-code'.",
+	)
+	_ = os.WriteFile(filepath.Join(systemd.dir, "own-"+systemd.current()), []byte("marker-only\n"), 0o600)
+	pauses := lateJournal(t, systemd, "", 0)
+	got := hookReason(systemd.journalctl(), unit, secondRun)
+	if !strings.Contains(got, "marker-only") {
+		t.Errorf("the reason is not the run's own line: %q", got)
+	}
+	if want := int(unitReasonQuiet / unitReasonPause); *pauses != want {
+		t.Errorf("a settled line waited %d pauses, want %d (unitReasonQuiet)", *pauses, want)
+	}
+}
+
 // A re-read that fails ends the wait after its one pause; the page is then
 // explained by systemd's line.
 func TestUnitReasonFailedReReadEndsTheWait(t *testing.T) {

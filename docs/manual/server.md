@@ -3210,10 +3210,14 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   A run that did execute can have its own line reach the journal a moment
   after systemd's "Failed with result" line, so for a run that executed the
   hook reads its own last line again, before it takes the record's lock,
-  until two reads in a row find the same line (a run that logged earlier
-  lines may still have its final one to come), for about 3 seconds, plus one
-  more read; then it uses the run's latest line, or systemd's line if the run
-  has none. A read that fails ends the wait. The page is sent either way.
+  until that line has stayed the same for a second (a run that logged earlier
+  lines may still have its final one to come, more than a moment later), for
+  at most about 3 seconds, plus one more read; then it uses the run's latest
+  line, or systemd's line if the run has none. A read that fails ends the
+  wait. The page is sent either way. The reporter's firing, which pages a
+  failed run the hook did not, reads the reason once, under the record's
+  lock, without this wait; by then the run's line is normally long in the
+  journal.
 - The reporter's every firing asks systemd once, at its start, for the engine's
   and the adapter's state and run (`systemctl show`). The reporter treats the
   whole answer as unreadable if any nonblank line lacks `=`, has an empty
