@@ -473,7 +473,8 @@ an order as the adapter records it: a status report
    different builds, the files are read again before the later one. Until
    rule 4's check is installed, no start or command reports such a repeat
    already in a file, and each start replays it. Whether the files should
-   also be read before then is an open point, not decided.
+   also be read earlier than the first such build is an open point, not
+   decided.
 
 **Until these are built**, rerun `resolve --run-ended` for a report input
 only straight after its stop, with no start of the adapter and no `retire`
