@@ -501,6 +501,12 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 	}
 	if episode == "" && slices.Contains(over, run) {
 		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
+		// A firing observes the new failure now; the hook recorded its
+		// own observation before this (alerts-and-dashboard.md, "Paging
+		// invariant").
+		if !sampledAt.IsZero() {
+			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
+		}
 		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
 	}
 	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policy)
@@ -533,13 +539,16 @@ func episodeOpen(u *unitState, unit string) bool {
 // (awaitingResolve). Its delivery time goes, so no reminder dates the new
 // episode from the old one, and the channel is reminded of the new one in the
 // first firing in which it works (remindRun). The reminder counts stay
-// (reminderCounts). The observation just made is the new failure's.
+// (reminderCounts). The observation is kept for the caller to make the new
+// failure's; the old escalation clock goes, so the new episode waits the full
+// escalation delay (alerts-and-dashboard.md, "Paging invariant": a recovery
+// clears the clock).
 func reopenRun(u *unitState, key string, setAside []channelFault) {
 	keep := awaitingResolve(setAside)
 	for channel := range keep {
 		delete(u.sent, channelKey(channel, key))
 	}
-	keep["observed"], keep["escalation"] = true, true
+	keep["observed"] = true
 	counts := reminderCounts(u, key)
 	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
 	maps.Copy(u.repeats, counts)
@@ -1442,18 +1451,20 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				cutoff = time.Time{}
 			}
 			stillFailing := map[string]bool{}
-			for _, h := range heldOf(u.sent, report.UnitFailedKeyPrefix(unit)) {
+			holds := heldOf(u.sent, report.UnitFailedKeyPrefix(unit))
+			for _, h := range holds {
 				if !cutoff.IsZero() && !h.at.Before(cutoff) {
 					continue
 				}
 				// The hold covers only this run, and only when the run's own
 				// record, as an opener or as a later run of an episode, is
-				// older than the sample, whatever the hold's stamp: a run
-				// recorded at or after the sample still needs its reminders
-				// (ADR 0019, "Alerting"; alerts-and-dashboard.md,
+				// older than the sample, whatever the hold's stamp, and so is
+				// every other window's hold of it: a run recorded or held
+				// again at or after the sample still needs its reminders or
+				// its page (ADR 0019, "Alerting"; alerts-and-dashboard.md,
 				// "Maintenance windows").
 				run := strings.TrimPrefix(h.alertKey, report.UnitFailedKeyPrefix(unit))
-				if !cutoff.IsZero() && !runRecordedAt(u, unit, run).Before(cutoff) {
+				if !cutoff.IsZero() && !latestHeld(holds, h.alertKey, runRecordedAt(u, unit, run)).Before(cutoff) {
 					stillFailing[h.alertKey] = true
 					continue
 				}
@@ -1547,7 +1558,10 @@ func handleRuns(u *unitState, unit, key, episode string, at time.Time) {
 
 // runRecordedAt is the latest time run of unit was recorded as a failure:
 // as an episode's opener (unitRecords) or as a later failed run of any
-// episode of the unit (failedRunKey). The zero time when neither holds.
+// episode of the unit (failedRunKey). The zero time when neither holds. A
+// healthy sample covers the run only if it is strictly newer than this
+// (ADR 0019, "Alerting": a duplicate is better than a missed failure;
+// alerts-and-dashboard.md, "Maintenance windows").
 func runRecordedAt(u *unitState, unit, run string) time.Time {
 	latest := unitRecords(u, unit)[run]
 	prefix := channelKey("run:"+run, report.UnitFailedKeyPrefix(unit))
@@ -1557,6 +1571,19 @@ func runRecordedAt(u *unitState, unit, run string) time.Time {
 		}
 	}
 	return latest
+}
+
+// latestHeld is the later of since and the newest stamp among holds of
+// alertKey, whichever window held it: a healthy sample covers a held run only
+// if it is newer than every hold of it (alerts-and-dashboard.md,
+// "Maintenance windows").
+func latestHeld(holds []held, alertKey string, since time.Time) time.Time {
+	for _, h := range holds {
+		if h.alertKey == alertKey && h.at.After(since) {
+			since = h.at
+		}
+	}
+	return since
 }
 
 // markHandled keeps the newest maxHandledRuns of unit, breaking ties

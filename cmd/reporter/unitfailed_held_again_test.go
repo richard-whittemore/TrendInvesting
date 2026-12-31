@@ -245,3 +245,95 @@ func TestAnUnsavedRecoveryMarkerClosesNothing(t *testing.T) {
 		})
 	}
 }
+
+// Two windows can hold the same run, each stamped when its firing sampled
+// it. A healthy sample between the two stamps says nothing about the run's
+// newer hold, so the older hold does not mark it handled, and the run pages
+// once the window closes (alerts-and-dashboard.md, "Maintenance windows";
+// ADR 0019, "Alerting").
+func TestAnOlderWindowsHoldDoesNotHandleARunHeldAgainLater(t *testing.T) {
+	b := newUnsavedBench(t, false)
+	journal := newStandInSystemd(t).journalctl()
+	start := tuesday(20, 0)
+	step := func(sample unitSample, sampled, at time.Time, window func() time.Time) {
+		t.Helper()
+		soft, hard := unitStep(b.u.path, []string{unsavedUnit}, nil, map[string]unitSample{unsavedUnit: sample},
+			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil)
+		if err := errors.Join(soft, hard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failed := unitSample{failed: true, invocation: firstRun}
+	step(failed, start.Add(time.Second), start.Add(2*time.Second), func() time.Time { return start.Add(10 * time.Second) })
+	step(failed, start.Add(8*time.Second), start.Add(8*time.Second), func() time.Time { return start.Add(20 * time.Second) })
+	// A delayed healthy sample, taken between the two holds.
+	step(unitSample{state: "active"}, start.Add(5*time.Second), start.Add(9*time.Second), nil)
+	_, sent, _, _, err := loadUnitRecord(b.u.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sent[handledKey(unsavedUnit, firstRun)].IsZero() {
+		t.Error("the older window's hold marked a run held again after the healthy sample handled")
+	}
+	step(failed, start.Add(30*time.Second), start.Add(30*time.Second), nil)
+	if n := pagesFor(b.r, ntfyHost, unsavedUnit); n != 1 {
+		t.Errorf("the run held twice paged %d times after the window, want 1", n)
+	}
+}
+
+// A run whose episode is over and fails again opens a new episode: the old
+// episode's escalation clock goes, so Pushover waits the full delay from
+// the new failure, not from the old one (alerts-and-dashboard.md, "Paging
+// invariant"; ADR 0019, "Alerting").
+func TestAReopenedRunStartsAFreshEscalationClock(t *testing.T) {
+	b := newUnsavedBench(t, false)
+	journal := newStandInSystemd(t).journalctl()
+	at := tuesday(20, 0)
+	key := report.UnitFailedKey(dataJob, firstRun)
+	old := at.Add(-2 * time.Hour)
+	b.u.sent[channelKey("observed", key)] = old
+	b.u.sent[channelKey("escalation", key)] = old
+	b.u.repeats[recoveredKey(key)] = 1
+	if err := failedRun(b.u, dataJob, firstRun, journal, nil, b.senders, nil, at, at, time.Hour, &pagingPolicy{after: 30 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if pagesFor(b.r, ntfyHost, dataJob) != 1 {
+		t.Fatalf("the reopened run did not page: %v", b.r.to(ntfyHost))
+	}
+	if forms := pushoverForms(t, b.r); len(forms) != 0 {
+		t.Errorf("Pushover took %d messages at once, want none before the delay", len(forms))
+	}
+	if got := b.u.sent[channelKey("escalation", key)]; got.Before(at) {
+		t.Errorf("escalation clock = %v, want it from the new failure at %v", got, at)
+	}
+}
+
+// latestHeld takes the newest hold of the one alert key, from any window,
+// and never goes back before since (alerts-and-dashboard.md, "Maintenance
+// windows").
+func TestLatestHeld(t *testing.T) {
+	base := tuesday(20, 0)
+	key, other := report.UnitFailedKey(unsavedUnit, firstRun), report.UnitFailedKey(unsavedUnit, secondRun)
+	holds := []held{
+		{alertKey: key, at: base.Add(2 * time.Second), until: base.Add(10 * time.Second)},
+		{alertKey: key, at: base.Add(8 * time.Second), until: base.Add(20 * time.Second)},
+		{alertKey: other, at: base.Add(30 * time.Second)},
+	}
+	for _, tc := range []struct {
+		name        string
+		holds       []held
+		since, want time.Time
+	}{
+		{"no holds", nil, base, base},
+		{"zero since, no holds", nil, time.Time{}, time.Time{}},
+		{"newest of two windows", holds, time.Time{}, base.Add(8 * time.Second)},
+		{"since newer than every hold", holds, base.Add(9 * time.Second), base.Add(9 * time.Second)},
+		{"another key's hold ignored", holds[2:], base, base},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := latestHeld(tc.holds, key, tc.since); !got.Equal(tc.want) {
+				t.Errorf("latestHeld = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

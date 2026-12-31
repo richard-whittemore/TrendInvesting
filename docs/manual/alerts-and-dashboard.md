@@ -1183,7 +1183,10 @@ If maintenance holds a failed run, a healthy sample taken after the hold
 marks that run handled only when the run was recorded before the sample.
 A run recorded at or after the sample, even one held with an earlier time,
 is not marked: it keeps the incident open and still gets its reminders,
-and the reporter never writes the "recovered" line below for it.
+and the reporter never writes the "recovered" line below for it. The same
+holds for a run that a later window held again at or after the sample: an
+older window's hold of it marks nothing, and the run pages once the window
+closes if it is still failed.
 
 A window's close sends no message of its own. At the first firing after it,
 the reporter marks a recovered failure as handled and writes one
