@@ -3043,7 +3043,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     reason, no input awaiting its reply, a pending file that is there but
     holds no input object (null included: only a missing file is no input)
     or that cannot be read as JSON at any read before the first write, a
-    settlement too deeply nested to encode, another input than the one
+    pending input whose type is not a string, a settlement too deeply
+    nested to encode or read back, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
