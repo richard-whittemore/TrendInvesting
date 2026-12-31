@@ -129,7 +129,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		input := group[0].Envelope
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
-		if err := recorder.resumeError(input.ID, applyErr); err != nil {
+		if err := recorder.resumeError(input, applyErr); err != nil {
 			return err
 		}
 	}
@@ -138,9 +138,9 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 
 // resumeError classifies the handler's error within the same bounds and
 // panic guards as Apply. Keep the recorder's first difference ahead of a
-// missing group or a separate handler failure (ADR 0027 §6).
-func (r *Recorder) resumeError(input string, applyErr error) error {
-	in := event.Envelope{ID: input}
+// missing group or a separate handler failure (ADR 0027 §6). Its
+// diagnostics name the recovered input in.
+func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
 	_, failures, problem := walk.inspectApplyError(in, applyErr)
 	if problem != nil {
@@ -153,8 +153,10 @@ func (r *Recorder) resumeError(input string, applyErr error) error {
 	}
 	if r.expected != nil {
 		r.expected = nil
-		if r.divergence == nil || problem != nil || !walk.found {
-			missing := &ResumeDivergenceError{Input: input, Reason: "the input was not recorded again"}
+		// A difference the recorder already found is the report; the
+		// input is not also called missing (ADR 0027 §6).
+		if r.divergence == nil {
+			missing := &ResumeDivergenceError{Input: in.ID, Reason: "the input was not recorded again"}
 			applyErr = errors.Join(missing, applyErr)
 		}
 	}

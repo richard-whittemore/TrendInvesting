@@ -427,7 +427,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		// incident again from them; if the firing stops after the save, the
 		// next firing finds the kept receipt and its cancel request.
 		for _, key := range asideKeys {
-			queueReceiptCancellations(seen, key, "", false)
+			queueReceiptCancellations(seen, key, false)
 			forgetAlert(key, map[string]bool{issuesChannel: true}, seen, sent, repeats)
 		}
 		if err := record(); err != nil {

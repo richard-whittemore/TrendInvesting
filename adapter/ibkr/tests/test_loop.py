@@ -4051,7 +4051,7 @@ class LoopTests(unittest.TestCase):
     def test_an_urgent_named_retirement_queued_in_the_drain_of_its_extra_snapshot_is_checked_at_ibkr(self):
         # The form named after an extra snapshot's input (urgent_snapshot
         # ID_SUFFIX) is queued and drained in the same turn, before any
-        # later turn's drop_unsent: it is checked as any other.
+        # later turn's _drop_unsent: it is checked as any other.
         fake = ShowsOnTheRelaysRead("tw-paper-1")
         fake.summary = list(SUMMARY)
         loop = self.loop(fake=fake)
@@ -4081,7 +4081,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual([d.get("input_id") for d in self.at_broker_decisions()], [input_id])
 
     def test_an_urgent_named_retirement_left_queued_outlives_the_extra_snapshots_clean_up(self):
-        # The extra snapshot's clean-up (UrgentSnapshots.drop_unsent) strikes
+        # The extra snapshot's clean-up (AdapterLoop._drop_unsent) strikes
         # its own inputs left queued, but never a retirement named after one:
         # struck, the engine would hold a never-sent order as working. It is
         # checked at IBKR as any other: held, it waits; shown, every start

@@ -262,15 +262,15 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 CI splits `make check` across parallel amd64 runners.
 
-A ready pull request starts 24 jobs and a push to `main` starts 23.
-At most 20 can run at once on a ready pull request. Three summaries wait
+A ready pull request starts 26 jobs and a push to `main` starts 25.
+At most 22 can run at once on a ready pull request. Three summaries wait
 for their matrices and `go` waits for the summaries. A draft runs only the
 **light set**. The **full set** runs once the pull request is ready for review.
 
 | Set | Jobs | Runs on |
 |---|---|---|
 | light | `go-amd64` (including lint and the race-enabled tests outside `cmd/engine`), `workflow-and-shell-lint`, `rule-surface-append-only`, and `go` | every run; `rule-surface-append-only` on a pull request only, skipped on a push to `main` |
-| full | the four `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, the four `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
+| full | the five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, the five `go-arm64-engine-shard` jobs, `go-arm64-engine`, `marketdata-amd64`, the seven `deploy-amd64-shard` jobs and `deploy-amd64` | a push to `main`, and a pull request that is not a draft |
 
 A draft's push starts four jobs. Marking the pull request ready for review
 (`ready_for_review`) starts a full run on the same head, and so does every later
@@ -297,13 +297,13 @@ nothing there.
 | Job | Runs |
 |---|---|
 | `go-amd64` | `make check-main-ci` runs the same checks as local `check-main` with `rest-test` in place of `coverage`. It uploads `rest.out` on full runs. |
-| `go-amd64-engine-shard` | Four runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
-| `go-amd64-coverage` | Requires `go-amd64` and all four engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
+| `go-amd64-engine-shard` | Five runners each execute `make engine-shard-test SHARD=K` and upload `engine-K.out` and `engine-K.json` together. |
+| `go-amd64-coverage` | Requires `go-amd64` and all five engine shards to succeed. Downloads their profiles and runs `make coverage-merge` to sum counters, report coverage and enforce the same floor as `make coverage`. |
 | `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | Requires all seven `deploy-amd64-shard` jobs (`make deploy-test-1` through `make deploy-test-7`) to pass. `make deploy-shards-check` checks that each shell test, Python module and release section in the suite appears once. |
 | `go-arm64` | Runs the race-enabled Go tests outside `cmd/engine` with `--select rest`, then `make adapter-test`. |
-| `go-arm64-engine-shard` | Four arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
-| `go-arm64-engine` | Requires all four arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
+| `go-arm64-engine-shard` | Five arm64 runners each run one race-enabled `cmd/engine` shard with `--select K` and upload `engine-K.json`. |
+| `go-arm64-engine` | Requires all five arm64 engine shards to succeed and their manifests to agree on the partition and select each shard once. |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
@@ -315,14 +315,14 @@ that omits a shard cannot pass the summary.
 
 For attempt A, the arm64 engine summary downloads the manifests into a
 new `arm64-manifests` directory. It runs `--check-manifests` with
-`--attempt "$GITHUB_RUN_ATTEMPT"` and requires exactly four artifact folders
+`--attempt "$GITHUB_RUN_ATTEMPT"` and requires exactly five artifact folders
 named `go-arm64-manifest-A-engine-K`, each holding only its `engine-K.json`.
 
 The coverage job downloads each artifact into its own folder under
 `$RUNNER_TEMP/profiles`, outside the checkout. For attempt A, `make coverage-merge`
 passes `--attempt "$GITHUB_RUN_ATTEMPT"` to the runner. It requires exactly
 `go-profile-A-rest` with only `rest.out` and `go-profile-A-engine-K` for K
-from 1 through 4, each with only `engine-K.out` and its `engine-K.json`
+from 1 through 5, each with only `engine-K.out` and its `engine-K.json`
 manifest. A missing, extra or misplaced file or folder fails the merge.
 Each profile must have an atomic header and counters. The manifests must
 agree on the full partition and select each shard once ("Sharded Go tests").
@@ -665,9 +665,45 @@ until then. `make parallel-tests-test` runs its tests.
 ### Sharded Go tests
 
 Local `make test` and both CI architectures use `scripts/go-test-shards/run.py`
-with four `cmd/engine` shards, the race detector and a 20-minute timeout per
+with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
+
+The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**:
+a shard that takes more than 12 minutes prints a warning in its job's log
+(no annotation; the check stays green) and still passes,
+and one that takes more than 14 minutes fails (supervisor decision
+2026-12-31 12:35Z). The 20-minute `go test` timeout is unchanged. The fail
+line is to come down to 12 minutes once the rebalance holds for three runs
+on `main`. The budget applies only to a single shard (`--select K`), as run
+on both CI architectures for ready pull requests and pushes to `main`.
+Local `make test` and `make check` use `--select all`, where the shards
+share processors and the budget does not apply.
+The runner times the selected shard's `go test -run` process, excluding
+test listing and the other packages (`--select rest`). It checks the budget
+after Go exits and reports Go's output and exit status for failed tests.
+With or without `--times`, and with a timing file of `{}`, the same lines
+apply. If a passing shard took more than 12 minutes, the runner prints a
+warning and writes the profile and manifest as usual. If it took more
+than 14 minutes, the runner fails before writing them. Both messages give
+the time rounded up to a tenth of a minute.
+
+```text
+warning: shard 3 took 12.6m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+FAIL: shard 3 took 14.2m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+```
+
+Use the partition from another successful shard's `engine-K.json` to find the
+slow shard's tests. Remeasure them and the largest recorded tests with the
+commands below. Update `scripts/go-test-shards/engine-times.json` in the
+same pull request and check the new shard times on both architectures.
+The file holds fitted CI weights (below), so enter a remeasured or newly
+added test as 3.68 + 0.386 × its local seconds; that is only approximate
+beside the fitted entries. After merging any, check every shard's CI wall
+time on both architectures against the budget; if the shards drift apart,
+refit the whole file (below).
+If one test dominates a shard, split it into independent top-level tests.
+Subtests always run with their parent.
 
 Local runs use the default `--select all`. On both CI architectures, `--select rest`
 runs the other packages without building the engine test listing. Each
@@ -718,10 +754,75 @@ detector, as the full refresh below measures.
 ```
 
 After a successful run, merge the printed entries into `engine-times.json`
-in name order, keeping the other entries and two decimal places. Entries
-recorded before these commands set `GOMAXPROCS=3 GOFLAGS=-p=2` were
-measured without those limits, so a gap-filled file mixes two setups until
-the next full refresh below puts every entry on the same one.
+in name order, keeping the other entries and two decimal places.
+
+The current file's weights are fitted CI seconds. Local measurements used
+`GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
+pairs because the measurement sandbox prohibited binding socket paths.
+They were first rescaled from CI run `52932866356` (2026-12-31 UTC), which
+had four shards and whose shard 1 went over the budget on both
+architectures; that run is the reason CI now runs five shards. They were
+rescaled again from CI run `52938413384` (2026-12-31 UTC), the first
+five-shard run, whose shard 2 went over the budget, and then from CI run
+`52944744618`, whose shard 1 went over. Each rescale multiplied a shard's
+weights by its CI time over its predicted weight, and each time a different
+shard went over: in run `52950303798` every shard was predicted 504.6
+seconds but shard 4 took over 12 minutes. Multiplying a test's weight
+cannot fix a shard of many short tests, because under the race detector
+each test costs a few seconds of its own however short it is locally.
+
+The weights are now fitted from both of the last two runs together. These
+are their `cmd/engine` package times in seconds.
+
+| Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 | Shard 5 |
+|---|---|---:|---:|---:|---:|---:|
+| `52944744618` | amd64 | 796.571 | 427.870 | 339.461 | 475.613 | 451.524 |
+| `52944744618` | arm64 | 815.684 | 405.625 | 272.832 | 401.817 | 405.557 |
+| `52950303798` | amd64 | 280.750 | 149.486 | 550.748 | 738.336 | 604.782 |
+| `52950303798` | arm64 | 326.452 | 142.712 | 519.192 | 909.806 | 523.499 |
+
+Run `52950303798`'s partition is from its `engine-1.json`. The manifest of
+run `52944744618` had expired, so its partition was recomputed with the
+runner's own `partition()` from the weights that run used and the later
+run's listing, less the five tests added to `main` after it; that gives
+192, 77, 78, 79 and 79 tests, as the run reported. The model is:
+
+> shard seconds ≈ a × (sum of its tests' base weights) + b × (its number of tests)
+
+The base weights are the ones run `52944744618` used, the last before the
+per-shard rescale; the five newer tests use their local `-race` seconds.
+`TestAmbiguousPayloadInStateLog`, the one test weighted far above the rest,
+gets a term of its own. Each of the ten shards counts once, at the larger
+of its two architectures' times, in an ordinary least-squares fit with no
+constant. The fit gives a = 0.386, b = 3.68 seconds per test and 72.9
+seconds for `TestAmbiguousPayloadInStateLog`, within the 90.0 seconds left
+for it in run `52950303798`'s shard 1 after the model's estimate of that
+shard's other 61 tests. Each test's new weight is a × its base weight + b,
+and `TestAmbiguousPayloadInStateLog` weighs 72.92, all to two decimal
+places. A maintainer can recover the base weights from the file as about
+(weight − 3.68) ÷ 0.386.
+
+| Run | Shard | Tests | Observed | Fitted | Residual |
+|---|---:|---:|---:|---:|---:|
+| `52944744618` | 1 | 192 | 815.7 | 832.8 | −17.1 |
+| `52944744618` | 2 | 77 | 427.9 | 416.6 | +11.3 |
+| `52944744618` | 3 | 78 | 339.5 | 420.3 | −80.8 |
+| `52944744618` | 4 | 79 | 475.6 | 424.0 | +51.7 |
+| `52944744618` | 5 | 79 | 451.5 | 424.0 | +27.6 |
+| `52950303798` | 1 | 62 | 326.5 | 309.3 | +17.1 |
+| `52950303798` | 2 | 82 | 149.5 | 441.0 | −291.5 |
+| `52950303798` | 3 | 83 | 550.7 | 452.7 | +98.0 |
+| `52950303798` | 4 | 200 | 909.8 | 888.5 | +21.3 |
+| `52950303798` | 5 | 83 | 604.8 | 449.4 | +155.4 |
+
+The model explains both failures, the 192-test and the 200-test shard.
+Run `52950303798`'s shard 2 ran far faster than any model of these weights
+predicts; it is kept in the fit. The new partition has 101 to 103 tests per
+shard and predicts 506 to 510 seconds (8.5 minutes) for each, under the
+12-minute warning line. Refitting with any one of the ten shards left out moves
+no shard's prediction above 544 seconds. CI times vary between runs, so
+check the shard times of later runs. When a shard goes over, add that run
+to the fit and refit every weight as below; do not rescale single shards.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
@@ -736,6 +837,27 @@ so it fits in one invocation. Replace the file only if both commands succeed.
 )
 ```
 
+The refreshed file contains raw local seconds. Before merging, fit it
+and verify the new partition.
+
+1. Run CI on both architectures with the refreshed file. Save the partition
+   from a successful shard's `engine-K.json` and record the date and each
+   shard's `cmd/engine` package time on both architectures. A second run
+   with a different partition (for example one with the first fit) makes
+   the fit firmer. Fit every run against the same base weights, the
+   refreshed file, whatever weights that run itself was partitioned with.
+2. For each shard of each run, take the larger of its two CI times, the sum
+   of its tests' base weights (the local seconds) and its number of tests.
+   A test that alone holds a large part of a shard gets a term of its own.
+3. Fit shard seconds ≈ a × weight sum + b × test count (plus the separate
+   test's seconds where it ran) by least squares with no constant, and
+   check the residual of every shard. Give the separate test no more than
+   its shard's time less the model's estimate of the shard's other tests.
+4. Write each test's weight as a × its base weight + b and the separate
+   test's fitted seconds, to two decimal places in name order. Check the
+   runner's predicted partition, then rerun CI and check each shard's wall
+   time on both architectures against the warn 12 / fail 14 budget.
+
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already
 included in the parent's elapsed time. It refuses a log of more than one
@@ -743,8 +865,8 @@ package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
 whether that ranking holds under `-race`. The runner never splits a test, so
 one that dominates its shard is split into separate top-level tests. Until
-the next full refresh, the new entries share the old weight in proportion
-to their measured times.
+the next full refresh, the new entries share the old weight, less b for
+each new entry, in proportion to their measured times, and each adds b.
 
 Each shard runs in its own `go test -run '^(...)$'` process. Local runs
 start one `go test` of every other package alongside the shards.
@@ -757,8 +879,8 @@ go's default of one package per processor: with the shards beside it, that
 default would run about twice as many race-built test binaries as there are
 processors, and `cmd/engine`'s tests hold fixed wall-clock bounds (50 ms to
 2 s) that such contention can break. `-p` bounds go's build actions as well
-as its test binaries. The floor of 2 keeps a local run with four processors
-and four shards from compiling and testing every other package one at a
+as its test binaries. The floor of 2 keeps a local run with five processors
+and five shards from compiling and testing every other package one at a
 time. On CI, `--select rest` has all the runner's processors available.
 
 The run fails closed: it stops before any test starts unless every line

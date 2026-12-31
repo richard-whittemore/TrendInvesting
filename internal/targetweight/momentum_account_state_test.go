@@ -188,8 +188,9 @@ func momentumApprovalInput(t *testing.T, h *Handler, a event.OperatorRunApproved
 	return in
 }
 
-// unestablishedBook is the refusal of every accepted opening: the handler
-// keeps no copy of the starting book it accepted (ADR 0030 §§1–2).
+// unestablishedBook is the refusal of every accepted opening: the builder
+// does not yet check the book against the handler's accepted-approval record,
+// so the opening still stops for a person (ADR 0030 §§1–2).
 const unestablishedBook = "cannot establish the accepted approval's starting book"
 
 // The handler accepts the approval, but the opening cannot establish its
@@ -242,9 +243,9 @@ func checkConsistent(t *testing.T, h *Handler, r StateResult) {
 	}
 }
 
-// Nothing the handler kept names the starting book it accepted, so a
-// substituted book is indistinguishable from the accepted one. Every
-// accepted opening stops, whatever its book says (ADR 0030 §§1–2).
+// The builder does not yet compare the supplied approval with the identity
+// the handler retained, so every accepted opening stops, substituted book or
+// not (ADR 0030 §§1–2).
 func TestMomentumAcceptedOpeningRefusesUnestablishedBook(t *testing.T) {
 	for _, c := range []struct {
 		name string

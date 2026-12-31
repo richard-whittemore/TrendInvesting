@@ -1079,12 +1079,54 @@ a retirement takes a different path. In a test with an injected counting
 defect, the writer skips construction and the recorder commits the version 2
 failure mark. The writer blocks the next input before Boost sees it.
 
-After a successful opening, a later bar is outside this builder's scope.
-The recorder stops and preserves the committed start for replay.
-Tests interleave two Boost runs and a Boost run with a synthetic Momentum
-writer. Each opening log matches its isolated run byte for byte. Both
-logs can use `account-state:2` because each start has a null predecessor
-and carries only its own strategy's fields.
+After a usable opening, the Boost test writer ends each supported input
+group with one state. It names the preceding state in that run, repeats
+the full Boost strategy state and replaces only entries that changed
+(ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
+a later bar and a mark each leave every replacement list empty. A second
+bar before the close keeps its original error and gets a state with no
+refusal mark or report. The next input links to that state.
+The same holds for a duplicate close refused before the session advances.
+If Boost advances the session and then fails to build the target, the
+recorder stops before committing the close, even if Boost returned no
+decisions. Replay ends at the previous commit, with any bar consumed
+by the failed close still pending.
+
+An operator instruction setting the switch to off, a Flex transfer and
+an adapter mark get three separate commits, in that order. Even if the
+switch was already off, its new input ID replaces the prior evidence in
+`standing`. The engagement ID stays null. The accepted approval ID stays
+on the account, or stays null for an unapproved dry run. The transfer
+itself remains in the log for reconciliation. It changes no comparison
+book or pending cash entry in the state. A comparison spanning the
+deposit still counts it when the deposit predates approval, including
+after replay.
+
+For example, a mark sent at sequence 3 after those two records were queued
+gets a reply at sequence 5. After a crash, resending the original request
+at 3 returns the same reply. The next fresh request starts at 6. Replay
+rebuilds the state links and standing from the flushed log. Redelivery
+applies none of the three inputs again. Interleaved Boost accounts and a
+synthetic Momentum control each produce the same log as when run alone.
+
+Before any order release, a refused paper cancellation for an unknown
+order or with an unreadable quantity keeps the exact version 1 refusal
+mark. The state follows it and links the refused report to that mark.
+The report could name all earlier releases, which here means an empty
+list. A refused retirement in dry-run, paper or live mode also gets a
+version 1 mark and a report naming no venue orders. Neither refusal credits an
+acknowledgement, end or retirement. Before building either report, Boost
+checks that the mark comes from `target-weight` and matches the input's
+event time, recording time, configuration hash and full strategy version.
+A mismatch stops the recorder before commit.
+
+The builder still stops before commit for an order status outside paper
+mode (dry-run or live), a fill, a clearance, a session that emits a target,
+an engaged switch, a snapshot, a margin reading or any order history. It also refuses later inputs with
+the wrong configuration hash or full strategy version, and unmarked
+inputs with repeated or non-ASCII keys at any depth. Only the previously
+committed groups replay. A stopping refusal or a processing failure
+bypasses the builder and follows the separate rules below.
 
 The Momentum opening builder reads the handler and gate after input 2.
 A dry run can start with a session calendar. The state names the configured
@@ -1093,10 +1135,21 @@ seven-day settlement window and an empty fill list. Unsettled proceeds and
 their snapshot time stay null until a reading exists. Every run starts
 with an empty release set.
 
-When Momentum accepts an approval, the recorder always stops before
-committing it or its acceptance, and only the configuration remains. The
-handler keeps no copy of the starting book it accepted, so the builder
-cannot show that the book it is given is that one (ADR 0030 §§1–2).
+When Momentum accepts an approval, the handler keeps its input ID, schema
+version and the SHA-256 hash it computes from the payload bytes in memory.
+A refused approval, including a second approval after one was accepted,
+leaves that record unchanged. If the acceptance cannot be stamped, the
+handler stays approved and keeps the record, but the start is unusable and
+the account-state writer refuses every later input. A test forces this by
+giving the writer an approval with an empty input ID directly; the engine
+itself rejects such an input before the handler sees it. Replay
+rebuilds the record from the recorded input (ADR 0030 §§1–2, 4). With the
+plain recorder, tests interleave two Momentum runs and match each log to
+its separate run, and to its resumed log, byte for byte.
+
+The test-only opening builder does not yet use that identity to verify the
+starting book. On acceptance the account-state recorder still stops before
+committing the approval or its acceptance. Only the configuration remains.
 Tests replay dry calendars byte for byte.
 
 The builder still checks an accepted approval in full first, so each of
@@ -1716,21 +1769,27 @@ stamp or state error. Replay checks the handler's returned error under
 the same depth and size limits as recording, plus eight more errors and
 eight more levels for the wrappers its own path adds (the replay engine
 adds one), even when a group is missing. A refusal recording accepted at
-either limit therefore replays; an error beyond that allowance stops
-resume. A disk failure while recording a replayed group is reported ahead
-of the handler's error, so the limits never hide it.
-Replay reports the recorder's failure first and the handler's separate
-error second, even if the handler reports a different mismatch. If replay
-cannot safely inspect the handler's error, it stops and reports the
-inspection problem in that error's place.
+either limit therefore replays. Beyond the allowance, replay stops and
+reports the limit it applied: 1032 errors on replay, 1024 when recording.
+It puts a disk failure, or an indexed stamp error and the missing final
+state it leaves, ahead of the handler's error so the limit cannot hide
+the recording problem.
+The recorder puts its first difference ahead of the handler error it
+wraps, even if that error reports a different mismatch. A handler that
+wraps the recorder and joins its own mismatch ahead of the recorder's
+error keeps that order. If replay cannot safely inspect the handler's
+error, it stops and reports the inspection problem in that error's
+place. A nil processing failure found there names the recovered input
+and its sequence; the other inspection problems do not.
 
 The recorder identifies the first difference by decision ID and group
 position, counting the input as position 1. For example, if replay
 changes a valid state after an order release to one with
 `"orders": null`, the recorder reports both the invalid list and the
-changed state at position 3. A missing sole mark is at position 2. A
-release at that position also differs if only its recording time changed,
-even when its payload and hash match
+changed state at position 3. Once the recorder finds a difference, it
+does not also report that the input was missing. A missing sole mark is
+at position 2. A release at that position also differs if only its
+recording time changed, even when its payload and hash match
 ([ADR 0030 §4](../adr/0030-engine-written-state.md#4-reading-replay-and-restart)).
 When the new recorder opts out and both runs omit the mark, the group
 commits and the original processing failure still stops replay.

@@ -650,13 +650,122 @@ func TestResumeDecisionMismatchSurvivesInspectionFailure(t *testing.T) {
 			var got *journal.ResumeDivergenceError
 			if !errors.As(err, &got) || got.Input != in.ID || !strings.Contains(got.Reason, "position 2") ||
 				!strings.Contains(got.Reason, recorded.ID) || !strings.Contains(got.Reason, replayed.ID) ||
-				!strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "not recorded again") ||
+				!strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "not recorded again") ||
 				errors.Is(err, handlerErr) != (tc.inner != nil) {
-				t.Fatalf("want first mismatch, missing group and %q, got %.500v", tc.want, err)
+				t.Fatalf("want first mismatch without a missing group and %q, got %.500v", tc.want, err)
+			}
+			// When the recorder's own failure fails reinspection, its safe
+			// prefix can repeat the difference; telling the copies apart
+			// would compare error values by identity, so only the other
+			// paths pin a single report (ADR 0030 §3).
+			if tc.name != "recorder_panic" && strings.Count(err.Error(), got.Error()) != 1 {
+				t.Fatalf("want exactly one recorder divergence, got %.500v", err)
 			}
 			if _, committed := r.Committed(in.ID); !r.Failed() || committed || len(d.calls) != before {
 				t.Fatalf("failed=%t committed=%t log calls=%d", r.Failed(), committed, len(d.calls)-before)
 			}
 		})
+	}
+}
+
+func TestResumeInspectionNamesRecoveredInput(t *testing.T) {
+	in := testEnvelope(7)
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, nil
+	}), &disk{})
+	through := replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return nil, (*event.ProcessingFailedError)(nil)
+	})
+	err := journal.Resume(t.Context(), through, r, journal.Recovery{
+		Header: testLogHeader(), Entries: []journal.Entry{{Kind: journal.KindInput, Envelope: in}},
+	})
+	if !r.Failed() || err == nil || !strings.Contains(err.Error(), "event evt-7 at input 7 has a nil processing failure") ||
+		!strings.Contains(err.Error(), "not recorded again") {
+		t.Fatalf("want missing group and inspection error at input 7, got %v", err)
+	}
+}
+
+func TestResumeRejectionReportsRecorderDivergenceFirst(t *testing.T) {
+	for _, stamp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stamp=%t", stamp), func(t *testing.T) {
+			inner := &journal.ResumeDivergenceError{Input: "inner"}
+			out := invalidGroup(1)
+			if !stamp {
+				out = out[:1]
+			}
+			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return out, inner
+			}), &disk{}, true)
+			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var first *journal.ResumeDivergenceError
+			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
+				!strings.Contains(first.Reason, "position 2") || !errors.Is(err, inner) ||
+				strings.Contains(err.Error(), "emission 1") != stamp {
+				t.Fatalf("want recorder divergence before inner error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestResumeKeepsIndexedStampFailureAtLimit(t *testing.T) {
+	for _, field := range []string{"type", "version"} {
+		t.Run(field, func(t *testing.T) {
+			out := invalidGroup(1)
+			want := "event type is required"
+			if field == "type" {
+				out[1].Type = ""
+			} else {
+				out[1].EnvelopeVersion = 0
+				want = "envelope version is required"
+			}
+			r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return out, leaves(1023)
+			}), &disk{}, true)
+			err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+			var first *journal.ResumeDivergenceError
+			if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
+				!strings.Contains(err.Error(), "emission 1 of event evt-1 cannot be journalled") ||
+				!strings.Contains(err.Error(), "event source is required") || !strings.Contains(err.Error(), want) ||
+				!strings.Contains(err.Error(), "inspection limit of 1032 errors") {
+				t.Fatalf("want indexed stamp failure and the limit diagnostic: %.350v", err)
+			}
+		})
+	}
+}
+
+// A missing final state the recorder finds on resume stays within the
+// reinspection limit even when the handler's error fills it (ADR 0030 §3).
+func TestResumeKeepsMissingStateAtLimit(t *testing.T) {
+	r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), leaves(1023)
+	}), &disk{}, true)
+	err := journal.Resume(t.Context(), r, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var first *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &first) || first.Input != "evt-1" ||
+		!strings.Contains(err.Error(), "event source is required") ||
+		!strings.Contains(err.Error(), "missing final strategy.account.state decision") ||
+		!strings.Contains(err.Error(), "inspection limit of 1032 errors") {
+		t.Fatalf("want divergence, stamp failure, missing state and the limit diagnostic: %.400v", err)
+	}
+}
+
+// An outer handler that joins its own mismatch ahead of the recorder's
+// error keeps that order; resume does not reorder errors it did not build
+// (docs/manual/engine.md, "Account state in tests").
+func TestResumeKeepsOuterHandlerJoinOrder(t *testing.T) {
+	r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1)[:1], nil
+	}), &disk{}, true)
+	outer := &journal.ResumeDivergenceError{Input: "outer"}
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, err := r.Apply(ctx, in)
+		return nil, errors.Join(outer, err)
+	})
+	err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	var first *journal.ResumeDivergenceError
+	if !r.Failed() || !errors.As(err, &first) || first.Input != "outer" || !errors.Is(err, outer) ||
+		!strings.Contains(err.Error(), "decision-2-0 at position 2") ||
+		strings.Count(err.Error(), "event evt-1 did not reproduce") != 1 {
+		t.Fatalf("want the outer mismatch first and one recorder divergence, got %.500v", err)
 	}
 }

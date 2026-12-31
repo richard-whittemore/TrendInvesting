@@ -422,6 +422,12 @@ func testBoostRejected(t *testing.T) {
 				t.Fatalf("lost approval refusal or restored state: %v", err)
 			}
 			checkOpeningBooks(t, checkBoostStart(t, h, in, out, "required-approval-not-accepted"), nil)
+			// Check the builder independently of the writer's latch (ADR 0030 §2).
+			next := boostOpeningBar(t, h, "SPY")
+			next.Sequence = 3
+			if _, err := w.build(StateResult{Input: next}); err == nil || !strings.Contains(err.Error(), "without an opening state") {
+				t.Fatalf("builder linked a later input to a refused approval: %v", err)
+			}
 		})
 	}
 }

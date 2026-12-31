@@ -47,7 +47,6 @@ func testBoostUnsupported(t *testing.T) {
 		{"kill_switch", "", reading},
 		{"broker_no_release", "", reading},
 		{"margin_no_release", "", reading},
-		{"later_bar", "", state},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode := event.TradingModeDryRun
@@ -64,23 +63,11 @@ func testBoostUnsupported(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
-			if tc.name == "later_bar" {
-				w.AwaitApproval()
-			}
 			if out, err := rec.Apply(t.Context(), opening); err != nil || len(out) != 0 {
 				t.Fatalf("configuration: %d decisions, %v", len(out), err)
 			}
 			in := unsupportedBoostInput(t, h, tc.name)
 			in.Sequence = 2
-			if tc.name == "later_bar" {
-				approval := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
-				out, err := rec.Apply(t.Context(), approval)
-				if err != nil {
-					t.Fatal(err)
-				}
-				checkBoostStart(t, h, approval, out, "accepted")
-				in.Sequence++
-			}
 			if err := in.Validate(); err != nil {
 				t.Fatal(err)
 			}
@@ -123,8 +110,6 @@ func testBoostUnsupported(t *testing.T) {
 	}
 }
 
-// Count builds for the challenged input only. A later bar follows a
-// separately committed opening approval (ADR 0030 §§1–2).
 func (p *boostOpeningProbe) watchBuild(t *testing.T, w *stateWriter, in event.Envelope) {
 	t.Helper()
 	build := w.build
@@ -223,8 +208,6 @@ func unsupportedBoostInput(t *testing.T, h *Handler, kind string) event.Envelope
 	case "margin_no_release":
 		p := event.MarginReadingPayload{AccountID: account, AsOf: refusalAt, Currency: "USD", NetLiquidation: 10000, ExcessLiquidity: 9000}
 		return reportOf(t, h, kind, event.MarginReadingEventType, event.MarginReadingSchemaVersion, p)
-	case "later_bar":
-		return boostOpeningBar(t, h, instrument)
 	default:
 		t.Fatal(kind)
 		return event.Envelope{}
@@ -287,10 +270,6 @@ func checkUnsupportedBoostEffect(t *testing.T, p *boostOpeningProbe, in event.En
 	case "margin_no_release":
 		if !p.gate.HasMarginReading() || g.AlarmLevel != event.MarginAlarmClear {
 			t.Error("missing clear margin reading")
-		}
-	case "later_bar":
-		if p.bar == nil || !p.started {
-			t.Error("later bar not adopted")
 		}
 	}
 	if len(out) != 0 {
