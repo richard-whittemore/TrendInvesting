@@ -68,7 +68,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the job checks sector recordings across the full seven-day look-back.
   It refuses a new stream if the encoder sees different sector files or
   a different set of sessions without a universe.
-  It applies the same Nasdaq row checks at download, verification and replay.
+  If a downloaded sector source maps none of its unambiguous labels, the
+  firing stops and saves the first refusal in `sector-refusal_<session>.json`.
+  Stop every data timer and show the owner the error, even if the refusal
+  could not be saved. A download pair that labels no stock is never installed.
+  Later firings do not yet enforce that record before
+  publication. See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras).
+  The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
   A failed recording lookup or incomplete directory read stops publication.
@@ -823,8 +829,11 @@ refused (`docs/development.md`, "Local checks").
 CI splits `make check` across parallel amd64 jobs. It checks that each test
 in `make deploy-test` belongs to exactly one of seven shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
-`cmd/engine` into [four shards balanced by measured test time](docs/development.md#sharded-go-tests)
-and gives each shard its own runner.
+`cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
+and gives each shard its own runner. Each shard's time limit is warn 12 /
+fail 14: over 12 minutes the shard's log shows a warning that asks for a
+rebalance or a split of the slow test, and the check stays green; over 14
+minutes it fails the check.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

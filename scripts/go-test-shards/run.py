@@ -44,6 +44,10 @@ OTHER = re.compile(r"^(Benchmark\w*|ok\s+\S+(\s.*)?|\?\s+\S+\s+\[no test files\]
 SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 # Seconds from the ending's TERM to the KILL of any go test still running.
 GRACE = 10.0
+# Wall time for a single selected engine shard, excluding the listing: above the first a
+# warning, above the second a failure (docs/development.md, "Sharded Go tests").
+ENGINE_WARN_MINUTES = 12
+ENGINE_FAIL_MINUTES = 14
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
 
@@ -238,14 +242,18 @@ class Job:
     listing keeps its stderr apart, so output holds only the names go printed,
     and is printed only if it fails."""
 
-    def __init__(self, label, profile, command, listing=False):
+    def __init__(self, label, profile, command, listing=False, engine_shard=None):
         self.label, self.profile, self.command, self.listing = label, profile, command, listing
+        self.engine_shard = engine_shard
+        self.elapsed = 0.0
         self.process, self.problem, self.output, self.errors, self.path = None, None, "", "", None
 
     def start(self, folder, index):
         self.path = Path(folder) / f"job{index}.log"
         try:
             with open(self.path, "wb") as out, open(self.path.with_suffix(".err"), "wb") as err:
+                if self.engine_shard is not None:
+                    self.started = time.monotonic()
                 self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=out,
                                                 stderr=err if self.listing else subprocess.STDOUT)
         except Exception as e:  # recorded as this job's failure; the other jobs still run
@@ -259,6 +267,8 @@ class Job:
             self.problem = self.problem or f"its output could not be read: {e}"
 
     def finish(self):
+        if self.engine_shard is not None:
+            self.elapsed = time.monotonic() - self.started
         self.read()
         status = self.process.returncode
         if status != 0 and self.problem is None:
@@ -433,11 +443,19 @@ def main(argv):
             profile = os.path.join(tmp, f"shard{i}.out")
             jobs.append(Job(f"{a.shard_package} shard {i + 1}/{len(shards)} ({len(shard)} tests)", profile,
                             ["go", "test", *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
-                             a.shard_package]))
+                             a.shard_package], engine_shard=selected if sharded.endswith("/cmd/engine") else None))
         run_jobs(jobs, tmp)
         failed = [job.label for job in jobs if job.problem]
         if failed:
             print("FAIL: " + "; ".join(failed), file=sys.stderr)
+        slow = [job for job in jobs if not job.problem and job.elapsed > ENGINE_WARN_MINUTES * 60]
+        over = [job for job in slow if job.elapsed > ENGINE_FAIL_MINUTES * 60]
+        for job in slow:
+            # Tenths of a minute rounded up, so an overrun never reads as within budget (docs/development.md, "Sharded Go tests").
+            print(f"{'FAIL' if job in over else 'warning'}: shard {job.engine_shard} took "
+                  f"{ceil(job.elapsed / 6) / 10:.1f}m (warn above {ENGINE_WARN_MINUTES}m, fail above "
+                  f"{ENGINE_FAIL_MINUTES}m): rebalance engine-times.json or split the slow test", file=sys.stderr)
+        if failed or over:
             return 1
         merge_profiles([job.profile for job in jobs], a.profile)
         if selected is not None:
