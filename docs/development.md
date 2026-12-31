@@ -749,26 +749,28 @@ in name order, keeping the other entries and two decimal places.
 The current file uses relative weights. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
-They were last rescaled from CI run `52932866356` (2026-12-31 UTC), which
+They were first rescaled from CI run `52932866356` (2026-12-31 UTC), which
 had four shards and whose shard 1 went over the budget on both
-architectures. These are its `cmd/engine` package times in seconds, and the
-reason CI now runs five shards.
+architectures; that run is the reason CI now runs five shards. They were
+last rescaled from CI run `52938413384` (2026-12-31 UTC), the first
+five-shard run, whose shard 2 went over the budget on both architectures.
+These are its `cmd/engine` package times in seconds.
 
-| Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 |
-|---|---|---:|---:|---:|---:|
-| `52932866356` | amd64 | 819.830 | 430.757 | 627.380 | 550.975 |
-| `52932866356` | arm64 | 755.462 | 649.124 | 649.677 | 475.541 |
+| Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 | Shard 5 |
+|---|---|---:|---:|---:|---:|---:|
+| `52938413384` | amd64 | 257.858 | 828.127 | 453.999 | 350.896 | 518.040 |
+| `52938413384` | arm64 | 372.396 | 924.412 | 322.266 | 359.543 | 450.117 |
 
-The run gives every test it listed an implied CI time: its weight times its
-shard's larger CI time, divided by that shard's total weight. That estimate
-is divided by the reference scale, shard 3 of the same run (649.677 CI
-seconds for 363.58 weight seconds), and rounded to two decimal places. The
-four tests added since that run carry their raw local seconds. On each
-architecture's own times from that run, the new five-shard partition
-predicts at most 8.7 minutes on amd64 and 8.6 on arm64, under the 12-minute
-budget. CI times vary between runs, so check the shard times of later runs.
-The largest test, `TestAmbiguousPayloadInStateLog`, accounts for about 427
-of those seconds.
+Each group's target weight is its larger CI time times the reference
+scale, shard 3 of the same run (298.91 weight seconds for 453.999 CI
+seconds). Each group's weights are multiplied by one factor so they sum to
+that target, rounded to two decimal places. Shard 2's weights did not
+reflect how its time was spread across its tests, so its tests were first
+remeasured locally with the command above, and its target was split in
+proportion to those local seconds. On each architecture's own times from
+that run, the new partition predicts at most 8.5 minutes on amd64 and 8.4
+on arm64, under the 12-minute budget. CI times vary between runs, so check
+the shard times of later runs.
 
 To refresh the entire file, run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
