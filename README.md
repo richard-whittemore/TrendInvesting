@@ -155,10 +155,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   configured cash rule. A dry calendar or refused start leaves the books
   empty. For an accepted approval, the builder checks the input ID, schema
   version and SHA-256 hash of the payload bytes against the handler's
-  in-memory record. The writer also identifies which handler accepted it.
-  A missing record or mismatch stops the recorder before commit. On a
-  match, the owner's book starts the cumulative and daily comparisons at
-  approval time. The gate book stays empty.
+  in-memory record. The writer must also show that this handler alone
+  accepted it in this call. Missing or mismatched evidence stops the
+  recorder before commit. On a match, the owner's book starts the
+  cumulative and daily comparisons at approval time. The gate book
+  stays empty.
   Like Boost's, a dry calendar or accepted approval must match the run's
   build, and only an accepted approval must come from the engine. The
   gate must hold no switch, reading, alarm or incident, and the handler
@@ -167,12 +168,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The approval alone cannot identify the earlier group.
   Only after a dry calendar opening, Momentum tests link later states
   across bars, quiet session closes and price marks. A second bar for
-  the same instrument and session or a stale mark keeps its original
-  error and gets a state without a refusal mark. The next input links
-  to that state. With no order history, a refused order status or dry
-  retirement keeps its version 1 mark before a state whose report names
-  only that mark. The builder checks the mark's source, times,
-  configuration hash and full strategy version first. Other later inputs
+  the same instrument and session must have the same adjusted base or
+  the builder stops. For a second bar or stale mark, the builder must
+  verify the previous observation and the error text. The refusal keeps
+  its original error and gets a state without a refusal mark. The next
+  input links to that state. With no order history, a refused order
+  status or dry retirement keeps its version 1 mark before a state whose
+  report names only that mark. The builder checks the mark's source, times,
+  configuration hash, full strategy version and reason. Other later inputs
   stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
