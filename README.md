@@ -492,9 +492,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   before cleanup or sending, except that a zero is allowed.
   The next turn checks what this turn records. If this check fails with
   an input pending, the stop says to check IBKR for orders that input may
-  already have released. At startup an unreadable delivery record can stop
-  the adapter before that warning. Check IBKR for any orders a pending
-  input may have released even then.
+  already have released. If the adapter cannot read the delivery record
+  at startup, check IBKR for those orders even if no warning appears.
+  Before replay or delivery, the adapter also checks that every stream
+  envelope in the outbox names one run folder in `correlation_id`, spelled
+  exactly that way. A pending stream input and its outbox copy under the
+  same ID must name the same run. If either check fails, it stops with the
+  [saved files intact](docs/manual/market-data.md#what-happens-to-the-file),
+  even without a streams folder.
   **Startup stops for a person if any pending input file is present
   alongside a queued margin reading or urgent snapshot input.** Even
   a matching copy stops cleanup before replay or release of held reports.
