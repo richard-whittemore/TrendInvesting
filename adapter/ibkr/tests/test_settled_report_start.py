@@ -1,7 +1,6 @@
 """Interrupted report settlements under a fresh run (ADR 0025, docs/manual/redelivery.md)."""
 import fcntl
 import json
-import shlex
 import sys
 import unittest
 from contextlib import ExitStack
