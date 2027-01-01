@@ -1161,14 +1161,54 @@ After a usable opening, the Boost test writer ends each supported input
 group with one state. It names the preceding state in that run, repeats
 the full Boost strategy state and replaces only entries that changed
 (ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
-a later bar and a mark each leave every replacement list empty. A second
-bar before the close keeps its original error and gets a state with no
-refusal mark or report. The next input links to that state.
+a later bar and a mark leave every replacement list empty unless an
+order's delivery changes. A second bar before the close keeps its
+original error and gets a state with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+For every successful close, even during warm-up, the handler must have
+counted the recorded period. A quiet close must have no other decisions.
+A quiet close with a SPY bar pending for its period must name SPY. A gap
+with neither SPY nor that bar stays quiet.
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. The recorded bars and marks must match what the handler accepted,
+including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
 by the failed close still pending.
+
+**Orders at the close.** In the Boost test writer, an ordinary paper
+release follows exactly one decided target and one limit order plan.
+The writer checks the target's adjusted close, latch and weight, the
+plan's raw close and price band, and the release's reference price and
+mark figures. The target may claim only the order history the writer
+can account for. A release requires a USD account snapshot as of that
+close. The writer checks holdings and net liquidation against the handler.
+At release and on later inputs it checks the snapshot ID, cutoff, currency,
+positions, quantity scale and cash against the gate's book. Missing or
+conflicting evidence or an extra decision stops construction.
+
+The new `orders` entry names the close and release. It starts open,
+unfilled, watched and awaiting a verdict. An exit sell also replaces
+`working_sells` with the reserved shares, contributing client order ID
+and snapshot ID. The writer checks the contributor against the handler's
+release history and checks both its remaining quantity and the total
+reservation against the gate. The gate must still hold the sell as open,
+unlisted and without a venue order ID; a sell the venue has named stops
+construction. An empty later list leaves the reservation in force.
+
+In an approved dry run, a buy has `send=false`. A synthetic cancellation
+in the same group ends it at the close and supplies the end evidence.
+All shares remain unfilled. There is no venue acknowledgement, watch,
+undecided order or incoming report.
+
+Both orders start with delivery `committed`. The next input with a state
+replaces the order once with delivery `released` and that input's ID,
+even for the ended dry buy. A bar, an ordinary refusal, a switch setting
+or a Flex transfer can make this change. Repeating a request adds no
+input. If construction fails, resume starts from the last durable group
+and the next stated input still makes the change. Neither delivery
+stage proves that IBKR saw the order (ADR 0030 §2).
 
 An operator instruction setting the switch to off, a Flex transfer and
 an adapter mark get three separate commits, in that order. Even if the
@@ -1191,14 +1231,20 @@ Before any order release, a refused paper cancellation for an unknown
 order or with an unreadable quantity keeps the exact version 1 refusal
 mark. The state follows it and links the refused report to that mark.
 The report could name all earlier releases, which here means an empty
-list. A refused retirement in dry-run, paper or live mode also gets a
-version 1 mark and a report naming no venue orders. Neither refusal credits an
-acknowledgement, end or retirement. Before building either report, Boost
+list. After a release, even a refused paper status stops construction.
+A refused retirement in dry-run, paper or live mode gets a version 1
+mark and a report naming no orders, including after a release. Neither
+refusal credits an acknowledgement, end or retirement. Before building either report, Boost
 checks that the mark comes from `target-weight` and matches the input's
 event time, recording time, configuration hash and full strategy version.
 A mismatch stops the recorder before commit.
 
-**The book section.** After an accepted starting book, a later Boost
+**The book section.** While a stated sell is open, both accepted and
+refused account snapshots stop construction before commit. The writer
+cannot yet state how a new reading affects the reservation. The following
+snapshot rules apply without that open sell.
+
+After an accepted starting book, a later Boost
 account snapshot at version 4 that Boost accepts commits a state whose
 `book` replaces two entries, `daily` and `gate`, both stated from that
 snapshot's own input: its ID as source and snapshot, its input number,
@@ -1310,11 +1356,14 @@ Tests pin that behaviour. The planned check that the writer's handler is
 the one its builder is bound to closes it (ADR 0030 §1).
 
 The Boost builder still stops before commit for an order status outside
-paper mode (dry-run or live), a fill, a clearance or any order history.
-Other examples include a session that emits a target, a recovered
-decision, a session calendar, a cost, a Flex status update and a corporate
-action. An engaged switch, a snapshot it cannot state, a margin reading or an incident
-still in force also stops the builder. It refuses later inputs with the
+paper mode (dry-run or live), a fill, a clearance, an applied retirement,
+a second release while an order is open, a safety sale, a dry sell or a
+live release. A deciding close without a release also stops construction,
+including a withheld target, a target requiring no order or a refused
+plan. Other examples include a recovered decision, a session calendar,
+a cost, a Flex status update and a corporate action. An engaged switch,
+a snapshot it cannot state, a margin reading or an incident still in
+force also stops the builder. It refuses later inputs with the
 wrong configuration hash or full strategy version, and unmarked inputs
 with repeated or non-ASCII keys at any depth. Only the previously committed
 groups replay. A stopping refusal or a processing failure bypasses the

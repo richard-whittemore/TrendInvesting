@@ -124,19 +124,24 @@ func laterInput(t *testing.T, h *Handler, kind string) event.Envelope {
 				t.Fatal(err)
 			}
 			bar.PeriodEnd = refusalAt.Add(24 * time.Hour)
-			return reportOf(t, h, "bar:later", in.Type, in.SchemaVersion, bar)
+			in = reportOf(t, h, "bar:later", in.Type, in.SchemaVersion, bar)
+			in.Source = "marketdata"
 		}
 		return in
 	case "session", "deciding_session":
-		return reportOf(t, h, "session", event.SessionClosedEventType, event.SessionClosedSchemaVersion,
+		in := reportOf(t, h, "session", event.SessionClosedEventType, event.SessionClosedSchemaVersion,
 			event.SessionClosedPayload{PeriodEnd: refusalAt, InstrumentIDs: []string{"SPY"}})
+		in.Source = "marketdata"
+		return in
 	case "mark", "successor":
 		at := laterDepositAt.Add(time.Hour)
 		if kind == "successor" {
 			at = at.Add(time.Hour)
 		}
-		return reportOf(t, h, kind, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion,
+		in := reportOf(t, h, kind, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion,
 			event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: at, Source: event.AdapterIBKR})
+		in.Source = h.cfg.Adapter
+		return in
 	case "switch", "engaged_switch", "second_disengage":
 		at := refusalAt
 		if kind == "second_disengage" {
@@ -279,7 +284,7 @@ func TestBoostFailedSessionStopsBeforeCommit(t *testing.T) {
 	at := r.decideFrom.Add(-time.Hour)
 	gap := reportOf(t, r.Handler, "gap", event.SessionClosedEventType, event.SessionClosedSchemaVersion,
 		event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"OTHER"}})
-	gap.Sequence, gap.EventTime = 3, at
+	gap.Sequence, gap.EventTime, gap.Source = 3, at, "marketdata"
 	if out, err := r.rec.Apply(t.Context(), gap); err != nil || len(out) != 1 || out[0].Type != event.AccountStateEventType {
 		t.Fatalf("quiet gap: %d decisions, %v", len(out), err)
 	}
@@ -410,11 +415,11 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		want = "rejection count"
 	case "deciding_session":
 		want = "decisions"
-	case "urgent_release":
-		want = "released"
+	case "refused_clearance":
+		want = "cannot state a Boost clearance (ADR 0030 §2)"
 	case "engaged_switch":
 		want = "engaged"
-	case "margin", "broker_clear":
+	case "margin", "broker_clear", "urgent_release":
 		want = "cannot state Boost switch or reading evidence on a later input"
 	case "engine_state":
 		want = "incident"
@@ -424,6 +429,18 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 	}
 	if strings.HasPrefix(kind, "history_") {
 		want = strings.TrimPrefix(kind, "history_")
+		switch kind {
+		case "history_released":
+			want = "released Boost orders disagree with stated history"
+		case "history_watched":
+			want = "watched Boost order disagrees with stated history"
+		case "history_undecided":
+			want = "undecided Boost orders disagree with stated history"
+		case "history_named":
+			want = "cannot state named Boost orders"
+		case "history_cleared":
+			want = "cannot state cleared Boost orders"
+		}
 	}
 	if fault != "" {
 		want = laterFault(t, &in, fault)
@@ -435,6 +452,12 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 	r.watchBuild(t, r.writer, in)
 	out, err := r.rec.Apply(t.Context(), in)
 	checkLaterEffect(t, r.boostOpeningProbe, in, kind)
+	checkLaterFailure(t, r, in, want, before, held, out, err)
+	fixture.start(t, r.log.Bytes())
+}
+
+func checkLaterFailure(t *testing.T, r *laterRun, in event.Envelope, want string, before []byte, held []journal.Entry, out []event.Envelope, err error) {
+	t.Helper()
 	if r.cause != nil && !errors.Is(err, r.cause) {
 		t.Fatalf("lost handler error %v in %v", r.cause, err)
 	}
@@ -460,7 +483,6 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		t.Fatal("live journal lost input or run-wide stamped prefix")
 	}
 	r.checkNext(t, r.writer, r.rec, &r.log, in, err, false)
-	fixture.start(t, r.log.Bytes())
 }
 
 func checkLaterEffect(t *testing.T, p *boostOpeningProbe, in event.Envelope, kind string) {

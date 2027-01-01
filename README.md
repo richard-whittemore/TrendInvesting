@@ -130,8 +130,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   checked against the gate's book, and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
-  fractional-second cutoff or a cash figure that does not read back). A
-  refused snapshot commits no book and leaves the previous books in force.
+  fractional-second cutoff or a cash figure that does not read back). While
+  a sell is reserved, any new account snapshot stops construction.
+  Otherwise a refused snapshot leaves the previous books in force.
   The test writer checks a reconciliation's original cash figure, the
   pair's currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
@@ -139,13 +140,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   cash can complete just the daily pair, unless a newer refused snapshot
   has a missing pair. No applied reconciliation commits an account state
   yet. A handler refusal still stops the run with its input and refusal mark.
-  Quiet session closes, bars, marks and Flex transfers leave the
-  replacement lists empty. A switch set to off replaces the
-  account's standing and keeps any approval ID. For ordinary refusals
-  before the first release, the builder records a refused order status in
-  paper mode or a refused retirement in dry-run, paper or live mode. It
-  checks the refusal mark's source, times and run identity. A second bar
-  before the close keeps its error without a refusal mark. If a close
+  The Boost test writer records an ordinary paper buy or sell at the
+  deciding close, including the shares reserved for a sell. A dry buy
+  ends by synthetic cancellation in the same group. The next stated input,
+  even a bar, mark, Flex transfer or ordinary refusal, moves delivery from
+  `committed` to `released` once. Neither stage proves IBKR saw the order.
+  A switch set to off replaces standing and keeps any approval ID.
+  A refused retirement keeps its mark and names no orders. The writer
+  checks the mark's source, times and run identity. It records a refused
+  paper status only before the first release. Later statuses, deciding
+  closes without a release, dry sells and live releases stop construction.
+  A second bar before the close keeps its error without a refusal mark.
+  If a close
   advances the session and then fails, or the builder cannot state the
   result, the recorder stops without committing that input or delivering
   any decisions, even a release triggered by a broker snapshot.
