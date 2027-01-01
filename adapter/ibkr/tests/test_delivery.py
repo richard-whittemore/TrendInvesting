@@ -1024,7 +1024,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertLessEqual(as_of, e["recorded_at"], "the snapshot is never after the input it serves")
 
     # -- an earlier run's batch ---------------------------------------------
-    def queue_unsent(self):
+    def queue_unsent(self, size=6):
         """This run's batch recorded in the outbox, and the adapter stopped before sending any of it."""
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         loop = self.loop()
@@ -1032,7 +1032,18 @@ class DeliveryTests(unittest.TestCase):
         with mock.patch.object(AdapterLoop, "_drain"):
             loop.step()
         loop.close()
-        self.assertEqual(len(loop.outbox.load()), 6)
+        self.assertEqual(len(loop.outbox.load()), size)
+        self.assertEqual(self.engine.received, [])
+
+    def assert_file_once(self, sent, snapshot_number):
+        """The whole first batch, with nothing committed before the stop (market-data.md, "What happens to the file")."""
+        snapshot = f"ibkr:account.broker.snapshot:{snapshot_number}"
+        self.assertEqual([e["type"] for e in sent], FIRST + DAY)
+        self.assertEqual([e["id"] for e in sent], [
+            snapshot + ":account.snapshot", snapshot, snapshot + ":account.reconciliation",
+            f"marketdata:bar:SPY:{FRIDAY}", snapshot + ":market.mark.recorded:SPY",
+            f"marketdata:session-closed:{FRIDAY}"])
+        self.assertLess(sent[-2]["sequence"], sent[-1]["sequence"], "the mark precedes the session close")
 
     def fresh_run(self, name="run-b"):
         """A fresh run after this one: its own Run approval, so its own identity, and its warm-up's folder."""
@@ -1066,7 +1077,7 @@ class DeliveryTests(unittest.TestCase):
         resumed = self.loop()
         resumed.start()
         self.settle(resumed)
-        self.assertEqual(self.types(), FIRST + DAY)
+        self.assert_file_once(self.engine.inputs(), snapshot_number=3)
         batches = json.loads(Path(self.pending + DELIVERED_SUFFIX).read_text())["batches"]
         self.assertEqual([(b["run"], b["state"]) for b in batches],
                          [(RUN, "dropped"), ("run-b", "queued"), (RUN, "queued")])
@@ -1885,39 +1896,194 @@ class DeliveryTests(unittest.TestCase):
         self.assertGreater(fake.connects, 1, "the link was made again, not taken back as Gateway restored it")
 
     # -- a fresh run strikes an earlier run's batch -------------------------
-    def test_a_stop_while_a_fresh_run_strikes_an_earlier_batch_never_parts_its_snapshot_from_its_stream(self):
-        self.queue_unsent()
-        outbox = self.pending + ".outbox"
-        earlier = [e["id"] for e in Outbox(outbox).load()]
+    def interrupt_drop(self):
+        """Stop the fresh run inside the one write removing the old batch (market-data.md, "What happens to the file")."""
         log, engine = self.fresh_run()
         fresh = self.loop(engine=engine, engine_log=log)
-
-        class Stop(Exception):
-            pass
+        fresh.start()
+        earlier = fresh.outbox.load()
+        self.assertTrue(earlier)
         real = Outbox._write_text
-        struck = []
 
         def stop_at_the_strike(box, text, path):
-            # The power goes as the one write removing the earlier batch is
-            # made, before it replaces the file (Outbox._write_text).
-            if path == outbox and not struck and set(earlier) <= {e["id"] for e in box.load()} and \
-                    not set(earlier) & {e["id"] for e in json.loads(text)}:
-                struck.append(text)
-                raise Stop("the power went")
+            if path == fresh.outbox.path:
+                self.assertEqual(box.load(), earlier)
+                self.assertEqual(json.loads(text), [])
+                self.assertEqual(self.records(), [(RUN, "dropped")])
+                raise OSError("synthetic stop before the outbox replacement")
             real(box, text, path)
-        with mock.patch.object(Outbox, "_write_text", stop_at_the_strike):
-            with self.assertRaises(Stop):
-                fresh.start()
-                self.settle(fresh)
+
+        with mock.patch.object(Outbox, "_write_text", stop_at_the_strike), self.assertRaisesRegex(
+                OSError, "synthetic stop"):
+            fresh.step()
         fresh.close()
-        self.assertEqual(len(struck), 1, "the earlier batch's strike was made, and stopped")
-        self.assertEqual([e["id"] for e in Outbox(outbox).load()], earlier,
-                         "the earlier batch is whole in the outbox")
+        self.assertEqual(fresh.outbox.load(), earlier)
+        self.assertEqual(engine.inputs()[1:], [], "only the fresh run's approval")
+        return log, engine
+
+    def test_an_interrupted_drop_resumed_by_its_own_run_commits_each_record_of_the_file_once(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        with self.assertLogs("ibkr", level="INFO") as logs:
+            self.settle(resumed)
+        self.assert_file_once(self.engine.inputs(), snapshot_number=2)
+        self.assertTrue(any("finishing the interrupted drop" in line and RUN in line for line in logs.output))
+
+    def test_an_interrupted_drop_sends_nothing_of_the_dropped_batch_while_a_reconciliation_is_due(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        earlier = [e["id"] for e in resumed.outbox.load()]
+        with mock.patch.object(resumed, "_reconciliation_due", True), \
+                mock.patch.object(resumed, "_send_reconciliation", return_value=False), \
+                mock.patch.object(resumed.delivery, "deliver") as deliver, \
+                mock.patch.object(resumed.outbox, "strike_all", wraps=resumed.outbox.strike_all) as strike:
+            resumed.step()
+            deliver.assert_not_called()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(resumed.outbox.load(), [])
+        strike.assert_called_once_with(earlier)
+        self.settle(resumed)
+        self.assert_file_once(self.engine.inputs(), snapshot_number=2)
+
+    def test_an_interrupted_drop_between_parts_resumed_by_its_own_run_commits_each_record_once(self):
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            self.queue_unsent(size=4)
+            log, engine = self.fresh_run()
+            fresh = self.loop(engine=engine, engine_log=log)
+            fresh.start()
+            with mock.patch.object(fresh, "_drain"):
+                fresh.step()
+            fresh.close()
+            self.assertEqual(self.records(), [(RUN, "dropped")])
+            self.assertEqual(len(fresh.outbox.load()), 4, "the first part remains, the mark and close are staged")
+            resumed = self.loop()
+            resumed.start()
+            self.settle(resumed)
+        self.assert_file_once(self.engine.inputs(), snapshot_number=2)
+
+    def test_an_interrupted_drop_with_only_a_mark_left_in_the_part_never_sends_that_mark(self):
+        # The mark ends the first part and the close is still staged. The
+        # next batch must wait for the mark even without a stream envelope
+        # in the outbox (delivery.py, "In parts").
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop()
+        loop.start()
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 5), \
+                mock.patch.object(loop, "_settle_callbacks", side_effect=[True, True, True, False]):
+            loop.step()
+        loop.close()
+        self.assertEqual(self.types(), FIRST + [BAR])
+        mark, = loop.outbox.load()
+        self.assertEqual(mark["event_type"], MARK)
+
+        log, engine = self.fresh_run()
+        fresh = self.loop(engine=engine, engine_log=log)
+        fresh.start()
+        drop = fresh.delivery.dropped
+
+        def stop_after_drop(run):
+            drop(run)
+            raise OSError("synthetic stop after the drop")
+
+        with mock.patch.object(fresh.delivery, "dropped", stop_after_drop), \
+                self.assertRaisesRegex(OSError, "synthetic stop"):
+            fresh.step()
+        fresh.close()
+        self.assertEqual(self.records(), [(RUN, "dropped")])
         resumed = self.loop()
         resumed.start()
         self.settle(resumed)
-        self.assertEqual(self.types()[:6], FIRST + DAY, "the resumed run gets its stream behind its snapshot")
-        self.assertEqual([i for i in self.ids() if i in earlier], earlier, "each of the batch's inputs once, in order")
+        self.assertNotIn(mark["id"], self.ids())
+        self.assertEqual(self.types(), FIRST + [BAR, RECONCILIATION] + LATER + [MARK, CLOSED])
+
+    def test_an_interrupted_drop_restarted_as_the_fresh_run_finishes_it_and_sends_the_earlier_batch_nothing(self):
+        self.queue_unsent()
+        log, engine = self.interrupt_drop()
+        fresh = self.loop(engine=engine, engine_log=log)
+        fresh.start()
+        self.settle(fresh)
+        self.assertEqual(self.engine.received, [])
+        self.assert_file_once(engine.inputs()[1:], snapshot_number=2)
+        self.assertEqual(fresh.outbox.load(), [])
+
+    def test_a_stop_before_the_drop_mark_leaves_the_batch_queued_and_its_run_gets_it_once(self):
+        self.queue_unsent()
+        log, engine = self.fresh_run()
+        fresh = self.loop(engine=engine, engine_log=log)
+        fresh.start()
+        with mock.patch.object(fresh.delivery.record, "drop_queued", side_effect=OSError("synthetic stop")), \
+                self.assertRaisesRegex(OSError, "synthetic stop"):
+            fresh.step()
+        fresh.close()
+        self.assertEqual(self.records(), [(RUN, "queued")])
+        resumed = self.loop()
+        resumed.start()
+        record = resumed.delivery.record
+        with mock.patch.object(record, "load", wraps=record.load) as load:
+            resumed._drain()
+            load.assert_called_once_with()
+        self.settle(resumed)
+        self.assert_file_once(self.engine.inputs(), snapshot_number=1)
+        self.assertEqual(self.records(), [(RUN, "queued")])
+
+    def test_an_unreadable_delivery_record_sends_nothing_of_an_earlier_batch(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        earlier = resumed.outbox.load()
+        Path(self.pending + DELIVERED_SUFFIX).write_text("{")
+        with self.assertRaises(DeliveryRecordInvalid):
+            resumed._drain()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(resumed.outbox.load(), earlier)
+
+    def test_a_settlement_disagreement_stops_before_finishing_a_drop(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        earlier = resumed.outbox.load()
+        self.record_settlement(dict(session_envelopes([FRIDAY])[0], id=earlier[0]["id"]))
+        with self.assertRaisesRegex(OutboxInvalid, "differs from .run-ended"):
+            resumed._drain()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(resumed.outbox.load(), earlier)
+
+    def test_a_partly_committed_batch_has_the_same_log_after_an_interrupted_or_uninterrupted_drop(self):
+        def run(interrupted):
+            write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+            loop = self.loop()
+            loop.start()
+            with mock.patch.object(delivery, "CHUNK_ENTRIES", 5):
+                loop.step()
+                with mock.patch.object(loop, "_drain"):
+                    loop.step()
+            loop.close()
+            self.assertEqual(self.types(), FIRST + [BAR, MARK])
+            self.assertEqual([e["event_type"] for e in loop.outbox.load()], [CLOSED])
+            if interrupted:
+                self.interrupt_drop()
+            else:
+                log, engine = self.fresh_run()
+                fresh = self.loop(engine=engine, engine_log=log)
+                fresh.start()
+                fresh.step()
+                fresh.close()
+                self.assertEqual(fresh.outbox.load(), [])
+            resumed = self.loop()
+            resumed.start()
+            self.settle(resumed)
+            resumed.close()
+            return Path(self.engine_log).read_bytes()
+
+        uninterrupted = run(False)
+        self.setUp()
+        self.assertEqual(run(True), uninterrupted)
 
     # -- a compact stream repeats each retraction its calendar covers --------
     def compact_files(self, reason=None):

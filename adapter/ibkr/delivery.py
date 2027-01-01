@@ -73,23 +73,22 @@ skipped, and none is sent twice. A file a queued batch names is never queued aga
 the outbox's own rules send nothing twice across a stop (an entry the
 engine committed is struck off unsent; one awaiting its reply is asked for
 again under its ID, ADR 0027). A new batch waits until every part of the one
-before it is in the outbox and no stream entry is
+before it is in the outbox and no batch entry is
 left there, so a partly sent file resumes where it stopped. A batch an
 earlier adapter put in the outbox whole (queued, with no staged file) is
 taken up as it is; when the outbox holds more than one part of it, the rest
 is moved into a staged file once (_stage_rest), and goes on in parts.
 
-A batch not delivered to its run is marked dropped: one a stop left queuing
-before its outbox write when a fresh run then started (nothing of it was
-recorded or sent), one whose entries a fresh run struck off the outbox
-unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
-with parts still staged (deliver), whether or not a part of it is still in
-the outbox, which the loop then strikes off unsent. Its files are not
-delivered: if that run is resumed (a crash resumes the same run, ADR 0027,
-under its identity, stream_run),
-they are queued for it again behind a fresh snapshot, and any of their
-inputs its engine already committed is struck off unsent, as every
-committed outbox entry is.
+A fresh run marks the earlier run's batch dropped if a stop left it
+queuing before its outbox write (_finish), with parts still staged
+(deliver) or with entries in the outbox (loop.AdapterLoop._drain).
+The drop is recorded before the loop strikes the remaining entries
+unsent in one write. After a stop between writes, either run finishes
+the strike. Only then can the earlier run, if resumed (ADR 0027),
+queue those files again behind a fresh snapshot. With nothing committed
+before the drop, the file and its snapshots go once. Otherwise the log
+is the same as after an uninterrupted drop: committed IDs are skipped,
+but the new reading and its marks have fresh IDs.
 
 Fail closed (AGENTS.md): every file of a batch is read and checked before
 anything of the batch is written. A file that is not as the data job writes
@@ -947,9 +946,11 @@ class Deliverer:
                      batches[-1]["run"], _remaining(batches[-1]), self.run)
             self.dropped(batches[-1]["run"])
             batches = self.record.load()
-        # Only whether a stream entry is there is kept: the outbox an earlier
-        # adapter left whole is parsed again below, so this copy goes first.
-        sending = any("envelope" in e for e in self._outbox.load())
+        # A part can end with only a run-tagged mark left, the close
+        # still staged. Do not supersede DROPPED before _drain can strike
+        # that mark ("In parts"). Keep only the result of this scan since
+        # a whole legacy outbox may be parsed again below.
+        sending = any("envelope" in e or "run" in e for e in self._outbox.load())
         if sending:
             if batches and batches[-1]["state"] == QUEUED and "staged" not in batches[-1]:
                 self._stage_rest(batches[-1])
@@ -1180,8 +1181,15 @@ class Deliverer:
             log.info("ibkr stream batch files=%s inputs=0 answered=0 struck=0 outcome=waiting reason=%s",
                      ",".join(files), said[1])
 
+    def last_batch_dropped(self):
+        """Whether this run's last batch was dropped (docs/manual/market-data.md, "What happens to the file")."""
+        for batch in reversed(self.record.load()):
+            if batch["run"] == self.run:
+                return batch["state"] == DROPPED
+        return False
+
     def dropped(self, run):
-        """A fresh run struck run's entries off the outbox unsent: its last batch is not delivered (see the module)."""
+        """Mark run's last queued batch dropped before striking its entries unsent (see the module)."""
         t = self._tracking
         if t is not None:
             self._tracking = None

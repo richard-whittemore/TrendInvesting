@@ -3309,8 +3309,15 @@ class AdapterLoop:
         self.urgent.answered(envelope, kinds)
 
     def _drain(self):
+        """Send eligible entries after settling any pending input (ADR 0027, docs/manual/redelivery.md).
+
+        A fresh run stops at an earlier run's pending input in _settle_waiting,
+        before it can drop that batch. Check the selected entry against
+        .run-ended before even finishing a drop so a disagreement still stops.
+        """
         try:
             self._settle_waiting()
+            own_batch_dropped = None
             while True:
                 # Finish the current acknowledged input before honoring a
                 # stop; never start another exchange after it (ADR 0027
@@ -3359,22 +3366,25 @@ class AdapterLoop:
                     self._settled(entry["id"], answered=False)
                     continue
                 batch_run = _batch_run(entry)
-                # The run's stream folder name: a crash resume keeps the
-                # first run's (delivery.stream_run), so its batch goes on.
+                # A crash resume keeps the first run's folder name (delivery.stream_run).
                 running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
-                if batch_run is not None and batch_run != running:
-                    # An earlier run's stream batch: the run now running is a
-                    # fresh run with its own, and the earlier run gets it
-                    # again if resumed.
-                    # Marked dropped first, then struck off whole in one
-                    # write, so a stop leaves the batch whole in the outbox
-                    # (sent whole to that run if it is resumed) or wholly
-                    # gone, never its stream without its snapshot.
+                # Only a fresh run can drop this run's batch, and no new
+                # batch is queued mid-drain. Read its state once, only if needed.
+                if batch_run is not None and batch_run == running and own_batch_dropped is None:
+                    own_batch_dropped = self.delivery is not None and self.delivery.last_batch_dropped()
+                if batch_run is not None and (batch_run != running or own_batch_dropped):
+                    # Mark first, then strike the remaining entries in one
+                    # write. Either run can finish an interrupted strike
+                    # (docs/manual/market-data.md, "What happens to the file").
                     batch = [e["id"] for e in entries if _batch_run(e) == batch_run]
-                    log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
-                             batch_run, len(batch), running)
-                    if self.delivery is not None:
-                        self.delivery.dropped(batch_run)
+                    if batch_run == running:
+                        log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: finishing the "
+                                 "interrupted drop", batch_run, len(batch))
+                    else:
+                        log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
+                                 batch_run, len(batch), running)
+                        if self.delivery is not None:
+                            self.delivery.dropped(batch_run)
                     self.outbox.strike_all(batch)
                     continue
                 engine_log = self._read_followed_log()

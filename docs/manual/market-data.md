@@ -2816,17 +2816,23 @@ Choose between them only with help.
   [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
   Keep the adapter running on a paper day.
 - **A fresh run with the old run's file still in the outbox** (you started a
-  new `TI_RUN` before the old file was all sent): its snapshot and lines are
-  dropped unsent together, in one write, with one log line, so a stop
-  partway never leaves the lines without their snapshot; the new run's own
-  warm-up carries
-  the whole history again. The old run's files are then marked "dropped" in
-  `.delivered`, not delivered, as they are when a stop left them written
-  down but not yet in the outbox. If you later resume the old run (its own
-  under a new `TI_RUN` with its log's copy, after a crash: [durable
-  log](../runbooks/durable-log.md), and "A crash resume", above), the
-  adapter hands its dropped files over again behind a fresh snapshot; any
-  line its engine had already recorded is skipped, never sent twice.
+  new `TI_RUN` before the old file was all sent). The adapter first marks
+  the old batch "dropped" in `.delivered`, then removes all its remaining
+  outbox entries unsent in one write. This includes a mark left alone at
+  the end of a part while the session close is still staged. If the adapter
+  stops between those writes, starting either run finishes the removal
+  before any of those entries can be sent. The adapter logs the removal.
+  The new run's warm-up carries the whole history again. The adapter also
+  marks a batch dropped if a stop left it recorded but not yet in the outbox.
+
+  If you [resume the old run](../runbooks/durable-log.md) under a new
+  `TI_RUN` with a copy of its log (see "A crash resume" above), the adapter
+  queues the dropped files again behind a fresh snapshot. If the old run
+  had committed none of the batch, it gets each input once, with the mark
+  before the session close. If it had committed part of the batch, the
+  result is the same as after an uninterrupted drop. The adapter skips
+  stream lines already in the log. The fresh reconciliation, snapshots
+  and marks have new IDs and can repeat earlier readings.
 - **More than one stream folder of one run** (a warm-up run for a resumed
   `TI_RUN` while the first run's log was missing, then the log restored,
   say: "A crash resume", above): the adapter refuses to start, naming both
