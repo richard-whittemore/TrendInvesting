@@ -1214,19 +1214,21 @@ def _refuse_standing(data, now, seen=None, download=None):
     for name in sorted(standing):
         day = sectors.recording_day(name, "sector-refusal")
         holds.append("{} ({} New York)".format(name, sectors._window(day)[1].strftime("%Y-%m-%d %H:%M")))
-    held = ". Held sessions: " + ", ".join(holds) if holds else ""
     missing = expected - names
     if missing:
         remedy = remedy or _owner_stop("keep the sector evidence as it is")
+        held = ". Held sessions: " + ", ".join(holds) if holds else ""
         raise Refused("{}; sector refusal missing from a later listing: {}{}{}".format(
             remedy, ", ".join(sorted(missing)), held, detail))
     if standing:
-        retry = ("every IRA firing is held. Retry the download before the next close shown for each session, "
-                 "or ask the owner to record a decision accepting earlier labels at or after that close. "
-                 "For a retry to clear the hold, both recordings must verify with at least one mapped label")
-        if remedy:
-            retry = remedy + "; " + retry
-        raise Refused(retry + held + (detail or ' (docs/manual/market-data.md, "A job for the IRAs")'))
+        # Keep the first deadline on the page, after any emergency remedy (ADR 0019, Alerting).
+        hold = "every IRA firing is held by " + ", ".join(holds)
+        retry = "Retry the download before the close shown or ask the owner"
+        page = remedy + ". " + retry + "; " + hold if remedy else hold + ". " + retry
+        clearance = (". At or after the close shown for each session, the owner can record a decision accepting "
+                     "earlier labels. For a retry to clear the hold, both recordings must verify with at least "
+                     "one mapped label")
+        raise Refused(page + clearance + (detail or ' (docs/manual/market-data.md, "A job for the IRAs")'))
     if download:
         # The refusal may already have cleared, but the download itself still failed.
         raise Refused(remedy + detail)

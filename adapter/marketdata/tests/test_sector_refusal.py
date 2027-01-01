@@ -317,7 +317,8 @@ class DownloadRefusalTest(unittest.TestCase):
                 self.assertLess(line.index(remedy), line.index("the sectors-iwv download"))
                 self.assertLess(line.index(remedy), line.index(REFUSAL))
             self.assertIn(str(job.data / REFUSAL), line)
-            self.assertIn("2026-11-30 16:00 New York", line)
+            self.assertIn(REFUSAL, line[:300])
+            self.assertIn("2026-11-30 16:00 New York", line[:300])
             self.assertFalse(job.stream_dir().exists())
 
     def test_a_refused_download_must_confirm_its_own_record_even_if_another_stands(self):
@@ -563,10 +564,13 @@ class RefusalPublicationTest(unittest.TestCase):
             status, out, err = job.main(when, "--backfill-from", "2026-11-23", *args)
         self.assertEqual((status, out), (1, ""), err)
         self.assertIn("ti-data refused: Refused:", err)
-        for text in (REFUSAL, "every IRA firing", "both", "2026-11-30 16:00 New York", "owner"):
+        for text in ("every IRA firing", "both", "owner"):
             self.assertIn(text, err)
+        page = err.splitlines()[-1][:300]
+        self.assertIn(REFUSAL, page)
+        self.assertIn("2026-11-30 16:00 New York", page)
         if own_refusal:
-            self.assertIn("stop every data timer", err.splitlines()[-1][:300])
+            self.assertIn("stop every data timer", page)
         else:
             self.assertNotIn("stop every data timer", err)
         fx.assert_not_called()
@@ -658,6 +662,21 @@ class RefusalPublicationTest(unittest.TestCase):
         retry = manual.split("**Before the close shown**", 1)[1].split("**At or after that close**", 1)[0]
         self.assertIn("warm-up", retry)
         self.assertIn("--backfill-from", retry)
+
+    def test_sector_recovery_restarts_only_the_stopped_timers_after_clearance(self):
+        manual = (REPO / "docs/manual/market-data.md").read_text()
+        recovery = manual.split("**“every IRA firing is held”**", 1)[1].split("**“sector refusal missing", 1)[0]
+        recovery = " ".join(recovery.split())
+        retry, _, after = recovery.partition("**At or after that close**")
+        with self.subTest(step="retry"):
+            self.assertIn("sudo systemctl start ti-data@trad-ira", retry)
+            self.assertNotIn("let the next firing retry if the timer is running", retry)
+        with self.subTest(step="restart"):
+            before, start, checks = after.partition("sudo systemctl start NAME")
+            self.assertTrue(start, "no command to restart the stopped data timers")
+            self.assertIn("every hold is clear", before)
+            self.assertIn("previously active", before)
+            self.assertIn("systemctl list-timers NAME", checks)
 
     def test_a_catch_up_after_the_next_session_settles_stops_while_the_refusal_stands(self):
         with tempfile.TemporaryDirectory() as root:
@@ -771,6 +790,22 @@ class RefusalPublicationTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before)
                 replay.assert_called()
                 read.assert_called()
+
+    def test_a_newline_in_an_evidence_name_cannot_displace_the_timer_stop(self):
+        for get in (unavailable, renamed_iwv):
+            with self.subTest(download=get.__name__), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, get)
+                malformed = job.data / (DECISION + "\ncopy.json")
+                malformed.write_text("{}")
+                status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                self.assertIn("stop every data timer", line[:300])
+                self.assertLess(line.index("stop every data timer"), line.index("invalid sector recording name"))
+                self.assertIn(DECISION + r"\ncopy.json", line)
+                self.assertEqual(malformed.read_text(), "{}")
+                self.assertEqual((job.data / REFUSAL).exists(), get is renamed_iwv)
+                self.assertFalse(job.stream_dir().exists())
 
     def test_bad_evidence_stops_before_ecb_even_on_an_older_session(self):
         for name in (REFUSAL, DECISION):

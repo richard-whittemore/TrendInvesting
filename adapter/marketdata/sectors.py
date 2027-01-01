@@ -686,7 +686,8 @@ def standing_refusals(directory, now=_now):
         try:
             day = recording_day(name, kind)
         except RefusedRecording:
-            raise RefusedRecording("invalid sector recording name {}".format(path)) from None
+            # A line break in a filename must not split the remedy off the last journal line (ADR 0019, Alerting).
+            raise RefusedRecording("invalid sector recording name {!r}".format(path)) from None
         doc = _read_evidence(path, kind, day, observed)
         if kind == "sector-refusal":
             refusals[day] = name, doc["sha256"]

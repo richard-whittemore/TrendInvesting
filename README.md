@@ -76,7 +76,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   byte for byte. Stop every data timer and show the owner the error if
   this firing's download is refused or a refusal disappears between checks.
   See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras) for
-  the download window and the pending owner command.
+  the download window, the pending owner command and how to restart
+  previously active timers after clearance and replay checks.
   The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
