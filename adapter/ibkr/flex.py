@@ -398,6 +398,8 @@ every detail posting in order."""
 
 RECORD_FIELDS = ("id", "type", "schema_version", "event_time", "source", "payload")
 OPTIONAL_RECORD_FIELDS = ("note",)
+MAX_JSON_DECIMAL_LENGTH = 64  # internal/event maxJSONDecimalLength
+MAX_JSON_DECIMAL_EXPONENT = 400  # internal/event maxJSONDecimalExponent
 # A record's note, beside the engine's payload (internal/event CashMovementPayload, which has no field for it):
 # the transfer was added a reading late, after a record from the same snapshot whose figure it belongs in.
 LATER_WRITTEN_FIRST = ("a later transfer in the same interval was written first; its equity_before omits this one "
@@ -1152,46 +1154,52 @@ def _positive_equity_after(equity, amount):
     return math.isfinite(after) and after > 0
 
 
-def _cash_float(text):
-    """Read a cash ledger float token only at its stated value (ADR 0019, zero tolerance).
+def _ledger_number(text, parse=float):
+    """Read a ledger number only at its stated value (ADR 0019, zero tolerance; internal/event checkJSONDecimal).
 
+    Bound the token before parsing it. Keep integers (including schema_version) as integers.
     None fails the field check but lets read_ledger name the transfer on the refused line.
     """
+    if len(text) > MAX_JSON_DECIMAL_LENGTH:
+        return None
+    # The written exponent, not the value's: a zero such as 0e-401 is refused too.
+    exponent = text.lower().partition("e")[2]
+    if exponent and abs(int(exponent)) > MAX_JSON_DECIMAL_EXPONENT:
+        return None
     try:
         figure = Decimal(text)
     except InvalidOperation:
         return None
-    return float(figure) if _exactly_written(figure) else None
-
-
-def _cash_number(value):
-    """A finite number read by _cash_float or an integer with the same round trip (ADR 0019, DecimalRat)."""
-    return _number(value) and (isinstance(value, float) or _exactly_written(Decimal(value)))
+    return parse(text) if _exactly_written(figure) else None
 
 
 def _payload_as_written(payload):
     """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID
     (_own_transaction_id), an as-of stamp, a finite non-zero amount, a finite positive equity before that the amount
-    leaves positive, a three-letter currency, and a named basis or none (internal/event DecodeFlexLedgerLine)."""
+    leaves positive, a three-letter currency, and a named basis or none (internal/event DecodeFlexLedgerLine).
+
+    Invariant: payload comes from _ledger_record, whose number reader (_ledger_number) has already refused an
+    amount or equity not written exactly; _number here checks type and finiteness only."""
     fields = set(payload) - set(OPTIONAL_PAYLOAD_FIELDS)
     if fields != set(PAYLOAD_FIELDS):
         return False
     amount, equity = payload["amount"], payload["equity_before"]
     return (_own_transaction_id(payload["transaction_id"])
             and _stamp_as_written(payload["as_of"])
-            and _cash_number(amount) and amount != 0 and _cash_number(equity) and equity > 0
+            and _number(amount) and amount != 0 and _number(equity) and equity > 0
             and _positive_equity_after(equity, amount)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
             and payload.get("equity_before_basis", BASES[0]) in BASES)
 
 
-def _ledger_record(line, *, parse_float=float):
+def _ledger_record(line):
     """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON, an
     object in it states a field twice (stated_once), or a string in it holds half a surrogate pair alone: none is a
     record as this reader writes it. The engine would read the half as U+FFFD, so an ID holding one would be another
     ID there (internal/event flexTextAsWritten)."""
     try:
-        record = json.loads(line, object_pairs_hook=stated_once, parse_float=parse_float)
+        record = json.loads(line, object_pairs_hook=stated_once, parse_float=_ledger_number,
+                            parse_int=lambda text: _ledger_number(text, int))
         # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
         json.dumps(record, ensure_ascii=False).encode("utf-8")
         return record
@@ -1223,7 +1231,7 @@ def read_ledger(path):
         raise StatementRefused("the ledger {} does not end with a whole line".format(path))
     records = {}
     for n, line in enumerate(lines[:-1], 1):
-        record = _ledger_record(line, parse_float=_cash_float)
+        record = _ledger_record(line)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
                 or record.get("note", NOTES[0]) not in NOTES
