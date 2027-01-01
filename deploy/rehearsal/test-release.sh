@@ -5997,9 +5997,13 @@ for at in bin/ti-reporter releases/.replaced; do
 done
 # Nor does a whole repeat that did not finish, though the weekend programs put
 # in by hand are the tag's own: its moved.next is not the last install's list
-# until it records that it finished. It did not finish when killed after its
-# lists were written, or when it was put back and its last flush failed
-# (docs/manual/server.md, "Installing by class").
+# until it records that it finished. It did not finish when killed during its
+# moves, after its lists were written, or when it was put back and its last
+# flush failed. One killed at current has written moved.done, so it counts as
+# finished and rolls back as the same repeat uncut does: the command that
+# finishes an unfinished install counts every program but the engine, so the
+# weekend programs go back to the previous build too (docs/manual/server.md,
+# "Installing by class").
 for form in killed:bin/ti-gateway-heal killed:releases/current put-back; do
   for next in v1.2.0 v1.1.0; do
     fresh_server
@@ -6025,8 +6029,84 @@ for form in killed:bin/ti-gateway-heal killed:releases/current put-back; do
     fi
     on "$next put back after a repeat that did not finish ($form)" v1.1.0 v1.1.0
     expect "the rollback after a repeat that did not finish ($form, $next)" 0 "$(run --rollback)"
-    on "the rollback after a repeat that did not finish ($form, $next)" v1.0.0 v1.1.0
+    if test "$form" = killed:releases/current; then
+      on "the rollback after a repeat killed at current ($next)" v1.0.0 v1.0.0
+    else
+      on "the rollback after a repeat that did not finish ($form, $next)" v1.0.0 v1.1.0
+    fi
   done
+done
+# A change of build cut short at previous or current has every program in
+# place and its moved.done written, so after a failed install is put back the
+# rollback reads that change's own list, not an older one for the same two
+# builds, and puts back what the same rollback puts back when nothing was cut
+# short. One whose record that it finished fails has removed the older moved
+# first, so that rollback is refused, whichever class each install moved
+# (docs/manual/server.md, "Installing by class").
+for change in whole auto; do
+  for cut in none previous current record; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    if test "$change" = whole; then
+      run --auto-only v1.1.0 >/dev/null
+      flag=
+    else
+      run v1.1.0 >/dev/null
+      flag=--auto-only
+    fi
+    run --rollback >/dev/null
+    own_weekend
+    case $cut in
+      none) s=$(run $flag v1.1.0) ;;
+      previous) s=$(FAKE_MV_KILL=$TI_PREFIX/releases/current run $flag v1.1.0 2>/dev/null) ;;
+      current) s=$(FAKE_EXIT_AFTER_MV=$TI_PREFIX/releases/current run $flag v1.1.0 2>/dev/null) ;;
+      record) s=$(FAKE_SYNC_FAIL='releases/moved.done *' synced $flag v1.1.0)
+        expect "a $change change whose record failed" 1 "$s"
+        says "a $change change whose record failed" "could not record in $TI_PREFIX/releases/moved.done that it finished"
+        expect "a $change change whose record failed keeps the mark" marked "$(marked)" ;;
+    esac
+    rm -rf "$TI_PREFIX/releases/.lock"
+    if test -d "$TI_PREFIX/releases/.replaced"; then mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-$change-$cut"; fi
+    expect "a failed install after a $change change cut at $cut" nonzero "$(nonzero "$(run v1.2.0)")"
+    if test "$cut" = record; then
+      expect "the rollback after a $change change cut at $cut" nonzero "$(nonzero "$(run --rollback)")"
+      continue
+    fi
+    expect "the rollback after a $change change cut at $cut" 0 "$(run --rollback)"
+    got=$(for p in $programs; do installed "$p"; done)
+    if test "$cut" = none; then
+      want=$got
+    else
+      expect "the rollback after a $change change cut at $cut puts back what it would uncut" "$want" "$got"
+    fi
+  done
+done
+# A moved.done that does not name moved.next makes that list unreadable on
+# every path: a same-tag retry does not take it, even when it reads as a list
+# for the same two builds, so it counts every program and the rollback puts
+# back the weekend programs too (docs/manual/server.md, "Installing by class").
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend
+still_auto "--auto-only before a mismatched moved.done"
+test -f "$TI_PREFIX/releases/moved.done" || fail "a run that recorded its build records moved.done"
+# shellcheck disable=SC2086  # one name per line
+printf 'v1.0.0 v1.1.0 %d\n%s\n' "$(printf '%s\n' $auto | sed 1d | wc -l)" "$(printf '%s\n' $auto | sort -u | sed 1d)" >"$TI_PREFIX/releases/moved.next"
+expect "an --auto-only retry over a mismatched moved.done" 0 "$(run --auto-only v1.1.0)"
+expect "the rollback after a mismatched moved.done" 0 "$(run --rollback)"
+on "the rollback after a mismatched moved.done" v1.0.0 v1.0.0
+# A moved.done that is a folder or a link is refused before anything changes.
+for form in folder link; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  rm -f "$TI_PREFIX/releases/moved.done"
+  if test "$form" = folder; then mkdir "$TI_PREFIX/releases/moved.done"; else echo x >"$work/done-target"; ln -s "$work/done-target" "$TI_PREFIX/releases/moved.done"; fi
+  expect "an install over a moved.done that is a $form" 1 "$(run v1.0.0)"
+  says "an install over a moved.done that is a $form" "malformed $TI_PREFIX/releases/moved.done"
+  on "an install over a moved.done that is a $form" v1.1.0 v1.1.0
 done
 # Nor does one killed between its two lists, so that moved.next names the
 # weekend programs and the mark does not: --auto-only may finish that install,

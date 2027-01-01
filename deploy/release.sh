@@ -532,6 +532,9 @@ sys.stdout.buffer.write(line)
   if ! state_entry "$releases/moved.next" file read >/dev/null; then
     problem="${problem:+$problem, }malformed $releases/moved.next"
   fi
+  if ! state_entry "$releases/moved.done" file read >/dev/null; then
+    problem="${problem:+$problem, }malformed $releases/moved.done"
+  fi
   if ! state_replaced=$(state_entry "$releases/.replaced" directory); then
     problem="${problem:+$problem, }malformed $releases/.replaced"
     state_replaced=invalid
@@ -1660,11 +1663,13 @@ write_state() {
 # --auto-only repeats the tag of an install that moved weekend programs too: a
 # rollback still undoes those, but this run leaves them alone.
 # releases/moved.done records that the run whose moved.next it names finished:
-# it holds that list's SHA-256 and is written once the run has installed and
-# recorded its build, and it goes before either list is written, so a run that
-# was killed after that, or put back, leaves none. Without it moved.next is not
-# taken for the last install's list (docs/manual/server.md, "Installing by
-# class").
+# it holds that list's SHA-256 and is written, on disk, once every program the
+# run moves is in place and the new build is kept, before previous and current
+# name it, and it goes before either list is written, so a run that was killed
+# before that, or put back, leaves none. Without it moved.next is not taken for
+# the last install's list; a run that cannot write it stops unfinished, and a
+# run that changes the build removes moved first, so no older list for the same
+# two builds outlives it (docs/manual/server.md, "Installing by class").
 
 # moved_between FILE A B: moved_list, when FILE is for the builds A and B in
 # either order; fails otherwise.
@@ -1718,19 +1723,37 @@ begin_moves() {
   fi
 }
 
-# record_finished: write releases/moved.done for the moved.next now there.
+# record_finished: write releases/moved.done for the moved.next now there,
+# its entry forced to disk with the releases folder.
 record_finished() {
   local digest
   require_publish releases/moved.done
   digest=$(state_entry "$releases/moved.next" file digest) && test -n "$digest" \
-    && printf '%s\n' "$digest" | write_fresh "$releases/moved.done"
+    && printf '%s\n' "$digest" | write_fresh "$releases/moved.done" && flush "$releases"
 }
 
-# next_finished: releases/moved.done names the moved.next now there.
-next_finished() {
+# next_done: how releases/moved.done stands to the moved.next now there, read
+# once: none (no moved.next), absent, match or mismatch. One that cannot be
+# inspected (check_state has refused a link or a non-file) stops the run before
+# any move record changes (fail closed, docs/manual/server.md, "Release state").
+next_done() {
   local rec digest
-  rec=$(state_entry "$releases/moved.done" file record) && digest=$(state_entry "$releases/moved.next" file digest) \
-    && test -n "$digest" && test "$rec" = "$digest"$'\n.'
+  rec=$(state_entry "$releases/moved.done" file record) \
+    || die "could not read $releases/moved.done, which says whether the last run finished; nothing installed. Check the disk (docs/manual/server.md, Release state)"
+  if test ! -e "$releases/moved.next"; then echo none; return; fi
+  if test -z "$rec"; then echo absent; return; fi
+  digest=$(state_entry "$releases/moved.next" file digest) && test -n "$digest" \
+    || die "could not read $releases/moved.next to check it against $releases/moved.done; nothing installed. Check the disk (docs/manual/server.md, Release state)"
+  if test "$rec" = "$digest"$'\n.'; then echo match; else echo mismatch; fi
+}
+
+# unfinished_stop WHY: stop a run whose programs are in, keeping the mark, so
+# the install counts as unfinished (docs/manual/server.md, "Release state").
+unfinished_stop() {
+  if test "$keep_replaced" = 1; then
+    die "$tag $1. The install is unfinished. Keep $releases/.replaced and $releases/$tag for the owner to check (docs/manual/server.md, Release state)"
+  fi
+  die "$tag is installed but $1, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
 }
 
 # end_moves: the run is finished and on disk. moved is in place before the mark
@@ -2978,20 +3001,22 @@ if test "$mode" = release; then
   # $cur counts every program, whatever its mark names (fail closed,
   # docs/manual/server.md, "Installing by class"). With no moved.next, moved is
   # that install's own. Nor is moved.next that install's without moved.done,
-  # since a repeat that was killed or put back writes none: moved stays. A
-  # moved.done that is there but does not name moved.next counts as a list
-  # that cannot be read.
+  # since a repeat that was killed or put back writes none: moved stays (a
+  # change of build that was cut short removed it). A moved.done that is there
+  # but does not name moved.next counts as a list that cannot be read, on every
+  # path below; one that cannot be inspected stops the run here.
   from=$state_previous
   unreadable_next=0
+  done_next=$(next_done) || exit 1
   if test -e "$releases/moved.next" && ! moved_list "$releases/moved.next" >/dev/null; then unreadable_next=1; fi
-  if test -e "$releases/moved.next" && test -e "$releases/moved.done" && ! next_finished; then unreadable_next=1; fi
+  if test "$done_next" = mismatch; then unreadable_next=1; fi
   if moved_toward "$releases/installing" "$from" "$cur" >/dev/null && test "$unreadable_next" = 1 && test -e "$releases/moved"; then
     require_publish releases/moved
     if ! rm -f "$releases/moved" || ! flush "$releases"; then
       die "could not remove $releases/moved, which may not say what the last install replaced; nothing installed"
     fi
   fi
-  if next_finished && mark=$(moved_toward "$releases/installing" "$from" "$cur") && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
+  if test "$done_next" = match && test "$unreadable_next" = 0 && mark=$(moved_toward "$releases/installing" "$from" "$cur") && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
     finished=1
     last=$(moved_between "$releases/moved" "$from" "$cur") || last=
     for p in $had; do
@@ -3008,7 +3033,8 @@ if test "$mode" = release; then
   # now, so a moved.next still there is from a run that never finished and may
   # name programs that move left alone (docs/manual/server.md, "Installing by
   # class"). Only with no such moved do the lists of an unfinished run from the
-  # previous build to this one count, and its mark alone only when no moved.next
+  # previous build to this one count, never a moved.next that cannot be read or
+  # that moved.done does not name, and its mark alone only when no moved.next
   # is there unread: an --auto-only repeat's mark names fewer programs than that
   # list may. One the other way was leaving this build:
   # its lists are not that move's and may name fewer programs. moved may be in
@@ -3020,7 +3046,7 @@ if test "$mode" = release; then
     # With no previous build the lists are for a move from the tag to itself.
     test -n "$from" || from=$tag
     if had=$(moved_between "$releases/moved" "$from" "$tag") \
-      || { moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
+      || { test "$unreadable_next" = 0 && moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
       || { test "$unreadable_next" = 0 && had=$(moved_toward "$releases/installing" "$from" "$tag"); }; then
       undo="$moving $(printf '%s' "$had" | tr '\n' ' ')"
     else
@@ -3085,16 +3111,31 @@ if test "$mode" = release; then
     log "$tag was installed but could not be kept under $releases; putting $cur back"
     die_after_put_back "$cur" "release $tag not recorded" previous "${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
+  # A change of build makes moved, an older list, no list of this run's: it
+  # goes, on disk, before anything else records this run, so a run cut short
+  # from here on without moved.done leaves the next rollback refused rather
+  # than reading an older list for the same two builds (fail closed,
+  # docs/manual/server.md, "Installing by class").
+  if test "$cur" != "$tag" && test -e "$releases/moved"; then
+    require_publish releases/moved
+    if ! rm -f "$releases/moved" || ! flush "$releases"; then
+      unfinished_stop "could not remove $releases/moved, an older list of what a rollback undoes"
+    fi
+  fi
+  # Every program of moved.next is now in place and nothing after this puts
+  # the old build back, so the record goes before the state writes: a run cut
+  # short at previous or current leaves a list the next run may take. Without
+  # the record the next run does not take moved.next for this run's list, so
+  # the run stops unfinished instead, and a record it may have left goes too.
+  if ! record_finished; then
+    rm -f "$releases/moved.done" || true
+    unfinished_stop "could not record in $releases/moved.done that it finished"
+  fi
   # previous goes first, as current_build expects.
   if test "$cur" != "$tag"; then write_state previous "$cur" || exit 1; fi
   write_state current "$tag" || exit 1
-  # Without the record the next run keeps moved as it is (fail closed).
-  record_finished || log "WARNING: could not record in $releases/moved.done that this run finished, so the next install keeps $releases/moved as the list a rollback undoes"
   if ! flush_finished "$tag"; then
-    if test "$keep_replaced" = 1; then
-      die "$tag could not be forced to disk. The install is unfinished. Keep $releases/.replaced and $releases/$tag for the owner to check (docs/manual/server.md, Release state)"
-    fi
-    die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
+    unfinished_stop "could not be forced to disk"
   fi
   keep_replaced=0
   end_moves
