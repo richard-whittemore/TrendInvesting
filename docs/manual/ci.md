@@ -6,9 +6,18 @@ ready starts a new run. CodeQL's separate `Analyze (go)` check still applies.
 
 ## When a skipped job is expected
 
-A ready docs-only pull request runs 14 jobs in the CI workflow. The deploy
-tests check instructions in the README and runbooks, including the Gateway
-and remote-access safeguards.
+A ready pull request runs the full suite for any change under
+`docs/manual/` or `docs/runbooks/`, including a new chapter or an image.
+The same applies to any filename starting with `README` at any depth.
+Engine tests check replay references and runbook messages. Adapter tests
+also run commands from the IBKR manual.
+
+Five other files that Go code or tests read or cite require the full suite.
+They are `AGENTS.md`, `CONTEXT.md`, `docs/development.md`,
+`docs/live-trading/plan.md` and `docs/research/golden-cases-2026-10.md`.
+
+A change to another Markdown file, such as a new ADR or research note,
+can qualify as docs-only. A ready docs-only pull request runs 14 jobs.
 
 | Job | What it checks |
 |---|---|
@@ -21,47 +30,20 @@ and remote-access safeguards.
 
 The engine shards on both architectures, their summaries (including the
 coverage floor), `marketdata-amd64` and `go-arm64` show as skipped.
-Some tests in `go-arm64` read the manual, runbooks, glossary and development
-guide. CI skips that second run on docs-only changes because `go-amd64`
-still runs the documentation audits. CI checks that the margin alarm
-test still contains its directory walk. Outside the engine, CI checks
-the amd64 build for files that match its documentation and directory
-patterns, along with the test files in those packages. It also checks for test filters
-and overrides of the shard command. Review changes to computed paths
-and helper calls separately. The file list alone cannot show whether a
-test reaches a particular read. A draft also skips deploy.
-It runs the first three checks and `go (draft)`.
+The documentation audits still run in `go-amd64`, including the margin
+alarm test that walks all of `docs/`. A draft also skips deploy. It runs
+the first three checks and `go (draft)`.
 
-Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
-`docs/`. A filename starting with `README` must be exactly `README.md`
-or, outside `docs/`, exactly `README`. Each file must be a regular,
-non-executable file on each side of the change where it exists.
-CI reads both the old and new versions of Markdown files and extensionless
-`README` files where present. An unreadable version, invalid UTF-8 or a
-NUL byte requires the full suite on a ready pull request.
-The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`
-and any `testdata/` directory. It reserves the top-level names
-`arm64-manifests`, `engine-*.json`, `engine-*.out`, `coverage.out` and
-`coverage.txt` for CI outputs. It also excludes the
-[engine](engine.md), [Momentum](momentum.md) and [shadow replay](shadow-replay.md)
-chapters that engine tests read, plus three runbooks whose paths the tests
-quote (`durable-log.md`, `first-dry-run-day.md` and `first-paper-order.md`).
-It excludes everything under `deploy/etc/engines/`, because an engine test
-reads the configuration templates it finds there. It excludes the
-[IBKR adapter](ibkr-adapter.md) chapter, because adapter tests run shell
-commands printed in it.
+Outside the excluded paths, Markdown (`.md`) qualifies anywhere. Images
+(`.png`, `.jpg`, `.svg`) qualify only under `docs/`. Each file must be
+regular and non-executable on each side where it exists. CI reads both
+versions of Markdown files where present. An unreadable version, invalid
+UTF-8 or a NUL byte requires the full suite.
 
-CI checks the list of excluded chapters and runbooks against engine
-source and replay declarations. An `unresolved documentation` failure
-means the check could not verify a path. When adding a read under `docs/`,
-keep the path in one string and pass it directly to `os.ReadFile` or
-`os.Open`. The inventory refuses standalone Markdown paths outside
-`docs/`, such as `../../CONTEXT.md`. An `unexpected directory access`
-failure means an engine directory operation, helper use or checked
-directory assignment needs review against the docs-only exclusions.
-Keep heading anchors in replay declarations. A `#` in a filesystem
-path is part of the filename, so the inventory rejects it in recognized
-documentation paths.
+CI also excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
+any `testdata/` directory and everything under `deploy/etc/engines/`.
+It reserves the top-level names `arm64-manifests`, `engine-*.json`,
+`engine-*.out`, `coverage.out` and `coverage.txt` for CI outputs.
 
 CI checks both the pull request's changes since the branches diverged and
 the changes the merge would make to the base branch. Both names of a moved
@@ -81,6 +63,6 @@ See [What CI runs](../development.md#what-ci-runs) for the full job list.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | Only `go (draft)` is green | The merge gate still waits for `go`. | Mark the pull request ready and check the new run on the current head. |
-| All jobs run for a documentation edit | CI runs the full set if it cannot confirm every path. | Check both sides of any rename and the changed-paths step in `rule-surface-append-only`. Let the full run finish. |
+| All jobs run for a documentation edit | CI runs the full set for excluded paths or an uncertain diff. | Check both sides of any rename and the changed-paths step in `rule-surface-append-only`. Let the full run finish. |
 | `go` fails after a job skipped unexpectedly or a shard failed | The gate blocks the merge. A partial rerun may lack shards for the current attempt. | Inspect the failed job on the latest run. After fixing the cause, rerun **all jobs** so the summaries see a complete attempt. |
 | An engine shard's tests pass, but the job warns or fails on time | Over 12 minutes, the shard warns and stays green. Over 14 minutes, it fails, writes no coverage profile or manifest, and the gate blocks the merge. | A warning alone needs no rerun. If the PR added test time to the slow shard, rebalance `engine-times.json` or split the slow test ([Sharded Go tests](../development.md#sharded-go-tests)). Pushing the fix starts a new run. If the shard exceeded 14 minutes and the PR added no test time, open an issue labelled `flaky` with the run link and rerun **all jobs**. |

@@ -7,16 +7,15 @@ import subprocess
 # Keep every go:embed package inside these excluded trees, so even a new
 # file matched by a directory or glob runs full CI (docs/development.md, "What CI runs").
 PROGRAM_TREES = (b"cmd/", b"internal/", b"adapter/")
-# Cover shadow declarations and standalone docs paths in the engine and
-# its tests (docs/development.md, "What CI runs").
-SHADOW_REFERENCES = {
-    b"docs/manual/engine.md", b"docs/manual/momentum.md", b"docs/manual/shadow-replay.md",
-    b"docs/runbooks/durable-log.md", b"docs/runbooks/first-dry-run-day.md", b"docs/runbooks/first-paper-order.md",
+# Cover new chapters and runbooks as well as other documents read or cited
+# by Go code and tests (docs/development.md, "What CI runs").
+FULL_SET_DOC_TREES = (b"docs/manual/", b"docs/runbooks/")
+FULL_SET_DOCS = {
+    b"AGENTS.md", b"CONTEXT.md", b"docs/development.md", b"docs/live-trading/plan.md",
+    b"docs/research/golden-cases-2026-10.md",
 }
-# Engine tests read every matching template, and adapter tests run commands from
-# the manual chapter (docs/development.md, "What CI runs").
+# Engine tests read every matching template (docs/development.md, "What CI runs").
 TEMPLATE_TREE = b"deploy/etc/engines/"
-EXECUTED_CHAPTER = b"docs/manual/ibkr-adapter.md"
 IMAGE_SUFFIXES = (b".png", b".jpg", b".svg")
 ABSENT = b"0" * 40
 
@@ -26,15 +25,15 @@ def documentation(path):
     parts = path.split(b"/")
     root, name = parts[0], parts[-1]
     if (path.startswith(PROGRAM_TREES + (TEMPLATE_TREE, b".github/workflows/"))
-            or b"testdata" in parts or path in SHADOW_REFERENCES or path == EXECUTED_CHAPTER):
+            or b"testdata" in parts):
+        return False
+    if path.startswith(FULL_SET_DOC_TREES) or name.startswith(b"README") or path in FULL_SET_DOCS:
         return False
     # A tracked directory can block a skipped job's output (docs/development.md, "What CI runs").
     if (root in (b"arm64-manifests", b"coverage.out", b"coverage.txt")
             or (root.startswith(b"engine-") and root.endswith((b".json", b".out")))):
         return False
     under_docs = path.startswith(b"docs/")
-    if name.startswith(b"README"):
-        return name == b"README.md" or (name == b"README" and not under_docs)
     return name.endswith(b".md") or (under_docs and name.endswith(IMAGE_SUFFIXES))
 
 
