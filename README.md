@@ -605,7 +605,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   The reporter saves a unit's recovery before every try at closing its
   incident. If that save fails, nothing is closed, the check fails and
-  other pages still go out with a warning.
+  pages due still go out with a warning. If no channel confirmed the
+  recorded failure or a reminder, the reporter marks the episode over
+  and sends “failed and recovered” under the
+  [usual paging rules](docs/manual/alerts-and-dashboard.md#paging-invariant).
+  It keeps the episode until a channel takes the page.
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
   reset wait ends early, the reporter moves the saved end time back to

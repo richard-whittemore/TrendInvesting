@@ -3159,8 +3159,9 @@ unit file in the usual window (`provision.sh services`).
 **When it rings your phone.** A session is near on weekdays 05:30–16:00 New
 York time, on a day the NYSE trades (16:00 even on an early close). Then Pushover takes the page at once.
 Outside those hours, with the shipped setting, Pushover is held back, and a unit
-still failed when the next session is near pages then ([alerts and
-dashboard](alerts-and-dashboard.md#paging-invariant)). While a maintenance
+still failed when the next session is near pages then. A recorded failure
+that has ended also pages then if delivery is still unconfirmed
+([alerts and dashboard](alerts-and-dashboard.md#paging-invariant)). While a maintenance
 window is open, only an operational failure is recorded and held, and is paged
 at the first firing after the window closes if the unit is still failed. A
 failed engine, adapter or Gateway service while a session is near is never
@@ -3188,20 +3189,23 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   network watchdog and the port guard. The data job's timer
   runs it again at the next firing, so a failed data job is paged once by the
   hook and never reminded: a retry that fails again is the same failure, with
-  no second page. If the hook could not deliver its page (a channel was down),
-  the reporter's next firing sends it once; it never reminds. The reporter
-  does not name the data job in a state-at-start page. The data job being
+  no second page. If the hook could not deliver its page, the reporter's
+  next firing retries it while the job is failed. If the job has already
+  ended well and the failure was recorded without a confirmed delivery,
+  the reporter pages `<host>: <unit> failed and recovered` instead. It never
+  reminds or names the data job in a state-at-start page. The data job being
   failed never holds back the outside heartbeat (only the engine, the
   adapter or the Gateway being failed does), and a page the reporter cannot deliver for it
   is written to the journal and tried again at the next firing without failing
   the firing, so a data job failure never silences the heartbeat that would
-  tell you the server itself went down. The page ends when the reporter's firing
-  sees the data job inactive: after a later run ends well (a retry still
+  tell you the server itself went down. A failure to save the unit record
+  still fails the firing and stops the ping. The episode ends when the
+  reporter sees the data job inactive: after a later run ends well (a retry still
   running does not end it), and also after a reboot or `systemctl
   reset-failed ti-data`, which clear the failed state without any run. A run
-  that fails after that pages again. Until then no further page comes, so
-  after you fix the cause, `sudo systemctl start ti-data` and wait for it to
-  finish: that run ending well is what closes the incident. Started on an
+  that fails after that pages again. After you fix the cause, run
+  `sudo systemctl start ti-data` and wait for it to finish. A successful
+  run ends the episode. Started on an
   evening it is a quiet wait that writes no stream (market data chapter,
   "The free plan's timing"): the next trading day's morning firing records
   the session, or you run `ti-data --session <date>` once Massive serves it.
@@ -3309,14 +3313,18 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   next firing that finishes without a fault.
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
   no channel may have taken the page. systemd does not run that failed hook
-  invocation again. The reporter's next firing pages the failure only if the
-  unit is still failed when it asks systemd: an engine, adapter or Gateway
-  (paged, then reminded) or a data job, Flex reader or other job that pages
-  once (paged once). A job that ran again and ended well before that firing
-  is not paged. The reporter's own failure is paged again only by the hook of
-  a later firing that fails too. The hook can also fail after delivering an
-  unrecorded page, when the record's lock was not got or the record could not
-  be read.
+  invocation again. The reporter retries the failure page if the unit is
+  still failed. If the unit recovered first, a recorded failure with no
+  confirmed page or reminder gets a "failed and recovered" page, even for a
+  job that ended well before the check. The reporter checks its own earlier
+  failures at the end of an otherwise clean firing. An error sending that
+  page fails the firing and stops the heartbeat ping.
+  The reporter keeps the ended episode until a channel takes the page
+  under the [usual routing](alerts-and-dashboard.md#paging-invariant).
+  A failure that was only held during maintenance and recovered inside the
+  window stays silent. If the hook could not lock or read the record it can
+  send an unrecorded page. Without a saved observation there may be nothing
+  to retry after recovery.
 
 ## What can go wrong, and what happens then
 

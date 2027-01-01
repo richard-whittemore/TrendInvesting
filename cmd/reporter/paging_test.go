@@ -280,7 +280,7 @@ func TestPagingFailedUnitEscalatesAndResolves(t *testing.T) {
 				t.Fatalf("too many issue reminders: %d", len(g.alerts))
 			}
 			if err := withUnitState(path, start.Add(61*time.Minute), func(u *unitState) error {
-				return resolveKey(u, report.UnitFailedKey(unit, firstRun), senders, nil, start.Add(61*time.Minute))
+				return resolveKey(u, unit, firstRun, systemd.journalctl(), nil, senders, nil, start.Add(61*time.Minute), time.Hour, policy)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -392,6 +392,11 @@ func TestPagingUndeliveredWindowIncidentCanResolve(t *testing.T) {
 	}
 	if len(p.alerts) != 0 {
 		t.Fatal("stale hook escalated incident resolved inside window")
+	}
+	eligible := start.Add(4 * time.Hour)
+	soft, hard = unitStep(path, []string{unit}, nil, healthy, eligible, systemd.journalctl(), nil, []sender{p}, nil, eligible, nil, sessionNear(eligible), time.Hour, nil, nil, nil, policy)
+	if soft != nil || hard != nil || len(p.alerts) != 1 || !strings.HasSuffix(p.alerts[0].Title, "failed and recovered") {
+		t.Fatalf("later eligible firing: soft %v, hard %v, pages %v", soft, hard, p.alerts)
 	}
 }
 
