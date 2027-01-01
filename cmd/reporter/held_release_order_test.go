@@ -212,3 +212,68 @@ func TestAReleasedGuardRunOfAnOwedEpisodePages(t *testing.T) {
 		t.Fatalf("want the released failure paged once, got %d: %v", n, pages)
 	}
 }
+
+// A held guard run whose only record is a handled marker older than its hold,
+// left once the earlier episode's recovery page was delivered inside the
+// window, is released as a failure and paged: only a healthy sample newer
+// than the hold covers it (alerts-and-dashboard.md, "Maintenance windows";
+// ADR 0019, "Alerting": a duplicate is better than a missed failure).
+func TestAReleasedGuardRunHeldAfterItsHandledMarkerPages(t *testing.T) {
+	const unit = gatewayGuardUnit
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	key := report.UnitFailedKey(unit, firstRun)
+	until := tuesday(17, 20)
+	err := withUnitStateWait(path, until, 0, func(u *unitState) error {
+		u.sent[handledKey(unit, firstRun)] = tuesday(16, 30)
+		holdAlert(u.sent, until, tuesday(17, 0), key)
+		return u.record()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := tuesday(17, 30)
+	stopped := map[string]unitSample{unit: {state: "inactive", subState: "dead"}}
+	_, _ = unitStep(path, nil, []string{unit}, stopped, at, systemd.journalctl(), nil, senders, setAside, at, nil, false, time.Hour, nil, func(string) (unitSample, error) { return stopped[unit], nil }, nil, nil)
+	pages := r.to(ntfyHost)
+	if n := count(pages, unit+" failed") - count(pages, "failed and recovered"); n != 1 {
+		t.Fatalf("want the released failure paged once, got %d: %v", n, pages)
+	}
+}
+
+// A held guard run seen well by a firing after its hold is over at release:
+// said in the recovered line, not paged (alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestAReleasedGuardRunHandledAfterItsHoldIsNotPaged(t *testing.T) {
+	const unit = gatewayGuardUnit
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	key := report.UnitFailedKey(unit, firstRun)
+	until := tuesday(17, 20)
+	err := withUnitStateWait(path, until, 0, func(u *unitState) error {
+		u.sent[handledKey(unit, firstRun)] = tuesday(17, 10)
+		holdAlert(u.sent, until, tuesday(17, 0), key)
+		return u.record()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := tuesday(17, 30)
+	stopped := map[string]unitSample{unit: {state: "inactive", subState: "dead"}}
+	_, _ = unitStep(path, nil, []string{unit}, stopped, at, systemd.journalctl(), nil, senders, setAside, at, nil, false, time.Hour, nil, func(string) (unitSample, error) { return stopped[unit], nil }, nil, nil)
+	if pages := r.to(ntfyHost); count(pages, unit+" failed") != 0 {
+		t.Fatalf("want a run seen well after its hold kept silent: %v", pages)
+	}
+}

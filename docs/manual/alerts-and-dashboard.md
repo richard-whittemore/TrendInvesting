@@ -81,9 +81,13 @@ A later failure naming any run of an episode that is still open or still
 owes its page pages again rather than being taken for a stale repeat.
 A failure hook with no working channel still records what it was given
 before it fails: a new episode, a later run of the episode already open (so
-a healthy sample read before it cannot end that episode), or, for a reused
+a healthy sample read before it cannot end that episode; a later run already
+recorded has its failure time moved to this hook's), or, for a reused
 invocation whose recovery page is still owed, a new time-keyed episode. A
-recovery before the next check then pages it.
+recovery before the next check then pages it. A held failure of the Gateway
+port guard is taken as recovered when its window closes only if the unit was
+seen well after it was held; otherwise it pages, even if an earlier episode
+of the same run already ended.
 
 For a failed unit, the reporter skips the Pushover delay on each firing
 when it cannot save the escalation start and cannot reconstruct it from

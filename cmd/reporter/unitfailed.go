@@ -437,14 +437,19 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 			// (alerts-and-dashboard.md, "Paging invariant"). A later run
 			// of an open episode is recorded as one, so a sample read before
 			// it cannot end the episode (alerts-and-dashboard.md,
-			// "Maintenance windows"); a reused invocation whose old
-			// recovery is owed is kept under its own time key, as pageRun
+			// "Maintenance windows"); a later run it already records has
+			// its latest failure time advanced, so a sample read before this
+			// hook cannot end the episode either. A reused invocation whose
+			// old recovery is owed is kept under its own time key, as pageRun
 			// keeps it.
 			key := report.UnitFailedKey(unit, run)
 			switch episode := openingRun(u, unit); {
 			case episode != "":
 				if run != episode {
 					noteLaterRun(u, unit, episode, run, routedAt)
+					if latest := failedRunKey(run, report.UnitFailedKey(unit, episode)); u.sent[latest].Before(routedAt) {
+						u.sent[latest] = routedAt
+					}
 				}
 			case owedRecovery(u, unit, run):
 				timeKeyRun(u, unit, run, routedAt)
@@ -1565,11 +1570,14 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 						if run == unnamedRun && !episodeOpen(u, unit) && len(runs) == 0 {
 							run = unnamedRun + "-" + h.at.UTC().Format("20060102T150405.000000000Z")
 						}
-						if suppressedRun(u, unit, run) {
+						if suppressedRun(u, unit, run) && u.sent[handledKey(unit, run)].After(h.at) {
 							// Seen recovered inside the window: over, as at
 							// any close, unless an episode of the run still
-							// owes its page (alerts-and-dashboard.md,
-							// "Maintenance windows").
+							// owes its page. Only a healthy sample newer than
+							// the hold covers it; a handled marker older than
+							// the hold pages it, a repeated page rather than a
+							// missed one (alerts-and-dashboard.md,
+							// "Maintenance windows"; ADR 0019, "Alerting").
 							if note != nil {
 								note(recoveredLine(unit, h.until))
 							}

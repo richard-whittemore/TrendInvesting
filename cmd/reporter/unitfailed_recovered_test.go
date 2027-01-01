@@ -632,3 +632,30 @@ func TestAHookWithNoChannelRecordsALaterRunOfAnOpenEpisode(t *testing.T) {
 		t.Fatalf("a sample older than the hook's run ended the episode: %v %v %v", u.sent, u.repeats, n.alerts)
 	}
 }
+
+// A hook with no working channel, given a later run its open episode already
+// recorded, advances that run's latest failure time, so a healthy sample read
+// before this hook cannot end the episode (alerts-and-dashboard.md,
+// "Maintenance windows": a run failed at or after the sample keeps its episode
+// open).
+func TestAHookWithNoChannelAdvancesARecordedLaterRun(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
+	for _, at := range []time.Time{b.at.Add(2 * time.Minute), b.at.Add(10 * time.Minute)} {
+		if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, secondRun), at, b.unit, "-channel", "nosuch"); err == nil {
+			t.Fatal("want the channel error")
+		}
+	}
+	sampled, at := b.at.Add(5*time.Minute), b.at.Add(11*time.Minute)
+	n := &policyRecorder{channel: "ntfy"}
+	well := unitSample{state: "active"}
+	soft, hard := unitStep(b.path, []string{b.unit}, nil, map[string]unitSample{b.unit: well}, sampled, b.systemd.journalctl(), nil,
+		[]sender{n}, nil, at, nil, sessionNear(at), time.Hour, nil, nil, nil, b.policy)
+	if err := errors.Join(soft, hard); err != nil {
+		t.Fatal(err)
+	}
+	if u := b.load(t); !episodeOpen(u, b.unit) || len(n.alerts) != 0 {
+		t.Fatalf("a sample older than the hook's run ended the episode: %v %v %v", u.sent, u.repeats, n.alerts)
+	}
+}
