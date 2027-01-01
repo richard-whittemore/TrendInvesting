@@ -198,7 +198,10 @@ func serviceAccounts(word string, start int, record func(int, int)) {
 		record(start, start+len(id))
 	}
 	if strings.ContainsAny(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-		edge := make([]bool, len(word)+1)
+		// Every offset 0 to len(word) is a boundary (accountid.Bounded). The
+		// last entry is appended so the allocation size has no arithmetic
+		// that could overflow.
+		edge := append(make([]bool, len(word)), true)
 		for i := range edge {
 			edge[i] = true
 		}
