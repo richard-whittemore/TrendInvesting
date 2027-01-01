@@ -1,9 +1,12 @@
-"""The Flex reader: IBKR's Cash Transactions, read each weekday morning, each transfer into the instance's cash
-ledger and each commission, fee and broker interest posting into its costs ledger.
+"""The Flex reader reads IBKR's Cash Transactions each weekday morning.
+Transfers go into the instance's cash ledger and commissions, fees and
+broker interest into its costs ledger.
 
-`python3 -m adapter.ibkr flex ...` (cli.py), run by ti-flex@<instance>.timer in the morning, before the data job:
-three firings from 05:30 New York, an IRA's later by its stagger.conf drop-in (deploy/systemd/ti-flex@.timer;
-docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One reading:
+`python3 -m adapter.ibkr flex ...` (cli.py) runs before the data job.
+ti-flex@<instance>.timer fires three times from 05:30 New York, an IRA's
+later by its stagger.conf drop-in (deploy/systemd/ti-flex@.timer;
+docs/manual/reconciliation.md, "Deposits and withdrawals, read from
+IBKR"). One reading:
 
 1. asks IBKR's Flex Web Service for the owner's saved Flex query
    (SendRequest, then GetStatement, version 3), the token and query ID read
@@ -71,10 +74,12 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    trading-side cash waits on it. A cost IBKR restates is recorded again as
    its restatement (RESTATED), never changed, written with the reading's other
    costs and said once; the latest value counts. A restatement to nothing is a
-   reversal, written as a restatement of amount 0 (only a restatement may be 0). A new or restated cost whose
-   amount its JSON number cannot hold exactly (underflowing to 0, or more places than a float
-   carries; _exactly_written) sets the costs aside, no cost written, and a restatement is found by comparing
-   amounts exactly, never as floats. The costs keep their own status file
+   reversal, written as a restatement of amount 0 (only a restatement may
+   be 0). A new or restated cost whose amount its JSON number cannot hold
+   exactly (underflowing to 0, or more places than a float carries;
+   _exactly_written) sets the costs aside, no cost written. Restatements
+   are found by comparing amounts exactly, never as floats. The costs
+   keep their own status file
    ("running" when their step starts, as the cash status) and their own
    period (COVERAGE_SUFFIX beside the costs ledger), checked as the cash
    ledger's is, so a first costs reading reaches back to the first run's
@@ -82,7 +87,8 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
 4a. with the dividends switch on only (`flex --dividends`; ADR 0019, amended
    2026-12-12), writes one DIVIDEND_RECORD, the reader's own record (an
    engine upgrade maps it to ADR 0024's dividend), per dividend or
-   withholding-tax row not yet in the dividends file (DIVIDENDS_NAME, beside the costs ledger; new_dividends):
+   withholding-tax row not yet in the dividends file (DIVIDENDS_NAME,
+   beside the costs ledger; new_dividends):
    one record per IBKR row, each with its symbol, the amount as IBKR states
    it, and which row it is (posting), so a dividend and its withholding
    together are the net cash they moved. Restatements are numbered as costs'
@@ -150,9 +156,9 @@ first reading, or the coverage file lost), the statement must start on or
 before the New York day of the first run's approval, since every transfer
 from that day on is to be written; otherwise it is a coverage gap naming
 both days, read again by a statement whose period reaches back to it.
-For costs and dividends, a row refusal holds coverage back before the earliest
-discarded posting's New York day, including a valid earlier change in the
-same batch (ADR 0019, 2027-01-01).
+For costs and dividends, any refusal that discards the batch holds
+coverage back before the earliest discarded posting's New York day,
+including a valid earlier change in that batch (ADR 0019, 2027-01-01).
 
 The equity before a transfer (equity_before) is, in order:
 
@@ -435,6 +441,17 @@ class CoverageGap(StatementRefused):
     """The statement leaves days uncovered, or ends too early to be current (_check_coverage)."""
 
 
+class _LateStart(CoverageGap):
+    """Keep the actual start so a refusal that reduces coverage can name the new required start (ADR 0019)."""
+
+    def __init__(self, from_date, covered_to, reread):
+        self.from_date = from_date
+        super().__init__("the Flex statement starts on {}, but the last reading covered up to {}. "
+                         "Nothing is written. Widen the Flex query's period in Client Portal to reach back to {} "
+                         "and start this reader again (docs/manual/reconciliation.md)".format(
+                             from_date, covered_to, _day_text(reread)))
+
+
 class AmountRefused(StatementRefused):
     """A cost or dividend amount the reader cannot write exactly (ADR 0019, 2027-01-01)."""
 
@@ -534,8 +551,8 @@ def parse_statement(data, account_id):
 
 
 def _cash_rows(statement, account_id):
-    """Inspect every detail row, including rows after a refusal, only so coverage can be held back
-    (ADR 0019, 2027-01-01). Only _cash_statement accepts a complete statement for recording."""
+    """Collect postings and parse failures. Continue after a failure so each ledger can find its earliest
+    discarded posting (ADR 0019, 2027-01-01). Only _cash_statement accepts a statement for recording."""
     section = statement.find("CashTransactions")
     if section is None:
         raise StatementRefused("the Flex statement has no Cash Transactions section; add it to the Flex query in "
@@ -1659,11 +1676,7 @@ def _check_coverage(statement, coverage, approved_at, today):
         return
     reread = _flex_day(coverage["covered_to"]) + timedelta(days=1)
     if first > reread:
-        raise CoverageGap("the Flex statement starts on {}, but the last reading covered up to {} (its last day, {}, "
-                          "is read again): the days between are in neither, so a transfer on them would be lost. "
-                          "Nothing is written; widen the Flex query's period in Client Portal to reach back to {} "
-                          "and start this reader again (docs/manual/reconciliation.md)".format(
-                              statement.from_date, coverage["covered_to"], _day_text(reread), _day_text(reread)))
+        raise _LateStart(statement.from_date, coverage["covered_to"], reread)
 
 
 def read_resolutions(path):
@@ -2025,7 +2038,7 @@ def _covered_to(statement, coverage):
 
 @contextmanager
 def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
-    """A row refusal discards the whole batch, even valid earlier changes (ADR 0019, 2027-01-01).
+    """Hold coverage back on any refusal that discards the batch, even a coverage gap (ADR 0019, 2027-01-01).
     Check malformed rows separately: they have no Posting, and XML order need not be posting order."""
     try:
         yield
@@ -2035,7 +2048,9 @@ def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
         postings, failures = rows
         days = []
         for row, _ in failures:
-            if row.get("type") and KINDS.get(row.get("type")) not in kinds:
+            # An unknown type could belong to either ledger. A known type cannot rule out a recorded ID.
+            kind = KINDS.get(row.get("type"))
+            if kind is not None and kind not in kinds and ID_PREFIX + row.get("transactionID", "") not in ledger:
                 continue
             try:
                 moment, _ = _flex_time(row.get("dateTime"), "refused posting")
@@ -2047,13 +2062,16 @@ def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
         if first:
             days.append(first[0].as_of.astimezone(NEW_YORK).date())
         if days:
-            _reduce_coverage(path, coverage, min(days), refused)
+            day = min(days)
+            reduced = _reduce_coverage(path, coverage, day, refused)
+            if reduced is not None and isinstance(refused, _LateStart):
+                raise _LateStart(refused.from_date, reduced["covered_to"], day) from refused
         raise
 
 
 def _reduce_coverage(path, coverage, day, refused):
-    """Keep day uncovered. If the earlier bound cannot be saved, require a first reading again (ADR 0019,
-    2027-01-01). Only the coverage file is replaceable, never the ledger."""
+    """Return the reduced coverage or None if day is already uncovered. If the earlier bound cannot be saved,
+    require a first reading again (ADR 0019, 2027-01-01). Only the coverage file is replaceable, never the ledger."""
     if day is None:
         reason = "{} (cannot establish the posting day for coverage)".format(refused)
     elif day > _flex_day(coverage["covered_to"]):
@@ -2062,7 +2080,7 @@ def _reduce_coverage(path, coverage, day, refused):
         try:
             earlier = dict(coverage, covered_to=_day_text(day - timedelta(days=1)))
             _write_whole(path, json.dumps(earlier, sort_keys=True) + "\n")
-            return
+            return earlier
         except (OSError, OverflowError) as err:
             reason = "{} (could not save coverage before {}: {})".format(refused, _day_text(day), err)
     try:
@@ -2105,11 +2123,10 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
         costs = read_costs(costs_file)
         coverage = read_coverage(coverage_path)
-        if statement is not None:
-            _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
             if statement is None:
                 raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
+            _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             cost_records, costs_before, restatements = new_costs(statement, costs, approved_at)
         # A restatement is written with the reading's other costs and the reading goes on: one restated every
         # reading still advances the period.
@@ -2260,11 +2277,10 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
         dividends = read_dividends(dividends_file)
         coverage = read_coverage(coverage_path)
-        if statement is not None:
-            _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
             if statement is None:
                 raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
+            _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
         if records or restatements:
             _append(dividends_file, dividends, restatements + records)

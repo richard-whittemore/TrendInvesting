@@ -1897,6 +1897,21 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertIsInstance(caught.exception, flex.AmountRefused)
         self.assertEqual((caught.exception.day, caught.exception.transaction_id), (date(2027, 1, 16), "900000120"))
 
+    def test_a_pre_approval_new_cost_is_not_held_but_a_restatement_to_before_approval_is(self):
+        self.assertTrue(self.read(FakeFlex()))
+        original = self.costs_ledger.read_bytes()
+        xml = self.statement(("900000120", "20270111;230000", "1e-400", "USD", "Other Fees"),
+                             period=("20270111", "20270115"))
+        self.assertTrue(self.read(FakeFlex(statements=(xml,))))
+        self.assertEqual(self.costs_ledger.read_bytes(), original)
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+
+        correction = xml.replace(b'20270113" amount="-10"', b'20270111" amount="1e-400"')
+        self.assert_costs_set_aside(correction, "900000107", "recorded: fee -10.0 USD")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270110")
+        self.assert_costs_set_aside(self.empty_statement("20270112", "20270115"), "20270111",
+                                    state="coverage-gap")
+
     def test_a_refused_cost_restatement_leaving_the_window_is_a_gap_until_read_exactly(self):
         self.assertTrue(self.read(FakeFlex()))
         original = self.costs_ledger.read_bytes()
@@ -1916,6 +1931,27 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.costs_ledger.read_bytes(), corrected)
         latest = flex.read_costs(str(self.costs_ledger)).values()
         self.assertEqual(sum(Decimal(str(r["payload"]["amount"])) for r in latest), Decimal("-14.79"))
+
+    def test_a_stale_statement_with_an_inexact_cost_correction_holds_cost_coverage(self):
+        self.assertTrue(self.read(FakeFlex()))
+        original = self.costs_ledger.read_bytes()
+        xml = self.statement().replace(b'amount="-10"', b'amount="1e-400"')
+        self.assertFalse(self.read(FakeFlex(statements=(xml,)), now=datetime(2027, 1, 21, 12, tzinfo=timezone.utc)))
+        self.assertEqual(self.costs_status()["state"], "coverage-gap")
+        self.assertIn("ends on 20270115", self.costs_status()["reason"])
+        self.assertEqual(self.costs_ledger.read_bytes(), original)
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
+
+    def test_a_bad_period_holds_costs_coverage_before_its_pending_postings(self):
+        for period in (("bad", "20270115"), ("20270112", "bad")):
+            with self.subTest(period=period):
+                self.assertTrue(self.read(FakeFlex()))
+                original = self.costs_ledger.read_bytes()
+                xml = self.statement(("900000120", "20270113", "-2", "USD", "Other Fees"), period=period)
+                self.assert_set_aside(xml, "fromDate and toDate")
+                self.assertEqual(self.costs_status()["state"], "set-aside")
+                self.assertEqual(self.costs_ledger.read_bytes(), original)
+                self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
 
     def test_the_earliest_refused_late_cost_can_be_on_the_first_day(self):
         self.assertTrue(self.read(FakeFlex()))
@@ -1960,10 +1996,15 @@ class ReadOnceTests(ReadOnceHarness):
 
     def test_a_refused_restatement_on_the_minimum_day_cannot_keep_prior_coverage(self):
         self.assertTrue(self.read(FakeFlex()))
+        original = self.costs_ledger.read_bytes()
         xml = self.restated_statement("1e-400").replace(b'20270113" amount="1e-400"', b'00010101" amount="1e-400"')
         self.assert_costs_set_aside(xml, "900000107", "00010101", "coverage")
         self.assertIsNone(self.coverage(self.costs_ledger))
         self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270112", state="coverage-gap")
+        # With no bound left, the approval day suffices even though the restatement predates it (ADR 0019).
+        self.assertTrue(self.read(FakeFlex(statements=(self.empty_statement("20270112", "20270115"),))))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        self.assertEqual(self.costs_ledger.read_bytes(), original)
 
     def test_a_new_cost_the_ledger_cannot_hold_exactly_sets_the_costs_aside_writing_nothing(self):
         for amount in self.INEXACT_AMOUNTS:
@@ -3063,11 +3104,10 @@ class DividendTests(ReadOnceHarness):
                          for ident, ibkr_type, when, amount, symbol in rows)
         return xml.replace(self.DIVIDEND_ROW, lines)
 
-    def read_dividends(self, statement, on=True):
+    def read_dividends(self, statement, on=True, now=datetime(2027, 1, 16, 2, 30, tzinfo=timezone.utc)):
         return flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(self.ledger),
                               get=FakeFlex(statements=(statement,)), sleep=lambda s: None,
-                              now=lambda: datetime(2027, 1, 16, 2, 30, tzinfo=timezone.utc), err=self.out,
-                              dividends=on)
+                              now=lambda: now, err=self.out, dividends=on)
 
     @staticmethod
     def latest_total(records):
@@ -3296,6 +3336,41 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.dividends_file.read_bytes(), corrected)
         self.assertEqual(self.latest_total(self.dividends()), Decimal("12.35"))
 
+    def test_a_stale_statement_with_an_inexact_dividend_correction_holds_dividend_coverage(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        original = self.dividends_file.read_bytes()
+        xml = self.statement().replace(b'amount="12.34"', b'amount="1e-400"')
+        self.assertFalse(self.read_dividends(xml, now=datetime(2027, 1, 21, 12, tzinfo=timezone.utc)))
+        self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+        self.assertIn("ends on 20270115", self.dividends_status()["reason"])
+        self.assertEqual(self.dividends_file.read_bytes(), original)
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
+
+    def assert_late_start_gap(self, xml, covered_to, required_start):
+        ledgers = (self.dir / flex.COSTS_NAME, self.dividends_file)
+        original = {path: path.read_bytes() for path in ledgers}
+        self.assertFalse(self.read_dividends(xml, now=datetime(2027, 1, 20, 12, tzinfo=timezone.utc)))
+        for path in ledgers:
+            with self.subTest(ledger=path.name):
+                status = json.loads(Path(str(path) + flex.STATUS_SUFFIX).read_text())
+                self.assertEqual(status["state"], "coverage-gap")
+                self.assertIn("starts on 20270116", status["reason"])
+                self.assertEqual(path.read_bytes(), original[path])
+                self.assertEqual(self.coverage(path)["covered_to"], covered_to)
+                self.assertIn("reach back to " + required_start, status["reason"])
+
+    def test_a_late_starting_statement_with_an_earlier_correction_holds_coverage(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        # The parser permits postings before fromDate. Both corrections are dated January 13.
+        xml = self.statement(period=("20270116", "20270119"))
+        xml = xml.replace(b'amount="-10"', b'amount="-11"').replace(b'amount="12.34"', b'amount="12.35"')
+        self.assert_late_start_gap(xml, "20270112", "20270113")
+
+    def test_a_late_starting_statement_with_only_later_postings_keeps_coverage(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        xml = self.statement(period=("20270116", "20270119")).replace(b'20270113"', b'20270119"')
+        self.assert_late_start_gap(xml, "20270114", "20270115")
+
     def test_a_discarded_dividend_restatement_before_a_refused_withholding_must_be_reread(self):
         self.assertTrue(self.read_dividends(fixture("statement.xml")))
         xml = self.with_dividends(("900000301:restated:1", "Withholding Tax", "20270114", "-2", "SPY"),
@@ -3394,6 +3469,31 @@ class DividendTests(ReadOnceHarness):
                 self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113")
                 self.assertFalse(self.read_dividends(self.empty_statement("20270115", "20270116")))
                 self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+
+    def test_a_malformed_row_of_unknown_type_holds_costs_and_dividends_coverage(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        xml = self.statement(("900000301", "20270113;230000", "bad", "USD", "Other Fees "))
+        self.assertFalse(self.read_dividends(xml))
+        self.assertIn("900000301", self.status()["reason"])
+        for ledger in (self.dir / flex.COSTS_NAME, self.dividends_file):
+            with self.subTest(ledger=ledger.name):
+                self.assertEqual(self.coverage(ledger)["covered_to"], "20270112")
+
+    def test_a_malformed_row_with_a_recorded_cost_id_holds_cost_coverage_whatever_its_type(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        xml = fixture("statement.xml").replace(b'type="Other Fees"', b'type="Dividends"')
+        self.assertFalse(self.read_dividends(xml.replace(b'amount="-10"', b'amount="bad"')))
+        self.assertIn("900000107", self.status()["reason"])
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
+        self.assertEqual(self.coverage(self.dir / flex.COSTS_NAME)["covered_to"], "20270112")
+
+    def test_a_malformed_fee_with_a_recorded_dividend_id_holds_dividend_coverage(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        xml = self.with_dividends(("900000103", "Other Fees", "20270113", "bad", "SPY"))
+        self.assertFalse(self.read_dividends(xml))
+        self.assertIn("900000103", self.status()["reason"])
+        self.assertEqual(self.coverage(self.dir / flex.COSTS_NAME)["covered_to"], "20270112")
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
 
     def test_a_parse_refusal_holds_each_ledger_before_its_first_discarded_posting(self):
         self.assertTrue(self.read_dividends(fixture("statement.xml")))
