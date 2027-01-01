@@ -830,10 +830,13 @@ a transaction ID that already held it would read as another transaction's
 restatement, and the engine would refuse the whole costs ledger. The reader
 therefore refuses to write one. For a cost or a dividend, that step alone is
 set aside; for a deposit or withdrawal, no transfer of that reading is
-written, and the costs are still read. The mark is reserved only when it
-falls entirely inside the transaction ID. For example, `restated:7` is a
-valid transaction ID, and the first correction of `T:restated` has the
-record ID `ibkr-flex:T:restated:restated:1`.
+written, and the costs are still read. For a dividend, the mark is reserved
+only when it falls entirely inside the transaction ID. For example,
+`restated:7` is a valid dividend transaction ID, and the first correction of
+`T:restated` has the record ID `ibkr-flex:T:restated:restated:1`. The engine
+still refuses the whole costs ledger for a cost with either transaction ID,
+apart from the first record of `T:restated`, as earlier builds did, and for
+a correction of a cost with an empty transaction ID.
 
 The Flex reader, adapter, engine, reporter and dashboard all refuse a cash
 ledger line whose transaction ID contains the mark. Its record could share

@@ -118,14 +118,22 @@ func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	if payloadStates["equity_before_basis"] != nil && p.EquityBeforeBasis == "" {
 		return FlexLedgerRecord{}, errors.New("its equity before basis is stated with no value")
 	}
+	// A stated number is checked before its value is: 1e-401 decodes to 0,
+	// and its refusal must name the bound, not the nonzero amount (ADR 0019,
+	// "Quantities and unexplained cash residuals both have zero tolerance").
+	// A missing or null field is left to ValidateSchema's reason.
+	for _, field := range []struct {
+		name  string
+		value float64
+	}{{"amount", p.Amount}, {"equity_before", p.EquityBefore}} {
+		if raw := payloadStates[field.name]; raw != nil && !bytes.Equal(raw, []byte("null")) {
+			if err := checkJSONDecimal(raw, field.value); err != nil {
+				return FlexLedgerRecord{}, fmt.Errorf("its %s %w", field.name, err)
+			}
+		}
+	}
 	if err := p.ValidateSchema(CashMovementTransferVersion); err != nil {
 		return FlexLedgerRecord{}, err
-	}
-	if err := checkJSONDecimal(payloadStates["amount"], p.Amount); err != nil {
-		return FlexLedgerRecord{}, fmt.Errorf("its amount %w", err)
-	}
-	if err := checkJSONDecimal(payloadStates["equity_before"], p.EquityBefore); err != nil {
-		return FlexLedgerRecord{}, fmt.Errorf("its equity_before %w", err)
 	}
 	if strings.Contains(p.TransactionID, FlexCostRestated) {
 		return FlexLedgerRecord{}, fmt.Errorf("its transaction ID %q holds %q, which marks a restatement's record", p.TransactionID, FlexCostRestated)

@@ -111,7 +111,15 @@ func TestDefaultFractionalIncrement(t *testing.T) {
 func TestFlexLedgerDecimalRefusalsNameTheFailedCheck(t *testing.T) {
 	for _, tc := range []struct{ token, reason string }{
 		{"1." + strings.Repeat("0", 63), "exceeds 64 bytes"},
-		{"1.0049999999999999", "cannot be represented exactly: it is not its shortest round-trip decimal"},
+		{"1.0049999999999999", "differs in value from the decoded float64's shortest round-trip decimal"},
+		// Exactly representable as a float64, but its shortest round-trip
+		// decimal is 1000000000000000100.
+		{"1000000000000000128", "differs in value from the decoded float64's shortest round-trip decimal"},
+		// Each decodes to zero, so the check must come before the nonzero
+		// amount and positive equity checks.
+		{"1e-401", "exponent outside [-400, 400]"},
+		{"1e-400", "differs in value from the decoded float64's shortest round-trip decimal"},
+		{"0." + strings.Repeat("0", 63) + "1", "exceeds 64 bytes"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			for _, field := range []struct{ original, name string }{

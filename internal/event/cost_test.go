@@ -54,24 +54,33 @@ func TestCostValidation(t *testing.T) {
 	}
 }
 
-func TestFlexCostIDPreservesTransactionBoundaries(t *testing.T) {
-	for _, tx := range []string{"restated:7", "T:restated"} {
-		base := "ibkr-flex:" + tx
-		for n, suffix := range []string{"", ":restated:1"} {
-			id := base + suffix
-			got, revision, ok := event.FlexCostID(id)
-			if !ok || got != base || revision != n {
-				t.Errorf("FlexCostID(%q) = %q, %d, %t", id, got, revision, ok)
+// TestFlexCostIDKeepsItsAcceptedSet checks that a costs ledger ID whose
+// transaction overlaps the prefix or the restatement mark is refused as
+// before: account.cost is live, so a build under the same rules version must
+// decide each recorded cost the same way (ADR 0016). An original whose
+// transaction ends in ":restated" is still read; only an empty
+// transaction's restatement, accepted before, is now refused.
+func TestFlexCostIDKeepsItsAcceptedSet(t *testing.T) {
+	for _, tc := range []struct {
+		tx             string
+		acceptOriginal bool
+	}{{"restated:7", false}, {"restated:7 ", false}, {"T:restated", true}, {" T:restated", true}} {
+		tx, base := tc.tx, "ibkr-flex:"+tc.tx
+		for _, suffix := range []string{"", ":restated:1"} {
+			p := validCost()
+			p.TransactionID = tx
+			want := suffix == "" && tc.acceptOriginal
+			if err := p.ValidateRecord(base + suffix); (err == nil) != want {
+				t.Errorf("cost record %q of transaction %q: got %v, want accepted=%t", base+suffix, tx, err, want)
 			}
 		}
 		raw := strings.ReplaceAll(costLine+"\n"+restatedLine("1", "0")+"\n", "C1", tx)
-		records, err := event.DecodeFlexCosts([]byte(raw))
-		if err != nil || len(records) != 2 || records[0].Restatement != 0 || records[1].Restatement != 1 {
-			t.Errorf("%s: got %+v, %v", tx, records, err)
+		if records, err := event.DecodeFlexCosts([]byte(raw)); records != nil || err == nil {
+			t.Errorf("%q: got %+v, %v, want the costs ledger refused", tx, records, err)
 		}
 	}
 	for _, id := range []string{
-		"C1", "ibkr-flex:", "ibkr-flex::restated:1",
+		"C1", "ibkr-flex:", "ibkr-flex::restated:1", "ibkr-flex:restated:7",
 		"ibkr-flex:C1:restated:1:restated:2", "ibkr-flex:C1:restated:restated:restated:1",
 		"ibkr-flex:C1:restated:01", "ibkr-flex:C1:restated:-1",
 	} {
@@ -80,8 +89,13 @@ func TestFlexCostIDPreservesTransactionBoundaries(t *testing.T) {
 		}
 	}
 	p := validCost()
-	p.TransactionID = "C1:restated:1"
-	if p.ValidateRecord("ibkr-flex:C1:restated:1:restated:2") == nil {
-		t.Error("accepted a transaction containing the reserved delimiter")
+	p.TransactionID = ""
+	if p.ValidateRecord("ibkr-flex::restated:1") == nil {
+		t.Error("accepted a restatement of an empty transaction")
+	}
+	for id, want := range map[string]int{"ibkr-flex:C1": 0, "ibkr-flex:C1:restated:2": 2} {
+		if base, n, ok := event.FlexCostID(id); !ok || base != "ibkr-flex:C1" || n != want {
+			t.Errorf("FlexCostID(%q) = %q, %d, %t", id, base, n, ok)
+		}
 	}
 }

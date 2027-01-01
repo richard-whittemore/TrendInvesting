@@ -72,11 +72,14 @@ func (p DividendPayload) ValidateRecord(id string) error {
 
 func (p DividendPayload) record(id string, version uint32) (int, error) {
 	n, ok := flexRecordRevision(id, p.TransactionID)
-	if err := p.validate(version, n > 0); err != nil {
+	if err := validateDividendTransactionID(p.TransactionID); err != nil {
 		return 0, err
 	}
 	if !ok {
 		return 0, fmt.Errorf("dividend record ID %q does not match transaction_id %q", id, p.TransactionID)
+	}
+	if err := p.validate(version, n > 0); err != nil {
+		return 0, err
 	}
 	return n, nil
 }

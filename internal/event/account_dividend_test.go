@@ -254,12 +254,17 @@ func TestDividendInputBindsTheWholeTransactionID(t *testing.T) {
 			refuseDividend(t, in, "record ID")
 		}
 	}
+	// A zero amount is valid only on a restatement, so the record ID is
+	// checked first and names the real fault.
+	in := dividendEnvelope(strings.Replace(dividendJSON, "123.45", "0", 1))
+	in.ID = "ibkr-flex:U:restated:1"
+	refuseDividend(t, in, "record ID")
 }
 
 func TestDividendAmountRefusalNamesTheFailedCheck(t *testing.T) {
 	for _, tc := range []struct{ token, reason string }{
-		{"1.0049999999999999", "cannot be represented exactly: it is not its shortest round-trip decimal"},
-		{"1e-400", "cannot be represented exactly: it is not its shortest round-trip decimal"},
+		{"1.0049999999999999", "differs in value from the decoded float64's shortest round-trip decimal"},
+		{"1e-400", "differs in value from the decoded float64's shortest round-trip decimal"},
 		{"0e-401", "exponent outside [-400, 400]"},
 	} {
 		in := dividendEnvelope(strings.Replace(dividendJSON, "123.45", tc.token, 1))

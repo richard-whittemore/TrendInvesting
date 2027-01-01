@@ -105,30 +105,45 @@ const (
 	FlexCostRestatedNote = "restated: was "
 )
 
-// FlexCostID recovers the base ID and revision without a payload (ADR 0019).
-// Only the last delimiter after the ledger prefix can start a correction:
-// the transaction itself may start with "restated:" or end in ":restated".
+// FlexCostID splits a costs ledger record's ID into the cost's own ID
+// (FlexLedgerIDPrefix and IBKR's nonempty transaction ID) and its
+// restatement's number, 0 for the cost's first record. ok is false when id
+// is no such ID: no prefix, an empty transaction, or a restatement not
+// numbered from 1 without padding. The first mark after the prefix starts
+// the restatement, so a transaction that overlaps the prefix or the mark is
+// not one: account.cost is live, and a build under the same rules version
+// must read each recorded cost as the last did (ADR 0016).
 func FlexCostID(id string) (base string, restatement int, ok bool) {
-	tx, ok := strings.CutPrefix(id, FlexLedgerIDPrefix)
-	if !ok {
+	if !strings.HasPrefix(id, FlexLedgerIDPrefix) || len(id) == len(FlexLedgerIDPrefix) {
 		return "", 0, false
 	}
-	if i := strings.LastIndex(tx, FlexCostRestated); i >= 0 {
-		tx = tx[:i]
+	i := strings.Index(id, FlexCostRestated)
+	if i < 0 {
+		return id, 0, true
 	}
-	n, ok := flexRecordRevision(id, tx)
-	if !ok {
+	if i <= len(FlexLedgerIDPrefix) {
 		return "", 0, false
 	}
-	return FlexLedgerIDPrefix + tx, n, true
+	n, err := strconv.Atoi(id[i+len(FlexCostRestated):])
+	if err != nil || n < 1 || strconv.Itoa(n) != id[i+len(FlexCostRestated):] {
+		return "", 0, false
+	}
+	return id[:i], n, true
 }
 
-// flexRecordRevision binds id to the full transaction before reading its
-// suffix (ADR 0019, "signed Flex dividend postings"). Only an original has
-// revision zero. A correction carries a positive integer without padding.
+// flexRecordRevision returns a dividend record's revision: 0 when id is
+// FlexLedgerIDPrefix and the whole transaction ID, n when it is that and
+// FlexCostRestated with n, a positive integer without padding. ok is false
+// for an empty or padded transaction, one holding the mark, or any other
+// suffix. Binding the whole transaction lets it start with "restated:" or
+// end in ":restated" (ADR 0019, "signed Flex dividend postings"); costs keep
+// FlexCostID's reading (ADR 0016).
 func flexRecordRevision(id, transactionID string) (int, bool) {
+	if transactionID == "" || strings.TrimFunc(transactionID, flexStrips) != transactionID || strings.Contains(transactionID, FlexCostRestated) {
+		return 0, false
+	}
 	suffix, ok := strings.CutPrefix(id, FlexLedgerIDPrefix+transactionID)
-	if !ok || transactionID == "" || strings.Contains(transactionID, FlexCostRestated) {
+	if !ok {
 		return 0, false
 	}
 	if suffix == "" {
@@ -150,8 +165,8 @@ func flexRecordRevision(id, transactionID string) (int, bool) {
 // and the payload is valid at CostSchemaVersion, except that a restatement
 // may state an amount of 0, a reversal of the earlier amount.
 func (p CostPayload) ValidateRecord(id string) error {
-	restatement, ok := flexRecordRevision(id, p.TransactionID)
-	if !ok {
+	base, restatement, ok := FlexCostID(id)
+	if !ok || base != FlexLedgerIDPrefix+p.TransactionID {
 		return fmt.Errorf("invalid cost payload: record ID %q is not %s and transaction ID %q, or a restatement of it", id, FlexLedgerIDPrefix, p.TransactionID)
 	}
 	checked := p

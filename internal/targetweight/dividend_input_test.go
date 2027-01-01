@@ -282,7 +282,7 @@ func TestBothEnginesRefuseAMalformedDividendWithNoOutputAndStoreNothing(t *testi
 			{`"amount"`, `"cash_amount":1,"amount"`, "cash_amount"}, {"}", "}}", "trailing"},
 			{"USD", "usd", "currency"}, {"AAA", "A\xff", "UTF-8"}, {"AAA", `\ud800`, "surrogate"},
 			{"00Z", "00.0000000001Z", "RFC 3339"}, {"123.45", "0", "non-zero"},
-			{"T-1001", "T-1002", "record ID"}, {"123.45", "1.0049999999999999", "exactly"}, {"123.45", "9007199254740993", "exactly"},
+			{"T-1001", "T-1002", "record ID"}, {"123.45", "1.0049999999999999", "differs in value"}, {"123.45", "9007199254740993", "differs in value"},
 		} {
 			refuse(replaceDividend(in, tc.from, tc.to), tc.want)
 			refuse(retry, dormantDividend)
@@ -323,7 +323,7 @@ func TestDividendRepeatsAndCorrectionsRemainDormant(t *testing.T) {
 			refuse(e, dormantDividend)
 		}
 		for _, tc := range []struct{ raw, want string }{
-			{"", "states no amount"}, {"null", "states no amount"}, {"1e-400", "exactly"}, {"-1e-400", "exactly"}, {"1e-1000001", "exponent outside"},
+			{"", "states no amount"}, {"null", "states no amount"}, {"1e-400", "differs in value"}, {"-1e-400", "differs in value"}, {"1e-1000001", "exponent outside"},
 			{"1e999", "amount"}, {"-1e999", "amount"}, {"1.7976931348623157e+308", "more cents"}, {"-1.7976931348623157e+308", "more cents"},
 		} {
 			field := `"amount":` + tc.raw + ","

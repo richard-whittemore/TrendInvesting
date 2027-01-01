@@ -64,7 +64,7 @@ func checkJSONDecimal(raw []byte, value float64) error {
 	}
 	exact, ok := new(big.Rat).SetString(string(raw))
 	if !ok || exact.Cmp(DecimalRat(value)) != 0 {
-		return errors.New("cannot be represented exactly: it is not its shortest round-trip decimal")
+		return errors.New("differs in value from the decoded float64's shortest round-trip decimal")
 	}
 	return nil
 }
