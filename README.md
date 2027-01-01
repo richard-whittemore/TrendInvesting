@@ -73,11 +73,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   A standing refusal holds publication for both IRAs, even for an older
   session run by hand. A verified pair with at least one mapped label
   or a matching owner decision clears the hold. Replay still has to match
-  byte for byte. Stop every data timer and show the owner the error if
-  this firing's download is refused or a refusal disappears between checks.
+  byte for byte. Stop and disable every data timer and show the owner
+  the error if this firing's download is refused, evidence cannot be
+  checked or a refusal disappears between checks.
   See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras) for
-  the download window, the pending owner command and how to restart
-  previously active timers after clearance and replay checks.
+  the download window, the pending owner command and how to restore
+  the timers' previous settings after clearance and replay checks.
   The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.

@@ -668,6 +668,21 @@ def standing_refusals(directory, now=_now):
     its name for comparison across publication checks (ADR 0026, note of 2026-12-31).
     """
     try:
+        return _standing_refusals(directory, now)
+    except RefusedRecording as e:
+        # Keep the timer remedy on the last journal line even when a filename or a validation
+        # error contains line breaks. Bound the detail before and after escaping (ADR 0019, Alerting).
+        limit = 1024
+        reason = str(e)[:limit + 1]
+        if not reason.isprintable():
+            reason = repr(reason)
+        if len(reason) > limit:
+            reason = reason[:limit - 3] + "..."
+        raise RefusedRecording(reason) from None
+
+
+def _standing_refusals(directory, now):
+    try:
         entries = os.listdir(directory)
     except OSError as e:
         raise RefusedRecording("cannot list sector refusals in {}: {}".format(directory, e)) from None
@@ -686,8 +701,7 @@ def standing_refusals(directory, now=_now):
         try:
             day = recording_day(name, kind)
         except RefusedRecording:
-            # A line break in a filename must not split the remedy off the last journal line (ADR 0019, Alerting).
-            raise RefusedRecording("invalid sector recording name {!r}".format(path)) from None
+            raise RefusedRecording("invalid sector recording name {}".format(path)) from None
         doc = _read_evidence(path, kind, day, observed)
         if kind == "sector-refusal":
             refusals[day] = name, doc["sha256"]

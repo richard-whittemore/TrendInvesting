@@ -1861,20 +1861,37 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   stopped. Never roll the server back to a snapshot for it.
 - **“every IRA firing is held”** names each standing
   `sector-refusal_<D>.json` and the next trading session's close in New
-  York. The page shows the earliest deadline first. Check the service
-  journal for the full list. The source answered but none of its
-  unambiguous labels mapped.
+  York. The source answered but none of its unambiguous labels mapped.
+  The short Pushover page omits the journal text. Read the full private
+  alert or the service journal immediately for the earliest deadline
+  and what to do, including any instruction to stop the timers. The
+  alert keeps only the first 300 characters of the last journal line.
+  Check the service journal for the full list of holds.
+
   If this firing's own download was refused, **stop every data timer**
-  even if the refusal was saved or has since cleared. Run
-  `systemctl list-timers --all 'ti-data*.timer'`. Note each active
-  timer (`ti-data.timer` for Boost and each `ti-data@*.timer` for the
-  IRAs) and run `sudo systemctl stop NAME` for each. Keep the recordings
-  and show the owner the error. The standalone `marketdata sectors`
-  command gives the same instruction. A later firing that only finds
-  an existing hold needs no additional timer shutdown.
+  even if the refusal was saved or has since cleared. Keep the recordings
+  and show the owner the error. The standalone `marketdata sectors` command
+  gives the same instruction. A later firing that only finds an existing
+  hold needs no additional timer shutdown.
   “Already stands” means the first refusal still blocks recovery. “Is already
   recorded” means a verified pair or an owner decision already cleared the
   first refusal. The new failed download still stops this firing.
+
+  **Whenever a sector error calls for a timer stop**, record which timers
+  are active and which are enabled. For `ti-data.timer`, `ti-data@trad-ira.timer`
+  and `ti-data@roth-ira.timer`, check `systemctl is-active NAME` and
+  `systemctl is-enabled NAME`, then run `sudo systemctl disable --now NAME`
+  for each. Verify each is inactive and disabled. Check for running jobs
+  with `systemctl list-units 'ti-data*.service'`. Stopping a timer leaves
+  an already running job free to publish.
+
+  Avoid rebooting or running `deploy/provision.sh` until clearance.
+  A reboot starts stopped timers that remain enabled and can trigger
+  missed runs immediately. Provisioning enables and starts all three
+  timers even if you disabled them. Recheck after any reboot or
+  re-provisioning. Disable and stop the timers again if needed, then
+  check for running jobs and newly published files in the run folders
+  before continuing. Preserve the original timer settings for recovery.
 
   **When you are alerted.** A `ti-data@` service firing that encounters
   the refusal fails with exit 1. Its first failure in an episode triggers
@@ -1924,7 +1941,8 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   every hold is clear and the owner has resolved any replay differences.
   After a decision, repeat the service start or first warm-up above.
   Check the journal for the resulting stream path. A quiet wait can
-  also exit 0. For each previously active timer you noted, run
+  also exit 0. Run `sudo systemctl enable NAME` only for previously
+  enabled timers. For each previously active timer you noted, run
   `sudo systemctl start NAME`. Check that `systemctl is-active NAME`
   says `active` and verify the next firing with `systemctl list-timers NAME`.
   If a firing was missed, check the corresponding service's journal for
@@ -1948,8 +1966,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the disk fault and show the owner. If the recordings folder cannot
   be listed or a refusal or decision cannot be checked, stop every data
   timer, leave all files unchanged and show the owner the named path.
-  The job escapes line breaks in malformed evidence names so the
-  timer instruction stays on the page.
+  The job puts the timer instruction first, escapes line breaks in
+  evidence names and validation errors, and limits the error detail
+  so the instruction stays in the full private alert.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
   is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a

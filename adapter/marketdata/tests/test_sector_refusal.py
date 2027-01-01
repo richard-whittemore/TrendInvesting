@@ -605,6 +605,28 @@ class RefusalPublicationTest(unittest.TestCase):
                         self.assertIn(failure, err)
                         self.assertEqual(set(job.data.iterdir()), before)
 
+    def test_many_standing_refusals_keep_the_earliest_deadline_and_recovery_on_the_page(self):
+        for first, deadline in ((D(2026, 11, 23), "2026-11-24 16:00 New York"),
+                                (D(2026, 8, 3), "2026-08-04 16:00 New York")):
+            days = nyse_calendar.sessions(first, DAY)
+            with self.subTest(holds=len(days)), tempfile.TemporaryDirectory() as root:
+                job = MomentumJob(root, ranker=FakeRanker(), sectors_get=unavailable)
+                build(str(job.data), sector_session=None)
+                for day in reversed(days):
+                    stamp = sectors.utc_stamp(after_settle(day))
+                    record.write(job.data, dict(refusal(), session=str(day), fetched_at=stamp))
+                status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                page = line[:300]
+                self.assertIn("sector-refusal_{}.json".format(first), page)
+                self.assertIn(deadline, page)
+                self.assertIn("Retry the download before the close shown or ask the owner", page)
+                self.assertNotIn("stop every data timer", line)
+                self.assertEqual(line.count("sector-refusal_"), len(days))
+                self.assertIn(REFUSAL + " (2026-11-30 16:00 New York)", line)
+                self.assertFalse(job.stream_dir().exists())
+
     def test_a_refused_session_then_a_good_download_publishes_from_the_good_one(self):
         for partial in (False, True):
             with self.subTest(partial=partial), tempfile.TemporaryDirectory() as root:
@@ -668,6 +690,13 @@ class RefusalPublicationTest(unittest.TestCase):
         recovery = manual.split("**“every IRA firing is held”**", 1)[1].split("**“sector refusal missing", 1)[0]
         recovery = " ".join(recovery.split())
         retry, _, after = recovery.partition("**At or after that close**")
+        with self.subTest(step="alert"):
+            for text in ("Pushover", "full private alert", "earliest deadline", "service journal"):
+                self.assertIn(text, retry)
+        with self.subTest(step="shutdown"):
+            for text in ("sudo systemctl disable --now NAME", "after any reboot", "provision.sh",
+                         "running jobs", "newly published files"):
+                self.assertIn(text, retry)
         with self.subTest(step="retry"):
             self.assertIn("sudo systemctl start ti-data@trad-ira", retry)
             self.assertNotIn("let the next firing retry if the timer is running", retry)
@@ -675,6 +704,8 @@ class RefusalPublicationTest(unittest.TestCase):
             before, start, checks = after.partition("sudo systemctl start NAME")
             self.assertTrue(start, "no command to restart the stopped data timers")
             self.assertIn("every hold is clear", before)
+            self.assertIn("sudo systemctl enable NAME", before)
+            self.assertIn("previously enabled", before)
             self.assertIn("previously active", before)
             self.assertIn("systemctl list-timers NAME", checks)
 
@@ -806,6 +837,26 @@ class RefusalPublicationTest(unittest.TestCase):
                 self.assertEqual(malformed.read_text(), "{}")
                 self.assertEqual((job.data / REFUSAL).exists(), get is renamed_iwv)
                 self.assertFalse(job.stream_dir().exists())
+
+    def test_decision_errors_cannot_displace_the_timer_stop(self):
+        for case, get in (("standing", unavailable), ("new refusal", renamed_iwv), ("repeat", renamed_iwv)):
+            for suffix in ("\ncopy", "\r\ncopy" + "x" * 4096):
+                with self.subTest(case=case, length=len(suffix)), tempfile.TemporaryDirectory() as root:
+                    job = morning_job(root, get)
+                    if case != "new refusal":
+                        record.write(job.data, refusal())
+                    bad = decision()
+                    bad["decided_at"] += suffix
+                    record.write(job.data, bad)
+                    status, out, err = fire(job)
+                    self.assertEqual((status, out), (1, ""), err)
+                    line = err.splitlines()[-1]
+                    self.assertIn("stop every data timer", line[:300])
+                    self.assertLess(line.index("stop every data timer"), line.index(DECISION))
+                    self.assertIn(r"\ncopy", line)
+                    self.assertNotIn("x" * 1024, line)
+                    self.assertEqual(record.read(job.data / DECISION), bad)
+                    self.assertFalse(job.stream_dir().exists())
 
     def test_bad_evidence_stops_before_ecb_even_on_an_older_session(self):
         for name in (REFUSAL, DECISION):

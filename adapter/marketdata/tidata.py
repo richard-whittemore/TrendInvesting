@@ -1221,10 +1221,13 @@ def _refuse_standing(data, now, seen=None, download=None):
         raise Refused("{}; sector refusal missing from a later listing: {}{}{}".format(
             remedy, ", ".join(sorted(missing)), held, detail))
     if standing:
-        # Keep the first deadline on the page, after any emergency remedy (ADR 0019, Alerting).
-        hold = "every IRA firing is held by " + ", ".join(holds)
+        # Keep the first deadline and recovery instructions within the full alert's 300 characters
+        # of journal text, after any emergency remedy (ADR 0019, Alerting).
+        hold = "every IRA firing is held by " + holds[0]
         retry = "Retry the download before the close shown or ask the owner"
         page = remedy + ". " + retry + "; " + hold if remedy else hold + ". " + retry
+        if len(holds) > 1:
+            page += ". Other held sessions ({}): {}".format(len(holds) - 1, ", ".join(holds[1:]))
         clearance = (". At or after the close shown for each session, the owner can record a decision accepting "
                      "earlier labels. For a retry to clear the hold, both recordings must verify with at least "
                      "one mapped label")
