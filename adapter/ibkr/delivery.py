@@ -1281,7 +1281,8 @@ class Deliverer:
     def _track(self, files, ids, resumed=False, inputs=None, more=False):
         """Say the batch of files is queued as inputs entries (ids, by default), the outbox holding ids now and
         more still to be put there when more is true, and account for each as the loop settles it."""
-        self._tracking = {"files": ",".join(files), "ids": set(ids), "inputs": len(ids) if inputs is None else inputs,
+        self._tracking = {"run": self.run, "files": ",".join(files), "ids": set(ids),
+                          "inputs": len(ids) if inputs is None else inputs,
                           "answered": 0, "struck": 0, "more": more, "resumed": " resumed=1" if resumed else ""}
         self._waiting_said = None
         log.info("ibkr stream queued run=%s files=%s inputs=%d%s", self.run, self._tracking["files"],
@@ -1313,7 +1314,9 @@ class Deliverer:
                      ",".join(files), said[1])
 
     def dropped(self, run):
-        """Close run's tracked batch with its outcome=dropped line and mark its last queued batch dropped in .delivered.
+        """Mark run's last queued batch dropped in .delivered.
+
+        Close the tracked batch with outcome=dropped only if it belongs to run.
 
         The loop calls this before it strikes the run's entries off the outbox,
         so a stop between the two leaves the batch dropped and still queued
@@ -1321,7 +1324,7 @@ class Deliverer:
         """
         shown = _shown_name(run, preserve_order_id=False)
         t = self._tracking
-        if t is not None:
+        if t is not None and t["run"] == run:
             self._tracking = None
             log.info("ibkr stream batch files=%s inputs=%d answered=%d struck=%d%s outcome=dropped reason=the "
                      "engine now runs another run, so run %s gets it again if resumed", t["files"], t["inputs"],

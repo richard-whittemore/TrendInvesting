@@ -1137,6 +1137,9 @@ builder also stops in these cases.
 - The starting book's `currency` differs from `USD`, even in case.
 - Starting cash is [IBKR's unset marker of either sign or a nonzero
   subnormal amount](ibkr-adapter.md#the-book-basis).
+- The decoder would have to rewrite an instrument ID in the starting
+  book. The builder also refuses a literal replacement character
+  (`U+FFFD`) because it cannot tell whether the decoder put it there.
 - The handler already tracks a watched, undecided or rejected order.
   The opening state has no orders to support those references.
 - An incident is still in force. Even with a new book, the builder
@@ -1537,7 +1540,9 @@ configuration hash, strategy version and the target-weight source, the ID
 event and recording times. The approval itself must name this account,
 state Momentum's facts and carry the same rebalance as its acceptance. Its
 book must be in `USD`, and its cash cannot be IBKR's unset marker of
-either sign or a nonzero subnormal.
+either sign or a nonzero subnormal. Like Boost, Momentum stops before
+commit if the decoder would have to rewrite a starting instrument ID
+or the ID already contains the replacement character (`U+FFFD`).
 Any opening input, accepted or refused, stops before commit if it repeats a
 key or uses a non-ASCII key at any depth, because recovery would refuse that
 log. So does any opening whose risk gate already holds a kill-switch

@@ -2408,6 +2408,11 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(self.evidence(), before)
             self.assert_drop_refused(self.loop())
             self.assertEqual(self.records(), [(RUN, "dropped"), ("run-b", "queued")])
+            with self.assertLogs("ibkr", level="INFO") as journal:
+                self.assert_fresh_restart_finishes_drop(log, engine)
+            outcomes = [line for line in journal.output if f"ibkr stream batch files=boost-{FRIDAY}.jsonl " in line]
+            self.assertEqual(len(outcomes), 1, outcomes)
+            self.assertIn("inputs=6 answered=6 struck=0 resumed=1 outcome=delivered", outcomes[0])
 
     def test_a_delivery_record_stating_a_field_twice_stops_the_start(self):
         self.interrupt_drop()

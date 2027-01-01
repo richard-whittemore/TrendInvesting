@@ -404,6 +404,69 @@ func TestMomentumApprovalMismatchStopsRecorder(t *testing.T) {
 	}
 }
 
+// A starting instrument the decoder rewrote, or one that already holds
+// U+FFFD, stops the durable recorder before commit, and recovery holds
+// only the configuration (ADR 0030 §1, ADR 0015).
+func TestMomentumOpeningUnreadableInstrument(t *testing.T) {
+	const reason = "cannot build Momentum comparison books from an unreadable starting instrument"
+	for _, tc := range []struct{ name, raw string }{
+		{"replacement_rune", `"A\ufffdC"`},
+		{"invalid_utf8", "\"A\xffC\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, w, config := newMomentumOpening(t, momentumOpeningConfig(), true)
+			var buf durableLog
+			log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+			if _, err := rec.Apply(t.Context(), config); err != nil {
+				t.Fatal(err)
+			}
+			before := bytes.Clone(buf.Bytes())
+			a := openingIRAApproval()
+			a.StartingBook.Positions = []event.AccountPosition{{InstrumentID: "ABC", Quantity: 2}}
+			in := momentumApprovalInput(t, h, a)
+			in.Payload = bytes.Replace(in.Payload, []byte(`"instrument_id":"ABC"`), []byte(`"instrument_id":`+tc.raw), 1)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			var result StateResult
+			var built event.AccountStatePayload
+			var buildErr error
+			calls := 0
+			build := w.build
+			w.build = func(r StateResult) (event.AccountStatePayload, error) {
+				calls++
+				result = r
+				built, buildErr = build(r)
+				return built, buildErr
+			}
+			out, err := rec.Apply(t.Context(), in)
+			if result.ApprovalDisposition != "accepted" || result.Err != nil || !h.approved {
+				t.Fatalf("unexpected disposition %q or handler result %v", result.ApprovalDisposition, result.Err)
+			}
+			if calls != 1 || buildErr == nil || buildErr.Error() != reason || !reflect.DeepEqual(built, event.AccountStatePayload{}) {
+				t.Fatalf("recorder's build (%d calls) returned state or missed refusal %q: %v", calls, reason, buildErr)
+			}
+			if len(out) != 0 || err == nil || !strings.Contains(err.Error(), "build account state") || !strings.Contains(err.Error(), reason) {
+				t.Fatalf("want build refusal %q, got %d decisions and %v", reason, len(out), err)
+			}
+			if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || !bytes.Equal(before, buf.Bytes()) {
+				t.Fatal("input must fail before commit")
+			}
+			recovered, err := journal.RecoverLog(&buf)
+			if err != nil || recovered.Torn != nil || len(recovered.Entries) != 1 || recovered.Entries[0].Envelope.ID != config.ID {
+				t.Fatalf("want only the opening configuration on recovery, got %d entries, %v", len(recovered.Entries), err)
+			}
+			later := openingCalendar(t, h)
+			later.Sequence = 3
+			if out, err := w.Apply(t.Context(), later); len(out) != 0 || err == nil || !strings.Contains(err.Error(), "no usable starting state") {
+				t.Fatalf("calendar after unusable start: %d decisions, %v", len(out), err)
+			}
+		})
+	}
+}
+
 func TestMomentumBookState(t *testing.T) {
 	for _, kind := range []string{"engine_state", "snapshot", "kill_switch", "input_3"} {
 		t.Run("refused/"+kind, func(t *testing.T) { checkUnsupportedMomentum(t, kind) })
