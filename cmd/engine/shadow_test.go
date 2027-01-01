@@ -452,6 +452,21 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 	}
 }
 
+// Even a mistyped flag can hold a copied log name, so the usage text and the
+// error are masked as service output is (docs/manual/shadow-replay.md, "What
+// it never prints").
+func TestShadowReplayMasksUsageAndErrors(t *testing.T) {
+	usage, err := shadowReplayOf(t, "-runDU0000001.log")
+	if err == nil {
+		t.Fatal("the replay accepted an unknown flag")
+	}
+	for stream, got := range map[string]string{"usage": usage, "error": err.Error()} {
+		if strings.Contains(got, "0000001") || !strings.Contains(got, "-run<account …01>.log") {
+			t.Errorf("%s did not mask the flag: %s", stream, got)
+		}
+	}
+}
+
 // TestTheReplayNeverPrintsAnAccountID: a paper run's log names its paper
 // account, and nothing the replay prints or returns does, a difference in
 // that account's records included; the approval the run started with is

@@ -913,8 +913,15 @@ account ID in everything it prints and in its error messages (`DU`, `DF` or
 the adapter mask, by the one shared pattern in `internal/accountid`, keeping
 the last two characters: `<account …67>`), including one written right after
 an escape such as `\n` in a reason a handler quoted, and every `account_id` value in a record it quotes
-(`docs/live-trading/lessons-2026-10.md`, L12). The copied logs themselves
-still hold the IDs: keep them out of the repository, issues and iCloud.
+(`docs/live-trading/lessons-2026-10.md`, L12). Inside a longer word, such as
+a copied log's file name, it masks only the two shapes the
+[operator tool](operator.md#checking-the-switch) does, a `DU` or `DF`
+account run and a `U` followed by seven or more digits, in upper case only:
+`boost/runDU0000001.log` prints as
+`boost/run<account …01>.log`. Any other account shape inside a longer word
+stays visible, so check file names before sharing a report. The copied
+logs themselves still hold the IDs: keep them out of the repository, issues
+and iCloud.
 
 ## What it does not check
 
