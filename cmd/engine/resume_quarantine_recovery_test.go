@@ -133,7 +133,8 @@ func TestAnIRAResumeOfTheRecoveryFreshRunIsRefusedWhileTheSetAsideContinuationSt
 	resume := crashFreshRun(t, recoveryFreshRun(t, s))
 	refusedResume(t, resume, []string{
 		unprovenText, filepath.Join(s.dir, "quarantine", "run-2.log"), "a log of another start", "no IRA resume goes on",
-		`If none does, move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") before that fresh run, or its own crash resume is refused too.`,
+		`: move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine"), then start a fresh run from a reconciled baseline`,
+		"an entry left there gets that run's own crash resume refused too.",
 		"move every entry to an evidence folder outside the state directory",
 	}, []string{continuedText})
 }

@@ -473,7 +473,11 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 			// on beside it undecided.
 			text += fmt.Sprintf(`Keep %s unchanged and never resume it, whatever is later done with the quarantine folder. While an entry that repeats a key sits in quarantine, the move-out and the fresh run wait for the owner's decision on that entry: leave the engine stopped (docs/runbooks/durable-log.md, "A log that repeats a key", step 3).`, resumePath)
 		} else {
-			text += fmt.Sprintf("Keep %s unchanged, never resume it, and %s. This stays true after the set-aside log is moved out of quarantine.", resumePath, fmt.Sprintf(setAsideFreshRun, resumePath, resumePath))
+			// The bounded read cannot rule out a key repeated past the start
+			// of an entry, so the owner's wait on one comes before the
+			// move-out and the fresh run (ADR 0027, "An unrecoverable log is
+			// set aside", note of 2026-12-26).
+			text += fmt.Sprintf("Keep %s unchanged and never resume it; this stays true after the set-aside log is moved out of quarantine. %s If none does, %s.", resumePath, setAsideRepeatedKeyWait, fmt.Sprintf(setAsideFreshRun, resumePath, resumePath))
 			if momentum {
 				text += ` For an IRA the fresh run is the investigating person's recorded decision: reconciliation at IBKR alone cannot show whether a rebalance the set-aside run carried still needs clearance, and an IRA fresh start is not checked against the quarantine folder (docs/manual/restart.md, "Resuming after a crash"). Move every entry in quarantine, unchanged, to an evidence folder outside the state directory before that run, or its own crash resume is refused too. Moving it out does not make ` + resumePath + ` resumable.`
 			} else {
@@ -501,6 +505,14 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 	return errors.New("engine: " + strings.Join(parts, " "))
 }
 
+// setAsideRepeatedKeyWait is the owner's wait on a repeated key that a way
+// on from a set-aside refusal states before any move-out or fresh run it
+// gives: beside an entry that repeats a key, every move-out, fresh run and
+// resume waits for the owner's decision and the engine stays stopped (ADR
+// 0027, "An unrecoverable log is set aside", note of 2026-12-26), and the
+// bounded read cannot rule one out past the start of an entry.
+const setAsideRepeatedKeyWait = `First establish, from its records, whether any entry repeats a key: the engine reads only the start of each entry, so it cannot rule one out further on. If one does, or you cannot tell, every move-out, fresh run and resume waits for the owner's decision and the engine stays stopped (docs/runbooks/durable-log.md, "A log that repeats a key", step 3).`
+
 // setAsideUnprovenWayOn is the way on from an IRA resume refused on an
 // entry not shown to be within the resumed log (ADR 0027, "An unrecoverable
 // log is set aside", note of 2026-12-26). The move is conditioned on no
@@ -509,7 +521,7 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 // the resumed start continues it or forks from its history, and no later
 // run released an order or recorded a decision.
 func setAsideUnprovenWayOn(resumePath string) string {
-	return fmt.Sprintf(`Stop for a person and keep every log unchanged. If an entry may be a run that continued or followed %s (a fresh run approved from it, or a resume of it), or you cannot tell, never resume %s: start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3). First establish, from its records, whether any entry repeats a key: the engine reads only the start of each entry, so it cannot rule one out further on. If one does, or you cannot tell, every move-out, fresh run and resume waits for the owner's decision and the engine stays stopped (docs/runbooks/durable-log.md, "A log that repeats a key", step 3). If none does, move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") before that fresh run, or its own crash resume is refused too. Only once a person has established, from its records, that every entry of the same start as %s has been shown neither to continue it nor to fork from its history, and that no run after %s released an order or recorded a decision, move every entry to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") and resume.`, resumePath, resumePath, resumePath, resumePath)
+	return fmt.Sprintf(`Stop for a person and keep every log unchanged. `+setAsideRepeatedKeyWait+` If none does, and an entry may be a run that continued or followed %s (a fresh run approved from it, or a resume of it), or you cannot tell, never resume %s: move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine"), then start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3); an entry left there gets that run's own crash resume refused too. Only once a person has established, from its records, that every entry of the same start as %s has been shown neither to continue it nor to fork from its history, and that no run after %s released an order or recorded a decision, move every entry to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") and resume.`, resumePath, resumePath, resumePath, resumePath)
 }
 
 // quarantineUnreadableWayOn is the way on from an IRA resume refused because
