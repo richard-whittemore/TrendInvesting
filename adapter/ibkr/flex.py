@@ -2080,13 +2080,7 @@ def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
             days.append(moment.astimezone(NEW_YORK).date())
         first = next(_pending_postings(postings, ledger, approved_at, kinds, []), None)
         if first:
-            day = first[0].as_of.astimezone(NEW_YORK).date()
-            if first[1] is None:
-                # A new row is never written before the approval day, so one dated earlier (a dividend naming no
-                # symbol) holds coverage to the day before the approval day, as a reader with no coverage yet;
-                # a recorded row restated earlier is held to its own day (ADR 0019, note of 2027-01-01).
-                day = max(day, approved_at.astimezone(NEW_YORK).date())
-            days.append(day)
+            days.append(first[0].as_of.astimezone(NEW_YORK).date())
         if days:
             day = min(days)
             reduced = _reduce_coverage(path, coverage, day, refused)

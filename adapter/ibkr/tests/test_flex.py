@@ -3949,7 +3949,7 @@ class DividendTests(ReadOnceHarness):
               ("900000305", "Withholding Tax", "20270114", "-0.40", "")], "20270113", "20270115"),
             ("pre-approval dividend beside an exact withholding with no symbol",
              [("900000306", "Dividends", "20270111", "5.00", ""),
-              ("900000305", "Withholding Tax", "20270113", "-0.40", "")], "20270111", "20270113"),
+              ("900000305", "Withholding Tax", "20270113", "-0.40", "")], "20270110", "20270112"),
         )
         for name, rows, covered_to, gap_from in cases:
             with self.subTest(name):
