@@ -206,8 +206,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   to off replaces standing with its input ID. A stale or foreign switch
   keeps the gate's own error with no replacement. A later reconciliation
   at Momentum's quantity scale is explained by the transfer, fresh or
-  resumed. A transfer not written as the exact decimal read, or naming a
-  Flex transaction already stated under another ID, stops the builder.
+  resumed. A transfer without the Flex ledger's identity (source, ID,
+  times and an unpadded transaction ID, so no transaction is stated under
+  a second ID), or not written as the exact decimal read, stops the
+  builder, as does a switch that is not the operator tool's own record.
   An engaging switch and other later inputs stop the builder before
   commit.
   In the engine, a dry Momentum run takes that switch and transfer from

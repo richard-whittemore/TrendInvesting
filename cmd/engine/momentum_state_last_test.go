@@ -216,6 +216,14 @@ func TestMomentumStateLast(t *testing.T) {
 			if id := p.clearance.Envelope(0, "", "").ID; q.applied[id] != 1 || q.built[id] != 1 || q.applied["mark:0"] != 0 {
 				t.Fatalf("engaging switch: Apply %v builds %v", q.applied, q.built)
 			}
+			// Nothing was journalled, so the switch is not delivered: it
+			// stays in the inbox with no delivered marker (ADR 0027).
+			if _, err := os.Stat(filepath.Join(o.operatorDir, p.clearance.FileName())); err != nil {
+				t.Fatalf("engaging switch left the inbox: %v", err)
+			}
+			if _, err := os.Lstat(noteFor(o.operatorDir, p.clearance.FileName(), deliveredSuffix)); !os.IsNotExist(err) {
+				t.Fatalf("engaging switch has a delivered marker: %v", err)
+			}
 		})
 	})
 }
@@ -232,6 +240,10 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 			if resume {
 				startCheck(t, os.Mkdir(operatorNotesDir(o.operatorDir), 0o700))
 				p.queue(t, o, target)
+				// Only the marker keeps the inbox from reading the record
+				// again, so a record it cannot decode would stop the run
+				// if the marker were ignored (operatorInbox.pending).
+				startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.clearance.FileName()), []byte("not an operator record\n"), 0o600))
 				startCheck(t, os.WriteFile(noteFor(o.operatorDir, p.clearance.FileName(), deliveredSuffix), marker, 0o600))
 			}
 		}

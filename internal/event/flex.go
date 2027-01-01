@@ -147,6 +147,31 @@ func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	return FlexLedgerRecord{ID: l.ID, Payload: p}, nil
 }
 
+// CheckFlexTransfer checks that a cash movement recovered from the journal
+// carries the identity the engine gives a Flex ledger record when it
+// journals one (DecodeFlexLedgerLine): source FlexSource; a transaction ID
+// neither empty, nor padded with white space Python's str.strip removes
+// (flexStrips, the Flex reader's rule), nor holding FlexCostRestated; the
+// envelope ID FlexLedgerIDPrefix and that transaction ID; and event and
+// recorded times both the payload's as of. One Flex transaction then has
+// one envelope ID, so no two IDs count it twice (ADR 0019, "Explained means").
+func CheckFlexTransfer(in Envelope, p CashMovementPayload) error {
+	switch id := p.TransactionID; {
+	case id == "" || strings.TrimFunc(id, flexStrips) != id:
+		return fmt.Errorf("its transaction ID %q is empty or padded with white space", id)
+	case strings.Contains(id, FlexCostRestated):
+		return fmt.Errorf("its transaction ID %q holds %q, which marks a restatement's record", id, FlexCostRestated)
+	case in.Source != FlexSource:
+		return fmt.Errorf("its source %q is not %s", in.Source, FlexSource)
+	case in.ID != FlexLedgerIDPrefix+id:
+		return fmt.Errorf("its ID %q is not %s and its transaction ID %q", in.ID, FlexLedgerIDPrefix, id)
+	case !in.EventTime.Equal(p.AsOf) || !in.RecordedAt.Equal(p.AsOf):
+		return fmt.Errorf("its event time %s or recorded time %s is not its as of %s", in.EventTime.UTC().Format(time.RFC3339Nano),
+			in.RecordedAt.UTC().Format(time.RFC3339Nano), p.AsOf.UTC().Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
 // The fields of a cash, costs or dividends record, and of a cash movement's
 // and a cost's payload, spelled as the reader writes them
 // (adapter/ibkr/flex.py RECORD_FIELDS, OPTIONAL_RECORD_FIELDS,

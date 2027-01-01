@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
@@ -101,6 +103,16 @@ func startMomentumLater(t *testing.T, resume []byte, approved bool) *momentumLat
 	return r
 }
 
+// momentumSwitchEnvelope is p as the operator tool records and delivers it.
+func momentumSwitchEnvelope(t *testing.T, h *Handler, p event.KillSwitchPayload) event.Envelope {
+	t.Helper()
+	rec, err := operator.KillSwitch(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec.Envelope(1, h.strategyVersion, h.hash)
+}
+
 func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in event.Envelope, reason string) {
 	t.Helper()
 	switch kind {
@@ -184,16 +196,24 @@ func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in e
 		case "stale_switch":
 			// Follows switch_off, so the gate refuses it by its stated time (ADR 0019).
 			p.AsOf = momentumSwitchAt.Add(-time.Minute)
-			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch %s states %s, earlier than %s, already applied for account %s at %s; the owner's instructions are ordered by the time they state, so this one would undo a later one: record it again with the current time if it is still meant",
-				event.KillSwitchEventType, kind, kind, p.AsOf.UTC().Format(time.RFC3339), "switch_off", h.cfg.AccountID, momentumSwitchAt.UTC().Format(time.RFC3339))
 		case "foreign_switch":
 			p.AccountID = "other"
-			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch for account %q; this gate is %q", event.KillSwitchEventType, kind, "other", h.cfg.AccountID)
 		}
-		in = reportOf(t, h, kind, event.KillSwitchEventType, event.KillSwitchSchemaVersion, p)
+		// The operator tool's own envelope (internal/operator, Record.Envelope).
+		in = momentumSwitchEnvelope(t, h, p)
+		switch kind {
+		case "stale_switch":
+			first := momentumSwitchEnvelope(t, h, event.KillSwitchPayload{AccountID: h.cfg.AccountID, AsOf: momentumSwitchAt, Operator: "owner", Detail: "switch_off"})
+			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch %s states %s, earlier than %s, already applied for account %s at %s; the owner's instructions are ordered by the time they state, so this one would undo a later one: record it again with the current time if it is still meant",
+				event.KillSwitchEventType, in.ID, in.ID, p.AsOf.UTC().Format(time.RFC3339), first.ID, h.cfg.AccountID, momentumSwitchAt.UTC().Format(time.RFC3339))
+		case "foreign_switch":
+			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch for account %q; this gate is %q", event.KillSwitchEventType, in.ID, "other", h.cfg.AccountID)
+		}
 	case "cash_movement":
-		in = reportOf(t, h, kind, event.CashMovementEventType, event.CashMovementTransferVersion,
-			event.CashMovementPayload{AsOf: refusalAt.Add(5 * time.Minute), Amount: 1000, Currency: "USD", EquityBefore: 20000, TransactionID: "T1"})
+		// The engine's Flex ledger envelope (cmd/engine, flexLedger.envelope).
+		p := event.CashMovementPayload{AsOf: refusalAt.Add(5 * time.Minute), Amount: 1000, Currency: "USD", EquityBefore: 20000, TransactionID: "T1"}
+		in = reportOf(t, h, event.FlexLedgerIDPrefix+p.TransactionID, event.CashMovementEventType, event.CashMovementTransferVersion, p)
+		in.Source, in.EventTime, in.RecordedAt = event.FlexSource, p.AsOf, p.AsOf
 	default:
 		t.Fatalf("unknown input %s", kind)
 	}
@@ -717,7 +737,7 @@ func checkMomentumLaterCash(t *testing.T, h *Handler) {
 	}
 	cash := got.Result.Components[0]
 	if cash.Component != event.ReconciliationComponentCash || cash.Book != 2_000_000 || cash.Expected != 2_100_000 ||
-		cash.Observed != cash.Expected || cash.Residual != 0 || !cash.Explained || !reflect.DeepEqual(cash.Explanations, []string{"cash_movement"}) {
+		cash.Observed != cash.Expected || cash.Residual != 0 || !cash.Explained || !reflect.DeepEqual(cash.Explanations, []string{event.FlexLedgerIDPrefix + "T1"}) {
 		t.Fatalf("wrong deposit evidence: %+v", cash)
 	}
 }
@@ -819,7 +839,9 @@ func momentumLaterBoundary(t *testing.T) {
 		})
 	}
 	for _, kind := range []string{"foreign_config", "other_build", "nested", "decisions", "missing_mark_version", "missing_bar", "changed_bar", "bad_mark", "bad_bar", "failed_session",
-		"warmup_decision", "different_session", "different_base", "calendar", "engaging_switch", "mismatched_switch_refusal", "switch_decisions", "bad_switch", "bad_cash", "refused_cash"} {
+		"warmup_decision", "different_session", "different_base", "calendar", "engaging_switch", "mismatched_switch_refusal", "switch_decisions", "bad_switch", "bad_cash", "refused_cash",
+		"builder_switch_version", "builder_cash_version", "switch_source", "switch_id", "switch_event_time", "switch_recorded_at",
+		"stale_switch_source", "shifting_switch_refusal"} {
 		t.Run(kind, func(t *testing.T) {
 			r := startMomentumLater(t, nil, false)
 			in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
@@ -911,6 +933,44 @@ func momentumLaterBoundary(t *testing.T) {
 				in, _ = momentumLaterInput(t, r.Handler, map[string]string{"bad_switch": "switch_off", "bad_cash": "cash_movement"}[kind], 3)
 				in.SchemaVersion = 999
 				want = "version"
+			case "builder_switch_version", "builder_cash_version":
+				// The handler read the input at its own version; the builder
+				// checks the version it is handed itself (ADR 0015).
+				in, _ = momentumLaterInput(t, r.Handler, map[string]string{"builder_switch_version": "switch_off", "builder_cash_version": "cash_movement"}[kind], 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Input.SchemaVersion = 999
+					return build(s)
+				}
+				want = "schema version 999 is not the version"
+			case "switch_source", "switch_id", "switch_event_time", "switch_recorded_at", "stale_switch_source":
+				// Only the operator tool's own envelope states a switch
+				// (internal/operator, Record.Envelope; ADR 0030 §2).
+				if kind == "stale_switch_source" {
+					r.applyLater(t, "switch_off", 3)
+					in, _ = momentumLaterInput(t, r.Handler, "stale_switch", 4)
+				} else {
+					in, _ = momentumLaterInput(t, r.Handler, "switch_off", 3)
+				}
+				switch kind {
+				case "switch_source", "stale_switch_source":
+					in.Source = "fixture"
+				case "switch_id":
+					in.ID = "switch_off"
+				case "switch_event_time":
+					in.EventTime = in.EventTime.Add(time.Second)
+				case "switch_recorded_at":
+					in.RecordedAt = in.RecordedAt.Add(time.Second)
+				}
+				want = "not the operator tool's record"
+			case "shifting_switch_refusal":
+				// The builder must check the text the recorder keeps, not a
+				// first reading of an error whose text later changes (ADR 0030 §3).
+				r.applyLater(t, "switch_off", 3)
+				var reason string
+				in, reason = momentumLaterInput(t, r.Handler, "stale_switch", 4)
+				r.writer.inner = momentumErrorHandler{r.Handler, &shiftingMomentumErr{first: reason, later: "targetweight: some other reason"}}
+				want = "does not match the replayed gate"
 			case "refused_cash":
 				// A refused transfer (only an ID reused for another movement,
 				// which delivery refuses first) is not stated (ADR 0019).
@@ -928,6 +988,21 @@ func momentumLaterBoundary(t *testing.T) {
 			}
 		})
 	}
+}
+
+// shiftingMomentumErr gives the handler's text when first read and other
+// text after it.
+type shiftingMomentumErr struct {
+	first, later string
+	read         bool
+}
+
+func (e *shiftingMomentumErr) Error() string {
+	if e.read {
+		return e.later
+	}
+	e.read = true
+	return e.first
 }
 
 func (r *momentumLaterRun) refuse(t *testing.T, in event.Envelope, want string) {
@@ -1043,7 +1118,47 @@ func TestMomentumLaterCashRefusals(t *testing.T) {
 			}
 			in, _ := momentumLaterInput(t, r.Handler, "cash_movement", 4)
 			in.ID = "cash_movement:alias"
-			r.refuse(t, in, "transaction T1")
+			r.refuse(t, in, `its ID "cash_movement:alias" is not ibkr-flex:`)
+		})
+		// A padded transaction ID would pass an exact comparison with the
+		// same transaction stated unpadded (the Flex reader's rule, event.CheckFlexTransfer).
+		for _, id := range []string{"T1 ", "\tT1", "T1\u00a0"} {
+			t.Run("padded/"+path+"/"+strconv.Quote(id), func(t *testing.T) {
+				r := startMomentumLater(t, nil, false)
+				seq := uint64(3)
+				if path == "resume" {
+					r.applyLater(t, "cash_movement", 3)
+					r = startMomentumLater(t, r.log.Bytes(), false)
+					seq = 4
+				}
+				in := momentumFlexTransfer(t, r.Handler, id, seq)
+				r.refuse(t, in, "empty or padded with white space")
+			})
+		}
+	}
+	// On replay a transfer carries the identity the engine's Flex ledger
+	// gives it (event.CheckFlexTransfer; ADR 0019).
+	for _, fault := range []struct{ name, want string }{
+		{"source", `its source "fixture" is not ibkr-flex`}, {"restated_id", "is not ibkr-flex: and its transaction ID"},
+		{"restated_transaction", "marks a restatement's record"},
+		{"event_time", "is not its as of"}, {"recorded_at", "is not its as of"},
+	} {
+		t.Run("identity/"+fault.name, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			in := momentumFlexTransfer(t, r.Handler, "T1", 3)
+			switch fault.name {
+			case "source":
+				in.Source = "fixture"
+			case "restated_id":
+				in.ID += event.FlexCostRestated + "1"
+			case "restated_transaction":
+				in = momentumFlexTransfer(t, r.Handler, "T1"+event.FlexCostRestated+"1", 3)
+			case "event_time":
+				in.EventTime = in.EventTime.Add(time.Second)
+			case "recorded_at":
+				in.RecordedAt = in.RecordedAt.Add(time.Second)
+			}
+			r.refuse(t, in, fault.want)
 		})
 	}
 	for _, field := range []string{"amount", "equity_before"} {
@@ -1060,4 +1175,18 @@ func TestMomentumLaterCashRefusals(t *testing.T) {
 			r.refuse(t, in, "its "+field)
 		})
 	}
+}
+
+// momentumFlexTransfer is the cash_movement fixture naming transaction id,
+// under the engine's Flex envelope for it.
+func momentumFlexTransfer(t *testing.T, h *Handler, id string, seq uint64) event.Envelope {
+	t.Helper()
+	in, _ := momentumLaterInput(t, h, "cash_movement", seq)
+	p := event.CashMovementPayload{AsOf: in.EventTime, Amount: 1000, Currency: "USD", EquityBefore: 20000, TransactionID: id}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.ID, in.Payload, in.PayloadHash = event.FlexLedgerIDPrefix+id, raw, event.HashPayload(raw)
+	return in
 }
