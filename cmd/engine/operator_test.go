@@ -1301,12 +1301,13 @@ func TestARecorderRefusalAfterOperatorInputsStopsTheRun(t *testing.T) {
 }
 
 // TestARecorderRefusalWithAStopArmedStatesTheOperatorSequence: when the
-// wire arms a stop while the decision runs (ADR 0014) and the recorder then
-// refuses the adapter's input of its own (its emission ceiling, ADR 0017),
-// the refusal still states the last operator input's sequence when one was
-// recorded first, as it does with no stop armed. With nothing recorded
-// first it names no sequence (docs/manual/engine.md, "What can go wrong,
-// and what the program does then").
+// wire arms a stop while the decision runs (docs/manual/engine.md, "An input
+// that repeats a key") and the recorder then refuses the adapter's input of
+// its own (its emission ceiling, ADR 0017), the refusal still states the
+// last operator input's sequence when one was recorded first, as it does
+// with no stop armed. With nothing recorded first it names no sequence
+// (docs/manual/engine.md, "What can go wrong, and what the program does
+// then").
 func TestARecorderRefusalWithAStopArmedStatesTheOperatorSequence(t *testing.T) {
 	const hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	for name, operatorFirst := range map[string]bool{"operator-first": true, "nothing-recorded-first": false} {
@@ -1354,11 +1355,12 @@ func TestARecorderRefusalWithAStopArmedStatesTheOperatorSequence(t *testing.T) {
 }
 
 // TestACommittedInputWithAStopArmedStatesItsOwnSequence: when the wire
-// arms a stop while the decision runs (ADR 0014) and the adapter's input is
-// then committed after an operator record, with an error of its own (a
-// reducer refusal committed with it, or a deadline that passed while it
-// ran), the error states the sequence the input was recorded at and never
-// claims it was not recorded: durable means possibly sent (ADR 0027 §4).
+// arms a stop while the decision runs (docs/manual/engine.md, "An input that
+// repeats a key") and the adapter's input is then committed after an
+// operator record, with an error of its own (a reducer refusal committed
+// with it, or a deadline that passed while it ran), the error states the
+// sequence the input was recorded at and never claims it was not recorded:
+// durable means possibly sent (ADR 0027 §4).
 func TestACommittedInputWithAStopArmedStatesItsOwnSequence(t *testing.T) {
 	const hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	for name, pastDeadline := range map[string]bool{"committed-refusal": false, "committed-past-deadline": true} {
@@ -1402,6 +1404,73 @@ func TestACommittedInputWithAStopArmedStatesItsOwnSequence(t *testing.T) {
 			guard.close()
 			if failure := guard.runFailure(); failure == nil || strings.Contains(failure.Error(), "not recorded") {
 				t.Fatalf("runFailure = %v, want no claim that a committed input was not recorded", failure)
+			}
+		})
+	}
+}
+
+// TestAnIncompleteGroupWithAStopArmedSaysSo: when the wire arms a stop
+// while the decision runs and the adapter's input is then committed with
+// incomplete decisions (a stamp failure kept the valid prefix), the error
+// says so, as it does with no stop armed, and states the sequence the input
+// was recorded at when an operator record was recorded first. The transport
+// abandons such a decision and discards its reply, so the run's final error
+// names the wire's refusal first and then the same message
+// (docs/manual/engine.md, "What can go wrong, and what the program does
+// then"; "An input that repeats a key").
+func TestAnIncompleteGroupWithAStopArmedSaysSo(t *testing.T) {
+	const hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	for name, operatorFirst := range map[string]bool{"operator-first": true, "nothing-recorded-first": false} {
+		t.Run(name, func(t *testing.T) {
+			guard := &wireGuard{}
+			ctx, abandon := context.WithCancel(context.Background())
+			defer abandon()
+			handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.ID != "adapter:2" {
+					return nil, nil
+				}
+				guard.beforeRefusal(errors.New(duplicateFrameReason))
+				abandon()
+				return []event.Envelope{stubEnvelope("valid"), {}}, nil
+			})
+			engine, recorder, err := durableWiring(t, filepath.Join(t.TempDir(), "run-1.log"), hash, handler, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbox := directInbox(t, recorder, hash)
+			decide := newDecider(guard, engine, recorder, "test", hash, inbox)
+			if _, err := decide(context.Background(), adapterInput(t, "adapter:1", 1, hash)); err != nil {
+				t.Fatal(err)
+			}
+			want := uint64(2)
+			if operatorFirst {
+				writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
+				want = 3
+			}
+			_, err = decide(ctx, adapterInput(t, "adapter:2", 2, hash))
+			if !errors.Is(guard.failure(), errRefusedDuringDecision) {
+				t.Fatalf("stop cause = %v, want the refusal during the decision", guard.failure())
+			}
+			if committed, ok := recorder.Committed("adapter:2"); !ok || committed.Input.Sequence != want || !recorder.Failed() {
+				t.Fatalf("committed = %#v, %v, failed = %v; want adapter:2 recorded at sequence %d with incomplete decisions", committed, ok, recorder.Failed(), want)
+			}
+			text := fmt.Sprintf("adapter:2 was recorded at sequence %d with incomplete decisions", want)
+			if err == nil || !strings.Contains(err.Error(), text) || !strings.Contains(err.Error(), "emission 1") {
+				t.Fatalf("err = %v, want it to say %q and keep the stamp failure", err, text)
+			}
+			var sequenced *transport.SequencedError
+			if errors.As(err, &sequenced) != operatorFirst || (operatorFirst && sequenced.Sequence != want) {
+				t.Fatalf("err = %#v (%v), want a sequence (%d) only when an operator record was recorded first", err, err, want)
+			}
+			guard.close()
+			final := guard.runFailure()
+			stop := guard.failure()
+			if final == nil || !errors.Is(final, errRefusedDuringDecision) || !strings.HasPrefix(final.Error(), stop.Error()+"\n") {
+				t.Fatalf("runFailure = %v, want the refusal during the decision first", final)
+			}
+			late := strings.TrimPrefix(final.Error(), stop.Error()+"\n")
+			if !strings.Contains(late, text) || !strings.Contains(late, "emission 1") || strings.Contains(late, "not recorded") {
+				t.Fatalf("runFailure = %v, want it then to say %q and keep the stamp failure", final, text)
 			}
 		})
 	}

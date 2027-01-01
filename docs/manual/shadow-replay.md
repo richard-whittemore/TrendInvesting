@@ -301,7 +301,7 @@ and fails the replay if any of its lines is a verdict line by the same rule, or 
   that change any of the [manual chapters the engine tests read or
   runbooks they quote](ci.md), including this chapter. Drafts and
   docs-only runs skip the engine tests. Ready docs-only pull
-  requests still run all seven deploy shards and `deploy-amd64`.
+  requests still run all nine deploy shards and `deploy-amd64`.
 
 The report is in each run's log and its summary page, followed there by
 the check's own result (`Result of this check: PASS` or `FAIL`, with the
@@ -558,8 +558,10 @@ New York date, that date counts. The unmatched refusal still fails the log
 under the current rules.
 
 **Every candidate refusal needs evidence.** The line `the candidate refused
-N input(s)` counts each refused input once, even if the error message was
-empty. It appears only when the count is positive. Under the current rules,
+N input(s)` counts each committed refusal once. It appears only when the
+count is positive. A refusal with an empty reason is never committed, so it
+adds nothing to this count or to the refused-close count (see the last item
+below). Under the current rules,
 a refusal without the evidence required for its input type fails the log.
 This holds even if every decision matches or every difference is declared.
 The replay still compares all decisions of the refused input and continues
@@ -593,6 +595,10 @@ snapshot or reconciliation.
   refusal in production's log for that input with the same non-empty reason.
   The six inputs above are the only ones the engine marks, so a candidate
   refusal of any other input fails the check.
+- **A refusal with an empty reason** is not recorded at all, as in the
+  engine ([engine](engine.md), "Apply error inspection"): the input is
+  reported as `input not recorded`, the replay of that log stops there,
+  and it counts as no refusal and no refused close.
 
 The report names each refused close once per New York date. It lists
 other refusals that failed the check individually by record, input type,

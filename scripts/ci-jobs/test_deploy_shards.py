@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SHARD_IDS = ("1", "2", "3", "4", "5", "6", "7")
+SHARD_IDS = ("1", "2", "3", "4", "5", "6", "7", "8", "9")
 SHARDS = tuple("deploy-test-" + i for i in SHARD_IDS)
 RELEASE = "deploy/rehearsal/test-release.sh"
 
@@ -173,7 +173,7 @@ class DeployShardsTest(unittest.TestCase):
 
     def test_an_ignored_command_on_the_last_line_is_refused(self):
         makefile = (ROOT / "Makefile").read_text()
-        tail = makefile.index("deploy-test-7: deploy-shards-check")
+        tail = makefile.index(SHARDS[-1] + ": deploy-shards-check")
         end = makefile.index("\n\n", tail)
         with self.assertRaises(ValueError):
             list(assignments(makefile[:end] + "\n\t-./deploy/rehearsal/test-build.sh"))
@@ -215,6 +215,17 @@ class DeployShardsTest(unittest.TestCase):
             with self.subTest(changed=changed[changed.index("deploy-test-5:") - 30:][:200]):
                 with self.assertRaisesRegex(ValueError, "conditional"):
                     list(assignments(changed))
+
+    def test_slow_release_sections_have_separate_shards(self):
+        sections = ("engine-snapshots", "engine-recovery", "durability-records", "durability-copies")
+        tests = inventory(ROOT)
+        for section in sections:
+            self.assertIn(RELEASE + " " + section, tests)
+        self.assertNotIn(RELEASE + " engine", tests)
+        self.assertNotIn(RELEASE + " durability", tests)
+        recipes = [recipe for _, _, recipe in shard_rules(read_makefile(ROOT))]
+        for section in sections:
+            self.assertIn(["\t./" + RELEASE + " " + section], recipes)
 
     def test_every_test_is_assigned_once(self):
         self.assertCountEqual(assignments(read_makefile(ROOT)), inventory(ROOT))

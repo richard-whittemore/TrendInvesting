@@ -297,6 +297,47 @@ class ClientTest(unittest.TestCase):
         pages.append({"status": "OK", "results": [ticker("CCC")]})
         return pages, [len(FakeResponse(p).body) for p in pages]
 
+    def test_pagination_refuses_a_repeated_cursor_with_fixed_size_history(self):
+        pages, _ = self.three_ticker_pages()
+        pages[1]["next_url"] += "x" * 4096
+        pages.insert(2, dict(pages[0], next_url=massive.BASE + massive.TICKERS + "?cursor=%41AA"))
+        client, opener, _ = make_client(*pages)
+        for stream, reason in ((client.iter_pages(massive.TICKERS, {}), "pagination of tickers repeated a cursor"),
+                               (massive.iter_page_rows(massive.TICKERS, pages), "invalid pagination from tickers")):
+            seen = set()
+            with self.subTest(reason=reason), mock.patch.object(massive, "set", return_value=seen, create=True):
+                with self.assertRaisesRegex(massive.MarketDataError, "^" + reason + "$"):
+                    list(stream)
+                self.assertEqual(sorted(map(len, seen)), [32, 32])
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_page_rows_validate_each_page_after_the_lookahead(self):
+        # A page source that reuses one page object changes it on the
+        # lookahead; the rows read must be the rows checked, so this is refused.
+        pages, _ = self.three_ticker_pages()
+
+        def reused():
+            shared = dict(pages[0])
+            yield shared
+            shared.clear()
+            shared.update(pages[2])
+            yield shared
+
+        with self.assertRaisesRegex(massive.MarketDataError, "^invalid pagination from tickers$"):
+            list(massive.iter_page_rows(massive.TICKERS, reused()))
+
+    def test_page_rows_enforces_the_page_limit_without_a_client(self):
+        pages, _ = self.three_ticker_pages()
+        with mock.patch.object(massive, "MAX_PAGES", 2):
+            self.assertEqual(list(massive.iter_page_rows(massive.TICKERS, [pages[0], pages[2]])),
+                             [ticker("AAA"), ticker("CCC")])
+            for source in (pages, iter(pages)):
+                with self.subTest(source=type(source).__name__):
+                    rows = massive.iter_page_rows(massive.TICKERS, source)
+                    self.assertEqual(next(rows), ticker("AAA"))
+                    with self.assertRaisesRegex(massive.MarketDataError, "^pagination of tickers exceeded 2 pages$"):
+                        next(rows)
+
     def test_pages_whose_summed_size_passes_the_total_cap_are_refused_before_the_next_request(self):
         pages, sizes = self.three_ticker_pages()
         client, opener, _ = make_client(*pages)

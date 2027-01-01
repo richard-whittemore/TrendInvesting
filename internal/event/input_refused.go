@@ -168,6 +168,11 @@ func refuseRewrittenText(raw []byte) error {
 	return nil
 }
 
+// RefuseRewrittenText is refuseRewrittenText for a payload a strategy
+// states as read: decoded, its text would not be the text recorded
+// (ADR 0015, fail closed).
+func RefuseRewrittenText(raw []byte) error { return refuseRewrittenText(raw) }
+
 // escapedRune is the code unit the four hex digits at raw[at:] state, or 0
 // when they are not four hex digits (valid JSON has them after every \u).
 func escapedRune(raw []byte, at int) rune {

@@ -125,8 +125,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   handler already tracks a watched, undecided or rejected order. Even
   a margin reading that left the alarm clear rules out a fresh gate.
   After a usable start, Boost tests link each later state to the last
-  one in that run. Quiet session closes, bars, marks and Flex transfers
-  leave the replacement lists empty. A switch set to off replaces the
+  one in that run. After an accepted starting book, an accepted version 4
+  account snapshot states the daily and gate books from its own input,
+  checked against the gate's book, and stops before commit on evidence
+  it cannot state exactly (a foreign source, rewritten text, missing
+  positions, a cutoff or cash member under another key spelling, a
+  fractional-second cutoff or a cash figure that does not read back). A
+  refused snapshot commits no book and leaves the previous books in force.
+  Quiet session closes, bars, marks and Flex transfers leave the
+  replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
   before the first release, the builder records a refused order status in
   paper mode or a refused retirement in dry-run, paper or live mode. It
@@ -283,7 +290,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   recorder also names the first decision that replay omits, changes or
   adds beyond what the source log records. Resume reports that difference
   first even if the handler returns a different error or one the recorder
-  cannot safely inspect.
+  cannot safely inspect. A reproduced group reaches the new log only after
+  the outer handler's error passes inspection. Resume stops for a person,
+  with nothing of that group written, if the outer error cannot be
+  inspected, applies an input while inspected, or reports a durability
+  failure or divergence of its own, if an input is applied twice or from
+  inside its own Apply, or if a refusal has no text. A live refusal
+  with no text is refused the same way, with nothing released or
+  written, since it would read as a success.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.
@@ -399,8 +413,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   components were unreadable (`[]` if all were read), and readable cash
   must name USD, the account's currency, without a second spelling of
   `currency`.
-  An older approval cannot replace a defective book. Every start makes
-  the same check first, walking afresh every linked log it needs (back
+  An older approval cannot replace a defective book. Before delivery
+  or replay, the adapter walks afresh every linked log it needs (back
   to both bases and each named order's release), and stops for a
   person before any retry or resume; that includes a first snapshot
   committed while its reconciliation is still queued. After checking
@@ -413,6 +427,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   outbox entries, appears as both an input and an outbox entry, or names
   different inputs. Each later line for the same input and run must add an
   outbox entry or name a set-aside text new to that input.
+  If a line already settles an earlier run's pending status report or
+  fill as its input, [startup stops for a person](docs/manual/redelivery.md#an-interrupted-report-settlement)
+  before refreshing the book basis, resuming delivery or contacting IBKR.
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
   why the same checks can also stop `resolve --run-ended`. That command
   also refuses, changing nothing, a pending file that is there but holds
@@ -867,20 +884,21 @@ refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. On `main` and ready pull requests
 that require the full suite, CI splits `make check` across parallel
 amd64 jobs. It checks that each test in `make deploy-test` belongs to
-exactly one of seven shards. It also runs
+exactly one of nine shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. When a shard's tests pass but take
 more than 12 minutes, the job log and a warning annotation on the GitHub
 Actions run page ask for a rebalance or a split of the slow test. The check
-stays green through 14 minutes. Over 14 minutes the annotation is an error
+stays green through 16 minutes (raised from 14 until the engine shards are
+rebalanced from CI times). Over 16 minutes the annotation is an error
 and the check fails. A shard whose tests fail gets the ordinary failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.
 On amd64, CI merges the shards' coverage with that of the other packages
 before checking the floor.
-Each of the seven [deploy shards](docs/development.md#deploy-shards) has a
+Each of the nine [deploy shards](docs/development.md#deploy-shards) has a
 25-minute timeout, and a shard over 12 minutes gets a warning annotation on
 the run while the check stays green.
 
@@ -888,7 +906,7 @@ Drafts run `go-amd64` (including `manualaudit` and `coverageaudit`),
 `workflow-and-shell-lint`, `rule-surface-append-only` and `go (draft)`.
 Marking a draft ready starts a fresh [CI run](docs/development.md#what-ci-runs)
 with the required `go` check. A ready docs-only pull request
-also runs all seven deploy shards and `deploy-amd64` to check the runbooks.
+also runs all nine deploy shards and `deploy-amd64` to check the runbooks.
 Both drafts and docs-only runs skip the engine shards, their summaries,
 the coverage floor, `marketdata-amd64` and `go-arm64`. A ready pull request
 runs the full suite if the diff is uncertain or it changes any of the

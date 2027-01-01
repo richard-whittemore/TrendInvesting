@@ -735,6 +735,71 @@ class AccountCapabilitiesTests(ReadOnceHarness):
         self.assert_crash_skips_observation(failure, RuntimeError, r"^flex: executions proof: held line$")
 
 
+class LedgerNumberTests(unittest.TestCase):
+    # Use the same lines the writer tests check byte for byte. Change only
+    # the stated number, before any JSON parser can round it (ADR 0019).
+    AT_LIMIT = "100." + "0" * 60
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "ledger.jsonl"
+
+    def fields(self):
+        cash = fixture("cash-movements.jsonl").decode().splitlines()
+        costs = fixture("costs.jsonl").decode().splitlines()
+        dividends = fixture("dividends.jsonl").decode().splitlines()
+        yield flex.read_ledger, "amount", cash[0]
+        yield flex.read_ledger, "equity_before", cash[0]
+        yield flex.read_costs, "amount", costs[0]
+        yield flex.read_dividends, "cash_amount", dividends[0]
+        yield flex.read_costs, "amount", costs[1] + "\n" + costs[4]
+        yield flex.read_dividends, "cash_amount", dividends[0] + "\n" + dividends[2]
+
+    def with_token(self, lines, field, token):
+        prefix, separator, line = lines.rpartition("\n")
+        original = json.loads(line)["payload"][field]
+        changed = line.replace('"{}":{}'.format(field, original), '"{}":{}'.format(field, token))
+        self.path.write_text(prefix + separator + changed + "\n")
+
+    def test_inexact_or_overlong_numbers_refuse_the_whole_ledger(self):
+        for reader, field, lines in self.fields():
+            for token in ("0.10000000000000001", "12345678901234567890", "1000000000000000128",
+                          self.AT_LIMIT + "0", "1" + "0" * 64, "1e-400", "1e1000001", "1e-1000001"):
+                line = lines.count("\n") + 1
+                with self.subTest(reader=reader.__name__, field=field, line=line, token=token):
+                    self.with_token(lines, field, token)
+                    with self.assertRaisesRegex(flex.StatementRefused, "line {}".format(line)):
+                        reader(self.path)
+
+    def test_a_zero_with_an_exponent_beyond_400_refuses_the_whole_ledger(self):
+        # The engine bounds the written exponent before reading the value, zero or not
+        # (internal/event maxJSONDecimalExponent).
+        for reader, field, lines in self.fields():
+            for token in ("0e-401", "0E+401", "-0e401", "0.0e-0401"):
+                line = lines.count("\n") + 1
+                with self.subTest(reader=reader.__name__, field=field, line=line, token=token):
+                    self.with_token(lines, field, token)
+                    with self.assertRaisesRegex(flex.StatementRefused, "line {}".format(line)):
+                        reader(self.path)
+            if lines.count("\n"):
+                # A restatement to zero is stated; at the bound the engine reads it.
+                for token in ("0e-400", "0E+400"):
+                    with self.subTest(reader=reader.__name__, field=field, token=token):
+                        self.with_token(lines, field, token)
+                        (record,) = reader(self.path).values()
+                        self.assertEqual(record["payload"][field], 0)
+
+    def test_exact_numbers_in_other_notations_are_accepted(self):
+        for reader, field, lines in self.fields():
+            for token in ("100", "1e2", self.AT_LIMIT, "12345678901234567000", "5e-324"):
+                with self.subTest(reader=reader.__name__, field=field, token=token):
+                    self.with_token(lines, field, token)
+                    (record,) = reader(self.path).values()
+                    self.assertIs(type(record["schema_version"]), int)
+                    self.assertEqual(Decimal(str(record["payload"][field])), Decimal(token))
+
+
 class ReadOnceTests(ReadOnceHarness):
     def test_each_transfer_is_one_cash_movement_with_the_equity_before_it(self):
         self.assertTrue(self.read(FakeFlex()))
@@ -1439,7 +1504,7 @@ class ReadOnceTests(ReadOnceHarness):
         later = self.statement(("900000262", "20270114", "1.005"), ("900000263", "20270114;120000", "10"),
                                period=("20270112", "20270116"))
         for field, original in (("amount", "1.005"), ("equity_before", "8530.0")):
-            for token in ("1.0049999999999999", "9007199254740993", "1e-400", "1e1000000"):
+            for token in ("1.0049999999999999", "9007199254740993", "1e-400", "1e1000000", "1." + "0" * 63):
                 with self.subTest(field=field, token=token):
                     self.ledger.write_text(good.replace('"{}":{}'.format(field, original),
                                                         '"{}":{}'.format(field, token)))
@@ -1834,6 +1899,11 @@ class ReadOnceTests(ReadOnceHarness):
                                                              'amount="{}" transactionID'.format(amount).encode())
                 with self.assertRaisesRegex(flex.StatementRefused, "900000107.*not (finite|a number)"):
                     flex.parse_statement(statement, ACCOUNT)
+
+    def test_inexact_interest_is_never_appended_to(self):
+        costs = fixture("costs.jsonl").decode()
+        self.costs_ledger.write_text(costs.replace('"amount":0.75', '"amount":0.75000000000000001'))
+        self.assert_costs_set_aside(fixture("statement.xml"), "line 4 is not a cost")
 
     def test_a_field_written_twice_in_the_costs_ledger_sets_the_costs_aside_and_is_never_appended_to(self):
         self.read(FakeFlex())
@@ -3042,6 +3112,11 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.status()["state"], "read")
         costs_status = Path(str(self.dir / "costs.jsonl") + flex.STATUS_SUFFIX)
         self.assertEqual(json.loads(costs_status.read_text())["state"], "read")
+
+    def test_an_underflowing_dividend_restatement_is_never_appended_to(self):
+        dividends = fixture("dividends.jsonl").decode()
+        self.dividends_file.write_text(dividends.replace('"cash_amount":90.0', '"cash_amount":1e-400'))
+        self.assert_dividends_alone_set_aside(fixture("statement.xml"), "line 3 is not a dividend")
 
     def test_a_field_written_twice_in_the_dividends_file_sets_the_dividends_aside_alone(self):
         self.assertTrue(self.read_dividends(self.with_dividends(

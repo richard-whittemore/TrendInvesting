@@ -13,7 +13,7 @@ make lint
 A merge requires a green `go` (`AGENTS.md`, rule 2). A draft runs
 `make check-main-ci` in `go-amd64`, workflow and shell lint, and
 `rule-surface-append-only`. Its summary is `go (draft)`. Marking it ready
-starts a new run. Every ready pull request adds all seven deploy shards
+starts a new run. Every ready pull request adds all nine deploy shards
 and `deploy-amd64`, including [docs-only changes](docs/manual/ci.md).
 Drafts and docs-only runs skip the engine tests, coverage floor, arm64
 and market-data jobs. Other ready pull requests and pushes to `main`

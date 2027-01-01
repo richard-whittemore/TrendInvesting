@@ -119,17 +119,25 @@ func TestALogWhoseOnlyCloseWasRefusedFailsTheReplay(t *testing.T) {
 	}
 }
 
-// TestACloseRefusedWithAnEmptyReasonIsNotASessionCompared: a refusal is the
-// handler's error, whatever its message says, and its close is not a session
-// compared (docs/manual/shadow-replay.md, "Reading the result").
+// TestACloseRefusedWithAnEmptyReasonIsNotASessionCompared: the engine's
+// recorder records no refusal without text, so the close is not recorded,
+// is not a session compared, and the log fails (docs/manual/shadow-replay.md,
+// "Reading the result"; docs/manual/engine.md, "Apply error inspection").
 func TestACloseRefusedWithAnEmptyReasonIsNotASessionCompared(t *testing.T) {
 	inputs := sessionInputs(t)[:1]
 	run, err := Replay(context.Background(), recorded(t, quiet{}, inputs), silentRefusal{}, testVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Refusals != 1 || len(run.Sessions) != 0 || strings.Join(run.UnmatchedRefusedCloses, ",") != "2026-01-05" {
-		t.Fatalf("run = %+v, want one refusal, no session compared and 2026-01-05 failing its log", run)
+	if run.Refusals != 0 || len(run.Sessions) != 0 || len(run.RefusedCloses) != 0 || run.Stopped == "" ||
+		len(run.Differences) != 1 || run.Differences[0].Kind != KindNotRecorded ||
+		!strings.Contains(run.Differences[0].Detail, "refused without a reason") {
+		t.Fatalf("run = %+v, want the close not recorded, no session compared and the replay stopped", run)
+	}
+	logs := []LogReport{{Name: "run.log", Strategy: "boost", Account: "joint", Mode: "paper", Run: run}}
+	var out bytes.Buffer
+	if pass, err := WriteReport(&out, "c", logs); err != nil || pass {
+		t.Fatalf("WriteReport = %v, %v, want a FAIL:\n%s", pass, err, out.String())
 	}
 }
 
