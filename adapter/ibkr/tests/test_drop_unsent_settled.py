@@ -4,6 +4,7 @@ Cleanup strikes nothing until every candidate named by .run-ended matches
 that record, with the drain's comparison and the drain's reason. A match
 only passes the candidate on to the commit check; it never bypasses it.
 """
+import contextlib
 import copy
 import logging
 import re
@@ -140,7 +141,7 @@ class DropUnsentSettledTests(unittest.TestCase):
                 for role in roles:
                     yield running, index, kind, role
 
-    # Row 1.
+    # A copy in .run-ended that differs from the candidate stops cleanup with the drain's reason.
     def test_cleanup_stops_on_a_settled_copy_that_differs(self):
         for running, index, kind, role in self.cases():
             for differ in ("payload",) + (("no source", "other source") if role == "I" else ("run tag",)):
@@ -150,7 +151,7 @@ class DropUnsentSettledTests(unittest.TestCase):
                     self.stopped(entries, DIFFERS if role == "I" else LISTED)
                     self.assertIn(relay._shown_id(entries[index]["id"]), self.message)
 
-    # Row 2.
+    # A copy in .run-ended identical to the candidate lets cleanup strike it.
     def test_cleanup_strikes_an_identical_settled_copy(self):
         for running, index, kind, role in self.cases():
             with self.subTest(running=running, kind=kind, role=role):
@@ -158,7 +159,8 @@ class DropUnsentSettledTests(unittest.TestCase):
                 self.name(entries[index], role)
                 self.struck(entries, [])
 
-    # Row 3, with the identical-commit and failed-log-read pins.
+    # A .run-ended match still meets the commit check: a differing commit
+    # stops, an identical one drops it as committed, an unreadable log stops.
     def test_a_settled_match_still_meets_the_commit_check(self):
         for running, index, kind, role in self.cases():
             with self.subTest(running=running, kind=kind, role=role):
@@ -193,7 +195,7 @@ class DropUnsentSettledTests(unittest.TestCase):
                              inject=malformed)
                 self.verified()
 
-    # Row 4.
+    # A matching commit never passes a .run-ended conflict.
     def test_a_commit_match_does_not_pass_a_settled_conflict(self):
         for running, index, kind, role in self.cases():
             with self.subTest(running=running, kind=kind, role=role):
@@ -202,7 +204,7 @@ class DropUnsentSettledTests(unittest.TestCase):
                 self.name(entries[index], role, "payload")
                 self.stopped(entries, DIFFERS if role == "I" else LISTED)
 
-    # Row 5.
+    # A .run-ended conflict stops before the engine log is read, whatever the log's state.
     def test_a_settled_conflict_stops_before_the_log_is_read(self):
         def malformed():
             with self.path.open("ab") as f:
@@ -222,7 +224,7 @@ class DropUnsentSettledTests(unittest.TestCase):
                         self.name(entries[0], role, "payload")
                         self.stopped(entries, DIFFERS if role == "I" else LISTED, inject=inject)
 
-    # Row 6.
+    # One conflict among several candidates strikes none of them.
     def test_one_settled_conflict_strikes_no_candidate(self):
         for running in (False, True):
             with self.subTest(running=running):
@@ -235,7 +237,7 @@ class DropUnsentSettledTests(unittest.TestCase):
                 for other in (margin, reconciliation):
                     self.assertNotIn(relay._shown_id(other["id"]), self.message)
 
-    # Row 7.
+    # A running conflict with an unrelated pending input stops before replay, with the check-IBKR warning.
     def test_running_settled_conflict_with_an_unrelated_pending_input(self):
         long = "alarm:" + "x" * 200
         for index, kind in enumerate(KINDS):
@@ -250,6 +252,34 @@ class DropUnsentSettledTests(unittest.TestCase):
                 replay.assert_not_called()
                 self.assertEqual(Path(self.loop.pending.path).read_bytes(), pending)
                 last = "adapter stopped: OutboxInvalid: {}".format(self.message).splitlines()[-1]
+                self.assertIn(guard.CHECK_PENDING + " before anything restarts.", last[:guard.PAGE_REASON], last)
+
+    def test_running_cleanup_stop_on_an_unreadable_run_ended_keeps_the_cleanup_line(self):
+        # A .run-ended damaged while the adapter runs is read first by
+        # cleanup; its stop still ends on the cleanup line with the
+        # check-IBKR warning (docs/manual/ibkr-adapter.md, "Never late").
+        def damage():
+            with open(self.loop.pending.run_ended_path, "a", encoding="utf-8") as f:
+                f.write("{broken\n")
+            return contextlib.nullcontext()
+
+        def unreadable():
+            return mock.patch.object(self.loop.pending, "run_ended",
+                                     side_effect=PermissionError(13, "Permission denied"))
+
+        for case, make, error, reason in (
+                ("malformed", damage, relay.HandoverRecordInvalid, "line 1 is not JSON"),
+                ("unreadable", unreadable, relay.OutboxInvalid, "could not be read: [Errno 13] Permission denied")):
+            with self.subTest(case=case):
+                entries = self.prepare(True)
+                self.waiting(dict(compare.OTHER, id="waiting"))
+                pending = Path(self.loop.pending.path).read_bytes()
+                with make(), mock.patch.object(self.loop, "_settle_waiting",
+                                               wraps=self.loop._settle_waiting) as replay:
+                    self.stopped(entries, reason, error=error)
+                replay.assert_not_called()
+                self.assertEqual(Path(self.loop.pending.path).read_bytes(), pending)
+                last = "adapter stopped: {}: {}".format(error.__name__, self.message).splitlines()[-1]
                 self.assertIn(guard.CHECK_PENDING + " before anything restarts.", last[:guard.PAGE_REASON], last)
 
     def test_running_cleanup_leaves_the_pending_candidate_to_the_replay_refusal(self):
@@ -273,7 +303,7 @@ class DropUnsentSettledTests(unittest.TestCase):
         self.assertEqual(strikes, [[reconciliation["id"], snapshot["id"]]])
         self.assertEqual(adapter.outbox.load(), [margin])
 
-    # Row 8.
+    # An ID in .run-ended that is not valid UTF-8 text stops cleanup, wherever it stands.
     def test_cleanup_stops_on_an_unsafe_settlement_id(self):
         unsafe = dict(BEHIND, id="b\ud800")
         for running in (False, True):

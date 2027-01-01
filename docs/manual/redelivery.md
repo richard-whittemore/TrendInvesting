@@ -340,8 +340,9 @@ Re-delivery closes that gap:
   drops anything. Cleanup judges every entry it would drop first. If
   `PENDING_FILE.run-ended` names any of them with other content, or holds
   an ID the engine would read changed, cleanup stops for a person and
-  drops none of them, not even the ones that match. The stop's last line
-  is cleanup's own ("Outbox cleanup stopped: ..."). A match does not let
+  drops none of them, not even the ones that match. So does a
+  `PENDING_FILE.run-ended` that is malformed or cannot be read. The stop's
+  last line is cleanup's own ("Outbox cleanup stopped: ..."). A match does not let
   an entry skip the commit check: cleanup still compares it with every
   commit under its ID in this run's verified log. The comparisons do not
   cover strikes of an earlier run's entire stream batch, retirement

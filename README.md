@@ -536,8 +536,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   against every commit under their IDs in this run's log. A settlement
   match never skips the commit check. A disagreement with either (a
   commit's even one hidden by rounding), a lone surrogate in a checked ID
-  or in `.run-ended`, an unreadable log or a broken record hash chain
-  stops cleanup with nothing dropped. Otherwise one write removes committed
+  or in `.run-ended`, an unreadable or malformed `.run-ended`, an
+  unreadable log or a broken record hash chain stops cleanup with nothing
+  dropped. Otherwise one write removes committed
   copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.

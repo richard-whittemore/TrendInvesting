@@ -1736,7 +1736,15 @@ class AdapterLoop:
         # read or anything is struck; a match only passes the candidate on
         # to the commit check below (docs/manual/redelivery.md, "What can go
         # wrong"; docs/manual/ibkr-adapter.md, "Never late").
-        settled = self.pending.run_ended()
+        # A .run-ended damaged or unreadable while the adapter runs is read
+        # here first, so its stop keeps the cleanup stop's last line and the
+        # check-IBKR warning (docs/manual/ibkr-adapter.md, "Never late").
+        try:
+            settled = self.pending.run_ended()
+        except HandoverRecordInvalid as err:
+            raise HandoverRecordInvalid("{}\n{}".format(err, self._cleanup_line())) from None
+        except OSError as err:
+            raise self._cleanup_stop("{} could not be read: {}".format(self.pending.run_ended_path, err)) from err
         self._check_settled_ids(settled, self._cleanup_stop)
         for entry, _ in saved:
             if entry["id"] in ids:
