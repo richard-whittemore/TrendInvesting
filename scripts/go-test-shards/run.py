@@ -105,11 +105,12 @@ def validate_flags(flags, output_flags=None, *, ci=False):
     flag even when it looks like another flag or the separator. Reject package
     arguments, malformed or unknown flags, missing values, invalid booleans,
     -args, -C, a second separator, enabled -c or -n, -exec, -toolexec, -run, -list and
-    counts outside the positive Go int range. Refuse -skip, -overlay and an
-    enabled -short in CI. Drop
-    -json and -v from discovery, so neither is allowed in GOFLAGS. When
-    supplied, output_flags records the last effective value of -json, -v
-    and -bench under each name without the test. prefix."""
+    counts outside the positive Go int range. In CI, refuse -skip, -overlay,
+    -tags, -compiler and enabled -short, -asan or -msan. Keep -race because
+    CI requires it. Drop -json and -v from discovery, so
+    neither is allowed in GOFLAGS. When supplied, output_flags records
+    the last effective value of -json, -v and -bench under each name
+    without the test. prefix."""
     listing = []
     tokens = iter(flags)
     for token in tokens:
@@ -131,8 +132,6 @@ def validate_flags(flags, output_flags=None, *, ci=False):
             raise ShardError(f"{token} would replace the shard's own test selection")
         if ci and name in ("skip", "test.skip"):
             raise ShardError(f"{token} could skip assigned tests in CI")
-        if ci and name == "overlay":
-            raise ShardError(f"{token} could drop checked-in test files in CI")
         if name in BOOL_FLAGS:
             if equals and value not in TRUE_VALUES and value not in FALSE_VALUES:
                 raise ShardError(f"{token}: invalid Go boolean value")
@@ -144,6 +143,9 @@ def validate_flags(flags, output_flags=None, *, ci=False):
                 raise ShardError(f"{token} would skip assigned testing.Short() tests in CI")
         elif name not in VALUE_FLAGS:
             raise ShardError(f"{token}: unknown go test flag would send packages to the test binary")
+        if ci and (name in ("overlay", "tags", "compiler")
+                   or (name in ("asan", "msan") and value not in FALSE_VALUES)):
+            raise ShardError(f"{token} could drop checked-in test files in CI")
         if not equals and name in VALUE_FLAGS:
             value = next(tokens, None)
             if value is None:
