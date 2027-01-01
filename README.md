@@ -548,11 +548,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   a matching copy stops cleanup before replay or release of held reports.
   On later turns the pending ID stays for replay. At startup and on
   each turn, cleanup refuses margin readings with a retirement ID, run
-  tag or stream envelope. Before dropping anything it checks the remaining
-  candidates against every commit under their IDs in this run's log.
-  A disagreement (even one hidden by rounding), a lone surrogate in a
-  checked ID, an unreadable log or a broken record hash chain stops
-  cleanup with nothing dropped. Otherwise one write removes committed
+  tag or stream envelope. Before dropping anything it checks every
+  remaining candidate that `.run-ended` names against that record, as the
+  drain does, before reading the log, and then checks the candidates
+  against every commit under their IDs in this run's log. A settlement
+  match never skips the commit check. A disagreement with either (a
+  commit's even one hidden by rounding), a lone surrogate in a checked ID
+  or in `.run-ended`, an unreadable or malformed `.run-ended`, an
+  unreadable log or a broken record hash chain stops cleanup with nothing
+  dropped. Otherwise one write removes committed
   copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
