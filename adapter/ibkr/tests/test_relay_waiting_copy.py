@@ -323,6 +323,51 @@ class WaitingCopyTests(unittest.TestCase):
         self.check_mismatch(sent(entry), entry, dict(entry, envelope=reordered))
         self.check_mismatch(sent(dict(entry, envelope=reordered)), None, entry)
 
+    def test_run_ended_refuses_reordered_payload_on_reread_before_recording_or_clearing(self):
+        entry = stream()
+        waiting = sent(entry)
+        reordered = dict(waiting, payload=dict(reversed(waiting["payload"].items())))
+        changed = json.dumps(reordered, separators=(",", ":")).encode()
+        for clearing, queued in ((False, False), (False, True), (True, False)):
+            with self.subTest(clearing=clearing, queued=queued), self.waiting(waiting, None, retry=clearing):
+                if clearing:
+                    # The settlement already stands and the outbox is empty (docs/manual/redelivery.md).
+                    Path(self.outbox.lock_path).touch()
+                else:
+                    entries = [dict(retirement(), run="stream-folder")]
+                    if queued:
+                        entries.append(entry)
+                    self.outbox._write_text(json.dumps(entries), self.outbox.path)
+                path = Path(self.pending.path)
+                expected = self.files()
+                expected[path.name] = (path.stat().st_ino, changed)
+                original = self.pending.load_for_owner
+
+                def read(*args, **kwargs):
+                    if load.call_count == (4 if clearing else 3):
+                        path.write_bytes(changed)
+                    return original(*args, **kwargs)
+
+                error = relay.SettledNotCleared if clearing else relay.ResolveRefused
+                with mock.patch.object(self.pending, "load_for_owner", side_effect=read) as load:
+                    with self.assertRaises(error) as caught:
+                        self.resolve(flag=True)
+                self.assertIn(self.ident, str(caught.exception))
+                self.assertIn("is settled" if clearing else "input changed while being read", str(caught.exception))
+                self.assertEqual(self.files(), expected)
+
+    def test_run_ended_refuses_even_a_line_ending_change_on_reread(self):
+        with self.waiting(sent(ordinary()), None, False):
+            path = Path(self.pending.path)
+            raw = path.read_bytes()
+            path.write_bytes(raw + b"\n")
+            expected = self.files()
+            expected[path.name] = (path.stat().st_ino, raw + b"\r\n")
+            with mock.patch.object(self.pending, "refusal", side_effect=lambda: path.write_bytes(raw + b"\r\n")):
+                with self.assertRaisesRegex(relay.ResolveRefused, "input changed while being read"):
+                    self.resolve()
+            self.assertEqual(self.files(), expected)
+
     def test_run_ended_refuses_the_zero_instant_in_stream_times(self):
         for zero in ("0001-01-01T00:00:00Z", "0001-01-01T01:00:00.000000000+01:00"):
             with self.subTest(event_time=zero):

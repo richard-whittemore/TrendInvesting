@@ -1181,7 +1181,7 @@ class PendingInput:
             return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
         try:
-            with open(path, encoding="utf-8", opener=open_record) as f:
+            with open(path, encoding="utf-8", opener=open_record, newline="" if path == self.path else None) as f:
                 opened = os.fstat(f.fileno())
                 if inspected is None or not os.path.samestat(inspected, opened):
                     raise ResolveRefused("the {} {} changed; check the adapter's folder".format(what, path))
@@ -3394,14 +3394,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                     "its copy against the engine's logs (docs/manual/redelivery.md).") from None
 
         def unchanged():
-            # The input settled and cleared is only ever the one inspected and
-            # read: one saved or rewritten while the command reads refuses it
-            # (fail closed, AGENTS.md rule 5).
+            # Only the exact text first read may be settled or cleared.
+            # JSON equality hides changes to the hashed payload's key order (ADR 0017).
             checked, checked_text = pending.load_for_owner(inspected, with_text=True)
-            if not _same_json(checked, waiting):
-                raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
             if checked_text != waiting_text:
-                check_decimals(checked_text, pending.path)
+                raise ResolveRefused(
+                    f"input changed while being read (ID {shown(input_id)}). "
+                    f"The pending file {pending.path} changed; check the adapter's folder")
             return checked
 
         try:
