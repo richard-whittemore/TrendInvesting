@@ -218,7 +218,9 @@ leaves it uncovered even if the count is zero.
 
 Whole-market bars come in one page. For other requests a `next_url` must
 lead back to the same Massive endpoint over HTTPS with one nonblank cursor
-that has not appeared before. Only the last page omits `next_url`. Both
+that has not appeared before. A `next_url` longer than 8,192 characters
+is refused before it is read, so a run of long cursors cannot build up
+in memory. Only the last page omits `next_url`. Both
 the downloader and the row reader track each cursor by its 32-byte SHA-256
 digest and refuse the whole answer if page 300 still points to another page.
 The downloader also refuses the answer before asking for another page once

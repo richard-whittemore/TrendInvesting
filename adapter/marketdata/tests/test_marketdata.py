@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.parse
 import urllib.request
 import warnings
 import zoneinfo
@@ -1239,6 +1240,27 @@ class ResponseTest(unittest.TestCase):
                 self.assertNotIn(KEY, str(caught.exception))
                 self.assertEqual(len(opener.requests), 3)
                 self.assertEqual(os.listdir(d), [])
+
+    def test_overlong_next_url_is_refused_before_parsing(self):
+        page = dict(status="OK", results=[ticker("A")], next_url=self.next_page.ljust(8193, "x"))
+        with mock.patch.object(urllib.parse, "urlsplit", wraps=urllib.parse.urlsplit) as split:
+            with self.assertRaisesRegex(massive.MarketDataError, "^invalid next_url from tickers$"):
+                massive.check_page(massive.TICKERS, page)
+            split.assert_not_called()
+
+    def test_next_url_at_the_limit_is_accepted(self):
+        cursor = "x" * (8192 - len(self.next_page))
+        page = dict(status="OK", results=[ticker("A")], next_url=self.next_page + cursor)
+        self.assertEqual(massive.check_page(massive.TICKERS, page), cursor)
+
+    def test_distinct_long_cursors_never_reach_the_parse_cache(self):
+        page = dict(status="OK", results=[ticker("A")])
+        with mock.patch.object(urllib.parse, "urlsplit", wraps=urllib.parse.urlsplit) as split:
+            for i in range(200):
+                page["next_url"] = self.next_page + str(i) + "x" * 65536
+                with self.assertRaises(massive.MarketDataError):
+                    massive.check_page(massive.TICKERS, page)
+            split.assert_not_called()
 
     def test_a_listing_past_the_total_paged_byte_cap_writes_nothing(self):
         pages = [dict(status="OK", results=[ticker(t)], next_url=self.next_page + str(i + 1))
