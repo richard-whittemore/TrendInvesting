@@ -347,9 +347,10 @@ func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayl
 		if result.CashCompared {
 			return fmt.Errorf("cannot state the Boost cumulative basis for reconciliation %s until slice 1b-6b", id)
 		}
-		// Without cash, an explained result rests on fills after the
-		// basis, which the daily pair cannot state yet (ADR 0030 §2,
-		// "For both comparisons take fills committed after the basis").
+		// Without cash the refusal is conservative: an explained result
+		// may depend on fills, or other explanations, whose window the
+		// daily pair cannot state yet (ADR 0030 §2, "For both comparisons
+		// take fills committed after the basis").
 		if result.Classification == event.ReconciliationExplained {
 			return fmt.Errorf("cannot state the Boost daily basis for reconciliation %s: its fill window is not built", id)
 		}
@@ -359,16 +360,15 @@ func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayl
 	if !b.pairsBasis(id) {
 		return nil
 	}
-	// Restart pairs the latest snapshot. When that is a refused one whose
-	// pair is missing, completing an older accepted snapshot's pair would
-	// hide it, and "a missing pair must remain visible" (ADR 0030 §2). The
-	// refused-snapshot branch of write stops on the same state when the
+	// Restart pairs the latest snapshot. When that is a refused one,
+	// restart reports its cash missing whether or not its mate was seen:
+	// a mate's ID and type are no proof the refused snapshot has readable
+	// cash. Completing an older accepted snapshot's pair would hide that,
+	// and "a missing pair must remain visible" (ADR 0030 §2), so stop. The
+	// refused-snapshot branch of write stops on the same state when this
 	// mate arrives first, so the outcome does not depend on arrival order.
 	if latest := b.latestSnapshotID; latest != b.basis.in.ID {
-		mate, ok := boostPairOf(latest)
-		if !ok || b.seen[mate] != event.ReconciliationEventType {
-			return fmt.Errorf("reconciliation %s pairs snapshot %s, but the latest snapshot %s is refused with a missing pair", id, b.basis.in.ID, latest)
-		}
+		return fmt.Errorf("reconciliation %s pairs snapshot %s, but the latest snapshot %s is refused with a missing pair", id, b.basis.in.ID, latest)
 	}
 	p.Book = []event.StateBook{boostDailyBook(b.basis, b.reading)}
 	return nil

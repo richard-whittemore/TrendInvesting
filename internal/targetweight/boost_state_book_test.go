@@ -513,9 +513,35 @@ func testBookBoundary(t *testing.T) {
 		res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 5, 8530.5), event.ReconciliationMatched)
 		writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
 	})
-	// An explained result without cash rests on fills after the basis,
-	// and the daily pair cannot state its fill window yet (ADR 0030 §2,
-	// "For both comparisons take fills committed after the basis").
+	// The refused snapshot's mate having been seen is no proof its cash is
+	// readable, and restart still reports its pair missing, so the late
+	// mate of the older accepted snapshot stops whether the refused
+	// snapshot's mate arrived before or after it (ADR 0030 §2, "a missing
+	// pair must remain visible").
+	for name, mateFirst := range map[string]bool{"refused_mate_before": true, "refused_mate_after": false} {
+		t.Run("late_mate_after_"+name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+			mate := func(seq uint64) {
+				m, _ := bookResult(t, r, bookReconciliation(t, r.Handler, "s2:account.reconciliation", seq, 9000), event.ReconciliationMatched)
+				writeBookResult(t, r, m, "")
+			}
+			if mateFirst {
+				mate(4)
+			}
+			x := bookSnapshot(t, r.Handler, "s2:account.snapshot", 5, laterDepositAt.Add(30*time.Minute), 9000)
+			writeBookResult(t, r, StateResult{Input: x, Err: errors.New("refused")}, "")
+			if !mateFirst {
+				mate(6)
+			}
+			res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 7, 8530.5), event.ReconciliationMatched)
+			writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
+		})
+	}
+	// Without cash the refusal is conservative: an explained result may
+	// depend on fills, or other explanations, whose window the daily pair
+	// cannot state yet (ADR 0030 §2, "For both comparisons take fills
+	// committed after the basis").
 	t.Run("explained_cashless", func(t *testing.T) {
 		_, r := startBook(t, true)
 		cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)

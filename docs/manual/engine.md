@@ -1247,9 +1247,11 @@ In direct tests, the Boost book writer stops a reconciliation that would
 change the cumulative basis or pending cash until slice 1b-6b. When the
 gate compares holdings and the result is matched without comparing cash,
 the writer can complete just the `daily` pair. It stops instead on an
-explained result without cash, whose fill window it cannot state yet, and
-when a newer refused snapshot is the latest with its pair missing, whatever
-order the inputs arrive in. In this composition no reconciliation the
+explained result without cash, which may depend on fills or other
+explanations whose window it cannot state yet, and when a newer refused
+snapshot is the latest. Restart reports that snapshot's pair missing even
+when its reconciliation has arrived, so the writer stops whatever order the
+inputs arrive in. In this composition no reconciliation the
 engine applies reaches the writer or commits an account state. A
 reconciliation the handler refuses stops the run and still commits its
 input and refusal mark, with no account state, as the refusal marks
