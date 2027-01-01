@@ -1558,9 +1558,14 @@ last applied) or a switch for another account keeps the handler's
 unmarked error. The builder requires that error to be the one the
 replayed gate gives for the same input, and the state has no standing
 replacement. A switch that engages needs sale evidence, so it stops the
-build. A Flex cash movement must apply without error; its state has
-empty replacements, and the transfer remains evidence for
-reconciliation (ADR 0019). A test reconciles the handler's gate
+build, even when the handler refused it as stale or foreign. A Flex
+cash movement must apply without error; its state has empty
+replacements, and the transfer remains evidence for reconciliation
+(ADR 0019). The build also stops when the movement's amount or equity
+before is not written as the exact decimal the engine reads, or when it
+names a Flex transaction an earlier movement under another ID already
+stated: the gate knows a transfer by its ID alone, so that deposit
+would be counted twice. A test reconciles the handler's gate
 afterwards, with the book and the broker reading both at Momentum's own
 quantity scale, and the transfer explains the cash change, fresh or
 resumed. Switches and transfers, like market data, leave the handler's

@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -60,8 +61,11 @@ type momentumBuiltMark struct {
 	mark    event.MarkRecordedPayload
 }
 
-// These inputs change no keyed account facts. Refuse any history that
-// would make empty replacements misleading (ADR 0030 §§1–4).
+// momentumLaterState builds a later state for a dry Momentum run. Every
+// replacement is empty except the standing after an applied disengaging
+// switch, and the handler's gate must equal a fresh gate with the stated
+// switches and Flex transfers replayed. Refuse any history that would make
+// those replacements misleading (ADR 0030 §§1–4).
 func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event.AccountStatePayload, error) {
 	in, m := r.Input, h.momentum
 	var empty event.AccountStatePayload
@@ -130,7 +134,9 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 // when the handler applied it. A stale or foreign switch keeps its
 // unmarked handler error, which must be the one the replayed gate gives
 // for the same input, and changes nothing. An engaging switch needs sale
-// evidence, so it is refused (ADR 0030 §§2–3, ADR 0019).
+// evidence, so it is refused, even one the handler refused as stale or
+// foreign. A Flex transfer must be written exactly and name a transaction
+// no other stated transfer named (ADR 0030 §§2–3, ADR 0019).
 func (h *Handler) momentumGateCandidate(r StateResult, later *momentumLater) (*momentumGateInput, error) {
 	in := r.Input
 	switch in.Type {
@@ -162,6 +168,27 @@ func (h *Handler) momentumGateCandidate(r StateResult, later *momentumLater) (*m
 		}
 		if r.Err != nil || len(r.Decisions) != 0 {
 			return nil, errors.New("cannot state a refused Momentum cash movement")
+		}
+		// Replay skips the Flex decoder, which checks each figure as written.
+		// The payload was checked free of duplicate keys above.
+		var stated map[string]json.RawMessage
+		if err := json.Unmarshal(in.Payload, &stated); err != nil {
+			return nil, err
+		}
+		for _, field := range []struct {
+			name  string
+			value float64
+		}{{"amount", p.Amount}, {"equity_before", p.EquityBefore}} {
+			if err := event.CheckStatedDecimal(stated[field.name], field.value); err != nil {
+				return nil, fmt.Errorf("cannot state a Momentum cash movement: its %s %w", field.name, err)
+			}
+		}
+		// The gate knows a transfer by its envelope ID alone, so one Flex
+		// transaction under two IDs would be counted twice (ADR 0019).
+		for _, seen := range later.gateIn {
+			if seen.cash != nil && seen.id != in.ID && seen.cash.TransactionID == p.TransactionID {
+				return nil, fmt.Errorf("cannot state a Momentum cash movement: %s names transaction %s, already stated by %s", in.ID, p.TransactionID, seen.id)
+			}
 		}
 		return &momentumGateInput{id: in.ID, cash: &p}, nil
 	}

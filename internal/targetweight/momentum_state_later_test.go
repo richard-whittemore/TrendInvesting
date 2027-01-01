@@ -1028,3 +1028,36 @@ func TestMomentumStatePerRunLater(t *testing.T) {
 		}
 	}
 }
+
+// One Flex transaction is one movement, whatever envelope carries it, and
+// a recorded amount must be the decimal the float64 holds: either would
+// otherwise let the builder certify cash IBKR never moved (ADR 0019,
+// "Quantities and unexplained cash residuals both have zero tolerance").
+func TestMomentumLaterCashRefusals(t *testing.T) {
+	for _, path := range []string{"fresh", "resume"} {
+		t.Run("alias/"+path, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			r.applyLater(t, "cash_movement", 3)
+			if path == "resume" {
+				r = startMomentumLater(t, r.log.Bytes(), false)
+			}
+			in, _ := momentumLaterInput(t, r.Handler, "cash_movement", 4)
+			in.ID = "cash_movement:alias"
+			r.refuse(t, in, "transaction T1")
+		})
+	}
+	for _, field := range []string{"amount", "equity_before"} {
+		t.Run("lossy/"+field, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			in, _ := momentumLaterInput(t, r.Handler, "cash_movement", 3)
+			old := map[string]string{"amount": `"amount":1000,`, "equity_before": `"equity_before":20000,`}[field]
+			lossy := strings.Replace(old, ",", ".00499999999999999,", 1)
+			if !bytes.Contains(in.Payload, []byte(old)) {
+				t.Fatalf("payload %s lacks %s", in.Payload, old)
+			}
+			in.Payload = bytes.Replace(in.Payload, []byte(old), []byte(lossy), 1)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			r.refuse(t, in, "its "+field)
+		})
+	}
+}
