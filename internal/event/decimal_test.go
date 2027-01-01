@@ -119,7 +119,7 @@ func TestFlexLedgerDecimalRefusalsNameTheFailedCheck(t *testing.T) {
 		// amount and positive equity checks.
 		{"1e-401", "exponent outside [-400, 400]"},
 		{"1e-400", "differs in value from the decoded float64's shortest round-trip decimal"},
-		{"0." + strings.Repeat("0", 63) + "1", "exceeds 64 bytes"},
+		{"0." + strings.Repeat("0", 63), "exceeds 64 bytes"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			for _, field := range []struct{ original, name string }{

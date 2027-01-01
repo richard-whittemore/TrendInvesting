@@ -836,7 +836,8 @@ only when it falls entirely inside the transaction ID. For example,
 `T:restated` has the record ID `ibkr-flex:T:restated:restated:1`. The engine
 still refuses the whole costs ledger for a cost with either transaction ID,
 apart from the first record of `T:restated`, as earlier builds did, and for
-a correction of a cost with an empty transaction ID.
+any record of a cost with an empty transaction ID, which earlier builds
+refused too.
 
 The Flex reader, adapter, engine, reporter and dashboard all refuse a cash
 ledger line whose transaction ID contains the mark. Its record could share

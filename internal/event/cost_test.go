@@ -58,8 +58,8 @@ func TestCostValidation(t *testing.T) {
 // transaction overlaps the prefix or the restatement mark is refused as
 // before: account.cost is live, so a build under the same rules version must
 // decide each recorded cost the same way (ADR 0016). An original whose
-// transaction ends in ":restated" is still read; only an empty
-// transaction's restatement, accepted before, is now refused.
+// transaction ends in ":restated" is still read. FlexCostID no longer splits
+// an empty transaction's restatement, which ValidateRecord refused already.
 func TestFlexCostIDKeepsItsAcceptedSet(t *testing.T) {
 	for _, tc := range []struct {
 		tx             string
