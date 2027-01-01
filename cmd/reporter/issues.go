@@ -663,7 +663,7 @@ func (c *issueCloses) close(senders []sender, seen map[string]bool, sent map[str
 			continue
 		}
 		for _, key := range c.keys {
-			if err := r.resolve(key); err != nil {
+			if err := r.resolveWith(key, flexTokenClosingLine(key, sent)); err != nil {
 				failures = append(failures, fmt.Errorf("%s: resolve %s: %w", s.name(), key, err))
 				continue
 			}
@@ -1554,7 +1554,7 @@ func boundedLine(s string) string {
 	return cut + evidenceLineCut
 }
 
-// The closing lines of a history-unavailable issue, chosen when the close is
+// The closing lines of an alert issue, chosen when the close is
 // made from what this firing found, so a retry says what is true at its
 // firing (docs/manual/alerts-and-dashboard.md, "How an issue closes").
 const (
@@ -1568,6 +1568,9 @@ const (
 	// pendingCloseLine closes an earlier close's issue when this firing
 	// neither found the chain whole nor found this break.
 	pendingCloseLine = "Closed by the reporter: an earlier close of this alert was pending."
+	// flexEscalatedLine closes the weekly warning when the same expiry date
+	// reaches the urgent stage (docs/manual/alerts-and-dashboard.md, "How an issue closes").
+	flexEscalatedLine = "Closed: this warning reached the urgent stage. The Flex token still needs renewal. See the urgent alert for instructions."
 	// clearedLine closes the issue of an alert that has cleared.
 	clearedLine = "Resolved: this alert has cleared."
 )
