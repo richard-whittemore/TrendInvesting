@@ -1348,6 +1348,26 @@ class RunEndedPendingReadTests(unittest.TestCase):
                 self.assertTrue(reached, "the injected fault was reached")
                 self.assertIn("this command changed nothing", line)
 
+    def test_run_ended_refuses_a_notice_either_output_stream_cannot_encode(self):
+        for stdout, stderr in (("ascii", "utf-8"), ("utf-8", "ascii")):
+            with self.subTest(stdout=stdout, stderr=stderr):
+                path, args = self.site()
+                self.rewrite_outbox(path, lambda entries: entries[1]["payload"].update(client_order_id="café"))
+                before = snapshot(Path(path).parent)
+                output, error = io.BytesIO(), io.BytesIO()
+                with io.TextIOWrapper(output, encoding=stdout, write_through=True) as out, \
+                        io.TextIOWrapper(error, encoding=stderr, errors="backslashreplace", write_through=True) as err, \
+                        writers_watched() as writers, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                    self.assertEqual(output.getvalue(), b"")
+                    [message] = error.getvalue().decode(stderr).splitlines()
+                self.assertIn(f"refused: {path}{relay.OUTBOX_SUFFIX} element 2 holds a set-aside text that cannot be shown",
+                              message)
+                self.assertIn("this command changed nothing", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
     def test_run_ended_refuses_a_saved_notice_that_cannot_encode_as_utf8(self):
         def add_bad_notice(line):
             entry = json.loads(line["set_aside"][0])

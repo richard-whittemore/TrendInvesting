@@ -502,7 +502,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   for the pending input, each entry from the initial outbox read and each
   quoted set-aside text, and 66 levels for a saved `.run-ended` line.
   It also refuses if that initial read fails or it cannot format a
-  set-aside notice and encode it as UTF-8. These checks exclude the
+  set-aside notice, encode it as UTF-8 or encode the masked notice for
+  both standard output and standard error. These checks exclude the
   locked reread when striking entries and the existing `.outbox.set-aside`
   file. The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. Only a missing pending file
