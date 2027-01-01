@@ -1820,41 +1820,24 @@ says "release cleanup" "sending TERM during lock removal"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during rmdir left the release lock folder behind"
 
 # The release shell itself must ignore TERM between removing the pid and the
-# folder (same manual section). rm pauses there; the driver stops the exact
-# release process it started (its own $!), then lets rm finish.
+# folder (docs/manual/server.md, "Installing a build"). Once rm has removed
+# the pid, it stops its own parent: the release shell, alive and waiting on it.
 mkdir "$work/stop-shell"
 cat >"$work/stop-shell/rm" <<'STUB'
 #!/bin/bash
-if test "${*: -1}" = "$TI_PREFIX/releases/.lock/pid"; then
+/bin/rm "$@"
+status=$?
+if test "$status" -eq 0 && test "${*: -1}" = "$TI_PREFIX/releases/.lock/pid"; then
   : >"$STOP_SHELL_DIR/reached"
-  for _ in $(seq 300); do
-    test -e "$STOP_SHELL_DIR/go" && break
-    sleep 0.1
-  done
-  test -e "$STOP_SHELL_DIR/go" || exit 1
+  kill -TERM "$PPID"
 fi
-exec /bin/rm "$@"
+exit "$status"
 STUB
 chmod +x "$work/stop-shell/rm"
 fresh_server
-rm -f "$work/stop-shell/reached" "$work/stop-shell/go"
-PATH=$work/stop-shell:$PATH STOP_SHELL_DIR=$work/stop-shell "$script" --rollback >"$work/out" 2>&1 &
-rel=$!
-for _ in $(seq 300); do
-  test -e "$work/stop-shell/reached" && break
-  sleep 0.1
-done
-if test -e "$work/stop-shell/reached"; then
-  kill -TERM "$rel" 2>/dev/null || true
-  : >"$work/stop-shell/go"
-  wait "$rel" || true
-  test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM to the release shell after the pid was removed left the release lock folder behind"
-else
-  fail "the release never reached the pid removal: $(cat "$work/out")"
-  : >"$work/stop-shell/go"
-  kill -TERM "$rel" 2>/dev/null || true
-  wait "$rel" || true
-fi
+expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/stop-shell:$PATH STOP_SHELL_DIR=$work/stop-shell run --rollback)")"
+test -e "$work/stop-shell/reached" || fail "the release never reached the pid removal: $(cat "$work/out")"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM to the release shell after the pid was removed left the release lock folder behind"
 
 # Losing the shared lock must leave the new owner's pid in place, both
 # before and after the .replaced check (server.md, Installing a build).
