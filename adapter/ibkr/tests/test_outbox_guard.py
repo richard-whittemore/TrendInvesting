@@ -103,6 +103,14 @@ def stage(loop, entries, queued=0, snapshot_id="daily", encode=json.dumps):
         loop.delivery.record.mark_queued(queued)
 
 
+def recorded(loop, snapshot_id="daily"):
+    """The batch a run-tagged entry was queued for: only a recorded batch writes one, and the drain refuses one
+    no batch of the run names (delivery.Deliverer.last_batch_dropped)."""
+    loop.delivery.record.begin(dict(run=fixtures.RUN, snapshot=snapshot_id,
+                                    files=[dict(name="boost-2027-01-14.jsonl", sha256="1" * 64, lines=2)]))
+    loop.delivery.record.mark_queued()
+
+
 def evidence(loop):
     return saved_evidence(loop.pending, loop.outbox, loop.delivery)
 
@@ -264,6 +272,7 @@ class StartTests(unittest.TestCase):
                         other = snapshot(version=version, close=close) if "other" in view else entry
                         self.engine.decide(loop._envelope(other, relay.read_engine_log(self.site.engine_log)))
                     if view == "passing":
+                        recorded(loop)
                         loop.start()
                         loop.step()
                         self.assertEqual(loop.outbox.load(), [])
@@ -435,13 +444,14 @@ class StartTests(unittest.TestCase):
         for moving, queued in ((False, None), (False, 0), (True, 0)):
             with self.subTest(moving=moving, queued=queued):
                 loop = self.fresh()
-                head, tail = snapshot(), snapshot("tail")
+                # A batch entry's ID extends its broker snapshot's (delivery._derived).
+                head, tail = snapshot(), snapshot("daily:tail")
                 loop.outbox.extend([head, tail])
                 stage(loop, [tail] if moving else [head, tail], queued)
                 with self.assertLogs("ibkr", level="INFO") as logs:
                     loop.start()
                     self.site.settle(loop)
-                self.assertEqual(self.site.ids(), ["daily", "tail"])
+                self.assertEqual(self.site.ids(), ["daily", "daily:tail"])
                 outcome, = [line for line in logs.output if "outcome=delivered" in line]
                 counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome)}
                 self.assertEqual(counts["inputs"], 2 if moving else 4)
@@ -1717,6 +1727,7 @@ class RunningTests(unittest.TestCase):
         for figures in [dict(excess_liquidity=z) for z in (0.0, -0.0, 0)] + listed:
             with self.subTest(figures=figures):
                 loop = self.started()
+                recorded(loop)
                 entry = snapshot(version=1)
                 entry["payload"].update(figures)
                 loop.outbox.append(entry)
@@ -1752,6 +1763,7 @@ class RunningTests(unittest.TestCase):
         for nl in (0.0, -0.0, -100):
             with self.subTest(nl=nl):
                 loop = self.started()
+                recorded(loop)
                 entry = snapshot(excess=40, nl=nl)
                 loop.outbox.append(entry)
                 loop.step()
@@ -2067,7 +2079,8 @@ class CopiesAtStartTests(unittest.TestCase):
         # struck once, so the input is counted once and sent once
         # (delivery.Deliverer.resume; docs/manual/redelivery.md, "What can go wrong").
         loop = self.fresh()
-        tail = snapshot("tail")
+        # A batch entry's ID extends its broker snapshot's (delivery._derived).
+        tail = snapshot("daily:tail")
         stage(loop, [tail], queued=0)
         loop.outbox.append(tail)
         self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
@@ -2075,8 +2088,8 @@ class CopiesAtStartTests(unittest.TestCase):
                 self.assertLogs("ibkr", level="INFO") as logs:
             loop.start()
             self.site.settle(loop)
-        self.assertEqual([c.args[1:] for c in strike.call_args_list], [("tail",)])
-        self.assertEqual([e["id"] for e in self.engine.received], ["tail"])
+        self.assertEqual([c.args[1:] for c in strike.call_args_list], [("daily:tail",)])
+        self.assertEqual([e["id"] for e in self.engine.received], ["daily:tail"])
         self.assertEqual(loop.outbox.load(), [])
         queued, = [line for line in logs.output if "stream queued" in line]
         self.assertIn(" inputs=1 resumed=1", queued)

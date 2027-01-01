@@ -436,9 +436,18 @@ def _utc_now():
 
 
 def _batch_run(entry):
-    """The run a stream batch's outbox entry was recorded for (its envelope's, or its snapshot's), or None for any other."""
+    """The run a stream batch's outbox entry was recorded for (its envelope's, or its snapshot's), or None for any other.
+
+    A stream envelope naming no run could pass as a broker report and be
+    sent, or escape its batch's strike: refused (fail closed, AGENTS.md).
+    """
     if "envelope" in entry:
-        return entry["envelope"].get("correlation_id")
+        run = entry["envelope"].get("correlation_id")
+        if not _is_text(run):
+            raise OutboxInvalid("the outbox stream entry {} names no run, kept unsent: never edit the outbox; a "
+                                "person decides (docs/manual/market-data.md, \"What happens to the file\")".format(
+                                    _shown_id(entry["id"])))
+        return run
     return entry.get("run")
 
 
@@ -3371,21 +3380,31 @@ class AdapterLoop:
                 # Only a fresh run can drop this run's batch, and no new
                 # batch is queued mid-drain. Read its state once, only if needed.
                 if batch_run is not None and batch_run == running and own_batch_dropped is None:
-                    own_batch_dropped = self.delivery is not None and self.delivery.last_batch_dropped()
+                    own_batch_dropped = self.delivery is not None and self.delivery.last_batch_dropped(
+                        [e for e in entries if _batch_run(e) == running])
                 if batch_run is not None and (batch_run != running or own_batch_dropped):
                     # Mark first, then strike the remaining entries in one
                     # write. Either run can finish an interrupted strike
                     # (docs/manual/market-data.md, "What happens to the file").
-                    batch = [e["id"] for e in entries if _batch_run(e) == batch_run]
+                    batch = [e for e in entries if _batch_run(e) == batch_run]
+                    if batch_run == running:
+                        # A copy the engine committed must agree with it, as
+                        # when it is struck one by one below
+                        # (docs/manual/paper-trading.md): else nothing is struck.
+                        committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}
+                        for e in batch:
+                            if e["id"] in committed:
+                                _check_committed_content(e, committed[e["id"]])
+                    elif self.delivery is not None:
+                        self.delivery.dropped(batch_run)
+                    self.outbox.strike_all([e["id"] for e in batch])
+                    # Logged once the strike is written, never before.
                     if batch_run == running:
                         log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: finishing the "
                                  "interrupted drop", batch_run, len(batch))
                     else:
                         log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
                                  batch_run, len(batch), running)
-                        if self.delivery is not None:
-                            self.delivery.dropped(batch_run)
-                    self.outbox.strike_all(batch)
                     continue
                 engine_log = self._read_followed_log()
                 committed = None

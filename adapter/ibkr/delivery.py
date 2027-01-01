@@ -288,9 +288,13 @@ class DeliveryRecord:
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                record = json.load(f)
+                # A repeated name is refused, never read as its last value
+                # (relay._stated_once): the batch state decides what is sent.
+                record = json.load(f, object_pairs_hook=_stated_once)
         except FileNotFoundError:
             return []
+        except _StatedTwice as err:
+            raise self._invalid("it states the field {} twice in one object".format(err.name)) from None
         except ValueError as err:
             raise self._invalid("it is not JSON ({})".format(err)) from None
         if not isinstance(record, dict) or tuple(sorted(record)) != ("batches",) or not isinstance(
@@ -950,7 +954,7 @@ class Deliverer:
         # still staged. Do not supersede DROPPED before _drain can strike
         # that mark ("In parts"). Keep only the result of this scan since
         # a whole legacy outbox may be parsed again below.
-        sending = any("envelope" in e or "run" in e for e in self._outbox.load())
+        sending = any(_batch_entry(e) for e in self._outbox.load())
         if sending:
             if batches and batches[-1]["state"] == QUEUED and "staged" not in batches[-1]:
                 self._stage_rest(batches[-1])
@@ -1001,7 +1005,7 @@ class Deliverer:
         batches = self.record.load()
         names = []
         last = batches[-1] if batches else None
-        sending = any("envelope" in e for e in self._outbox.load())
+        sending = any(_batch_entry(e) for e in self._outbox.load())
         if last is not None and last["state"] != DROPPED and (last["state"] == QUEUING or sending
                                                               or _remaining(last)):
             names.append("stream batch {} ({})".format(last["snapshot"], ",".join(f["name"] for f in last["files"])))
@@ -1181,12 +1185,29 @@ class Deliverer:
             log.info("ibkr stream batch files=%s inputs=0 answered=0 struck=0 outcome=waiting reason=%s",
                      ",".join(files), said[1])
 
-    def last_batch_dropped(self):
-        """Whether this run's last batch was dropped (docs/manual/market-data.md, "What happens to the file")."""
-        for batch in reversed(self.record.load()):
-            if batch["run"] == self.run:
-                return batch["state"] == DROPPED
-        return False
+    def last_batch_dropped(self, entries):
+        """Whether this run's last batch was dropped, entries its outbox entries (docs/manual/market-data.md,
+        "What happens to the file").
+
+        Only a batch recorded first writes them, so a record with no batch of
+        this run, or an adapter entry not derived from its last batch's
+        broker snapshot, is refused (DeliveryRecordInvalid): nothing of them
+        is sent or struck off (fail closed, AGENTS.md).
+        """
+        own = [b for b in self.record.load() if b["run"] == self.run]
+        if not own:
+            raise self.record._invalid("the outbox holds stream entries of run {}, but it records no batch of run "
+                                       "{}".format(self.run, self.run))
+        snapshot = own[-1]["snapshot"]
+        for e in entries:
+            if "envelope" not in e and (e["event_type"] not in _ADAPTER_TYPES
+                                        or (e["id"] != snapshot and not e["id"].startswith(snapshot + ":"))):
+                raise DeliveryRecordInvalid(
+                    "the outbox entry {} is not of run {}'s last batch (broker snapshot {}) in the delivery record "
+                    "{}. Nothing of it is sent or struck off: never edit either file; a person decides "
+                    "(docs/manual/market-data.md, \"What happens to the file\")".format(
+                        _shown_id(e["id"]), self.run, _shown_id(snapshot), self.record.path))
+        return own[-1]["state"] == DROPPED
 
     def dropped(self, run):
         """Mark run's last queued batch dropped before striking its entries unsent (see the module)."""
@@ -1284,6 +1305,11 @@ class Deliverer:
         return True
 
 
+def _batch_entry(entry):
+    """Whether entry is a batch's outbox entry: a stream envelope or a run-tagged adapter entry (_entries)."""
+    return "envelope" in entry or "run" in entry
+
+
 def _entry_run(entry):
     """The run an outbox entry of a batch was recorded for: its envelope's, or the adapter entry's own."""
     envelope = entry.get("envelope")
@@ -1332,6 +1358,11 @@ def last_session(streams, folder=""):
     except engine_log.StreamFault as err:
         raise _refused(os.path.join(folder, last.name), str(err)) from None
     return nyse_calendar.session_close(last.session), closes
+
+
+_ADAPTER_TYPES = frozenset((RECONCILIATION_TYPE, ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, kinds.MARK[0],
+                            kinds.MARK_UNAVAILABLE[0]))
+"""The types of a batch's adapter entries (_entries): its reading's and each mark's."""
 
 
 def _derived(snapshot_id, event_type, instrument=""):

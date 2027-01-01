@@ -2821,9 +2821,20 @@ Choose between them only with help.
   outbox entries unsent in one write. This includes a mark left alone at
   the end of a part while the session close is still staged. If the adapter
   stops between those writes, starting either run finishes the removal
-  before any of those entries can be sent. The adapter logs the removal.
-  The new run's warm-up carries the whole history again. The adapter also
-  marks a batch dropped if a stop left it recorded but not yet in the outbox.
+  before any of those entries can be sent. The adapter logs the removal
+  once it is written. The new run's warm-up carries the whole history
+  again. The adapter also marks a batch dropped if a stop left it recorded
+  but not yet in the outbox.
+
+  Before it sends or removes any of the running run's stream entries, the
+  adapter (started with `--streams`, as the server's units start it)
+  checks them against `.delivered`. It stops for a person, and
+  sends and removes nothing, if `.delivered` is missing, holds no batch of
+  that run, or states a field twice. It also stops if a snapshot,
+  reconciliation or mark entry of that run is not from the run's last
+  batch, if a stream entry names no run, or if an entry the engine already
+  committed differs from the committed copy. Edit neither file.
+  Keep both as evidence and get help.
 
   If you [resume the old run](../runbooks/durable-log.md) under a new
   `TI_RUN` with a copy of its log (see "A crash resume" above), the adapter

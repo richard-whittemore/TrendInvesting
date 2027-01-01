@@ -17,6 +17,7 @@ import functools
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -2084,6 +2085,130 @@ class DeliveryTests(unittest.TestCase):
         uninterrupted = run(False)
         self.setUp()
         self.assertEqual(run(True), uninterrupted)
+
+    # -- the drop check refuses what it cannot tell (fail closed, AGENTS.md) --
+    def assert_kept(self, loop, error, pattern):
+        """Nothing sent, nothing struck: the drain stops for a person (docs/manual/market-data.md)."""
+        earlier, received = loop.outbox.load(), list(self.engine.received)
+        with self.assertRaisesRegex(error, pattern):
+            loop._drain()
+        self.assertEqual(self.engine.received, received)
+        self.assertEqual(loop.outbox.load(), earlier)
+
+    def write_outbox(self, entries):
+        Path(self.pending + ".outbox").write_text(json.dumps(entries))
+
+    def test_a_record_with_no_batch_of_the_run_sends_nothing_of_its_outbox_entries(self):
+        for record in (None, {"batches": []}, "run-b"):
+            with self.subTest(record=record):
+                self.setUp()
+                self.queue_unsent()
+                path = Path(self.pending + DELIVERED_SUFFIX)
+                if record is None:
+                    path.unlink()
+                elif record == "run-b":
+                    batches = json.loads(path.read_text())["batches"]
+                    path.write_text(json.dumps({"batches": [dict(b, run="run-b") for b in batches]}))
+                else:
+                    path.write_text(json.dumps(record))
+                resumed = self.loop()
+                resumed.start()
+                self.assert_kept(resumed, DeliveryRecordInvalid, "records no batch of run " + RUN)
+
+    def test_a_delivery_record_stating_a_state_twice_is_refused_either_way(self):
+        for first, second in (("dropped", "queued"), ("queued", "dropped")):
+            with self.subTest(first=first):
+                self.setUp()
+                self.queue_unsent()
+                self.interrupt_drop()
+                resumed = self.loop()
+                resumed.start()
+                path = Path(self.pending + DELIVERED_SUFFIX)
+                text = path.read_text()
+                self.assertIn('"state":"dropped"', text)
+                path.write_text(text.replace('"state":"dropped"',
+                                             '"state":"{}","state":"{}"'.format(first, second)))
+                self.assert_kept(resumed, DeliveryRecordInvalid, "states the field .?state.? twice")
+
+    def test_an_adapter_entry_not_of_the_runs_last_batch_is_neither_sent_nor_struck(self):
+        foreign = [
+            # A broker report carrying the run's tag.
+            {"id": "ibkr:execution.order.lifecycle:1", "event_type": "execution.order.lifecycle",
+             "schema_version": 1, "event_time": "2027-01-15T14:30:00Z", "payload": {"x": 1}, "run": RUN},
+            # A mark of another snapshot, as an earlier adapter could leave one behind a later batch.
+            {"id": "ibkr:account.broker.snapshot:99:market.mark.recorded:SPY", "event_type": MARK,
+             "schema_version": 2, "event_time": "2027-01-15T21:00:00Z", "payload": {"instrument_id": "SPY"},
+             "run": RUN}]
+        for dropped in (True, False):
+            for entry in foreign:
+                with self.subTest(dropped=dropped, entry=entry["id"]):
+                    self.setUp()
+                    self.queue_unsent()
+                    if dropped:
+                        self.interrupt_drop()
+                    resumed = self.loop()
+                    resumed.start()
+                    self.write_outbox(resumed.outbox.load() + [entry])
+                    self.assert_kept(resumed, DeliveryRecordInvalid, "not of run {}'s last batch".format(RUN))
+
+    def test_a_stream_entry_without_its_run_is_neither_sent_nor_struck(self):
+        for missing in ("absent", None, ""):
+            with self.subTest(missing=missing):
+                self.setUp()
+                self.queue_unsent()
+                self.interrupt_drop()
+                resumed = self.loop()
+                resumed.start()
+                entries = resumed.outbox.load()
+                close = entries[-1]
+                self.assertEqual(close["event_type"], CLOSED)
+                if missing == "absent":
+                    del close["envelope"]["correlation_id"]
+                else:
+                    close["envelope"]["correlation_id"] = missing
+                self.write_outbox(entries)
+                self.assert_kept(resumed, OutboxInvalid, "names no run")
+
+    def test_finishing_a_drop_refuses_an_entry_that_differs_from_its_committed_copy(self):
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop()
+        loop.start()
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 5):
+            loop.step()
+            with mock.patch.object(loop, "_drain"):
+                loop.step()
+        loop.close()
+        self.assertEqual(self.types(), FIRST + [BAR, MARK])
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        mark = self.engine.inputs(MARK)[0]
+        changed = {"id": mark["id"], "event_type": MARK, "schema_version": mark["schema_version"],
+                   "event_time": mark["event_time"], "payload": dict(mark["payload"], price=1.0), "run": RUN}
+        self.write_outbox([changed] + resumed.outbox.load())
+        self.assert_kept(resumed, OutboxInvalid, "other content than the input the engine committed")
+
+    def test_a_mark_left_alone_in_the_outbox_is_named_as_waiting(self):
+        # deliver waits behind it (the "In parts" rule): waiting says so
+        # (ADR 0025, amended 2026-12-14, clarification 2).
+        self.queue_unsent()
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        mark = [e for e in resumed.outbox.load() if e["event_type"] == MARK]
+        self.write_outbox(mark)
+        self.assertIn("stream entries in the outbox", resumed.delivery.waiting())
+
+    def test_the_drop_is_logged_only_after_its_strike_is_written(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed.start()
+        with mock.patch.object(resumed.outbox, "strike_all", side_effect=OSError("synthetic stop")), \
+                self.assertLogs("ibkr", level="INFO") as logs, self.assertRaisesRegex(OSError, "synthetic stop"):
+            logging.getLogger("ibkr").info("start")
+            resumed._drain()
+        self.assertFalse(any("struck off unsent" in line for line in logs.output))
 
     # -- a compact stream repeats each retraction its calendar covers --------
     def compact_files(self, reason=None):
