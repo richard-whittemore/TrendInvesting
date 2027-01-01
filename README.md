@@ -175,7 +175,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   across bars, quiet session closes and price marks. A second bar for
   the same instrument and session or a stale mark keeps its original
   error and gets a state without a refusal mark. The next input links
-  to that state. Other later inputs stop the builder before commit.
+  to that state. With no order history, a refused order status or dry
+  retirement keeps its version 1 mark before a state whose report names
+  only that mark. The builder checks the mark's source, times,
+  configuration hash and full strategy version first. Other later inputs
+  stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -912,9 +916,9 @@ exactly one of nine shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. When a shard's tests pass but take
-more than 12 minutes, the job log and a GitHub Actions annotation ask for
-a rebalance or a split of the slow test. Through 14 minutes, the annotation
-is a warning and the check stays green. Over 14 minutes, the annotation is
+more than 10 minutes, the job log and a GitHub Actions annotation ask for
+a rebalance or a split of the slow test. Through 12 minutes, the annotation
+is a warning and the check stays green. Over 12 minutes, the annotation is
 an error and the check fails. A shard whose tests fail gets the ordinary
 failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
