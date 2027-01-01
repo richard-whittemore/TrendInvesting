@@ -791,8 +791,10 @@ class LedgerNumberTests(unittest.TestCase):
                         self.assertEqual(record["payload"][field], 0)
 
     def test_a_padded_transaction_id_refuses_the_whole_ledger(self):
-        # The engine refuses a transaction ID that trimming would change (internal/event flexRecordRevision and
-        # validateDividendTransactionID), so no ledger line holding one is a record as this reader writes it.
+        # The engine's costs and dividends decoders refuse a transaction ID that trimming would change
+        # (internal/event flexRecordRevision and validateDividendTransactionID); its cash decoder does not, so for
+        # the cash ledger this reader is stricter than the engine (fail closed). No ledger line holding one is a
+        # record as this reader writes it.
         for reader, name in ((flex.read_ledger, "cash-movements.jsonl"), (flex.read_costs, "costs.jsonl"),
                              (flex.read_dividends, "dividends.jsonl")):
             line = fixture(name).decode().splitlines()[0]
