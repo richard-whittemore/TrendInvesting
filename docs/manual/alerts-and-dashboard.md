@@ -452,9 +452,16 @@ account.
   row stops the adapter instead, a reconciliation cut off included (a
   reading after the close is not judged for it), and the unit-failure alert
   pages. The reporter keeps what it
-  has paged in its own state file. No record is no episode. A record that is
+  has paged in its own state file. No record is no episode, but only while
+  the adapter's folder, `adapters/<instance>`, is there. A record that is
   there but cannot be read is said once ([IBKR adapter](ibkr-adapter.md),
-  "What can go wrong"; ADR 0025, amended 2026-12-14). The adapter's folder
+  "What can go wrong"; ADR 0025, amended 2026-12-14), and so is a missing or
+  unreachable folder, or a record in another account's folder, which is not
+  read ("belongs to <x>, not <y>"), or in a folder named for the account but
+  not under `adapters/` ("is not in the adapter's folder"), or at a path
+  that is not plain, one that cleaning would change, such as a removable
+  `..` or `.`, a doubled `/` or a trailing `/` ("is not a plain path"); none of these forgets what was paged, so
+  an open episode is not cleared by a fault. The adapter's folder
   belongs to `ti-trader`, the reporter's user, and the reporter unit's
   `ProtectSystem=strict` keeps it read-only, so no access was added for it.
   The dashboard reads the same record, read-only and as the same user, for
