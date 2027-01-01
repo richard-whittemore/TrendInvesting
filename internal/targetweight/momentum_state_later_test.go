@@ -25,6 +25,25 @@ type momentumLaterRun struct {
 	result StateResult
 }
 
+// momentumSwitchAt is when the first synthetic switch states it was set.
+var momentumSwitchAt = refusalAt.Add(10 * time.Minute)
+
+// momentumStatedSwitch is the standing a later state names after an
+// applied switch: a fresh Normal gate plus the switch's input ID (ADR 0030 §2).
+func momentumStatedSwitch(t *testing.T, cfg event.TargetWeightConfigurationPayload, id string) event.StateStanding {
+	t.Helper()
+	fresh, err := NewGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := projectMomentumOpeningStanding(fresh.StandingSnapshot(), false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.KillSwitchInputID = &id
+	return s
+}
+
 // Replay uses the configuration's recorded decision boundary (ADR 0027 §6).
 func startMomentumLater(t *testing.T, resume []byte, approved bool) *momentumLaterRun {
 	t.Helper()
@@ -157,6 +176,24 @@ func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in e
 			}
 			reason = err.Error()
 		}
+	case "switch_off", "switch_off_again", "stale_switch", "foreign_switch", "engaging_switch":
+		p := event.KillSwitchPayload{AccountID: h.cfg.AccountID, AsOf: momentumSwitchAt, Operator: "owner", Detail: kind, Engaged: kind == "engaging_switch"}
+		switch kind {
+		case "switch_off_again":
+			p.AsOf = momentumSwitchAt.Add(10 * time.Minute)
+		case "stale_switch":
+			// Follows switch_off, so the gate refuses it by its stated time (ADR 0019).
+			p.AsOf = momentumSwitchAt.Add(-time.Minute)
+			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch %s states %s, earlier than %s, already applied for account %s at %s; the owner's instructions are ordered by the time they state, so this one would undo a later one: record it again with the current time if it is still meant",
+				event.KillSwitchEventType, kind, kind, p.AsOf.UTC().Format(time.RFC3339), "switch_off", h.cfg.AccountID, momentumSwitchAt.UTC().Format(time.RFC3339))
+		case "foreign_switch":
+			p.AccountID = "other"
+			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch for account %q; this gate is %q", event.KillSwitchEventType, kind, "other", h.cfg.AccountID)
+		}
+		in = reportOf(t, h, kind, event.KillSwitchEventType, event.KillSwitchSchemaVersion, p)
+	case "cash_movement":
+		in = reportOf(t, h, kind, event.CashMovementEventType, event.CashMovementTransferVersion,
+			event.CashMovementPayload{AsOf: refusalAt.Add(5 * time.Minute), Amount: 1000, Currency: "USD", EquityBefore: 20000, TransactionID: "T1"})
 	default:
 		t.Fatalf("unknown input %s", kind)
 	}
@@ -549,6 +586,12 @@ func TestMomentumLaterState(t *testing.T) {
 		{"unmarked/second_bar", []string{"bar", "second_bar"}},
 		{"unmarked/stale_mark", []string{"mark", "stale_mark"}},
 		{"unmarked/earlier_mark", []string{"mark", "earlier_mark"}},
+		// Dry prelude: an applied switch and a Flex transfer on an otherwise fresh gate (ADR 0030 §2).
+		{"switch/prelude", []string{"switch_off", "cash_movement", "mark"}},
+		{"switch/second_disengage", []string{"switch_off", "mark", "switch_off_again", "bar"}},
+		{"switch/stale", []string{"switch_off", "stale_switch", "mark"}},
+		{"switch/foreign", []string{"foreign_switch", "mark", "switch_off"}},
+		{"cash/alone", []string{"cash_movement", "bar", "session"}},
 	} {
 		for _, path := range []string{"replay", "resume_then_next"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -590,6 +633,16 @@ func TestMomentumLaterState(t *testing.T) {
 			}
 		})
 	}
+	// A replayed gate must equal the handler's exactly (ADR 0030 §2).
+	t.Run("boundary/unstated_gate_change", func(t *testing.T) {
+		r := startMomentumLater(t, nil, false)
+		off, _ := momentumLaterInput(t, r.Handler, "switch_off", 3)
+		if err := r.applyKillSwitch(off); err != nil {
+			t.Fatal(err)
+		}
+		in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+		r.refuse(t, in, "gate history")
+	})
 	t.Run("remembered_link", func(t *testing.T) {
 		r := startMomentumLater(t, nil, false)
 		r.applyLater(t, "bar", 3)
@@ -676,6 +729,10 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 		want.Report = &event.StateReport{Outcome: "refused", ClientOrderIDs: []string{}, RefusalDecisionID: &mark,
 			PossibleVenueOrderIDs: []string{}, AllEarlierReleases: in.Type == event.OrderLifecycleEventType}
 	}
+	// Only a changed switch ID replaces the standing (ADR 0030 §2).
+	if reason == "" && in.Type == event.KillSwitchEventType {
+		want.Standing = []event.StateStanding{momentumStatedSwitch(t, r.cfg, in.ID)}
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: state %+v, want %+v", kind, got, want)
 	}
@@ -720,7 +777,7 @@ func momentumLaterBoundary(t *testing.T) {
 		})
 	}
 	for _, kind := range []string{"foreign_config", "other_build", "nested", "decisions", "missing_mark_version", "missing_bar", "changed_bar", "bad_mark", "bad_bar", "failed_session",
-		"warmup_decision", "different_session", "different_base", "calendar", "switch_input"} {
+		"warmup_decision", "different_session", "different_base", "calendar", "engaging_switch", "mismatched_switch_refusal", "switch_decisions", "bad_switch", "bad_cash", "refused_cash"} {
 		t.Run(kind, func(t *testing.T) {
 			r := startMomentumLater(t, nil, false)
 			in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
@@ -787,10 +844,41 @@ func momentumLaterBoundary(t *testing.T) {
 			case "calendar":
 				in = openingCalendar(t, r.Handler)
 				in.ID, in.Sequence = "later", 3
-			case "switch_input":
-				in = reportOf(t, r.Handler, "switch", event.KillSwitchEventType, event.KillSwitchSchemaVersion,
-					event.KillSwitchPayload{AccountID: r.cfg.AccountID, Operator: "owner", Detail: "off", AsOf: refusalAt})
-				in.Sequence = 3
+			case "engaging_switch":
+				// An engagement needs sale evidence (ADR 0030 §2).
+				in, _ = momentumLaterInput(t, r.Handler, kind, 3)
+				want = "engaged"
+			case "mismatched_switch_refusal":
+				// A switch error the replayed gate would not give is not stated.
+				in, _ = momentumLaterInput(t, r.Handler, "foreign_switch", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Err = errors.New("targetweight: some other reason")
+					return build(s)
+				}
+				want = "does not match the replayed gate"
+			case "switch_decisions":
+				in, _ = momentumLaterInput(t, r.Handler, "switch_off", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Decisions = []event.Envelope{{Type: event.InputRefusedEventType}}
+					return build(s)
+				}
+				want = "its decisions"
+			case "bad_switch", "bad_cash":
+				in, _ = momentumLaterInput(t, r.Handler, map[string]string{"bad_switch": "switch_off", "bad_cash": "cash_movement"}[kind], 3)
+				in.SchemaVersion = 999
+				want = "version"
+			case "refused_cash":
+				// A refused transfer (only an ID reused for another movement,
+				// which delivery refuses first) is not stated (ADR 0019).
+				in, _ = momentumLaterInput(t, r.Handler, "cash_movement", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Err = errors.New("targetweight: refused")
+					return build(s)
+				}
+				want = "refused Momentum cash movement"
 			}
 			r.refuse(t, in, want)
 			if kind == "warmup_decision" && (r.result.Err != nil || len(r.result.Decisions) != 0 || !r.momentum.lastEnd.Equal(refusalAt)) {

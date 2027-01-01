@@ -186,8 +186,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   input links to that state. With no order history, a refused order
   status or dry retirement keeps its version 1 mark before a state whose
   report names only that mark. The builder checks the mark's source, times,
-  configuration hash, full strategy version and reason. Other later inputs
-  stop the builder before commit.
+  configuration hash, full strategy version and reason. A switch set to
+  off or a Flex transfer is stated only if the handler's gate equals a
+  fresh one with the stated switches and transfers replayed. A switch set
+  to off replaces standing with its input ID. A stale or foreign switch
+  keeps the gate's own error with no replacement. An engaging switch and
+  other later inputs stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
