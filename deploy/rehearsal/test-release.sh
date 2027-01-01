@@ -4308,6 +4308,21 @@ unrecorded() { # MAKE_SIX: v1.1.0 as that ti-release saved it, the other two by 
   old_state
   for p in ti-gateway-heal universe-rank; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
 }
+# A program held back on an earlier tag has no repair source in the current
+# build: its verified copy there is the newer tag's, not the recorded one
+# (docs/manual/server.md, "Installing by class").
+what="same tag over a held-back program with the wrong mode"
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+expect "$what setup" 0 "$(run --auto-only v1.3.0)"
+on "$what setup" v1.3.0 v1.1.0
+file=$TI_PREFIX/bin/ti-gateway-start
+chmod 0644 "$file"
+refuse_repeat "$what" "$file has mode 0644, not 0755" v1.3.0
+says "$what" "is recorded on another tag"
+if grep -Fq "sudo install" "$work/out"; then fail "$what offered the newer tag's copy"; fi
+chmod 0755 "$file"
 for saved in make_six make_six_full_sums; do
   unrecorded "$saved"
   run --installed >/dev/null

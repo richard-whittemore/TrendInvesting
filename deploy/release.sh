@@ -2820,7 +2820,12 @@ if test "$mode" = release; then
         why="has mode ${got%% *}, not 0755"
       fi
       if test -n "$why"; then
-        # Legacy builds may contain an unlisted file (server.md, Installing by class).
+        # Legacy builds may contain an unlisted file, and a program held back
+        # on an earlier tag has only the newer tag's copy here; an unreadable
+        # .tags line counts as held back (server.md, Installing by class).
+        if held_back "$releases/$cur" "$p"; then
+          die "$bin/$p $why; nothing changed. $p is recorded on another tag, so the kept build has no copy of its version. Please restore a verified regular file of that version with mode 0755 by hand before retrying (docs/manual/server.md, Installing by class)"
+        fi
         if want=$(awk -v f="$p" '$2 == f { print $1 }' "$releases/$cur/checksums.txt") && test -n "$want" &&
           kept=$(state_entry "$releases/$cur/$p" file digest) && test "$kept" = "$want"; then
           die "$bin/$p $why; nothing changed. Reinstall by hand with 'sudo install -T -m 0755 $releases/$cur/$p $bin/$p' then retry (docs/manual/server.md, Installing by class)"
