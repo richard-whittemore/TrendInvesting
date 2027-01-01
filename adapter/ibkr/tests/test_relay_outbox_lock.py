@@ -257,6 +257,65 @@ class OutboxLockTests(unittest.TestCase):
                     self.assertIn("leave the adapter stopped", str(refused.exception))
                     self.assertEqual(self.evidence(), before)
 
+    def test_retirement_for_another_release_stops_new_and_prior_settlement(self):
+        # A reused client order ID cannot identify the releasing input
+        # (ADR 0026, "The adapter"). Refuse before settling or withdrawing A.
+        for prior in (False, True):
+            for other in ("session:2", INPUT + ":extra"):
+                with self.subTest(prior=prior, other=other):
+                    self.fixture(pair=True)
+                    if prior:
+                        self.assertEqual(self.settle().settled, (A, B))
+                        self.box.append(report(0))
+                    _, _, retirement, _ = self.queue(A, B)
+                    conflict = dict(retirement, id=retirement["id"] + ":" + other)
+                    self.box.append(conflict)
+                    before = self.evidence()
+                    with self.assertRaises(relay.ResolveRefused) as refused:
+                        self.settle()
+                    self.assertIn(conflict["id"], str(refused.exception))
+                    self.assertIn("leave the adapter stopped", str(refused.exception))
+                    self.assertEqual(self.evidence(), before)
+
+    def test_unsafe_retirement_id_stops_new_and_prior_settlement(self):
+        for prior in (False, True):
+            for selected in (False, True):
+                with self.subTest(prior=prior, selected=selected):
+                    self.fixture(pair=True)
+                    if prior:
+                        self.assertEqual(self.settle().settled, (A, B))
+                    retirement, _ = self.queue(A)
+                    if not selected:
+                        self.box.append(report(0))
+                    self.box.append(dict(retirement, id=retirement["id"] + ":\ud800"))
+                    self.assertIn(b"\\ud800", Path(self.box.path).read_bytes())
+                    before = self.evidence()
+                    with self.assertRaisesRegex(relay.ResolveRefused, "leave the adapter stopped"):
+                        self.settle()
+                    self.assertEqual(self.evidence(), before)
+
+    def test_settle_ended_run_cli_refuses_retirement_outside_new_york_date_range(self):
+        for field in ("event_time", "retired_at"):
+            with self.subTest(field=field):
+                self.fixture(pair=True)
+                retirement, _ = self.queue(A)
+                stamp = "0001-01-01T00:00:00Z"
+                if field == "event_time":
+                    retirement[field] = stamp
+                else:
+                    retirement["payload"][field] = stamp
+                self.box.append(dict(retirement, id=relay.RETIRED_ID + B,
+                                     payload=dict(retirement["payload"], client_order_id=B)))
+                before = self.evidence()
+                with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(self.f.settle_ended_run(), 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("refused: outbox entry", err.getvalue())
+                self.assertIn("Nothing was settled, withdrawn or struck", err.getvalue())
+                self.assertIn("Keep the files intact and leave the adapter stopped", err.getvalue())
+                self.assertIn("for a person to check IBKR and the saved records", err.getvalue())
+                self.assertEqual(self.evidence(), before)
+
     def test_report_before_lock_defeats_earlier_decision_alone(self):
         for index in (0, 1):
             with self.subTest(index=index):

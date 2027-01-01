@@ -2938,9 +2938,12 @@ def _is_queued_retirement(entry):
     adapter stamps it with, an event time as real, never before the
     retirement's session (retire_order stamps both alike), and an entry ID
     named after that order (RETIRED_ID and the client order ID) or after the
-    order and an input ID (_finish_retirement; INPUT_ID_SHAPE).
+    order and an input ID the engine reads unchanged (_finish_retirement;
+    INPUT_ID_SHAPE, _engine_safe_id).
     """
     if tuple(sorted(entry)) != OUTBOX_FIELDS or entry["event_type"] != RETIRED_TYPE:
+        return False
+    if not _engine_safe_id(entry["id"]):
         return False
     if not _quantity_schema(entry["schema_version"], entry["payload"], RETIRED_VERSION, RETIRED_FRACTIONAL_VERSION):
         return False
@@ -2957,7 +2960,10 @@ def _is_queued_retirement(entry):
         return False
     if not _is_time(p["retired_at"], WHOLE_SECOND) or not _is_time(entry["event_time"], WHOLE_SECOND):
         return False
-    if _session_date(entry) < _session_date({"event_time": p["retired_at"]}):
+    try:
+        if _session_date(entry) < _session_date({"event_time": p["retired_at"]}):
+            return False
+    except OverflowError:
         return False
     named = RETIRED_ID + cid
     return entry["id"] == named or (entry["id"].startswith(named + ":")
@@ -3954,11 +3960,11 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
     with outbox._locked(held, ended):
         queued = outbox.load()
         retirements, malformed = _queued_retirements(queued)
+        guidance = ("Nothing was settled, withdrawn or struck. Keep the files intact and leave the adapter stopped "
+                    "for a person to check IBKR and the saved records.")
         if malformed:
             raise ResolveRefused(
-                f"outbox entry {_shown_id(malformed[0]['id'])} is not a retirement as the relay queues one. "
-                "Nothing was settled, withdrawn or struck. Keep the files intact and leave the adapter stopped "
-                "for a person to check IBKR and the saved records.")
+                f"outbox entry {_shown_id(malformed[0]['id'])} is not a retirement as the relay queues one. {guidance}")
         reported |= {e["payload"].get("client_order_id") for e in queued
                      if e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)}
         marks = pending.handovers()
@@ -3978,6 +3984,7 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
                     and _is_text(envelope["payload"].get("client_order_id"))]
         times = Counter(order["client_order_id"] for _, order in releases)
         settled, kept, refused, sent, new = [], [], [], [], {}
+        struck = {}
         judged = set()
         for released_by, order in releases:
             cid = order["client_order_id"]
@@ -3993,6 +4000,15 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
                 else:
                     sent.append(cid)
                 continue
+            # A reused order ID does not make another input's retirement
+            # ours. Check the log even on retry (ADR 0026, "The adapter").
+            struck[cid] = _retirements_of(retirements, cid)
+            named = RETIRED_ID + cid
+            for entry in struck[cid]:
+                if entry["payload"]["client_order_id"] != cid or entry["id"] not in (named, named + ":" + released_by):
+                    raise ResolveRefused(
+                        f"outbox entry {_shown_id(entry['id'])} does not match the ended log's release of order "
+                        f"{_shown_name(cid)} by input {_shown_id(released_by)}. {guidance}")
             if cid in mine:
                 kept.append(cid)
                 continue
@@ -4009,7 +4025,6 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
         why_not = dict(refused)
         withdrawn = [(cid, why_not.get(cid, "its order is no longer one the ended run's records show never sent"))
                      for cid in mine if cid not in still]
-        struck = {cid: _retirements_of(retirements, cid) for cid in still}
         # Even with no decisions to record, a withdrawal can rewrite the file (ADR 0019).
         _engine_lock_intact(ended, engine_log_path)
         # The decision first: a stop before the file leaves an order settled

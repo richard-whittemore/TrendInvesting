@@ -117,13 +117,19 @@ Re-delivery closes that gap:
   attempted (check IBKR and sell by hand if the sale is still needed).
 
   The command checks every outbox entry named or typed as a retirement.
-  Its entry ID must name the same order as its payload, with or without
-  an input ID after the order ID. If any retirement is malformed, the
-  whole command stops before it records a decision, creates or withdraws
-  a settlement, changes a mark or removes a queued entry. Existing
-  settlement lines can still count. Leave the adapter stopped and the
-  files intact. Have a person check IBKR and the saved records before
-  retrying or approving a fresh run.
+  Its entry ID must name the same order as its payload and the engine
+  must read the ID unchanged. Both timestamps must give valid New York
+  dates. If a retirement to be removed names an input after the order ID,
+  it must name the exact input that released the order in the ended log.
+  A mismatch or any malformed retirement stops the whole command before
+  it records a decision, creates or withdraws a settlement, changes a mark
+  or removes a queued entry. Leave the adapter stopped and the files intact.
+  Have a person check IBKR and the saved records before retrying.
+
+  Lines already in `PENDING_FILE.never-sent` stay as they were. A line for
+  an order you have since marked sent is not withdrawn, so **do not approve
+  a fresh run with `-never-sent` from that file until a person has checked
+  each line against IBKR**.
 
   When a committed reply released an order for sending and the adapter's
   records show it was never sent, the command writes one settlement line
