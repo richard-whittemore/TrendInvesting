@@ -243,7 +243,7 @@ class SettledReportStartTests(unittest.TestCase):
                 if saved is not None:
                     original = self.close_input if waiting == STATUS else self.waiting
                     self.record_settlement(dict(original, id=saved))
-                with self.unchanged_by_command(), self.assertRaisesRegex(relay.HandoverRecordInvalid,
+                with self.unchanged_by_command(), self.assertRaisesRegex(relay.ResolveRefused,
                                                                         "engine would read changed"):
                     self.resolve()
                 code, out, err = self.command()
@@ -472,3 +472,65 @@ class SettledReportStartTests(unittest.TestCase):
         self.prepare()
         self.interrupt()
         self.assert_stopped(STATUS)
+
+    def append_settlement_line(self, **fields):
+        """Append a copy of the first settlement line with fields replaced, as no adapter writes it."""
+        line = dict(self.files.run_ended()[0])
+        line.pop("set_aside", None)
+        line.update(fields)
+        with open(self.files.run_ended_path, "a", encoding="utf-8") as f:
+            f.write(relay.json.dumps(line, sort_keys=True) + "\n")
+
+    def assert_command_refused(self):
+        code, out, err = self.command()
+        self.assertEqual((code, out), (1, ""))
+        self.assertTrue(err.startswith("refused: "))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertNotIn("Traceback", err)
+        return err
+
+    def test_the_cli_masks_a_later_settlement_naming_no_run(self):
+        self.prepare()
+        self.interrupt()
+        self.append_settlement_line(input=dict(self.cancel, id="saved-DU0000000\nline"), run="", outbox=[])
+        err = self.assert_command_refused()
+        self.assertIn("line 2", err)
+        self.assertIn("no recorded run", err)
+        self.assertNotIn("DU0000000", err)
+        self.assertNotIn("\n", err.rstrip("\n"))
+
+    def test_the_cli_refuses_a_set_aside_text_nested_too_deeply(self):
+        self.prepare()
+        self.interrupt()
+        self.append_settlement_line(input=dict(self.cancel, id="other"), outbox=[],
+                                    set_aside=["[" * 1000000 + "]" * 1000000])
+        err = self.assert_command_refused()
+        self.assertIn("line 2 is not a settled input as resolve --run-ended writes one", err)
+
+    def test_a_damaged_report_id_refuses_the_command_in_its_own_words(self):
+        self.prepare("saved-DU0000000\ud800")
+        with self.unchanged_by_command(), self.assertRaises(relay.ResolveRefused) as refused:
+            self.resolve()
+        message = str(refused.exception)
+        self.assertNotIsInstance(refused.exception, relay.HandoverRecordInvalid)
+        self.assertIn("engine would read changed", message)
+        self.assertIn("Stop for a person", message)
+        self.assertIn("this command changed nothing", message.lower())
+        self.assertNotIn("On this start", message)
+        self.assertNotIn("DU0000000", message)
+        stop = self.assert_refused(relay.HandoverRecordInvalid)
+        self.assertIn("On this start nothing was recorded, struck or sent. IBKR was not contacted.", str(stop))
+
+    def test_a_fill_retry_refuses_with_a_queued_fill_of_the_same_execution(self):
+        self.prepare(FILL)
+        self.interrupt()
+        later = self.fill_entry()
+        self.queue.append(dict(later, id="ibkr:execution.fill:" + "4567" * 8,
+                               payload=dict(later["payload"], fill_id="later.02")))
+        self.assert_retry_refused(FILL)
+
+    def test_a_fill_retry_refuses_when_the_saved_fill_fails_validation(self):
+        self.prepare(FILL)
+        self.interrupt()
+        self.files.save(dict(self.waiting, payload=dict(self.waiting["payload"], quantity=-4)))
+        self.assert_retry_refused(FILL)

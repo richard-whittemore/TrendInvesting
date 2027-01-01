@@ -750,6 +750,11 @@ def _mask_name_token(match):
     return token
 
 
+# How a start's settlement stop says it changed nothing; resolve_run_ended
+# says it in the command's own words instead.
+_START_CHANGED_NOTHING = "On this start nothing was recorded, struck or sent. IBKR was not contacted."
+
+
 def _shown_name(name, *, preserve_order_id=True):
     """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64.
 
@@ -1481,7 +1486,8 @@ class PendingInput:
                 raise HandoverRecordInvalid(
                     "{} line {} settles input {} with no recorded run: resolve --run-ended writes the run the "
                     "input was sent to, so the line is not one the adapter wrote; check it before starting "
-                    "(docs/manual/redelivery.md)".format(self.run_ended_path, n, entry["input"]["id"]))
+                    "(docs/manual/redelivery.md)".format(
+                        self.run_ended_path, n, _shown_name(entry["input"]["id"], preserve_order_id=False)))
             entries.append((n, entry))
         _check_settlement_ownership(self.run_ended_path, entries)
         return entries if numbered else [entry for _, entry in entries]
@@ -1508,8 +1514,7 @@ class PendingInput:
         def unsafe(where):
             raise HandoverRecordInvalid(
                 "{} has an ID the engine would read changed, so which report it settles cannot be known. Stop "
-                "for a person. See docs/manual/redelivery.md. On this start nothing was recorded, struck or sent. "
-                "IBKR was not contacted.".format(where))
+                "for a person. See docs/manual/redelivery.md. {}".format(where, _START_CHANGED_NOTHING))
 
         shown = _shown_name(waiting["id"], preserve_order_id=False)
         if waiting.get("type") in reports and not _engine_safe_id(waiting["id"]):
@@ -3184,9 +3189,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     not a regular file (a link, dangling or not, a FIFO or a folder), read
     only as the file inspected (PendingInput.run_of_for_owner). If a line
     already settles the waiting input as a report, the command refuses
-    before checking the run or touching the outbox (ADR 0025, note of
-    2026-12-31, rule 3; docs/manual/redelivery.md, "An interrupted report
-    settlement"). A retry for any other input must match the recorded
+    before checking the run or touching the outbox, stricter than rule 3:
+    every retry of a report already settled refuses (ADR 0025, note of
+    2026-12-31; AGENTS.md rule 5; docs/manual/redelivery.md, "An interrupted
+    report settlement"). A retry for any other input must match the recorded
     input and any of its recorded outbox entries still queued,
     type for type as JSON (AGENTS.md rule 5). If the pending file has
     changed at the check before recording, the command also refuses
@@ -3253,7 +3259,17 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "the pending input {} in {} has a type that is not a string ({}): it is not as the adapter writes "
                 "it; this command changed nothing: check it against the engine's logs and the adapter's folder "
                 "before starting".format(input_id, pending.path, _json_type(waiting["type"])))
-        line_number = pending.report_settlement(waiting)
+        try:
+            line_number = pending.report_settlement(waiting)
+        except HandoverRecordInvalid as err:
+            # The same masked diagnostic the start shows, in the command's own
+            # words: it changed nothing (fail closed, AGENTS.md rule 5).
+            text = str(err)
+            if text.endswith(_START_CHANGED_NOTHING):
+                text = text[:-len(_START_CHANGED_NOTHING)] + "This command changed nothing."
+            else:
+                text += "; this command changed nothing"
+            raise ResolveRefused(text) from None
         if line_number is not None:
             # As in EarlierRunInput, only generated report IDs are safe to show whole (ADR 0028).
             generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
@@ -4573,7 +4589,9 @@ def _is_entry_text(text):
         return False
     try:
         return _is_outbox_entry(_strict_loads(text))
-    except ValueError:  # _StatedTwice included: a text stating a name twice is not an entry
+    except (ValueError, RecursionError):  # _StatedTwice included: a text stating a name twice is not an entry
+        # Nested too deeply to read is not an entry either, so its line is
+        # refused by number, never a traceback (fail closed, AGENTS.md).
         return False
 
 

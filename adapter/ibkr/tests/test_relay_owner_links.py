@@ -423,7 +423,10 @@ class OwnerLinkTests(unittest.TestCase):
                 if not waiting:
                     self.pending.clear()
                 before = self.files()
-                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                # With an input waiting, the early report check reads the
+                # file first and refuses in the command's own words.
+                refusal = relay.ResolveRefused if waiting else relay.HandoverRecordInvalid
+                with self.assertRaises(refusal) as caught:
                     relay.resolve_run_ended(self.pending, original["id"], "retry", journal, today=self.today,
                                             set_aside_malformed=True)
                 for part in (self.pending.run_ended_path, "line 1", "line 2", original["id"]):
