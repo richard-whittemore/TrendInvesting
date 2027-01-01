@@ -280,7 +280,7 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 // reader writes it: text (flexTextAsWritten), exactly its fields, each
 // spelled as written and stated once (decodeFlexObject), account.cost at
 // version 1 from ibkr-flex, its currency and both times as written (flexValuesAsWritten), a
-// payload valid for its ID (CostPayload.ValidateRecord) with its amount
+// payload valid for its ID (FlexCostID) with its amount
 // stated and exact as written (a missing, null or underflowing amount is
 // never read as 0, a restatement's reversal), its event time the payload's as of, and the reader's note on a
 // restatement and no other record. It cannot see the lines before this one,
@@ -319,10 +319,10 @@ func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	if err := checkJSONDecimal(payloadStates["amount"], p.Amount); err != nil {
 		return FlexCostRecord{}, fmt.Errorf("its amount %w", err)
 	}
-	if err := p.ValidateRecord(l.ID); err != nil {
+	_, restatement, err := FlexCostID(l.ID, p)
+	if err != nil {
 		return FlexCostRecord{}, err
 	}
-	_, restatement, _ := FlexCostID(l.ID)
 	if (restatement > 0) != (recordStates["note"] != nil) || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
 		return FlexCostRecord{}, fmt.Errorf("note %q is not one the reader writes on record %s", l.Note, l.ID)
 	}

@@ -222,10 +222,10 @@ type recordedCost struct {
 // in turn. It moves no holding, so it ends no reconciliation's standing for
 // a close snapshot's holdings (CheckBook).
 func (g *Gate) ObserveCost(id string, p event.CostPayload) error {
-	if err := p.ValidateRecord(id); err != nil {
+	base, restatement, err := event.FlexCostID(id, p)
+	if err != nil {
 		return fmt.Errorf("risklimit: %w", err)
 	}
-	base, restatement, _ := event.FlexCostID(id)
 	seen, ok := g.costs[base]
 	switch {
 	case ok && restatement == seen.restatement:

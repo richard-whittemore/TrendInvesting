@@ -130,16 +130,23 @@ func TestInterestPaidSubtractsAsIBKRStatesIt(t *testing.T) {
 }
 
 func TestARestatedPostingCountsAtItsLatestValue(t *testing.T) {
-	g := pendingAt(t, 1012.34)
-	posted(t, g, "I1", event.CostInterestReceived, 10, 30)
-	restated(t, g, "I1", "1", event.CostInterestReceived, 12.34, 30)
-	flexRead(t, g, "20250305", at.Add(36*time.Hour))
-	next := reconcileWith(t, g, "reconciliation:2", day(2, 1012.34))
-	if len(next.Settled) != 1 || next.Settled[0].Result.Classification != event.ReconciliationExplained || next.Result.Classification != event.ReconciliationExplained {
-		t.Fatalf("got %s, settled %+v", next.Result.Classification, next.Settled)
-	}
-	if g.State() != risklimit.StateNormal {
-		t.Errorf("the account is %s", g.State())
+	for _, tx := range []string{"I1", "restated:7", "T:restated"} {
+		t.Run(tx, func(t *testing.T) {
+			g := pendingAt(t, 1012.34)
+			posted(t, g, tx, event.CostInterestReceived, 10, 30)
+			restated(t, g, tx, "1", event.CostInterestReceived, 12.34, 30)
+			flexRead(t, g, "20250305", at.Add(36*time.Hour))
+			next := reconcileWith(t, g, "reconciliation:2", day(2, 1012.34))
+			if len(next.Settled) != 1 || next.Settled[0].Result.Classification != event.ReconciliationExplained || next.Result.Classification != event.ReconciliationExplained {
+				t.Fatalf("got %s, settled %+v", next.Result.Classification, next.Settled)
+			}
+			if cash := next.Settled[0].Result.Components[0]; cash.Residual != 0 || !slices.Equal(cash.Explanations, []string{"ibkr-flex:" + tx}) {
+				t.Errorf("want one posting at its corrected amount under its own ID, got %+v", cash)
+			}
+			if g.State() != risklimit.StateNormal {
+				t.Errorf("the account is %s", g.State())
+			}
+		})
 	}
 }
 

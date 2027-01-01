@@ -105,44 +105,10 @@ const (
 	FlexCostRestatedNote = "restated: was "
 )
 
-// FlexCostID splits a costs ledger record's ID into the cost's own ID
-// (FlexLedgerIDPrefix and IBKR's nonempty transaction ID) and its
-// restatement's number, 0 for the cost's first record. The first mark in id
-// starts the restatement. ok is false when id has no prefix or nothing after
-// it, when that mark starts at or before the prefix's end (an empty
-// transaction's restatement, "ibkr-flex::restated:1", or a mark overlapping
-// the prefix's colon, "ibkr-flex:restated:1"), or when the restatement is not
-// a positive number without padding. ValidateRecord would refuse each such
-// ID even if it were split at the mark: "ibkr-flex" is not the prefix and a
-// transaction ID, and "ibkr-flex:" matches only an empty transaction ID,
-// which the schema refuses. So the IDs a costs ledger record is accepted
-// under are unchanged: account.cost is live, and a build under the same
-// rules version must read each recorded cost as the last did (ADR 0016).
-func FlexCostID(id string) (base string, restatement int, ok bool) {
-	if !strings.HasPrefix(id, FlexLedgerIDPrefix) || len(id) == len(FlexLedgerIDPrefix) {
-		return "", 0, false
-	}
-	i := strings.Index(id, FlexCostRestated)
-	if i < 0 {
-		return id, 0, true
-	}
-	if i <= len(FlexLedgerIDPrefix) {
-		return "", 0, false
-	}
-	n, err := strconv.Atoi(id[i+len(FlexCostRestated):])
-	if err != nil || n < 1 || strconv.Itoa(n) != id[i+len(FlexCostRestated):] {
-		return "", 0, false
-	}
-	return id[:i], n, true
-}
-
-// flexRecordRevision returns a dividend record's revision: 0 when id is
-// FlexLedgerIDPrefix and the whole transaction ID, n when it is that and
-// FlexCostRestated with n, a positive integer without padding. ok is false
-// for an empty or padded transaction, one holding the mark, or any other
-// suffix. Binding the whole transaction lets it start with "restated:" or
-// end in ":restated" (ADR 0019, "signed Flex dividend postings"); costs keep
-// FlexCostID's reading (ADR 0016).
+// flexRecordRevision binds a cost or dividend record to the whole transaction
+// ID before reading its optional restatement (ADR 0019, "signed Flex dividend
+// postings"). Only a mark entirely inside the transaction ID is reserved,
+// so the ID may start with "restated:" or end in ":restated".
 func flexRecordRevision(id, transactionID string) (int, bool) {
 	if transactionID == "" || strings.TrimFunc(transactionID, flexStrips) != transactionID || strings.Contains(transactionID, FlexCostRestated) {
 		return 0, false
@@ -165,18 +131,29 @@ func flexRecordRevision(id, transactionID string) (int, bool) {
 	return n, true
 }
 
-// ValidateRecord checks the cost as the costs ledger record id holds it:
-// id is the posting's own ledger ID, or a restatement of it (FlexCostID),
-// and the payload is valid at CostSchemaVersion, except that a restatement
-// may state an amount of 0, a reversal of the earlier amount.
+// ValidateRecord checks the cost and its ledger ID under the same rules
+// as FlexCostID (ADR 0019).
 func (p CostPayload) ValidateRecord(id string) error {
-	base, restatement, ok := FlexCostID(id)
-	if !ok || base != FlexLedgerIDPrefix+p.TransactionID {
-		return fmt.Errorf("invalid cost payload: record ID %q is not %s and transaction ID %q, or a restatement of it", id, FlexLedgerIDPrefix, p.TransactionID)
+	_, _, err := FlexCostID(id, p)
+	return err
+}
+
+// FlexCostID validates a costs ledger record and returns its base ID and
+// restatement number, 0 for the original. A restatement appends
+// FlexCostRestated and a positive decimal integer that fits in an int, with
+// no sign or leading zeros. Only a restatement may reverse the cost with
+// amount 0 (ADR 0019, amended 2026-12-04). The accepted set of recorded
+// costs is fixed for a rules version (ADR 0016).
+func FlexCostID(id string, p CostPayload) (base string, restatement int, err error) {
+	restatement, ok := flexRecordRevision(id, p.TransactionID)
+	if !ok {
+		return "", 0, fmt.Errorf("invalid cost payload: record ID %q is not %s and transaction ID %q, or a restatement of it", id, FlexLedgerIDPrefix, p.TransactionID)
 	}
-	checked := p
-	if restatement > 0 && checked.Amount == 0 {
-		checked.Amount = 1
+	if restatement > 0 && p.Amount == 0 {
+		p.Amount = 1
 	}
-	return checked.ValidateSchema(CostSchemaVersion)
+	if err := p.ValidateSchema(CostSchemaVersion); err != nil {
+		return "", 0, err
+	}
+	return FlexLedgerIDPrefix + p.TransactionID, restatement, nil
 }

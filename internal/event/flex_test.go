@@ -476,8 +476,8 @@ func TestACostRecordIsCheckedAgainstItsLedgerID(t *testing.T) {
 			t.Errorf("%s: %s validated", tc.name, tc.id)
 		}
 	}
-	base, n, ok := event.FlexCostID("ibkr-flex:C1:restated:2")
-	if !ok || base != "ibkr-flex:C1" || n != 2 {
-		t.Errorf("FlexCostID = %q %d %v", base, n, ok)
+	base, n, err := event.FlexCostID("ibkr-flex:C1:restated:2", p)
+	if err != nil || base != "ibkr-flex:C1" || n != 2 {
+		t.Errorf("FlexCostID = %q %d %v", base, n, err)
 	}
 }
