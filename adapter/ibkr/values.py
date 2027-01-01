@@ -1,4 +1,5 @@
 """Exact decimal reading of the numbers IBKR reports (ADR 0019: no binary-float money)."""
+import re
 import sys
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation, Overflow
 
@@ -9,6 +10,7 @@ _UNSET_FLOAT = float(UNSET_FIGURE)
 # Enough digits to hold any figure below UNSET_FIGURE to the cent, exactly.
 _CENTS_CONTEXT = Context(prec=320, rounding=ROUND_HALF_UP)
 _CENT = Decimal("0.01")
+_BROKER_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 def is_unset_figure(value):
@@ -41,9 +43,10 @@ def to_decimal(value, what):
     """Return value as a finite Decimal, or raise ValueError naming what.
 
     IBKR delivers account values as strings, quantities as Decimal, and prices
-    as Python floats. A float is read through repr, its shortest round-trip
-    form, so 101.25 becomes Decimal("101.25") and not the binary expansion.
-    Booleans, NaN and infinities are refused rather than coerced.
+    as Python floats. For exact decimal handling (ADR 0019), a float is read
+    through repr, its shortest round-trip form, so 101.25 becomes Decimal("101.25").
+    The adapter accepts only ASCII decimal text without whitespace or digit
+    separators. Booleans, NaN and infinities are refused rather than coerced.
     """
     if isinstance(value, bool) or value is None:
         raise ValueError("{} is not a number: {!r}".format(what, value))
@@ -54,8 +57,12 @@ def to_decimal(value, what):
     elif isinstance(value, float):
         result = Decimal(repr(value))
     elif isinstance(value, str):
+        if not _BROKER_NUMBER.fullmatch(value):
+            if re.fullmatch(r"[+-]?(?:inf(?:inity)?|s?nan[0-9]*)", value, re.ASCII | re.IGNORECASE):
+                raise ValueError("{} is not finite: {!r}".format(what, value))
+            raise ValueError("{} is not a number: {!r}".format(what, value))
         try:
-            result = Decimal(value.strip())
+            result = Decimal(value)
         except InvalidOperation:
             raise ValueError("{} is not a number: {!r}".format(what, value)) from None
     else:

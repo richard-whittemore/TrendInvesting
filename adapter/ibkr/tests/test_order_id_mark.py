@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import order_id_mark
+from handover_message import assert_handover_message
 from order_id_mark import MARK_SUFFIX, OrderIDMark, OrderIDMarkInvalid, OrderIDNotSaved
 from relay import HandoverStalled, HandoverUnconfirmed, resolve
 from sender import MAX_ORDER_ID, PaperSender, SendRefused, make_sender
@@ -152,9 +153,9 @@ class MarkTests(unittest.TestCase):
                 self.assertIsInstance(stopped.exception, HandoverUnconfirmed)
                 self.assertIs(stopped.exception.handed_over, False)
                 text = str(stopped.exception)
-                for said in (self.path, "No space left on device", "tag-1", "nothing was handed to IB Gateway",
-                             "may or may not"):
+                for said in (self.path, "No space left on device", "tag-1", "may or may not"):
                     self.assertIn(said, text)
+                assert_handover_message(self, text, "tag-1")
 
     def test_a_journalled_id_that_cannot_be_saved_refuses_the_start(self):
         mark = self.loaded()

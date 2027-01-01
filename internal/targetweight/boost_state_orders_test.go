@@ -1134,7 +1134,70 @@ func laterDecisions(t *testing.T, r *laterRun, s *StateResult, reuse string) []e
 	return d
 }
 
+// A refused market input still needs the right source before its state
+// can advance delivery (ADR 0030 §§1–3, docs/manual/engine.md,
+// "Account state in tests").
+func failForeignMarketInput(t *testing.T, r *laterRun, in event.Envelope, refusal, sourceError string) {
+	t.Helper()
+	in.Source = "other"
+	failOrder(t, r, in, sourceError, nil)
+	if r.cause == nil || !strings.Contains(r.cause.Error(), refusal) || len(r.prefix) != 0 {
+		t.Fatalf("want handler refusal %q without decisions, got %v and %d decisions", refusal, r.cause, len(r.prefix))
+	}
+}
+
+func TestBoostOrderMarkRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release bool
+		resume  bool
+	}{
+		{"fresh", false, false},
+		{"resumed", false, true},
+		{"after_release", true, false},
+		{"after_release_resumed", true, true},
+	} {
+		t.Run("foreign_source/"+tc.name, func(t *testing.T) {
+			r := paperBuy.start(t)
+			in := orderMark(t, r) // Same as-of as the accepted mark.
+			in.ID, in.Sequence = "mark:2", 6
+			if tc.release {
+				paperBuy.commit(t, r)
+				in.Sequence = 7
+			}
+			if tc.resume {
+				r = paperBuy.resume(t, r.log.Bytes())
+			}
+			failForeignMarketInput(t, r, in, "does not follow the last", "the Boost mark source must be the configured adapter")
+		})
+	}
+}
+
 func TestBoostOrderMarketInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, refusal, sourceError string
+		release                          bool
+	}{
+		{"second_bar", "second_bar", "a second bar for SPY", "the Boost bar source must be marketdata", false},
+		{"stale_bar", "second_bar", "does not follow the last session", "the Boost bar source must be marketdata", true},
+		{"duplicate_close", "session", "does not follow the last", "the Boost session source must be marketdata", true},
+	} {
+		t.Run("refused_foreign_source/"+tc.name, func(t *testing.T) {
+			r := paperBuy.start(t)
+			in := laterInput(t, r.Handler, tc.kind)
+			in.Sequence = 6
+			if tc.release {
+				paperBuy.commit(t, r)
+				in.Sequence = 7
+			}
+			if tc.kind == "session" {
+				in.ID = "session:again"
+			}
+			resumed := paperBuy.resume(t, r.log.Bytes())
+			t.Run("fresh", func(t *testing.T) { failForeignMarketInput(t, r, in, tc.refusal, tc.sourceError) })
+			t.Run("resumed", func(t *testing.T) { failForeignMarketInput(t, resumed, in, tc.refusal, tc.sourceError) })
+		})
+	}
 	t.Run("dry_opening_source", func(t *testing.T) {
 		h, w := boostOpening(t, false)
 		in := boostOpeningBar(t, h, "SPY")

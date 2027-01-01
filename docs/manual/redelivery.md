@@ -114,10 +114,27 @@ Re-delivery closes that gap:
   when it names the input and the run it was made in: one an earlier
   build recorded without its input or its run is never evidence, so its
   order is listed not settled with that reason and its sale stays
-  attempted (check IBKR and sell by hand if the sale is still needed). A retirement of it still queued for the ended run's engine
-  does not stop it being settled: it is struck off. For each order a committed
-  reply released to be sent that the adapter's records show never sent, it
-  writes one settlement line to `PENDING_FILE.never-sent`: the log, the
+  attempted (check IBKR and sell by hand if the sale is still needed).
+
+  The command checks every outbox entry named or typed as a retirement.
+  Its entry ID must name the same order as its payload and the engine
+  must read the ID unchanged. Both timestamps must give valid New York
+  dates. If a retirement to be removed names an input after the order ID,
+  it must name the exact input that released the order in the ended log.
+  A mismatch or any malformed retirement stops the whole command before
+  it records a decision, creates or withdraws a settlement, changes a mark
+  or removes a queued entry. Leave the adapter stopped and the files intact.
+  Have a person check IBKR and the saved records before retrying.
+
+  After such a stop, lines already in `PENDING_FILE.never-sent` stay as
+  they were. A line for an order you have since marked sent is not
+  withdrawn until the command completes, so **do not approve
+  a fresh run with `-never-sent` from that file until a person has checked
+  each line against IBKR**.
+
+  When a committed reply released an order for sending and the adapter's
+  records show it was never sent, the command writes one settlement line
+  to `PENDING_FILE.never-sent`. The line includes the log, the
   run, the input that released it, the adapter's evidence (`unmarked`,
   `refused` or `never-sent`) and the retirement it amounts to, retired by
   you with your reason. It then marks the order never sent, so no adapter
@@ -156,6 +173,27 @@ Re-delivery closes that gap:
   a reason. A damaged line in the decisions file refuses it naming the
   line; do not edit the file.
 
+  **Which reports count.** The command checks the ended log and the
+  lifecycle reports and fills recorded and still queued when it takes
+  the outbox lock. It makes no IBKR query. A writer waiting behind the
+  command records too late for this pass, even if the trade happened
+  earlier. Each retry checks the evidence again. A matching report
+  defeats a never-sent claim even for an earlier input whose marks
+  were cleared. The command withdraws any such line for this log,
+  preserves the decisions, marks, report and queued retirements for that
+  order, and judges other orders separately. If the order has no hand-over
+  mark, even after an interrupted settlement, `--sent` cannot resolve it.
+  Leave the adapter stopped and have a person check IBKR and the saved
+  records. Never add a mark by hand.
+
+  The command takes three locks in order. It takes `PENDING_FILE.lock`
+  exclusively and shares the instance's `engine.lock`, both without
+  waiting. It then takes `PENDING_FILE.outbox.lock` exclusively, waiting
+  for a writer to finish. It holds all three from the first queue read
+  through classification, the final engine check, the decisions, the
+  settlement file, the marks and the removal of queued retirements.
+  It releases them in reverse order, including on refusal.
+
   The engine locks `engine.lock` in its state folder (the folder of its
   `-log`, `/var/lib/trend-investing/engines/<instance>/` on the server)
   for as long as it runs, even when it resumes into a newer log.
@@ -182,7 +220,13 @@ Re-delivery closes that gap:
   old file. Neither approval nor the next engine start proves the file
   was never replaced.
 
-  The command writes the file whole each time (a temporary file renamed
+  An [outbox lock failure](#who-runs-the-commands) also leaves every
+  applicable line in force. Do not approve a fresh run until the cause
+  and the evidence have been checked. A later write failure can leave
+  some steps complete. Each file is replaced separately. Check the
+  files before retrying, even if the error mentions a failed sync.
+
+  The command writes the settlement file whole each time (a temporary file renamed
   over it), so a stop never leaves half a line. A file left with a torn
   last line (a write cut short, by a power loss under an earlier build) is
   repaired by running the command again: it drops that line, prints
@@ -200,7 +244,8 @@ Re-delivery closes that gap:
   it only once you have found the order there.
 
   If you find an order it settled at IBKR (open, cancelled or traded), it
-  was sent. With the adapter stopped, mark it sent with
+  was sent. If the order is marked `never-sent` or `at-broker`, keep the
+  adapter stopped and mark it sent with
   `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR shows"`.
   Then run `settle-ended-run` again, which
   now refuses that order and withdraws its line (it prints "settlement
@@ -209,8 +254,8 @@ Re-delivery closes that gap:
   every start, removing any retirement of it still queued), then records
   your finding, strikes off any retirement of the order still queued, and
   marks it sent last; if it stops part way (it prints a refusal or an
-  error), run the same `--sent` again before anything else: it finishes
-  what the stop left and records your finding only once.
+  error), investigate the stop first. Once it is safe, repeat the same
+  `--sent` to finish what the stop left. It records your finding only once.
   Then
   approve with `operator approve ... -never-sent PENDING_FILE.never-sent`
   (or without `-never-sent` when the command says no order is settled): the
@@ -244,14 +289,20 @@ Re-delivery closes that gap:
   Otherwise the adapter stops with "outbox ... is no market-data copy,
   kept unsent".
 
+  The adapter recomputes the hash of the queued envelope's payload in
+  the key order it would send. If the payload cannot be encoded or its
+  hash is missing, malformed or wrong, the adapter stops with "outbox ...
+  fails its payload hash, kept unsent". It checks the verified hash and
+  decoded payload against every settlement. It cannot recompute the
+  original hash from the settled copy because storage sorts the keys.
+
   Five top-level fields may differ. Both envelopes must give nonempty
   text for `correlation_id`, `recorded_at`, `configuration_hash` and
   `strategy_version`, and an integer for `sequence` (a boolean fails).
   The rest must match as decoded JSON, including field names, value types,
-  the entire payload and the stored `payload_hash`. The adapter compares
-  the two hashes here without recomputing them. A missing or malformed
-  run or send field or any other difference stops the adapter with "outbox ...
-  differs from .run-ended, kept unsent".
+  the entire payload and the stored `payload_hash`. A missing or malformed
+  run or send field, a different settled hash or any other difference
+  stops the adapter with "outbox ... differs from .run-ended, kept unsent".
 
   An unchanged repeat is struck off unsent even under a new configuration
   or rules version. A corrected close, a different instrument list or a
@@ -326,6 +377,33 @@ the lock, it checks that the lock path still names the file it locked.
 If the lock disappeared or changed, the command releases it and refuses.
 Keep the adapter stopped and check the adapter's folder. Never remove
 the lock file.
+
+**An outbox lock failure.** Every writer opens `PENDING_FILE.outbox.lock`
+without following a symbolic link or waiting on a FIFO. The writer can
+create an absent outbox lock and leave it in place even on refusal.
+The lock must be a regular file with one hard link, distinct from the
+pending lock the writer holds and, for ended-run settlement, the engine
+lock. After taking the lock the writer
+checks that the path still names the same single file. A change before
+opening or after verification can escape detection. **Never remove or
+replace any lock.** Leave the adapter stopped and all files intact. Have
+the developer investigate the named path and failed step before retrying,
+restarting or approving a fresh run. Check IBKR and the saved records.
+Never bypass the lock or edit the queue.
+
+- `settle-ended-run` creates or withdraws no settlement on this failure.
+  `retire` stops before recording the retirement. A failure to take the
+  lock for a set-aside copy stops `resolve --run-ended` before its new record.
+- If `resolve --sent` cannot lock the queue to remove retirements, the
+  `at-broker` mark and your sent finding stand. The retirements remain
+  queued and the final sent mark is still due.
+- If `resolve --run-ended` cannot lock the queue for the removal, the
+  `.run-ended` record and any set-aside copies stand. The command prints
+  the masked notices, leaves the entries queued and keeps the pending
+  input. For a pending status report or fill, [stop for a person](#an-interrupted-report-settlement).
+  For other inputs, after investigation repeat the same command with
+  unchanged evidence. It checks the input and listed copies, repeats the
+  notices and finishes without duplicating a line or copy.
 
 Every `resolve` decision, `resolve --run-ended`, `retire` and
 `settle-ended-run` check the run record (`PENDING_FILE.run`) under the
@@ -970,6 +1048,7 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 | The adapter stops with "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent" | The next outbox entry or an input or outbox entry in `.run-ended` has an ID the engine would read differently. Even with no input pending, the adapter stops before comparing IDs and leaves the chosen entry in the outbox unsent. Earlier work in the same drain still stands. | If the message says a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit none of the files it names and give the message to the developer. |
 | The adapter stops with "outbox ... differs from .run-ended, kept unsent" | The chosen ordinary or batch entry fails the source or field checks above, or a stream copy has a missing or malformed run or send field or differs elsewhere in the envelope. The adapter neither strikes, records nor sends that entry. Earlier work in the same drain stands, including a pending input asked for again and any broker action it caused. Choosing the same entry again repeats the stop, even after a restart. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
 | The adapter stops with "outbox ... is no market-data copy, kept unsent" | The chosen stream entry and the settled input under its ID do not both name `marketdata` and the same supported type and schema version. The entry stays queued and unsent. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
+| The adapter stops with "outbox ... fails its payload hash, kept unsent" | The queued stream envelope repeats a settled input ID, but its payload cannot be encoded or its own hash is missing, malformed or wrong. The adapter stops before removing or sending the entry. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
 | The adapter stops with "outbox ... differs from .run-ended (listed), kept unsent" | A settlement lists a different copy of the chosen entry under the same ID. The adapter keeps the entry unsent and leaves the outbox, pending file and settlement record as they were when it chose the entry. Earlier work stands. Choosing the same conflicting entry again repeats the stop. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Do not edit the files or run `resolve --run-ended` again. Give the developer the message to compare the two copies with the engine's logs. |
 | The adapter stops with "the staged batch ... cannot be read: line N disagrees with the outbox copy of ..." | A stop left a batch's inputs both in the outbox and in its staged file, and the two copies of one input differ. The adapter cannot tell which is right, so it strikes nothing off the outbox and sends nothing more of the batch. | Leave the adapter stopped and both files as they are; never edit either. Give the message to the developer, who restores the staged file and its delivery record from backup ([market data](market-data.md), "What happens to the file"). |
 | The adapter stops with "was being handed to the broker when the adapter stopped" | The adapter stopped while sending that order, and IBKR shows it neither open nor executed (the order may have been taken and cancelled, or never arrived). It will not guess: it does not send that order again, or anything else, until you settle it. | Before any command, [check IBKR first](../runbooks/first-paper-order.md#d2-the-program-stopped-while-sending). Match `orderRef` to the client order ID in open orders, executions and order history. If unsure, leave the adapter stopped and ask. Do not place it by hand. Leave the adapter stopped (the command refuses with "stop it first" while the adapter runs), and settle the order with the adapter's resolve command; never edit the `.handover` file by hand (the adapter refuses any value in it it does not know and stops again). On the server, run `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR showed"`, or `--resend` in place of `--sent`. `PENDING_FILE` is the adapter's pending file (not the `.handover` file next to it). Choose: **`--sent`** if IBKR shows the order at all (working, filled or cancelled): it is never sent again. **`--resend`** only if the order's session is today (the input's recorded New York date if first recorded no later than the next NYSE session after its close, otherwise its close's New York date; both times must be readable, as [paper trading](paper-trading.md), "A paper day", specifies; for an order a fill or a cancel released, such as a momentum rebalance's buys, the session of the order that report was on, so add `--journal ENGINE_LOG`, the running engine's durable log, from which the command reads it, and without which it refuses: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept") and IBKR has no trace of it today (open orders, cancelled orders and today's trades): the adapter sends it again at its **original limit**, whatever the price has done since. Start the adapter the same day, more than 5 minutes before the session's close (from then on the adapter retires the order as session over instead of sending it: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"): the permission is dated, and an adapter started on a later day does not send the order but stops with "was allowed to be sent again on", and the order needs settling again, after checking IBKR's history for every day since: by `--not-handed-over` if IBKR shows no trace and `PENDING_FILE.not-handed-over` names the order, otherwise by `--sent`. If, after choosing `--resend`, you find the order at IBKR after all (for example the audit trail shows it accepted and then cancelled), withdraw the permission before starting the adapter: run the same command with `--sent`. That is the only change the command accepts for an order already allowed to be sent again; a second `--resend` is refused. The command refuses `--resend` for an order from an earlier session, because one that filled or was cancelled on an earlier day no longer shows in today's lists: check IBKR's order and trade history for every day since the order was committed (an Account Management activity statement or the audit trail), then mark it `--sent`, or `--not-handed-over` if IBKR shows no trace and `PENDING_FILE.not-handed-over` names the order. If IBKR shows no trace, or shows the order cancelled or expired, the engine still waits for the order, whichever of these you used, and does not plan it again by itself: follow "The engine side of an order IBKR will never report on" in the [IBKR adapter](ibkr-adapter.md#the-engine-side-of-an-order-ibkr-will-never-report-on) chapter. The command also refuses a client order ID the record does not hold or does not mark `"handing-over"` or `"resend:"` and a date (the adapter marks an order `"sent"` when it hands it over or finds it at IBKR, and no decision is needed or can undo that mark), so a typo naming any other order changes nothing; it keeps each decision, its reason, the time (UTC) and the session date it was judged against in the file ending `.handover.decisions`. A third decision, **`--never-sent`**, is only for the order the adapter is refusing before it wrote "about to send" and always will; it is refused for any order the record marks and for any order but the one the adapter recorded it is refusing (the command names that one). An order whose day is over is retired by the adapter itself, and one IBKR can never accept as it stands is retired with `relay.py retire` ([operator](operator.md), "Retiring an order the adapter can never send"), which also tells the engine; `--never-sent` tells the engine nothing, so it is refused for an order IBKR can never accept, whose only settlement is `retire`; keep it for a refusal neither covers. See [paper trading](paper-trading.md), "What can go wrong", for when to use it and the engine-side clearance that follows. A fourth, **`--not-handed-over`**, is only for an order the adapter stopped on **before** placeOrder ("so nothing was handed to IB Gateway": the socket had closed, the clock check no longer held, or the order's number could not be saved), which it records in `PENDING_FILE.not-handed-over`: after IBKR's order history shows no order under its client order ID, it settles that order as never sent on any day, where `--resend` is accepted only in the order's own session. It is refused for any other order, including one stopped mid-send. See [paper trading](paper-trading.md), the row "IB Gateway closed the connection as an order went out". Leave the pending file alone, and do not edit the engine's log: the log is the record of what the engine committed, and the adapter asks for the waiting input's committed reply again on restart. Then start the adapter. |

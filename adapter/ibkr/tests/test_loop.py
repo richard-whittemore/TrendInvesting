@@ -5560,7 +5560,7 @@ class LoopTests(unittest.TestCase):
         with (mock.patch.object(relay_module.os, "open", opening),
               mock.patch.object(relay_module.os, "fstat", inspecting),
               mock.patch.object(relay_module.fcntl, "flock", locking),
-              mock.patch.object(Outbox, "strike_all", autospec=True, side_effect=Outbox.strike_all) as strike):
+              mock.patch.object(Outbox, "_strike_locked", autospec=True, side_effect=Outbox._strike_locked) as strike):
             yield attempts, io_error
 
         for fd in fds:
@@ -5578,7 +5578,7 @@ class LoopTests(unittest.TestCase):
             self.assertEqual(evidence(), before)
         else:
             strike.assert_called_once()
-            self.assertEqual(inspections, 3)
+            self.assertEqual(inspections, 4)
         if isinstance(fail_at, int):
             self.assertEqual(inspections, fail_at)
         self.assertEqual(flocks, [fcntl.LOCK_SH | fcntl.LOCK_NB] if expect_flock else [])
@@ -5674,7 +5674,9 @@ class LoopTests(unittest.TestCase):
                 classify.assert_called_once()
 
     def test_settle_ended_run_refuses_and_closes_the_engine_lock_on_every_error(self):
-        for fail_at in (1, 2, 3, "flock", None):
+        # Inspection 3 is the outbox's alias check. Inspection 4 is
+        # the engine's check just before writing (ADR 0019).
+        for fail_at in (1, 2, 4, "flock", None):
             with self.subTest(fail_at=fail_at):
                 pending = self.engine_lock_fixture()
                 diagnostic = "cannot be locked" if fail_at == "flock" else "cannot be inspected"

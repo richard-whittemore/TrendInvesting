@@ -18,7 +18,7 @@ import (
 
 var reportAt = refusalAt.Add(time.Second + 123456789*time.Nanosecond)
 
-const boostSellReportStop = "cannot state a venue report on a Boost sell until its reservation is stated (ADR 0030 §2)"
+const boostSellReportStop = "cannot state how an applied venue status changes a Boost sell reservation (ADR 0030 §2)"
 
 func TestBoostReportManual(t *testing.T) {
 	raw, err := os.ReadFile("../../docs/manual/engine.md")
@@ -29,7 +29,11 @@ func TestBoostReportManual(t *testing.T) {
 	if strings.Contains(manual, "a fill, a clearance, an applied retirement") {
 		t.Error("the manual still lists every Boost clearance as a construction failure")
 	}
-	for _, restriction := range []string{boostSellReportStop, "each refused status or clearance", "each applied status or clearance", "an undecided order released with `send=true`"} {
+	for _, restriction := range []string{
+		boostSellReportStop, "cannot state rejected Boost orders",
+		"each refused status or clearance", "each applied status or clearance",
+		"an undecided order released with `send=true`",
+	} {
 		if !strings.Contains(manual, restriction) {
 			t.Errorf("missing Boost report restriction %q", restriction)
 		}
@@ -261,12 +265,19 @@ func (s reportRun) check(t *testing.T, steps ...reportStep) {
 // retry, including when delivery has already advanced (ADR 0030 §§1, 4).
 func (s reportRun) fail(t *testing.T, in event.Envelope, want string, fault orderFault, swap *event.Envelope) {
 	t.Helper()
-	in.Sequence = s.next
-	retry, valid := s.resume(t), s.resume(t)
-	for _, r := range []*laterRun{s.r, retry.r} {
+	s.failWith(t, in, want, fault, func(r *laterRun) {
 		if swap != nil {
 			r.writer.inner = &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: *swap}}
 		}
+	})
+}
+
+func (s reportRun) failWith(t *testing.T, in event.Envelope, want string, fault orderFault, decorate func(*laterRun)) {
+	t.Helper()
+	in.Sequence = s.next
+	retry, valid := s.resume(t), s.resume(t)
+	for _, r := range []*laterRun{s.r, retry.r} {
+		decorate(r)
 		failOrder(t, r, in, want, fault)
 	}
 	if s.r.construction.Error() != retry.r.construction.Error() {
@@ -438,6 +449,45 @@ func (s reportRun) badCancel(t *testing.T, id string) reportStep {
 	o := s.order
 	o.Quantity--
 	return refusedStep(venueInput(t, s.r, o, id, "canceled", "A", reportAt), "was released as", false, o.ClientOrderID)
+}
+
+// Once the order is acknowledged, another submission leaves its history
+// unchanged. The writer must still detect a decorator that returns only
+// the second of two handler results in one call (ADR 0030 §§1, 4).
+func TestBoostDuplicateReportCalls(t *testing.T) {
+	for _, kind := range []string{"submitted_twice", "refused_then_applied", "applied_then_refused"} {
+		t.Run(kind, func(t *testing.T) {
+			s := beginReports(t, paperBuy)
+			ack := venueInput(t, s.r, s.order, "ack", "submitted", "A", reportAt)
+			s.apply(t, appliedStep(ack, s.order.ClientOrderID, firstAck(ack, "submitted")))
+
+			submitted := venueInput(t, s.r, s.order, "report", "submitted", "A", reportAt)
+			refused := s.badCancel(t, submitted.ID)
+			first, second := submitted, submitted
+			want := "applied Boost input evidence disagrees"
+			switch kind {
+			case "refused_then_applied":
+				first = refused.in
+			case "applied_then_refused":
+				second = refused.in
+				want = "refused Boost input evidence disagrees"
+			}
+			first.Sequence = s.next
+			s.failWith(t, second, want, nil, func(r *laterRun) {
+				r.writer.inner = &forgingHandler{Handler: r.Handler, apply: func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					out, err := r.Handler.Apply(ctx, first)
+					if kind == "refused_then_applied" {
+						if err == nil || !strings.Contains(err.Error(), refused.refusal) || len(out) != 1 {
+							t.Fatalf("expected refused first call, got %d decisions, %v", len(out), err)
+						}
+					} else if err != nil || len(out) != 0 {
+						t.Fatalf("expected applied first call, got %d decisions, %v", len(out), err)
+					}
+					return r.Apply(ctx, in)
+				}}
+			})
+		})
+	}
 }
 
 func (s reportRun) retire(t *testing.T) reportStep {

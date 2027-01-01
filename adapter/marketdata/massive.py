@@ -35,6 +35,8 @@ SPLITS = "/v3/reference/splits"
 log = logging.getLogger("marketdata")
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 MAX_PAGES = 300
+# Bound next_url length because the parse cache keeps recent URLs (manual, Market data, Recording).
+MAX_NEXT_URL_CHARS = 8192
 MAX_PAGED_BYTES = 256 * 1024 * 1024
 DOWNLOAD_SECONDS = 300
 
@@ -240,9 +242,12 @@ OPENER = urllib.request.build_opener(HostOnlyRedirect(_is_massive, "redirect off
 
 
 def _strip_key(url):
+    """Remove apiKey without re-encoding other query components, so a
+    validated next_url cannot grow (manual, Market data, Recording)."""
     parts = urllib.parse.urlsplit(url)
-    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k != "apiKey"]
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+    query = "&".join(component for component in parts.query.split("&")
+                     if urllib.parse.unquote_plus(component.partition("=")[0]) != "apiKey")
+    return urllib.parse.urlunsplit(parts._replace(query=query))
 
 
 def daily_path(ticker, first, last):
@@ -273,7 +278,7 @@ def _unique_fields(pairs):
 def _cursor(path, url):
     """A continuation stays on this endpoint and names one cursor (manual, Market data, Recording)."""
     invalid = MarketDataError("invalid next_url from {}".format(_endpoint(path)))
-    if (not isinstance(url, str) or not url.isascii() or not url.isprintable()
+    if (not isinstance(url, str) or len(url) > MAX_NEXT_URL_CHARS or not url.isascii() or not url.isprintable()
             or " " in url or "#" in url or re.search(r"%(?![0-9a-fA-F]{2})", url)):
         raise invalid
     try:

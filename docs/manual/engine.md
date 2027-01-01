@@ -1165,16 +1165,22 @@ group with one state. It names the preceding state in that run, repeats
 the full Boost strategy state and replaces only entries that changed
 (ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
 a later bar and a mark leave every replacement list empty unless an
-order's delivery changes. A second bar before the close keeps its
-original error and gets a state with no refusal mark or report. The next input links to that state.
+order's delivery changes.
+
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. A wrong source stops construction even if Boost refused the input.
+In that case the recorder reports both errors. It commits no group for
+that input and leaves earlier orders' delivery unchanged. With the right source,
+a second bar before the close keeps its original error and gets a state
+with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+Recorded bars and marks that Boost accepts must match the handler's
+values, including the mark's schema version.
+
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
 A quiet close with a SPY bar pending for its period must name SPY. A gap
 with neither SPY nor that bar stays quiet.
-Bars and closes must come from `marketdata` and marks from the configured
-adapter. The recorded bars and marks must match what the handler accepted,
-including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
@@ -1197,10 +1203,14 @@ unfilled, watched and awaiting a verdict. An exit sell also replaces
 and snapshot ID. The writer checks the contributor against the handler's
 release history and checks both its remaining quantity and the total
 reservation against the gate. The gate must still hold the sell as open,
-unlisted and without a venue order ID. An applied sell status stops
-construction with "cannot state a venue report on a Boost sell until its
-reservation is stated (ADR 0030 §2)". An empty later list leaves the
+unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
+
+If an applied sell status starts a rejection count, the writer's
+rejection-history check stops construction first with "cannot state
+rejected Boost orders". Otherwise, an applied sell status stops
+construction with "cannot state how an applied venue status changes a
+Boost sell reservation (ADR 0030 §2)".
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.
@@ -1342,16 +1352,28 @@ committed inputs, and a resumed run commits the next snapshot byte for
 byte as the uninterrupted one does.
 
 In tests, an applied reconciliation with Normal standing now reaches
-the book writer. It checks the run's adapter and reads the original
-`total_cash`, `currency` and `unreadable` members alongside the decoded
-input. It refuses rewritten text, other capitalizations of those keys,
-a malformed list, a readable amount outside USD and either sign of
-IBKR's unset marker. Both snapshot and reconciliation totals must
+the book writer. It checks the run's adapter and refuses a reconciliation
+input that names an account other than the one in the approval. It reads
+the original `total_cash`, `currency` and `unreadable` members alongside
+the decoded input. It refuses rewritten text, other capitalizations of
+those keys, a malformed list, a readable amount outside USD and either
+sign of IBKR's unset marker. Both snapshot and reconciliation totals must
 read back exactly, including a numeric value listed as unreadable.
-Even zero must have an exponent the adapter can read. Subtract the
-number of fractional digits from the written exponent. The result must
-be between `-1999999999999999997` and `999999999999999999`, inclusive,
-the limits of 64-bit CPython's `_decimal`. Signed zero keeps its sign.
+
+The writer checks both inputs' `total_cash` and the snapshot's
+`net_liquidation` and `settled_cash` (required in version 4, absent from
+version 3) before converting them, even in a refused snapshot. Each
+snapshot figure must read back exactly as its float, as the adapter's
+`exact_loads` requires. Each number must fit in 64 bytes. Even for zero, the written
+exponent minus the number of fractional digits must fall between
+`-1999999999999999997` and `999999999999999999`, inclusive. These are the
+limits of 64-bit CPython's `_decimal`, used by the adapter's
+`exact_loads`. Signed zero keeps its sign. Quantities and scales require
+integers and cannot carry exponents. An explicit null `quantity_scale`
+in either input, a refused snapshot included, stops the writer rather
+than reading as whole shares. With several unreadable figures, the
+error names the first of `net_liquidation`, `settled_cash` and
+`total_cash`, so the same input always gives the same error.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
@@ -1367,8 +1389,10 @@ the snapshot's, even if decoding erased it. Both books keep the snapshot's
 currency. A late reading for a superseded snapshot replaces neither book.
 
 The group must contain exactly one valid result for that account, input
-and reconciliation ID. Its decision ID and any supplied cause must match
-the input. The recorder supplies an absent cause after construction.
+and reconciliation ID. The writer refuses the reconciliation's own
+result if it repeats a key, even with different capitalization. Its
+decision ID and any supplied cause must match the input. The recorder
+supplies an absent cause after construction.
 A settlement, a holdings check for another input or an extra decision
 stops construction. The result must name the gate's anchor and agree
 on whether it compared cash. Only a cash comparison names the gate's
@@ -1378,11 +1402,13 @@ A match or explanation with cash stops before the cumulative update.
 A pending cash read stops before the pending update. Neither update is
 built yet. In direct tests a match without a cash comparison can complete
 only the `daily` pair. An explanation without cash may need a fill window
-the writer cannot state yet, so it stops. To keep a missing pair visible
-(ADR 0030 §2), the writer conservatively stops in either order. It stops
-if a refused snapshot follows a completed daily pair or if an older pair
-completes after the refusal. This holds even when the older pair's cash
-is unavailable or the refused snapshot has a readable mate.
+the writer cannot state yet, so it stops.
+
+The writer cannot state the latest refused snapshot's daily basis
+(ADR 0030 §2). It stops if a refused snapshot follows a completed daily
+pair or if an older pair completes while the refused snapshot is still
+the latest. This holds even when the older pair's cash is unavailable
+or the refused snapshot's reconciliation has arrived with readable cash.
 
 No applied reconciliation commits an account state in this test setup.
 After a build error the recorder fails, keeps the stamped prefix in

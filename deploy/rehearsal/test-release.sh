@@ -432,6 +432,11 @@ all_are() { # description build: every program in bin is that build's
 says() { grep -Fq -- "$2" "$work/out" || fail "$1 does not say '$2': $(cat "$work/out")"; }
 # tree_sums DIR: each file under DIR with its digest, sorted.
 tree_sums() { (cd "$1" && find . -type f | LC_ALL=C sort | while read -r f; do echo "$f $(sha "$f")"; done); }
+# Compare names, modes, inodes and contents so even replacing a record
+# with the same text shows up (docs/manual/server.md, "Release state").
+server_files() {
+  (cd "$TI_PREFIX" && { find . -exec ls -ldi {} + | awk '{print $1, $2, $NF}'; find . -type f -exec cksum {} +; } | sort)
+}
 # engine_set DIR: the engine-set record keep_engine writes last, for what DIR holds.
 engine_set() {
   local f
@@ -822,8 +827,8 @@ test -e "$TI_PREFIX/releases/.engine-before/pending" || fail "$what missed the i
 says "$what" "engine install: UNFINISHED"
 says "$what" "operator: WARNING: an --engine install did not finish"
 
-# The same-tag shortcut still needs a check after hashing, before it trusts
-# matching bytes (server.md, "If a release fails part way").
+# A same-tag engine install checks the entries again after hashing
+# (server.md, "If a release fails part way").
 what="BUILD became a link during the same-tag retry"
 expect "$what" 1 "$(LINK_BUILD=yes PATH=$work/during-hash:$PATH run --engine v1.0.0)"
 test -L "$TI_PREFIX/bin/BUILD" || fail "$what missed the injection"
@@ -836,7 +841,7 @@ snap_setup
 what="initial replaced during the same-tag retry"
 expect "$what" 1 "$(SWAP_INITIAL=yes PATH=$work/during-hash:$PATH run --engine v1.0.0)"
 test -d "$TI_PREFIX/original" || fail "$what missed the swap"
-says "$what" "$snap changed or could not be checked. Refusing to clear pending. The engine install is still unfinished. $owner_check"
+says "$what" "$snap changed or could not be checked. Nothing installed. The engine install is still unfinished. $owner_check"
 test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
 
 # A pending comparison must reach the operator warning and the lock even
@@ -1518,6 +1523,7 @@ expect "a plain rollback" 0 "$(run --rollback)"
 pair "a plain rollback" hand hand
 says "a plain rollback" "operator: WARNING: UNPROVED"
 expect "--engine of the tag already installed" 0 "$(run --engine v1.0.0)"
+says "--engine of the tag already installed" "the engine build and its operator were installed"
 pair "--engine of the tag already installed" v1.0.0 v1.0.0
 expect "status with the pair on the current build" 0 "$(run --status)"
 says "status with the pair on the current build" "operator: v1.0.0, in step with the engine"
@@ -1576,7 +1582,7 @@ pair "a failed plain release" hand hand
 run --engine v1.1.0 >/dev/null
 expect "--engine cut short at operator" nonzero "$(nonzero "$(FAKE_MV_FAIL=$TI_PREFIX/bin/operator run --engine v1.3.0)")"
 all_are "--engine cut short at operator" v1.1.0
-# An operator that differs does not let --engine say there is nothing to do.
+# Reinstalling the engine also replaces a mismatched operator (ADR 0027 §6).
 printf 'x\n' >>"$TI_PREFIX/bin/operator"
 expect "--engine of a tag whose operator alone differs" 0 "$(run --engine v1.1.0)"
 all_are "--engine of a tag whose operator alone differs" v1.1.0
@@ -1599,11 +1605,81 @@ older_install() { # TAG: what the older script left: TAG's operator on the hand 
   if test "$1" != v1.0.0; then run "$1" >/dev/null; fi
   cp "$work/rel/$1/operator" "$TI_PREFIX/bin/operator"
 }
+# Fail one inspection even when it emitted the expected value. Only a
+# proven mismatch rules out a source (server.md, "Installing by class").
+mkdir -p "$work/shim-source"
+cat >"$work/shim-source/cat" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "$FAIL_SOURCE" = BUILD && test "$1" = "$TI_PREFIX/bin/BUILD" && test ! -e "$FAKE_CTL_LOG.failed"; then
+  : >"$FAKE_CTL_LOG.failed"
+  exit 1
+fi
+exec cat "$@"
+SHIM
+cat >"$work/shim-source/tr" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "$FAIL_SOURCE" = stamp && [[ $1 = '\000'* ]] && test ! -e "$FAKE_CTL_LOG.failed"; then
+  : >"$FAKE_CTL_LOG.failed"
+  exit 1
+fi
+exec tr "$@"
+SHIM
+cat >"$work/shim-source/awk" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if [[ $1 = *'== "operator"'* ]] && test "$2" = "$TI_PREFIX/releases/initial/checksums.txt" && test ! -e "$FAKE_CTL_LOG.failed"; then
+  if test "$FAIL_SOURCE" = second && test ! -e "$FAKE_CTL_LOG.first"; then
+    : >"$FAKE_CTL_LOG.first"
+  elif [[ $FAIL_SOURCE = checksum || $FAIL_SOURCE = after-checksum || $FAIL_SOURCE = second ]]; then
+    if test "$FAIL_SOURCE" != checksum; then awk "$@" || exit 1; fi
+    : >"$FAKE_CTL_LOG.failed"
+    exit 2
+  fi
+fi
+exec awk "$@"
+SHIM
+chmod +x "$work/shim-source/"*
+for fault in BUILD stamp checksum; do
+  what="same tag after a failed $fault inspection"
+  if test "$fault" = BUILD; then
+    fresh_server
+    expect "$what setup" 0 "$(run --engine v1.0.0)"
+  else
+    older_install v1.0.0
+  fi
+  rm -f "$FAKE_CTL_LOG.failed"
+  expect "$what" 0 "$(FAIL_SOURCE=$fault PATH=$work/shim-source:$PATH run v1.0.0)"
+  test -f "$FAKE_CTL_LOG.failed" || fail "$what missed the inspection"
+  says "$what" "fetching v1.0.0"
+  if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
+done
+
+# Matching stamps cannot replace a failed byte check (server.md, "Installing a release").
+what="status with a failed operator checksum lookup and matching stamps"
+stamped operator altered hand-build
+rm -f "$FAKE_CTL_LOG.failed"
+expect "$what" 0 "$(FAIL_SOURCE=after-checksum PATH=$work/shim-source:$PATH run --status)"
+test -f "$FAKE_CTL_LOG.failed" || fail "$what missed the lookup"
+says "$what" "operator: WARNING: UNPROVED"
+
 older_install v1.0.0
 expect "status with operator out of step" 0 "$(run --status)"
 says "status with operator out of step" "operator: WARNING: v1.0.0's, but the engine is hand-build"
 expect "the same tag over an operator out of step" 0 "$(run v1.0.0)"
+says "the same tag over an operator out of step" "operator: changed"
 pair "the same tag over an operator out of step" hand hand
+# The previous build still supplies operator even once the pair matches
+# (docs/manual/server.md, "Installing by class").
+what="same tag with a matching operator from the previous build"
+: >"$work/ctl.log"
+expect "$what" 0 "$(run v1.0.0)"
+says "$what" "fetching v1.0.0"
+says "$what" "operator: unchanged"
+if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
+grep -q '^restart ti-dashboard' "$work/ctl.log" || fail "$what skipped the dashboard restart"
+pair "$what" hand hand
 older_install v1.0.0
 expect "a plain release over an operator out of step" 0 "$(run v1.1.0)"
 pair "a plain release over an operator out of step" hand hand
@@ -1619,13 +1695,24 @@ expect "status once the build of an operator out of step is pruned" 0 "$(run --s
 says "status once the build of an operator out of step is pruned" "operator: WARNING: UNPROVED"
 # The unfinished --engine install of an older script kept no operator: a kept
 # build with the engine gives it back, else the install says it may not match.
-for tag in v1.0.0 v1.1.0; do
-  older_install "$tag"
+older_pending() {
+  older_install "$1"
   mkdir -p "$TI_PREFIX/releases/.engine-before/initial"
   cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/releases/.engine-before/initial/"
   printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/releases/.engine-before/initial/checksums.txt"
   engine_set "$TI_PREFIX/releases/.engine-before/initial"
   : >"$TI_PREFIX/releases/.engine-before/pending"
+}
+what="recovery loses the operator source on the second lookup"
+older_pending v1.0.0
+rm -f "$FAKE_CTL_LOG.first" "$FAKE_CTL_LOG.failed"
+expect "$what" 1 "$(FAIL_SOURCE=second PATH=$work/shim-source:$PATH run --engine v1.2.0)"
+test -f "$FAKE_CTL_LOG.first" && test -f "$FAKE_CTL_LOG.failed" || fail "$what missed the second lookup"
+test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what cleared pending"
+says "$what" "ALERT: the engine, operator and BUILD could not be put back"
+
+for tag in v1.0.0 v1.1.0; do
+  older_pending "$tag"
   expect "a failed retry of an older unfinished install over $tag" nonzero "$(nonzero "$(run --engine v1.2.0)")"
   if test "$tag" = v1.0.0; then
     pair "a failed retry with the engine's build kept" hand hand
@@ -2099,6 +2186,39 @@ result_kept() {
     cmp -s "$work/rel/$1/$f" "$TI_PREFIX/releases/$1/$f" || fail "$1: $f was not kept as released"
   done
 }
+# A repeat with the engine's own operator still installs. A failed
+# comparison cannot rule that source out (server.md, Installing by class).
+what="same tag with a failed engine comparison"
+mkdir -p "$work/shim-cmp"
+cat >"$work/shim-cmp/cmp" <<'SHIM'
+#!/bin/bash
+if test "${2:-}" = "$TI_PREFIX/bin/ti-engine" && test "${3:-}" = "$TI_PREFIX/releases/v0.8.0/ti-engine" && test ! -e "$FAKE_CTL_LOG.cmp"; then
+  : >"$FAKE_CTL_LOG.cmp"
+  exit 2
+fi
+PATH=${PATH#*:}
+exec cmp "$@"
+SHIM
+chmod +x "$work/shim-cmp/cmp"
+cp "$work/rel/v1.0.0/operator" "$TI_PREFIX/bin/operator"
+expect "$what" 0 "$(PATH=$work/shim-cmp:$PATH run v0.8.0)"
+test -f "$work/ctl.log.cmp" || fail "$what missed the comparison"
+says "$what" "fetching v0.8.0"
+says "$what" "operator: changed"
+all_are "$what" v0.8.0
+
+# A partial download must not cost the current build its kept result
+# (docs/manual/server.md, "Installing a release").
+what="--auto-only repeat with an operator source and a failed replay download"
+mv "$work/rel/v0.8.0/shadow-replay.sha256" "$work/replay-sum"
+: >"$work/ctl.log"
+expect "$what" 0 "$(run --auto-only v0.8.0)"
+mv "$work/replay-sum" "$work/rel/v0.8.0/shadow-replay.sha256"
+says "$what" "fetching v0.8.0"
+says "$what" "operator: unchanged"
+if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
+grep -q '^restart ti-dashboard' "$work/ctl.log" || fail "$what skipped the dashboard restart"
+result_kept v0.8.0
 # refused_rollback WHAT REASON: --engine --rollback refuses for REASON with no
 # program, recorded build, window or service changed.
 refused_rollback() {
@@ -2574,6 +2694,32 @@ fi
 
 if section rollback; then
 
+# A failed inspection of a valid identity cannot substitute initial
+# (docs/manual/server.md, "Installing a build").
+mkdir -p "$work/shim-identity"
+cat >"$work/shim-identity/tr" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "$1" = -d && test "$2" = 'A-Za-z0-9._\n-' && test ! -e "$FAKE_CTL_LOG.identity"; then
+  tr "$@" || exit 1
+  : >"$FAKE_CTL_LOG.identity"
+  exit "$FAIL_TR"
+fi
+exec tr "$@"
+SHIM
+chmod +x "$work/shim-identity/tr"
+for code in 1 2; do
+  what="engine rollback after tr exited $code validating the hand build"
+  fresh_server
+  expect "$what setup" 0 "$(run --engine v1.0.0)"
+  rm -f "$FAKE_CTL_LOG.identity"
+  expect "$what" 1 "$(FAIL_TR=$code PATH=$work/shim-identity:$PATH run --engine --rollback)"
+  test -f "$FAKE_CTL_LOG.identity" || fail "$what missed the validation"
+  says "$what" "could not inspect $TI_PREFIX/releases/initial/BUILD for engine rollback"
+  expect "$what keeps current" v1.0.0 "$(state current)"
+  all_are "$what" v1.0.0
+done
+
 # Initial snapshots restore only valid one-line BUILD identities
 # (docs/manual/server.md, Installing a build).
 for identity in missing empty slash overlong nul trailing-nul extra-newline embedded-newline non-ascii valid no-newline boundary; do
@@ -2624,11 +2770,18 @@ grep -q "approved fresh run" "$work/out" || fail "the output does not require an
 grep -q "v1.0.0" "$work/out" || fail "the output does not name the new tag"
 grep -qi "changed" "$work/out" || fail "the output does not say what changed"
 
-# The same tag again changes nothing.
+# Even a matching engine needs the full install and shadow-replay check
+# (docs/manual/server.md, "Installing by class").
+what="same tag with --engine and a matching pair"
 : >"$work/ctl.log"
-expect "the same tag again succeeds" 0 "$(run --engine v1.0.0)"
-grep -qi "already" "$work/out" || fail "the repeat does not say it is already installed"
-if grep -q '^restart' "$work/ctl.log"; then fail "a repeat restarted the dashboard"; fi
+: >"$work/gh.log.verified"
+expect "$what" 0 "$(run --engine v1.0.0)"
+if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
+says "$what" "the engine build and its operator were installed"
+grep -qx 'verify shadow-replay.txt' "$work/gh.log.verified" || fail "$what skipped verification of the replay result"
+grep -q '^restart ti-dashboard' "$work/ctl.log" || fail "$what skipped the dashboard restart"
+all_are "$what" v1.0.0
+expect "$what keeps the previous build" initial "$(state previous)"
 
 # --unverified (the rehearsal container only): installs without gh, warning
 # loudly that the attestation was not checked.
@@ -3921,6 +4074,114 @@ old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 
 if section classes; then
 
+# Refusal before a download preserves even earlier scratch and pending
+# (docs/manual/server.md, "Installing by class").
+refuse_repeat() {
+  local label=$1 reason=$2
+  shift 2
+  mkdir -p "$TI_PREFIX/releases/.staging"
+  echo partial >"$TI_PREFIX/releases/.staging/ti-reporter"
+  server_files >"$work/before"
+  : >"$work/curl.log"
+  : >"$work/ctl.log"
+  expect "$label" 1 "$(RELEASE_TIMEOUT=90 run "$@")"
+  says "$label" "$reason"
+  if grep -Fq "nothing to do" "$work/out"; then fail "$label skipped the install"; fi
+  test ! -s "$work/curl.log" || fail "$label fetched the release"
+  if grep -Eq '^(MAINT start|restart)' "$work/ctl.log"; then fail "$label started the install"; fi
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "$label changed the server"
+}
+
+fresh_server
+expect "prepare a tag without an operator source" 0 "$(run v1.0.0)"
+mkdir -p "$TI_PREFIX/releases/.engine-before"
+: >"$TI_PREFIX/releases/.engine-before/pending"
+for p in ti-reporter ti-gateway-heal; do
+  file=$TI_PREFIX/bin/$p
+  for damage in link 0644 directory-link directory fifo changed-0644; do
+    if test "$p" = ti-gateway-heal && test "$damage" != link && test "$damage" != 0644; then continue; fi
+    mv "$file" "$file.target"
+    why="is not a regular file or could not be read"
+    case $damage in
+      link) ln -s "$file.target" "$file"; why="is a symbolic link" ;;
+      directory-link) ln -s "$work" "$file"; why="is a symbolic link" ;;
+      directory) mkdir "$file" ;;
+      fifo) mkfifo "$file" ;;
+      0644|changed-0644)
+        cp "$file.target" "$file"
+        if test "$damage" = changed-0644; then echo changed >>"$file"; fi
+        chmod 0644 "$file"; why="has mode 0644, not 0755" ;;
+    esac
+    what="same tag over $p with $damage"
+    refuse_repeat "$what" "$file $why" v1.0.0
+    case $damage in
+      directory|fifo) says "$what" "Check the entry" ;;
+      *) says "$what" "install -T -m 0755 $TI_PREFIX/releases/v1.0.0/$p $file" ;;
+    esac
+    if test "$p" = ti-gateway-heal; then
+      expect "--auto-only leaves $p with $damage" 0 "$(run --auto-only v1.0.0)"
+      says "--auto-only leaves $p with $damage" "already installed; nothing to do"
+    fi
+    if test "$damage" = directory; then rmdir "$file"; else rm "$file"; fi
+    mv "$file.target" "$file"
+  done
+done
+
+# A failed read cannot authorize the shortcut even when it printed the
+# expected digest or tag. Allow check_dir's first checksum read to succeed
+# (docs/manual/server.md, "Installing by class").
+mkdir -p "$work/shim-read"
+cat >"$work/shim-read/awk" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+awk "$@" || exit 1
+if test "${2:-}" = f=ti-reporter && test "${4:-}" = "$TI_PREFIX/releases/v1.0.0/$FAIL_READ"; then
+  test "$FAIL_READ" = checksums.txt && test ! -e "$FAKE_CTL_LOG.first-read" || exit 2
+  : >"$FAKE_CTL_LOG.first-read"
+fi
+SHIM
+cat >"$work/shim-read/python3" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "${4:-}" = "$TI_PREFIX/bin/ti-reporter" && test "${6:-}" = program; then
+  case $FAIL_READ in
+    program) exit 2 ;;
+    after-digest) python3 "$@"; exit 2 ;;
+  esac
+fi
+# Allow preflight and check_tags, then fail the shortcut's lookup.
+if test "$FAIL_READ" = presence && test "${4:-}" = "$TI_PREFIX/releases/v1.0.0/.tags"; then
+  echo lookup >>"$FAKE_CTL_LOG.lookups"
+  if test "$(wc -l <"$FAKE_CTL_LOG.lookups")" -gt 2; then exit 2; fi
+fi
+exec python3 "$@"
+SHIM
+chmod +x "$work/shim-read/"*
+for record in checksums.txt .tags program after-digest presence; do
+  what="same tag with a failed read of $record"
+  case $record in
+    program|after-digest) why="$TI_PREFIX/bin/ti-reporter is not a regular file or could not be read" ;;
+    presence)
+      # The held-back tag differs even though the installed bytes match.
+      saved=$TI_PREFIX/releases/v1.0.0/.tags
+      cp "$saved" "$work/original-tags"
+      awk '$1 == "ti-gateway-heal" { $2 = "v0.9.0" } { print }' "$work/original-tags" >"$saved"
+      why="could not inspect $saved" ;;
+    *) why="of ti-reporter could not be read from $TI_PREFIX/releases/v1.0.0/$record" ;;
+  esac
+  FAIL_READ=$record PATH=$work/shim-read:$PATH refuse_repeat "$what" "$why" v1.0.0
+  test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
+  if test "$record" = presence; then mv "$work/original-tags" "$saved"; fi
+done
+
+fake_program "$TI_PREFIX/bin/journal-query" "echo journal-query by hand"
+expect "same tag over different bytes" 0 "$(run v1.0.0)"
+says "same tag over different bytes" "journal-query: changed"
+on "same tag over different bytes" v1.0.0 v1.0.0
+expect "same tag after replacing different bytes" 0 "$(run v1.0.0)"
+says "same tag after replacing different bytes" "already installed; nothing to do"
+
 # A held-back program cannot claim the incoming tag with its older digest
 # (server.md, Installing by class).
 fresh_server
@@ -4047,10 +4308,46 @@ unrecorded() { # MAKE_SIX: v1.1.0 as that ti-release saved it, the other two by 
   old_state
   for p in ti-gateway-heal universe-rank; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
 }
+# A program held back on an earlier tag has no repair source in the current
+# build: its verified copy there is the newer tag's, not the recorded one
+# (docs/manual/server.md, "Installing by class").
+what="same tag over a held-back program with the wrong mode"
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+expect "$what setup" 0 "$(run --auto-only v1.3.0)"
+on "$what setup" v1.3.0 v1.1.0
+file=$TI_PREFIX/bin/ti-gateway-start
+chmod 0644 "$file"
+refuse_repeat "$what" "$file has mode 0644, not 0755" v1.3.0
+says "$what" "is recorded on another tag"
+if grep -Fq "sudo install" "$work/out"; then fail "$what offered the newer tag's copy"; fi
+chmod 0755 "$file"
 for saved in make_six make_six_full_sums; do
   unrecorded "$saved"
   run --installed >/dev/null
   for p in ti-gateway-heal universe-rank; do says "$saved: no record of $p" "$p unknown"; done
+  # Even an entry this build never carried must be safe before a
+  # repeat can fetch anything (docs/manual/server.md, "Installing by class").
+  file=$TI_PREFIX/bin/universe-rank
+  mv "$file" "$file.target"
+  ln -s "$file.target" "$file"
+  refuse_repeat "$saved: same tag over linked universe-rank" "$file is a symbolic link" --auto-only v1.1.0
+  rm "$file"
+  mv "$file.target" "$file"
+  chmod 0644 "$file"
+  refuse_repeat "$saved: same tag over mode-0644 universe-rank" "$file has mode 0644, not 0755" --auto-only v1.1.0
+  if grep -Fq "install -T -m 0755 $TI_PREFIX/releases/v1.1.0/universe-rank" "$work/out"; then fail "$saved offered a missing repair source"; fi
+  if test "$saved" = make_six; then
+    what="same tag with an unlisted regular repair source"
+    kept=$TI_PREFIX/releases/v1.1.0/universe-rank
+    fake_program "$kept" "echo unverified"
+    refuse_repeat "$what" "$file has mode 0644, not 0755" --auto-only v1.1.0
+    says "$what" "restore a verified regular file with mode 0755 by hand"
+    if grep -Fq "sudo install" "$work/out"; then fail "$what offered unverified bytes"; fi
+    rm "$kept"
+  fi
+  chmod 0755 "$file"
   expect "$saved: the same tag" 0 "$(run v1.1.0)"
   on "$saved: the same tag" v1.1.0 v1.1.0
   tags "$saved: the same tag" v1.1.0 v1.1.0
@@ -4399,11 +4696,7 @@ for name in current previous; do
 done
 
 # A bad record must never turn an upgrade into a first install or cost a
-# rollback build (docs/manual/server.md, "Release state"). Compare names,
-# modes, inodes and contents so even replacing a record with the same text shows up.
-server_files() {
-  (cd "$TI_PREFIX" && { find . -exec ls -ldi {} + | awk '{print $1, $2, $NF}'; find . -type f -exec cksum {} +; } | sort)
-}
+# rollback build (docs/manual/server.md, "Release state").
 fresh_server
 expect "prepare release state" 0 "$(run v1.0.0)"
 rm -r "$release_dir/v1.0.0"
@@ -5110,7 +5403,8 @@ for path in same-tag put-back; do
     says "$what" "lost the install lock before publishing ti-reporter"
     expect "$what stops before restoring programs" "echo ti-reporter v1.2.0" "$(installed ti-reporter)"
   else
-    says "$what" "lost the install lock before publishing releases/.engine-before/pending"
+    says "$what" "lost the install lock before publishing releases/moved"
+    expect "$what leaves the programs unfinished" marked "$(marked)"
   fi
   expect "$what leaves the holder" 999999 "$(state .lock/pid)"
   test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
@@ -5787,15 +6081,20 @@ for f in bin bin/ti-engine bin/operator bin/BUILD; do
   on "the next --engine run after $f not flushed" v1.0.0 v1.0.0
   expect "the engine's mark after a flushed put-back" "done" "$(pending)"
 done
-# The installed tag again clears the mark only once the engine is on disk.
+# A same-tag engine reinstall must finish flushing the replacement before
+# clearing pending (docs/manual/server.md, "The engine snapshot").
 fresh_server
-run --engine v1.0.0 >/dev/null
+expect "install the engine before a same-tag retry" 0 "$(run --engine v1.1.0)"
 FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0 >/dev/null
-expect "the same --engine tag not flushed" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine *" synced --engine v1.0.0)"
+expect "the inherited mark before the same tag" pending "$(pending)"
+expect "the same --engine tag not flushed" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine *" synced --engine v1.1.0)"
 says "the same --engine tag not flushed" "to disk"
 expect "the engine's mark after the same tag not flushed" pending "$(pending)"
-expect "the same --engine tag" 0 "$(synced --engine v1.0.0)"
-says "the same --engine tag" "nothing to do"
+park_original "the same --engine tag not flushed"
+expect "the same --engine tag" 0 "$(synced --engine v1.1.0)"
+says "the same --engine tag" "keeping the pending engine snapshot"
+says "the same --engine tag" "the engine build and its operator were installed"
+flushed "the same --engine tag" "bin/ti-engine v1.1.0 marked v1.1.0"
 expect "the engine's mark after the same tag" "done" "$(pending)"
 
 # A saved tag cannot claim the older weekend programs as its own, even
