@@ -572,6 +572,10 @@ import json, os, signal, sys, time
 args = sys.argv[1:]
 with open(os.environ["STANDIN_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
+if args[:2] == ["env", "GOFLAGS"]:
+    # STANDIN_GOENV stands for a GOFLAGS the go env file sets.
+    print(os.environ.get("GOFLAGS") or os.environ.get("STANDIN_GOENV", ""))
+    sys.exit(0)
 if args[0] == "list":
     if os.environ.get("STANDIN_LIST_FAIL"):
         sys.stderr.write("go: cannot list: exploded\\n")
@@ -784,7 +788,8 @@ class MainTest(unittest.TestCase):
                              (["--c="], "--c"), (["-c=bogus"], "-c"), (["-c=fALse"], "-c"),
                              (["-json=2"], "-json"), (["-test.v=no"], "-test.v"),
                              (["--race=TrUe"], "--race"), (["-short="], "-short"),
-                             (["-"], "-"), (["-=x"], "-=x"), (["--=x"], "--=x"), (["---x"], "---x")):
+                             (["-"], "-"), (["-=x"], "-=x"), (["--=x"], "--=x"), (["---x"], "---x"),
+                             (["-C", "../other"], "-C"), (["-C=../other"], "-C=../other"), (["--C=x"], "--C=x")):
             with self.subTest(extra=extra), mock.patch.object(run, "go") as go, \
                     mock.patch.object(signal, "signal"):
                 args = self.command(select=1, flags=[*FLAGS, *extra])[2:]
@@ -796,13 +801,28 @@ class MainTest(unittest.TestCase):
     def test_unsafe_goflags_fail_before_any_go_command(self):
         for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--args",
                      "-exec=true", "--toolexec=true", "-update", "-race=no", "-json", "--v=false",
-                     "-test.v", "-skip -count=0"):
+                     "-test.v", "-skip -count=0", "-C=../other", "-count=1\u00a0", "-c=false\v",
+                     "-count=1\x1c"):
             with (self.subTest(flag=flag), mock.patch.dict(os.environ, GOFLAGS="-p=2\t" + flag),
                   mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal")):
                 with self.assertRaises(run.ShardError) as error:
                     run.main(self.command(select="rest")[2:])
                 go.assert_not_called()
                 self.assertIn("GOFLAGS", str(error.exception))
+
+    def test_goflags_from_the_go_env_file_fail_before_go_list(self):
+        # cmd/go reads GOFLAGS from the go env file too (docs/development.md, "Sharded Go tests").
+        for select in ("all", "rest", 1):
+            for value in ("-count=0", "-c=false\v"):
+                with self.subTest(select=select, value=value):
+                    self.log.unlink(missing_ok=True)
+                    env = {"STANDIN_GOENV": value}
+                    result = subprocess.run(self.command(select=select), cwd=self.dir, text=True,
+                                            capture_output=True, timeout=60,
+                                            env={k: v for k, v in self.env(**env).items() if k != "GOFLAGS"})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("GOFLAGS", result.stderr)
+                    self.assertEqual([args[0] for args in self.invocations()], ["env"])
 
     def test_supported_goflags_pass(self):
         result = self.run_main(select="rest", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")

@@ -787,6 +787,7 @@ including the `test.` aliases that Go supports. It rejects the following.
   test flags. These can send the runner's package arguments to the test
   binary. This includes package-specific flags and `-test.paniconexit0`.
 - `-exec` and `-toolexec`, which can bypass test execution.
+- `-C`, which would run `go test` in another directory than the one listed.
 - `-c` unless explicitly set to false. Enabling it compiles the tests
   without running them.
 - Explicit boolean values outside Go's `strconv.ParseBool` spellings
@@ -812,10 +813,14 @@ or `?`) unless the caller enables `-v` or supplies a nonempty `-bench`
 pattern. Either option shows the full verbose stream. An explicit `-json`
 request preserves the raw stream on both success and failure.
 
-The runner applies the same checks to each whitespace-separated flag in
-the environment's `GOFLAGS`. Each flag must include any required value
-with `=`, as in `-p=2`. The runner also rejects `-json` and `-v` there, even
-when set to false, because the listing inherits the environment.
+The runner applies the same checks to each flag in the effective
+`GOFLAGS`, as `go env GOFLAGS` reports it, so a value set with `go env -w`
+is checked too, before `go list`. Flags are split only on space, tab,
+newline and carriage return, as cmd/go splits them; a value holding any
+other whitespace or control character is refused. Each flag must include
+any required value with `=`, as in `-p=2`. The runner also rejects `-json`
+and `-v` there, even when set to false, because the listing inherits the
+environment.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
 (supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is
