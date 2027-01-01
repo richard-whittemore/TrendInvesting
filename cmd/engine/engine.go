@@ -673,8 +673,8 @@ func checkJournalPathFree(path string) error {
 // to one file; on a case-sensitive one this refuses a pair that would have
 // worked, the cautious side. Neither file need exist yet. A directory that
 // cannot be examined cannot hold the file either path names, so the paths
-// are then treated as distinct and creating the file reports the error. A
-// check whose match accepts uses sameExactPath.
+// are then treated as distinct and creating the file reports the error.
+// Matching -resume against the logs the listing names uses sameExactPath.
 func samePath(a, b string) bool {
 	dirA, nameA := journal.SplitAsSpelled(a)
 	dirB, nameB := journal.SplitAsSpelled(b)
