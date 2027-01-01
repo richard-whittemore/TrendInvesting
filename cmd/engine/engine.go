@@ -681,9 +681,7 @@ func samePath(a, b string) bool {
 	if !strings.EqualFold(nameA, nameB) {
 		return false
 	}
-	infoA, errA := os.Stat(dirA)
-	infoB, errB := os.Stat(dirB)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+	return sameDirectory(dirA, dirB)
 }
 
 // sameExactPath reports whether a and b name one file with names spelled

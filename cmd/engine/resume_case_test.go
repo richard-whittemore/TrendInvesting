@@ -312,3 +312,33 @@ func TestAWrongCaseSpellingOfALoneAbandonedStartGetsTheFirstRunStep(t *testing.T
 		})
 	}
 }
+
+// TestAResumeOfALogOutsideAnEmptyLogDirectoryIsNotGivenTheFirstRunStep: a
+// -resume naming a run in another directory, while the directory of -log
+// holds no run, is refused with the step to pass -log in the folder of the
+// run being resumed, never the first-run step: a resume continues the
+// crashed run in its own folder, and a first run would abandon that run's
+// recorded state (fail closed, ADR 0027, the restart model;
+// docs/manual/restart.md).
+func TestAResumeOfALogOutsideAnEmptyLogDirectoryIsNotGivenTheFirstRunStep(t *testing.T) {
+	first, _ := firstBoostRun(t, t.TempDir())
+	dir := t.TempDir()
+	opts := boostOptions(t, dir)
+	opts.logPath, opts.outPath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal")
+	opts.resumePath = first.logPath
+	err := checkResumesLatest(opts)
+	if err == nil {
+		t.Fatal("checkResumesLatest() = nil, want a refusal")
+	}
+	got := err.Error()
+	for _, w := range []string{"a log outside the directory of -log", "the directory of -log, holds no run", "continues the crashed run in its own folder", "pass -log in the folder of the run being resumed", "ADR 0027, the restart model"} {
+		if !strings.Contains(got, w) {
+			t.Errorf("refusal %q does not say %q", got, w)
+		}
+	}
+	for _, wrong := range []string{"operator approve -first-run", "as the account's first run"} {
+		if strings.Contains(got, wrong) {
+			t.Errorf("refusal %q says %q", got, wrong)
+		}
+	}
+}
