@@ -410,11 +410,11 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		want = "rejection count"
 	case "deciding_session":
 		want = "decisions"
-	case "urgent_release":
-		want = "released"
+	case "refused_clearance":
+		want = "cannot state a Boost clearance until slice 1b-3b"
 	case "engaged_switch":
 		want = "engaged"
-	case "margin", "broker_clear":
+	case "margin", "broker_clear", "urgent_release":
 		want = "cannot state Boost switch or reading evidence on a later input"
 	case "engine_state":
 		want = "incident"
@@ -424,6 +424,18 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 	}
 	if strings.HasPrefix(kind, "history_") {
 		want = strings.TrimPrefix(kind, "history_")
+		switch kind {
+		case "history_released":
+			want = "released Boost orders disagree with stated history"
+		case "history_watched":
+			want = "watched Boost order disagrees with stated history"
+		case "history_undecided":
+			want = "undecided Boost orders disagree with stated history"
+		case "history_named":
+			want = "cannot state named Boost orders"
+		case "history_cleared":
+			want = "cannot state cleared Boost orders"
+		}
 	}
 	if fault != "" {
 		want = laterFault(t, &in, fault)
@@ -435,6 +447,12 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 	r.watchBuild(t, r.writer, in)
 	out, err := r.rec.Apply(t.Context(), in)
 	checkLaterEffect(t, r.boostOpeningProbe, in, kind)
+	checkLaterFailure(t, r, in, want, before, held, out, err)
+	fixture.start(t, r.log.Bytes())
+}
+
+func checkLaterFailure(t *testing.T, r *laterRun, in event.Envelope, want string, before []byte, held []journal.Entry, out []event.Envelope, err error) {
+	t.Helper()
 	if r.cause != nil && !errors.Is(err, r.cause) {
 		t.Fatalf("lost handler error %v in %v", r.cause, err)
 	}
@@ -460,7 +478,6 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		t.Fatal("live journal lost input or run-wide stamped prefix")
 	}
 	r.checkNext(t, r.writer, r.rec, &r.log, in, err, false)
-	fixture.start(t, r.log.Bytes())
 }
 
 func checkLaterEffect(t *testing.T, p *boostOpeningProbe, in event.Envelope, kind string) {
