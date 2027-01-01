@@ -197,8 +197,9 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
-from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, DeliveryRecord, DeliveryRecordInvalid, PostCloseReading,
-                      SnapshotRefused, check_saved_keys, last_batch_dropped, market_open, nyse_calendar, run_name)
+from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, DeliveryRecord, PostCloseReading,
+                      SnapshotRefused, check_saved_keys, market_open, nyse_calendar, refuse_interrupted_drop,
+                      run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
@@ -896,6 +897,10 @@ class AdapterLoop:
         # anything is resumed or sent (docs/manual/market-data.md, "What
         # happens to the file"; ADR 0015, fail closed).
         check_saved_keys(self.pending, self.outbox, self.delivery)
+        # An interrupted drop stops the start before reconcile can queue a
+        # reconciliation or a waiting input is asked for again
+        # (docs/manual/market-data.md, "What happens to the file").
+        self._refuse_interrupted_drop()
         # Preserve the evidence for reconciliation before the book check
         # can create or replace .basis (docs/manual/redelivery.md,
         # "An interrupted report settlement"). Judge the same pending copy
@@ -1659,6 +1664,9 @@ class AdapterLoop:
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
         # records later is judged at the top of the next turn.
         check_while_running(self.pending, self.outbox, self.delivery)
+        # Before this turn writes a reconciliation, delivers or drains
+        # (docs/manual/market-data.md, "What happens to the file").
+        self._refuse_interrupted_drop()
         self._drop_unsent()
         # An open episode's page never waits for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
@@ -3308,20 +3316,23 @@ class AdapterLoop:
         self._settled(envelope["id"], answered=True)
         self.urgent.answered(envelope, kinds)
 
+    def _refuse_interrupted_drop(self):
+        """Stop for a person on an interrupted drop of a batch that may be this run's (delivery.refuse_interrupted_drop).
+
+        Without a streams folder the run's name is not known (a crash resume
+        runs under a new TI_RUN, ADR 0027), so any run's interrupted drop refuses.
+        """
+        record = self.delivery.record if self.delivery is not None else DeliveryRecord(
+            self._pending_path + DELIVERED_SUFFIX)
+        refuse_interrupted_drop(record.load(), self.outbox.load(), self.delivery.run if self.delivery is not None else None)
+
     def _drain(self):
         try:
             # A crash resume keeps the original stream folder name (ADR 0027).
             # Only the fresh run can finish an interrupted strike, even on
             # a turn that skipped delivery (docs/manual/market-data.md, "What happens to the file").
             running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
-            if any(_batch_run(e) == running for e in self.outbox.load()):
-                record = self.delivery.record if self.delivery is not None else DeliveryRecord(
-                    self._pending_path + DELIVERED_SUFFIX)
-                if last_batch_dropped(record.load(), running):
-                    raise DeliveryRecordInvalid(
-                        "This run's last batch is marked dropped, but the outbox still holds entries tagged with this run. "
-                        "Restart the fresh run once to finish the strike. Leave the files intact "
-                        "(docs/manual/market-data.md).")
+            self._refuse_interrupted_drop()
             self._settle_waiting()
             while True:
                 # Finish the current acknowledged input before honoring a

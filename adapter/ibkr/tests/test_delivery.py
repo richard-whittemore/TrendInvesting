@@ -1930,19 +1930,21 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.records(), [(RUN, "dropped")])
         return log, engine
 
-    def assert_drop_refused(self, resumed):
-        files = [Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX),
-                 Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)]
-        before = [p.read_bytes() for p in files]
-        with contextlib.closing(resumed):
+    def evidence(self):
+        """The outbox, delivery record, staged file and pending input, byte for byte (None when absent)."""
+        paths = [self.pending + ".outbox", self.pending + DELIVERED_SUFFIX,
+                 self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX, self.pending]
+        return [Path(p).read_bytes() if os.path.exists(p) else None for p in paths]
+
+    def assert_drop_refused(self, resumed, engine=None, page="restart the fresh run once"):
+        """The start stops for a person before any outbox, record or pending write, and nothing is sent."""
+        before = self.evidence()
+        with contextlib.closing(resumed), self.assertRaises(DeliveryRecordInvalid) as stopped:
             resumed.start()
-            with self.assertRaises(DeliveryRecordInvalid) as stopped:
-                resumed.step()
-        page = str(stopped.exception).splitlines()[-1][:300]
-        self.assertIn("restart the fresh run once", page.lower())
-        self.assertEqual(self.engine.received, [])
+        self.assertIn(page, str(stopped.exception).lower())
+        self.assertEqual((engine or self.engine).received, [])
         self.assertEqual(self.types(), [])
-        self.assertEqual([p.read_bytes() for p in files], before)
+        self.assertEqual(self.evidence(), before)
 
     def test_an_interrupted_drop_stops_its_own_run_before_sending_or_striking(self):
         self.interrupt_drop()
@@ -1952,15 +1954,61 @@ class DeliveryTests(unittest.TestCase):
         self.interrupt_drop()
         self.assert_drop_refused(self.loop(streams=False))
 
-    def test_an_interrupted_drop_stops_even_while_a_reconciliation_is_due(self):
+    def test_an_interrupted_drop_of_a_crash_resume_without_streams_stops_it(self):
+        # A crash resume runs under a new TI_RUN: with no streams folder to
+        # find the first run's name by, whose entries they are is not known.
         self.interrupt_drop()
+        log, engine = self.crash_resume()
+        self.assert_drop_refused(self.loop(streams=False, engine=engine, engine_log=log), engine)
+
+    def test_an_interrupted_drop_replays_no_pending_input_at_start(self):
+        self.interrupt_drop()
+        # A stop after the pending write of the batch's first input, before its reply.
         resumed = self.loop()
+        entry = resumed.outbox.load()[0]
+        PendingInput(self.pending).save(resumed._envelope(entry, read_engine_log(self.engine_log)))
+        resumed.close()
+        self.assert_drop_refused(self.loop())
+
+    def test_a_drop_interrupted_while_running_records_no_reconciliation_on_the_turn(self):
+        self.queue_unsent()
+        resumed = self.loop()
+        resumed.start()
+        resumed.delivery.dropped(RUN)
         resumed._reconciliation_due = True
-        with mock.patch.object(resumed, "_send_reconciliation", return_value=False) as reconcile, \
-                mock.patch.object(resumed.delivery, "deliver") as deliver:
-            self.assert_drop_refused(resumed)
-        reconcile.assert_called_once()
-        deliver.assert_not_called()
+        before = self.evidence()
+        with self.assertRaises(DeliveryRecordInvalid):
+            resumed.step()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(self.evidence(), before)
+
+    def test_a_refused_resume_never_drops_the_fresh_runs_batch_queued_behind_the_drop(self):
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", len(FIRST)):
+            self.queue_unsent(count=len(FIRST))
+            log, engine = self.fresh_run()
+            with contextlib.closing(self.loop(engine=engine, engine_log=log)) as fresh:
+                fresh.start()
+                with mock.patch.object(AdapterLoop, "_drain", side_effect=OSError("power loss")), \
+                        self.assertRaisesRegex(OSError, "power loss"):
+                    fresh.step()
+            self.assertEqual(self.records(), [(RUN, "dropped"), ("run-b", "queued")])
+            resumed = self.loop()
+            before = self.evidence()
+            with self.assertRaises(DeliveryRecordInvalid):
+                resumed.delivery.deliver()
+            self.assertEqual(self.evidence(), before)
+            self.assert_drop_refused(self.loop())
+            self.assertEqual(self.records(), [(RUN, "dropped"), ("run-b", "queued")])
+
+    def test_a_delivery_record_stating_a_field_twice_stops_the_start(self):
+        self.interrupt_drop()
+        path = Path(self.pending + DELIVERED_SUFFIX)
+        text = path.read_text()
+        self.assertIn('"state":"dropped"', text)
+        path.write_text(text.replace('"state":"dropped"', '"state":"dropped","state":"queued"'))
+        with self.assertRaisesRegex(DeliveryRecordInvalid, "twice"):
+            delivery.DeliveryRecord(str(path)).load()
+        self.assert_drop_refused(self.loop(), page="twice")
 
     def test_an_interrupted_drop_with_parts_still_staged_stops_its_own_run(self):
         with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):

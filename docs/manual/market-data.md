@@ -1252,9 +1252,12 @@ number of resumes:
   (the crash fell between the two), the adapter does not carry on. Its
   start stops with `... has no readable total_cash (unpaired)` before it
   sends anything; follow [the IBKR adapter](ibkr-adapter.md), "The book
-  basis", for that stop. If a fresh run marked the batch dropped but
-  stopped before clearing it from the outbox, **restart the fresh run
-  once** to finish the strike before resuming the old run.
+  basis", for that stop. Once a fresh run has started, the old run
+  can no longer be resumed: the engine resumes only the latest log in
+  its folder (ADR 0027). If the fresh run marked the batch dropped but
+  stopped before clearing it from the outbox, an adapter started against
+  the old run's log stops before writing anything; **restart the fresh
+  run once** to finish the strike.
 
 Keep the first run's log (`<first TI_RUN>.log`) in the engine's folder
 while its resumes run: the folder is matched to the run through it. If it
@@ -2473,10 +2476,14 @@ every other input does ([re-delivery](redelivery.md)). So:
 - a fresh run marks an earlier run's batch dropped before striking its
   remaining entries off the outbox unsent. It also drops a batch with
   parts still staged, even if the outbox is empty. If the strike is
-  interrupted, the earlier run stops and pages while the outbox still
-  holds entries tagged with that run. **Restart the fresh run once**
-  to finish the strike. The earlier run can then resume and get its files
-  again behind a fresh snapshot.
+  interrupted, an adapter started against the earlier run's log stops
+  and pages, before it writes to the outbox or the delivery record,
+  while the outbox still holds entries tagged with that run; so does an
+  adapter started with no streams folder, which cannot tell whose
+  entries they are. **Restart the fresh run once**, with its streams
+  folder, to finish the strike. The engine resumes only the latest run
+  (ADR 0027), so the earlier run is not resumed after the fresh run
+  has started.
 
 **When a warm-up repeats a settled input.** A bar or session close can
 have the same ID in two runs. When the drain chooses a stream entry whose
@@ -2828,18 +2835,22 @@ Choose between them only with help.
   entries off the outbox unsent in one write, so a stop partway never
   leaves the lines without their snapshot.
 
-  If the adapter stops between those writes and you resume the old run,
-  the adapter stops and pages with `DeliveryRecordInvalid` saying the last
-  batch is marked dropped but the outbox still holds entries tagged with
-  this run. It sends, strikes and stages nothing from that batch.
-  **Restart the fresh run once** (the run that marked the batch dropped)
-  to finish the strike. Leave the outbox, delivery record and staged file
-  intact.
+  If the adapter stops between those writes and is then started against
+  the old run's log (or with no streams folder), it stops at start and
+  pages with `DeliveryRecordInvalid` saying the run's last batch is marked
+  dropped but the outbox still holds entries tagged with that run. It
+  stops before it reconciles, asks again for a waiting input, sends,
+  strikes or stages anything, and a delivery record that states a field
+  twice stops it the same way. **Restart the fresh run once** (the run
+  that marked the batch dropped, with its streams folder) to finish the
+  strike. Leave the outbox, delivery record, staged file and pending
+  input intact.
 
-  If you later [resume the old run](../runbooks/durable-log.md#resume-after-a-crash)
-  with a copy of its durable log under a new `TI_RUN`, the
-  adapter hands its dropped files over again behind a fresh snapshot.
-  It skips each line the old run's engine already recorded.
+  The old run cannot be [resumed](../runbooks/durable-log.md#resume-after-a-crash)
+  once the fresh run has started: the engine resumes only the latest log
+  in its folder (ADR 0027). Its dropped files are handed over again, behind
+  a fresh snapshot and skipping each line its engine already recorded,
+  only to a resume the engine accepts.
 - **More than one stream folder of one run** (a warm-up run for a resumed
   `TI_RUN` while the first run's log was missing, then the log restored,
   say: "A crash resume", above): the adapter refuses to start, naming both

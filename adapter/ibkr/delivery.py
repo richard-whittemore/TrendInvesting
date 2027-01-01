@@ -272,6 +272,28 @@ def last_batch_dropped(batches, run):
     return last is not None and last["state"] == DROPPED
 
 
+def refuse_interrupted_drop(batches, entries, run):
+    """Stop for a person when a run's last batch is marked dropped but the outbox still holds entries of that run.
+
+    The fresh run that marked it dropped stopped before its strike; only it
+    may finish the strike (docs/manual/market-data.md, "What happens to the
+    file"). run is the running run's stream folder name (stream_run), or
+    None when no streams folder is configured: a crash resume runs under a
+    new TI_RUN (ADR 0027), so whose entries they are cannot be established,
+    and any run's interrupted drop stops the adapter (fail closed). Checked
+    before the adapter writes to the outbox, the delivery record or the
+    pending input, so a refusal leaves each as it was.
+    """
+    runs = {run} if run is not None else {_entry_run(e) for e in entries} - {None}
+    for named in sorted(runs):
+        if last_batch_dropped(batches, named) and any(_entry_run(e) == named for e in entries):
+            raise DeliveryRecordInvalid(
+                "Run {}'s last batch is marked dropped, but the outbox still holds entries tagged with that run: "
+                "a fresh run stopped before striking them. Restart the fresh run once, with its streams folder, "
+                "to finish the strike. Leave the outbox, delivery record and staged file intact "
+                "(docs/manual/market-data.md, \"What happens to the file\").".format(named))
+
+
 class DeliveryRecord:
     """The batches of stream files the adapter has recorded in its outbox, oldest first, in a JSON file.
 
@@ -297,9 +319,13 @@ class DeliveryRecord:
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                record = json.load(f)
+                # A name stated twice would let a later "state" hide a
+                # dropped batch (relay._stated_once; fail closed).
+                record = json.load(f, object_pairs_hook=_stated_once)
         except FileNotFoundError:
             return []
+        except _StatedTwice as err:
+            raise self._invalid("it states the field {} twice in one object".format(err.name)) from None
         except ValueError as err:
             raise self._invalid("it is not JSON ({})".format(err)) from None
         if not isinstance(record, dict) or tuple(sorted(record)) != ("batches",) or not isinstance(
@@ -941,6 +967,9 @@ class Deliverer:
     def deliver(self):
         """Record the next batch of undelivered files, after a fresh broker snapshot, in the outbox (see the module)."""
         batches = self.record.load()
+        # Before any write, so a refused resume drops no batch of the fresh
+        # run queued behind the interrupted drop.
+        refuse_interrupted_drop(batches, self._outbox.load(), self.run)
         if batches and batches[-1]["state"] == QUEUING:
             if not self._finish(batches[-1]):
                 return
@@ -957,14 +986,7 @@ class Deliverer:
             batches = self.record.load()
         # Only whether a stream entry is there is kept: the outbox an earlier
         # adapter left whole is parsed again below, so this copy goes first.
-        entries = self._outbox.load()
-        # A first part can hold just the snapshots and reconciliation.
-        # Leave an interrupted drop for _drain before a new batch can
-        # replace its staged file (docs/manual/market-data.md, "What happens to the file").
-        if last_batch_dropped(batches, self.run) and any(_entry_run(e) == self.run for e in entries):
-            return
-        sending = any("envelope" in e for e in entries)
-        del entries
+        sending = any("envelope" in e for e in self._outbox.load())
         if sending:
             if batches and batches[-1]["state"] == QUEUED and "staged" not in batches[-1]:
                 self._stage_rest(batches[-1])
