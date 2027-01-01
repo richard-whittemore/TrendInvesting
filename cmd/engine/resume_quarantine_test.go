@@ -138,6 +138,11 @@ func listing(t *testing.T, dir string) string {
 	var b strings.Builder
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			if os.IsPermission(err) && d != nil && d.IsDir() {
+				// A folder made unlistable on purpose is recorded by name.
+				b.WriteString(path + " (unlistable)\n")
+				return filepath.SkipDir
+			}
 			return err
 		}
 		if path == dir || d.Name() == instanceLockName {
@@ -299,7 +304,20 @@ func TestAMomentumResumeRefusesASetAsideEntryNotShownWithinIt(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				refusedResume(t, s.resume(t, modeDryRun), []string{unprovenText, entry, c.want, "no IRA resume goes on"}, []string{continuedText})
+				got := refusedResume(t, s.resume(t, modeDryRun), []string{unprovenText, entry, c.want, "no IRA resume goes on",
+					"has been shown neither to continue it nor to fork from its history, and that no run after",
+					"the engine reads only the start of each entry",
+					"every move-out, fresh run and resume waits for the owner's decision and the engine stays stopped",
+				}, []string{continuedText})
+				// The move and the resume are given only after the repeated-key
+				// condition (ADR 0027, "An unrecoverable log is set aside",
+				// note of 2026-12-26).
+				cond := strings.Index(got, "the engine reads only the start of each entry")
+				for _, move := range []string{"If none does, move every entry in quarantine", "move every entry to an evidence folder outside the state directory"} {
+					if i := strings.Index(got, move); i < 0 || i < cond {
+						t.Errorf("want %q after the repeated-key condition: %s", move, got)
+					}
+				}
 			}()
 			select {
 			case <-done:
@@ -313,6 +331,20 @@ func TestAMomentumResumeRefusesASetAsideEntryNotShownWithinIt(t *testing.T) {
 		s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
 		writeEntry(t, filepath.Join(s.dir, "quarantine"), "x")
 		refusedResume(t, s.resume(t, modeDryRun), []string{"not a plain folder, so no IRA resume goes on", "Stop for a person", "move nothing"},
+			[]string{"before that fresh run", "and resume."})
+	})
+	t.Run("quarantine cannot be listed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("mode 000 does not stop root from listing")
+		}
+		s := &setAside{dir: t.TempDir(), stopped: s.stopped, full: s.full, groups: s.groups, strategy: s.strategy}
+		s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
+		q := filepath.Dir(s.quarantine(t, "x"))
+		if err := os.Chmod(q, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(q, 0o700) })
+		refusedResume(t, s.resume(t, modeDryRun), []string{"cannot read", "no IRA resume goes on", "Stop for a person", "move nothing"},
 			[]string{"before that fresh run", "and resume."})
 	})
 }
