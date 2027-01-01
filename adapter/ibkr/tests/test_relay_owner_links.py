@@ -1368,6 +1368,27 @@ class RunEndedPendingReadTests(unittest.TestCase):
                     writer.assert_not_called()
                 self.assertEqual(snapshot(Path(path).parent), before)
 
+    def test_run_ended_refuses_a_notice_when_an_output_stream_is_closed(self):
+        for closed in ("stdout", "stderr"):
+            with self.subTest(closed=closed):
+                path, args = self.site()
+                before = snapshot(Path(path).parent)
+                output, err = io.StringIO(), io.StringIO()
+                out_stream = None if closed == "stdout" else output
+                err_stream = None if closed == "stderr" else err
+                with writers_watched() as writers, contextlib.redirect_stdout(out_stream), \
+                        contextlib.redirect_stderr(err_stream):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                shown = err if closed == "stdout" else output
+                [message] = shown.getvalue().splitlines()
+                self.assertIn(f"refused: {path}{relay.OUTBOX_SUFFIX} element 2 holds a set-aside text that cannot "
+                              "be shown", message)
+                self.assertIn(f"there is no {closed} to print it to", message)
+                self.assertIn("this command changed nothing", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
     def test_run_ended_refuses_a_saved_notice_that_cannot_encode_as_utf8(self):
         def add_bad_notice(line):
             entry = json.loads(line["set_aside"][0])
