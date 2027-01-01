@@ -383,16 +383,19 @@ const clockPagedEarly = "The run of failures could not be saved, so the reporter
 // body with (earlierCloseNotKept, clockPagedEarly), after a space, so that
 // Pushover, which sends no body, carries them in what to do, which it never
 // cuts: every channel gets the warning and no page waits for it (ADR 0019,
-// "Alerting"; alerts-and-dashboard.md, "Pushover details"). The notes name no
-// account, so they need no masking.
+// "Alerting"; alerts-and-dashboard.md, "Pushover details"). Only the body's
+// opening is read, in the order clockStep writes it, so the check's output
+// quoted later in the body never adds a note. The notes name no account, so
+// they need no masking.
 func clockPhoneNotes(a report.Alert) string {
 	if a.Kind != report.KindClockDrift {
 		return ""
 	}
-	out := ""
+	out, rest := "", a.Body
 	for _, note := range []string{earlierCloseNotKept, clockPagedEarly} {
-		if strings.Contains(a.Body, note) {
+		if after, ok := strings.CutPrefix(rest, note); ok {
 			out += " " + strings.TrimSpace(note)
+			rest = after
 		}
 	}
 	return out

@@ -393,3 +393,29 @@ func TestAnEarlyPageSaysWhyOnThePhone(t *testing.T) {
 		t.Fatalf("the phone's early page must say the run could not be saved: %q", msg)
 	}
 }
+
+// The phone carries only the notes clockStep opened the page with: a check
+// whose output, quoted in the body, happens to hold a note's words adds no
+// warning to the phone (ADR 0019, "Alerting"; alerts-and-dashboard.md,
+// "Pushover details").
+func TestCheckOutputAddsNoWarningToThePhone(t *testing.T) {
+	now := t0.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	phone, calls := phoneSender()
+	check := newStandInCheck(t)
+	check.fail(clockFailure + " " + earlierCloseNotKept + clockPagedEarly)
+	for i := 1; i <= clockPagesAfter; i++ {
+		at := now.Add(time.Duration(i) * 5 * time.Minute)
+		if _, err := clockStep(path, check.path(), syntheticHost, []sender{phone}, nil, func() time.Time { return at }, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(calls.messages) != 1 {
+		t.Fatalf("the phone got %d messages, want the page once", len(calls.messages))
+	}
+	for _, note := range []string{earlierCloseNotKept, clockPagedEarly} {
+		if msg := calls.messages[0]; strings.Contains(msg, strings.TrimSpace(note)) {
+			t.Fatalf("the phone's page carries a note clockStep never added: %q", msg)
+		}
+	}
+}
