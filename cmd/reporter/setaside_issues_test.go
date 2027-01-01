@@ -327,7 +327,7 @@ func TestAReopenedRunRemindsItsKeptIssueOfTheNewEpisode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := clearUnit(state, unit, "", senders, setAside, at(minutes), nil); err != nil {
+		if err := clearUnit(state, unit, "", systemd.journalctl(), nil, senders, setAside, at(minutes), nil, time.Hour, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -402,13 +402,12 @@ func TestAKeptIssueIsRemindedInTheFiringInWhichAnotherChannelTakesThePage(t *tes
 			t.Fatal(err)
 		}
 	}
-	key := report.UnitFailedKey(unit, firstRun)
 	fails(false, false, 0)
 	senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(true)), &http.Client{Transport: b}, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := resolveKey(u, key, append(senders, pager), setAside, at(5)); err != nil {
+	if err := resolveKey(u, unit, firstRun, newStandInSystemd(t).journalctl(), nil, append(senders, pager), setAside, at(5), time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
 	fails(true, true, 180)

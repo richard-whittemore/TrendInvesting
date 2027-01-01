@@ -786,10 +786,11 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
-	// A firing that finished without a fault resolves this reporter's own
-	// failure page (the OnFailure hook sent it when an earlier firing failed).
+	// A clean firing resolves earlier failures of this reporter, paging
+	// any that the hook could not deliver (ADR 0019, "Alerting").
 	if *selfUnit != "" && len(failures) == 0 {
-		if err := clearUnit(unitStatePath, *selfUnit, getenv("INVOCATION_ID"), senders, setAside, at, now); err != nil {
+		if err := clearUnit(unitStatePath, *selfUnit, getenv("INVOCATION_ID"), *journalctl,
+			secretValues(getenv, *secretsFile), senders, setAside, at, now, *repeat, policy.classified(near)); err != nil {
 			failures = append(failures, err)
 		}
 	}

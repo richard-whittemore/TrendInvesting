@@ -20,7 +20,7 @@ const KindUnitFailed Kind = "unit-failed"
 // and systemd's invocation ID of the run that began it. Later failed runs of
 // the unit before it is seen well again belong to the same episode and its
 // key (ADR 0019, "Alerting": each incident once). The caller resolves and
-// forgets the page when the episode is over.
+// forgets the page once the episode is over and delivery is recorded.
 func UnitFailedKey(unit, invocation string) string { return UnitFailedKeyPrefix(unit) + invocation }
 
 // UnitFailedKeyPrefix begins the key of every failed run of unit.
@@ -143,6 +143,35 @@ func UnitFailedAlert(host, unit, invocation, reason string, at time.Time) Alert 
 		Body:       head + unitFailedReasonLabel + reason + "\n" + tail,
 		PublicBody: head + " Its last journal line is on the server only.\n" + tail,
 	}
+}
+
+// UnitFailedRecoveredAlert reports an ended episode with no confirmed page
+// under its original key and routing class (ADR 0019, "Alerting";
+// alerts-and-dashboard.md, "Paging invariant"). The notification time is
+// not the recovery time. Only the private body carries the cleaned reason.
+func UnitFailedRecoveredAlert(host, unit, invocation, reason string, observedAt, at time.Time) Alert {
+	head := fmt.Sprintf("The unit %s was observed failed at %s and delivery of the original page was not confirmed. The episode has since ended. Notification time %s.",
+		unit, observedAt.UTC().Format(time.RFC3339), at.UTC().Format(time.RFC3339))
+	tail := fmt.Sprintf("Read %s and check `journalctl -u %s` on the server.", UnitManualRow(unit), unit)
+	return Alert{
+		Key: UnitFailedKey(unit, invocation), Kind: KindUnitFailed, Severity: Routine, AccountID: host, At: at,
+		Title:      fmt.Sprintf("%s: %s failed and recovered", host, unit),
+		Body:       head + unitFailedReasonLabel + reason + "\n" + tail,
+		PublicBody: head + " Its last journal line is on the server only.\n" + tail,
+	}
+}
+
+// unitFailedRecoveredSuffix ends the title of every recovery page
+// (UnitFailedRecoveredAlert, whose title literal must end with it), whatever
+// prefix a not-saved note adds.
+const unitFailedRecoveredSuffix = " failed and recovered"
+
+// IsUnitFailedRecovered is whether a is an owed unit recovery page
+// (UnitFailedRecoveredAlert): a routine unit-failed alert with its title. No
+// other alert is one, so no other skips the usual due check
+// (alerts-and-dashboard.md, "Paging invariant").
+func IsUnitFailedRecovered(a Alert) bool {
+	return a.Kind == KindUnitFailed && a.Severity == Routine && strings.HasSuffix(a.Title, unitFailedRecoveredSuffix)
 }
 
 // UnitStillFailedAlert is the reminder for a failure episode that goes on: the

@@ -178,12 +178,12 @@ func incompleteReadDeliveryTitle(instance string, deliveries []string) string {
 }
 
 // IncompleteReadUnreadableAlert is the one operational notice that the
-// adapter's episode record is there but cannot be read: a fault is not a
-// reason for silence (ADR 0019, "Alerting").
+// adapter's episode record cannot be read, its folder included: a fault is
+// not a reason for silence (ADR 0019, "Alerting").
 func IncompleteReadUnreadableAlert(instance, reason string, now time.Time) Alert {
 	return Alert{Key: IncompleteReadUnreadableKeyPrefix(instance), Kind: KindIncompleteReadUnreadable, Severity: Urgent, AccountID: instance, At: now,
 		Title: fmt.Sprintf("%s: the reporter cannot read the adapter's incomplete-read record", instance),
-		Body:  "The adapter's record of an incomplete IBKR reading is there but cannot be read (" + reason + "), so a 60-minute or waiting-delivery page may not be sent. Check the adapter's journal for 'waiting for a complete IBKR reading'."}
+		Body:  "The adapter's record of an incomplete IBKR reading cannot be read (" + reason + "), so a 60-minute or waiting-delivery page may not be sent. Check the adapter's journal for 'waiting for a complete IBKR reading'."}
 }
 
 // decodeEpisode reads raw as exactly the adapter's record: one JSON object
