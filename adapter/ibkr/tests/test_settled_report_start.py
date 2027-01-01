@@ -225,6 +225,32 @@ class SettledReportStartTests(unittest.TestCase):
         self.record_settlement(dict(self.waiting, id="saved-" + ACCOUNT + "\ud800"))
         self.assert_unsafe_id_refused()
 
+    def test_an_unsafe_waiting_report_id_stops_with_no_settlement_line(self):
+        for written in (None, "", "\n  \n"):
+            with self.subTest(run_ended=written):
+                self.setUp()
+                self.prepare("saved-" + ACCOUNT + "\ud800")
+                path = Path(self.files.run_ended_path)
+                if written is None:
+                    self.assertFalse(path.exists())
+                else:
+                    path.write_text(written, encoding="utf-8")
+                # The start may create the lock file, as with the other stops for a person.
+                Path(self.files.lock_path).touch()
+                self.assert_unsafe_id_refused()
+
+    def test_an_unsafe_line_after_a_set_aside_match_stops(self):
+        self.prepare()
+        self.queue.append(dict(self.cancel, id="bad-retirement", event_type=relay.RETIRED_TYPE, schema_version=99))
+        self.interrupt(aside=True)
+        line = self.files.run_ended()[0]
+        self.assertTrue(line["set_aside"])
+        later = dict(line, input=dict(self.cancel, id="other-" + ACCOUNT + "\ud800"), outbox=[])
+        del later["set_aside"]
+        with open(self.files.run_ended_path, "a", encoding="utf-8") as f:
+            f.write(relay.json.dumps(later, sort_keys=True) + "\n")
+        self.assert_unsafe_id_refused()
+
     def test_a_run_record_stating_a_field_twice_stops_before_the_book_check(self):
         self.prepare()
         self.interrupt()

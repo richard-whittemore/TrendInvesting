@@ -1493,31 +1493,41 @@ class PendingInput:
         (docs/manual/redelivery.md, "An interrupted report settlement").
         An input with no text ID can match no settlement, so it is left to
         the replay refusal. An ID the engine would read changed
-        (_engine_safe_id), in the input or in a line that could settle it
-        as a report, could alias another, so it raises HandoverRecordInvalid
-        before the start writes anything (fail closed, AGENTS.md rule 5).
+        (_engine_safe_id) could alias another, so it raises
+        HandoverRecordInvalid before the start writes anything (fail
+        closed, AGENTS.md rule 5): the input's own ID when it is a report,
+        whatever .run-ended holds, and otherwise the input's and every
+        line's that could settle it as a report, all lines read before any
+        match is returned. Any other unsafe ID is left to the replay
+        refusal.
         """
         if not isinstance(waiting, dict) or not _is_text(waiting.get("id")):
             return None
         reports = (LIFECYCLE_TYPE, FILL_TYPE)
-        first = None
+
+        def unsafe(where):
+            raise HandoverRecordInvalid(
+                "{} has an ID the engine would read changed, so which report it settles cannot be known. Stop "
+                "for a person. See docs/manual/redelivery.md. On this start nothing was recorded, struck or sent. "
+                "IBKR was not contacted.".format(where))
+
+        shown = _shown_name(waiting["id"], preserve_order_id=False)
+        if waiting.get("type") in reports and not _engine_safe_id(waiting["id"]):
+            unsafe("the input awaiting its reply ({})".format(shown))
+        first = set_aside = None
         for number, entry in self.run_ended(numbered=True):
             saved = entry["input"]
             if not (waiting.get("type") in reports or saved.get("type") in reports):
                 continue
             if not (_engine_safe_id(waiting["id"]) and _engine_safe_id(saved["id"])):
-                raise HandoverRecordInvalid(
-                    "line {} of .run-ended or the input awaiting its reply ({}) has an ID the engine would read "
-                    "changed, so which report it settles cannot be known. Stop for a person. See "
-                    "docs/manual/redelivery.md. On this start nothing was recorded, struck or sent. IBKR was not "
-                    "contacted.".format(number, _shown_name(waiting["id"], preserve_order_id=False)))
+                unsafe("line {} of .run-ended or the input awaiting its reply ({})".format(number, shown))
             if saved["id"] == waiting["id"]:
                 # An older file can name set-aside entries on a later line.
-                if "set_aside" in entry:
-                    return number
+                if "set_aside" in entry and set_aside is None:
+                    set_aside = number
                 if first is None:
                     first = number
-        return first
+        return first if set_aside is None else set_aside
 
     def record_run_ended(self, entry, text=None):
         """Append one settled input durably; never removed, so it is never sent or journalled again.

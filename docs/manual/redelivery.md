@@ -440,16 +440,32 @@ entries if there is one. It shows generated report IDs in full and masks
 account numbers in other IDs.
 
 **“line N of .run-ended or the input awaiting its reply … has an ID the
-engine would read changed”** stops the same way, at the same point. The
-engine reads a damaged character (a lone surrogate) as the replacement
-character `�`, so two IDs that differ in the files could name one input
-there, and the adapter cannot tell which report the line settles. It
-checks the pending input and every line that could settle it as a status
-report or fill. A `.run` record that states a field twice stops the start
-there too: which run it names is not certain. Treat both as above: keep the
-adapter stopped, preserve the files and have a person reconcile by hand.
+engine would read changed”** (or **“the input awaiting its reply … has an
+ID the engine would read changed”**) stops the same way. The engine reads
+a damaged character (a lone surrogate) as the replacement character `�`,
+so two IDs that differ in the files could name one input there, and the
+adapter cannot tell which report a line settles. This early stop happens
+when the pending input is a status report or fill whose ID is damaged,
+whatever `.run-ended` holds (even when it is missing or empty), or when
+`.run-ended` holds a line that could settle the pending input as a status
+report or fill (either copy is one) and that line's ID or the pending ID
+is damaged. Every such line is checked, including lines after the one
+that settles the input. Any other damaged ID, in another line of
+`.run-ended` or in a pending input that is not a report, is refused later
+instead, when the start replays the pending input: after the book check
+and after IBKR is contacted, but before that input is sent again.
 
-The adapter has connected to the engine and checked the saved inputs.
+A `.run` record that states a field twice also stops the start early, but
+only when `.run-ended` holds a line settling the pending input as a status
+report or fill and the running engine log has not recorded that input:
+only then does the early check read `.run`. Otherwise the replay reads it
+when it needs the run the input was sent to, and refuses it there, before
+the input is sent again. Either way, which run it names is not certain.
+Treat all of these as above: keep the adapter stopped, preserve the files
+and have a person reconcile by hand.
+
+The early stop comes after the adapter has connected to the engine and
+checked the saved inputs.
 It stops before creating or replacing `.basis`, resuming delivery,
 cleaning the outbox, opening the report journal or contacting IBKR.
 It records, strikes and sends nothing. As with other stops for a person,
