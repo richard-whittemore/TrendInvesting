@@ -1018,9 +1018,12 @@ digit, or `u` followed by at least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
 number. Check file names before sharing output. The mask preserves inbox
-timestamps, labelled `sha256:` digests and the fingerprint of a dirty build
-stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag, in
-recognised contexts; a delivery key keeps its value only with a real UTC time. Ambiguous backslashes can still cause masking.
+timestamps even after a backslash. In recognised contexts it keeps labelled
+`sha256:` digests, 7–11 or 40 hex digits after `build `, full commits in
+Boost and Momentum strategy versions, and the fingerprint of a dirty build
+stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag. A first-run
+approval hash or delivery key needs a real UTC start time. Ambiguous
+backslashes can still cause masking.
 The inbox files, private refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.

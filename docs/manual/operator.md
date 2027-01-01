@@ -453,7 +453,9 @@ account's sale back to 98%.
    `\<account …py>`. Those last two characters belong to the whole run.
 
    A long `df` account can look like a hash. The mask keeps the inbox
-   timestamp and these lower-case hexadecimal values whole in context.
+   timestamp whole, even in a path like
+   `inbox\20261017T143005Z-operator.kill-switch.json`. It also keeps
+   these lower-case hexadecimal values whole in context.
    An ambiguous backslash can still cause masking. For example, in
    `\\ntw-` the `n` can be part of `ntw`, so the mask treats a following
    `df` number as an account.
@@ -461,10 +463,18 @@ account's sale back to 98%.
    | Where the value appears | Hex digits |
    | --- | ---: |
    | After `sha256:`, for comparison with `sha256sum` | 64 |
+   | After `operator-run-approved:first-run:<start>:` in a first-run approval ID, where the start is a real UTC time in the form `2026-10-17T14:30:05Z` with no fractional seconds | 64 |
    | After `tw-` in a client order ID | 24 |
    | After `:delivery:` in an `incomplete-read` key with an instance and a real UTC start time (an impossible time such as month 13 or second 60 leaves the value masked) | 16 |
-   | After `build ` in a full commit ID | 40 |
-   | After `-dirty-` in a dirty build stamp after `build ` or `build "`, where the stamp before `-dirty-` is a 7–40 digit hex commit, a `vMAJOR.MINOR.PATCH` release tag, or such a tag followed by `-<count>-g<commit>` (as in `build "v0.1.375-5-g58863d011-dirty-<fingerprint>"`), each number as `git describe` prints it (no leading zero, a count of at least 1, at most nine digits); with a tag in any other form the fingerprint is masked if it is account-shaped (`df` followed by a digit) | 12 |
+   | After `build ` in a short or full commit ID | 7–11 or 40 |
+   | After `boost/MAJOR.MINOR.PATCH+` or `momentum/MAJOR.MINOR.PATCH+` in a strategy version | 40 |
+   | After `-dirty-` in a dirty build stamp after `build ` or `build "`, where the stamp before `-dirty-` is a 7–40 digit hex commit, a `vMAJOR.MINOR.PATCH` release tag, or such a tag followed by `-<count>-g<commit>` (as in `build "v0.1.375-5-g58863d011-dirty-<fingerprint>"`) | 12 |
+
+   For the strategy version and release tag exemptions, the mask requires
+   each version number and commit count to have at most nine digits and
+   no leading zeros. The count must be at least 1. With a tag in any other
+   form the fingerprint is masked if it is account-shaped (`df` followed
+   by a digit).
 
    The inbox file and durable log keep the full ID.
    The engine reads the file only before its next input from the adapter.

@@ -923,14 +923,17 @@ starting inside a possible escape too. After a malformed escape it can
 hide the whole run, even when letters follow a lower-case live number.
 
 The mask preserves inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
-in recognised contexts. These include `sha256:` digests and the 12 hex
-digits after `-dirty-` in the heading's dirty build stamp, when the stamp
+in recognised contexts. These include `sha256:` digests, first-run approval
+hashes, short or full commits after `build ` and full commits in Boost and
+Momentum strategy versions. The mask also keeps the 12 hex digits
+after `-dirty-` in the heading's dirty build stamp when the stamp
 before `-dirty-` is a hex commit, a `vMAJOR.MINOR.PATCH` release tag, or
 such a tag followed by `-<count>-g<commit>` (as in
-`build v0.1.375-5-g58863d011-dirty-<fingerprint>`), each number as
-`git describe` prints it: no leading zero, a count of at least 1, and at
-most nine digits. With a tag in any other form the fingerprint is masked
-if it is account-shaped: `df` followed by a digit. An `incomplete-read`
+`build v0.1.375-5-g58863d011-dirty-<fingerprint>`). For this exemption
+the mask requires each tag number and commit count to have at most nine
+digits and no leading zeros. The count must be at least 1. With a tag in
+any other form the fingerprint is masked if it is account-shaped (`df`
+followed by a digit). An `incomplete-read`
 delivery key keeps its value only when its start time is a real UTC time.
 Ambiguous backslashes can cause masking even in these formats. A long
 `df` account still gets masked even if it has the same length as a hash.

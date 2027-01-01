@@ -36,8 +36,8 @@ func TestServiceLiteral(t *testing.T) {
 		{"build v0.1.375-5-g58863d011-dirty-x-dirty-", hex(12), false},
 		{`build 'abc1234-dirty-`, hex(12), false},
 		{`build ""abc1234-dirty-`, hex(12), false},
-		// Each tag part is a canonical number git describe can print, and
-		// bounded, so a long tag cannot push the window's cut onto "build".
+		// The mask requires canonical, bounded numbers so a long tag
+		// cannot push the window's cut onto "build".
 		{"xrebuild v" + strings.Repeat("1", 110) + ".0.0-dirty-", hex(12), false},
 		{"build v0.01.375-dirty-", hex(12), false},
 		{"build v00.1.375-dirty-", hex(12), false},
@@ -113,4 +113,70 @@ func TestReplaceInWords(t *testing.T) {
 			t.Errorf("replacing accounts in %q = %q, want %q", tc.text, got, tc.want)
 		}
 	}
+}
+
+// Each service literal must survive beside an account of the same shape
+// (docs/manual/operator.md, "Checking the switch").
+func checkServiceMask(t *testing.T, text, want string) {
+	t.Helper()
+	if got := ReplaceInWords(text, func(string) string { return "<account>" }); got != want {
+		t.Errorf("ReplaceInWords(%q) = %q, want %q", text, got, want)
+	}
+}
+
+func TestShortBuildCommit(t *testing.T) {
+	for n := 7; n <= 11; n++ {
+		commit := "df0" + strings.Repeat("a", n-3)
+		checkServiceMask(t, "build "+commit+" rebuild "+commit, "build "+commit+" rebuild <account>")
+	}
+	checkServiceMask(t, "build df0123456789", "build <account>")
+	checkServiceMask(t, "build df0123A", "build <account>")
+	checkServiceMask(t, `\\nbuild df01234`, `\\nbuild <account>`)
+}
+
+func TestStrategyVersionCommit(t *testing.T) {
+	commit := "df0" + strings.Repeat("b", 37)
+	for _, prefix := range []string{"boost/1.53.0+", "momentum/1.52.0+"} {
+		version := prefix + commit
+		checkServiceMask(t, "version "+version+" +"+commit, "version "+version+" +<account>")
+		checkServiceMask(t, prefix+commit[:39], prefix+"<account>")
+		checkServiceMask(t, prefix+commit+"0", prefix+"<account>")
+		checkServiceMask(t, prefix+strings.ToUpper(commit), prefix+"<account>")
+	}
+	for _, prefix := range []string{"other/1.53.0+", "pre-boost/1.53.0+", "boost/1.53+", "boost/1.53.0:", "1.53.0+"} {
+		checkServiceMask(t, prefix+commit, prefix+"<account>")
+	}
+}
+
+// The first-run approval ID includes the UTC start and payload hash (ADR 0027).
+func TestFirstRunApprovalHash(t *testing.T) {
+	const label = "operator-run-approved:first-run:"
+	const prefix = label + "2028-02-29T15:00:00Z:"
+	hash := "df0" + strings.Repeat("c", 61)
+	checkServiceMask(t, "approval "+prefix+hash+" "+hash, "approval "+prefix+hash+" <account>")
+	checkServiceMask(t, prefix+hash[:63], prefix+"<account>")
+	checkServiceMask(t, prefix+strings.ToUpper(hash), prefix+"<account>")
+	for _, before := range []string{
+		"x" + prefix,
+		"first-run:2028-02-29T15:00:00Z:",
+		"operator-run-approved:2028-02-29T15:00:00Z:",
+		label + "2027-02-29T15:00:00Z:",
+		label + "2028-02-29T15:00:00.1Z:",
+		label + "2028-02-29T15:00:00+00:00:",
+	} {
+		checkServiceMask(t, before+hash, before+"<account>")
+	}
+}
+
+func TestInboxTimeAfterBackslash(t *testing.T) {
+	const name = "20261017T143005Z-operator.kill-switch.json"
+	for _, prefix := range []string{`inbox\`, `inbox\\`, `\n`, `\\n`, `\x20`} {
+		file := prefix + name
+		checkServiceMask(t, file+`\df01234`, file+`\<account>`)
+	}
+	// Only the timestamp is exempt. An account can begin in the escape
+	// itself (docs/manual/operator.md, "Checking the switch").
+	checkServiceMask(t, `\xDF`+name, `\x<account>-operator.kill-switch.json`)
+	checkServiceMask(t, `\20261017T143005`, `\20261017<account>`)
+	checkServiceMask(t, `\20261017T143005ZDF01234`, `\20261017<account>Z<account>`)
 }
