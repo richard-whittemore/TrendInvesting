@@ -2116,6 +2116,39 @@ result_kept() {
     cmp -s "$work/rel/$1/$f" "$TI_PREFIX/releases/$1/$f" || fail "$1: $f was not kept as released"
   done
 }
+# A repeat with the engine's own operator still installs. A failed
+# comparison cannot rule that source out (server.md, Installing by class).
+what="same tag with a failed engine comparison"
+mkdir -p "$work/shim-cmp"
+cat >"$work/shim-cmp/cmp" <<'SHIM'
+#!/bin/bash
+if test "${2:-}" = "$TI_PREFIX/bin/ti-engine" && test "${3:-}" = "$TI_PREFIX/releases/v0.8.0/ti-engine" && test ! -e "$FAKE_CTL_LOG.cmp"; then
+  : >"$FAKE_CTL_LOG.cmp"
+  exit 2
+fi
+PATH=${PATH#*:}
+exec cmp "$@"
+SHIM
+chmod +x "$work/shim-cmp/cmp"
+cp "$work/rel/v1.0.0/operator" "$TI_PREFIX/bin/operator"
+expect "$what" 0 "$(PATH=$work/shim-cmp:$PATH run v0.8.0)"
+test -f "$work/ctl.log.cmp" || fail "$what missed the comparison"
+says "$what" "fetching v0.8.0"
+says "$what" "operator: changed"
+all_are "$what" v0.8.0
+
+# A partial download must not cost the current build its kept result
+# (docs/manual/server.md, "Installing a release").
+what="--auto-only repeat with an operator source and a failed replay download"
+mv "$work/rel/v0.8.0/shadow-replay.sha256" "$work/replay-sum"
+: >"$work/ctl.log"
+expect "$what" 0 "$(run --auto-only v0.8.0)"
+mv "$work/replay-sum" "$work/rel/v0.8.0/shadow-replay.sha256"
+says "$what" "fetching v0.8.0"
+says "$what" "operator: unchanged"
+if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
+grep -q '^restart ti-dashboard' "$work/ctl.log" || fail "$what skipped the dashboard restart"
+result_kept v0.8.0
 # refused_rollback WHAT REASON: --engine --rollback refuses for REASON with no
 # program, recorded build, window or service changed.
 refused_rollback() {
@@ -3945,65 +3978,105 @@ old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 
 if section classes; then
 
-# Matching bytes through a link or with the wrong mode cannot justify
-# skipping an install (docs/manual/server.md, "Installing by class").
+# Refusal before a download preserves even earlier scratch and pending
+# (docs/manual/server.md, "Installing by class").
+refuse_repeat() {
+  local label=$1 reason=$2
+  shift 2
+  mkdir -p "$TI_PREFIX/releases/.staging"
+  echo partial >"$TI_PREFIX/releases/.staging/ti-reporter"
+  server_files >"$work/before"
+  : >"$work/curl.log"
+  : >"$work/ctl.log"
+  expect "$label" 1 "$(RELEASE_TIMEOUT=90 run "$@")"
+  says "$label" "$reason"
+  if grep -Fq "nothing to do" "$work/out"; then fail "$label skipped the install"; fi
+  test ! -s "$work/curl.log" || fail "$label fetched the release"
+  if grep -Eq '^(MAINT start|restart)' "$work/ctl.log"; then fail "$label started the install"; fi
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "$label changed the server"
+}
+
 fresh_server
 expect "prepare a tag without an operator source" 0 "$(run v1.0.0)"
 mkdir -p "$TI_PREFIX/releases/.engine-before"
 : >"$TI_PREFIX/releases/.engine-before/pending"
 for p in ti-reporter ti-gateway-heal; do
   file=$TI_PREFIX/bin/$p
-  for damage in link 0644; do
-    what="same tag over $p with $damage"
+  for damage in link 0644 directory-link directory fifo changed-0644; do
+    if test "$p" = ti-gateway-heal && test "$damage" != link && test "$damage" != 0644; then continue; fi
+    mv "$file" "$file.target"
+    why="is not a regular file or could not be read"
     case $damage in
-      link) mv "$file" "$file.target"; ln -s "$file.target" "$file"; why="is a symbolic link" ;;
-      0644) chmod 0644 "$file"; why="has mode 0644, not 0755" ;;
+      link) ln -s "$file.target" "$file"; why="is a symbolic link" ;;
+      directory-link) ln -s "$work" "$file"; why="is a symbolic link" ;;
+      directory) mkdir "$file" ;;
+      fifo) mkfifo "$file" ;;
+      0644|changed-0644)
+        cp "$file.target" "$file"
+        if test "$damage" = changed-0644; then echo changed >>"$file"; fi
+        chmod 0644 "$file"; why="has mode 0644, not 0755" ;;
     esac
-    # Even the scratch from a previous download and pending must survive.
-    mkdir -p "$TI_PREFIX/releases/.staging"
-    echo partial >"$TI_PREFIX/releases/.staging/ti-reporter"
-    server_files >"$work/before"
-    : >"$work/curl.log"
-    : >"$work/ctl.log"
-    expect "$what" 1 "$(run v1.0.0)"
-    says "$what" "$file $why"
-    says "$what" "install -m 0755 $TI_PREFIX/releases/v1.0.0/$p $file"
-    if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
-    test ! -s "$work/curl.log" || fail "$what fetched the release"
-    if grep -Eq '^(MAINT start|restart)' "$work/ctl.log"; then fail "$what started the install"; fi
-    server_files >"$work/after"
-    cmp -s "$work/before" "$work/after" || fail "$what changed the server"
+    what="same tag over $p with $damage"
+    refuse_repeat "$what" "$file $why" v1.0.0
+    case $damage in
+      directory|fifo) says "$what" "Check the entry" ;;
+      *) says "$what" "install -T -m 0755 $TI_PREFIX/releases/v1.0.0/$p $file" ;;
+    esac
     if test "$p" = ti-gateway-heal; then
       expect "--auto-only leaves $p with $damage" 0 "$(run --auto-only v1.0.0)"
       says "--auto-only leaves $p with $damage" "already installed; nothing to do"
     fi
-    case $damage in
-      link) rm "$file"; mv "$file.target" "$file" ;;
-      0644) chmod 0755 "$file" ;;
-    esac
+    if test "$damage" = directory; then rmdir "$file"; else rm "$file"; fi
+    mv "$file.target" "$file"
   done
 done
 
 # A failed read cannot authorize the shortcut even when it printed the
 # expected digest or tag. Allow check_dir's first checksum read to succeed
 # (docs/manual/server.md, "Installing by class").
-mkdir -p "$work/shim-awk"
-cat >"$work/shim-awk/awk" <<'SHIM'
+mkdir -p "$work/shim-read"
+cat >"$work/shim-read/awk" <<'SHIM'
 #!/bin/bash
 PATH=${PATH#*:}
 awk "$@" || exit 1
 if test "${2:-}" = f=ti-reporter && test "${4:-}" = "$TI_PREFIX/releases/v1.0.0/$FAIL_READ"; then
-  test "$FAIL_READ" = checksums.txt && test ! -e "$TI_PREFIX/first-read" || exit 2
-  : >"$TI_PREFIX/first-read"
+  test "$FAIL_READ" = checksums.txt && test ! -e "$FAKE_CTL_LOG.first-read" || exit 2
+  : >"$FAKE_CTL_LOG.first-read"
 fi
 SHIM
-chmod +x "$work/shim-awk/awk"
-for record in checksums.txt .tags; do
+cat >"$work/shim-read/python3" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "${4:-}" = "$TI_PREFIX/bin/ti-reporter" && test "${6:-}" = program; then
+  case $FAIL_READ in
+    program) exit 2 ;;
+    after-digest) python3 "$@"; exit 2 ;;
+  esac
+fi
+# Allow preflight and check_tags, then fail the shortcut's lookup.
+if test "$FAIL_READ" = presence && test "${4:-}" = "$TI_PREFIX/releases/v1.0.0/.tags"; then
+  echo lookup >>"$FAKE_CTL_LOG.lookups"
+  if test "$(wc -l <"$FAKE_CTL_LOG.lookups")" -gt 2; then exit 2; fi
+fi
+exec python3 "$@"
+SHIM
+chmod +x "$work/shim-read/"*
+for record in checksums.txt .tags program after-digest presence; do
   what="same tag with a failed read of $record"
-  expect "$what" 1 "$(FAIL_READ=$record PATH=$work/shim-awk:$PATH run v1.0.0)"
-  says "$what" "of ti-reporter could not be read from $TI_PREFIX/releases/v1.0.0/$record"
-  if grep -Fq "nothing to do" "$work/out"; then fail "$what ignored a failed read"; fi
+  case $record in
+    program|after-digest) why="$TI_PREFIX/bin/ti-reporter is not a regular file or could not be read" ;;
+    presence)
+      # The held-back tag differs even though the installed bytes match.
+      saved=$TI_PREFIX/releases/v1.0.0/.tags
+      cp "$saved" "$work/original-tags"
+      awk '$1 == "ti-gateway-heal" { $2 = "v0.9.0" } { print }' "$work/original-tags" >"$saved"
+      why="could not inspect $saved" ;;
+    *) why="of ti-reporter could not be read from $TI_PREFIX/releases/v1.0.0/$record" ;;
+  esac
+  FAIL_READ=$record PATH=$work/shim-read:$PATH refuse_repeat "$what" "$why" v1.0.0
   test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what removed pending"
+  if test "$record" = presence; then mv "$work/original-tags" "$saved"; fi
 done
 
 fake_program "$TI_PREFIX/bin/journal-query" "echo journal-query by hand"
@@ -4143,6 +4216,18 @@ for saved in make_six make_six_full_sums; do
   unrecorded "$saved"
   run --installed >/dev/null
   for p in ti-gateway-heal universe-rank; do says "$saved: no record of $p" "$p unknown"; done
+  # Even an entry this build never carried must be safe before a
+  # repeat can fetch anything (docs/manual/server.md, "Installing by class").
+  file=$TI_PREFIX/bin/universe-rank
+  mv "$file" "$file.target"
+  ln -s "$file.target" "$file"
+  refuse_repeat "$saved: same tag over linked universe-rank" "$file is a symbolic link" --auto-only v1.1.0
+  rm "$file"
+  mv "$file.target" "$file"
+  chmod 0644 "$file"
+  refuse_repeat "$saved: same tag over mode-0644 universe-rank" "$file has mode 0644, not 0755" --auto-only v1.1.0
+  if grep -Fq "install -T -m 0755 $TI_PREFIX/releases/v1.1.0/universe-rank" "$work/out"; then fail "$saved offered a missing repair source"; fi
+  chmod 0755 "$file"
   expect "$saved: the same tag" 0 "$(run v1.1.0)"
   on "$saved: the same tag" v1.1.0 v1.1.0
   tags "$saved: the same tag" v1.1.0 v1.1.0

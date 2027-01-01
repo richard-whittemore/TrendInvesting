@@ -677,45 +677,64 @@ kept_tag() {
 # (docs/manual/server.md, "Installing a build"). Accept one ASCII line,
 # with an optional final newline, bounded for backup filenames.
 valid_build_identity() {
+  local count
   test -f "$1" &&
-    test "$(wc -c <"$1")" -le 65 &&
-    test "$(wc -l <"$1")" -le 1 &&
-    test "$(LC_ALL=C awk 'END {print NR}' "$1")" -eq 1 &&
-    test "$(LC_ALL=C tr -d 'A-Za-z0-9._\n-' <"$1" | wc -c)" -eq 0 &&
+    count=$(wc -c <"$1") && test "$count" -le 65 &&
+    count=$(wc -l <"$1") && test "$count" -le 1 &&
+    count=$(LC_ALL=C awk 'END {print NR}' "$1") && test "$count" -eq 1 &&
+    count=$(LC_ALL=C tr -d 'A-Za-z0-9._\n-' <"$1" | wc -c) && test "$count" -eq 0 &&
     LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1"
 }
 
 # same_engine DIR [IDENTITY]: the engine build in DIR is the installed one:
 # the installed BUILD is valid and names IDENTITY (default: DIR's name, or the
 # hand-installed build's own BUILD), and the ti-engine bytes are equal. An
-# identity that is missing or invalid matches nothing (fail closed,
-# docs/manual/server.md, "Installing a release").
+# unreadable or invalid identity cannot establish a mismatch. Return 1
+# for a mismatch, 2 for uncertainty (server.md, Installing by class).
 same_engine() {
-  local want=${2:-${1##*/}}
+  local want=${2:-${1##*/}} installed
   if test "$want" = initial; then
-    valid_build_identity "$1/BUILD" || return 1
-    want=$(cat "$1/BUILD")
+    valid_build_identity "$1/BUILD" && want=$(cat "$1/BUILD") || return 2
   fi
-  valid_build_identity "$bin/BUILD" && test "$(cat "$bin/BUILD")" = "$want" && cmp -s "$bin/ti-engine" "$1/ti-engine"
+  valid_build_identity "$bin/BUILD" && installed=$(cat "$bin/BUILD") || return 2
+  test "$installed" = "$want" && cmp -s "$bin/ti-engine" "$1/ti-engine"
 }
 
 # operator_source [DIR IDENTITY]: the folder that holds the installed engine's
 # own operator, matching its checksum: DIR (a fetched release), else the
 # current or the previous build. The hand-installed build (initial) is a copy
 # of whatever was in bin, so its operator counts only when its build stamp is
-# the engine's. Fails when none does.
+# the engine's. Only 1 proves no source. A failed inspection leaves the
+# full install to check again (docs/manual/server.md, "Installing by class").
 operator_source() {
-  local d name
-  if test "$#" -eq 2 && same_engine "$1" "$2" && operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
+  local d name result=1
+  if test "$#" -eq 2; then
+    if same_engine "$1" "$2"; then
+      if operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
+      result=2
+    elif test "$?" != 1; then
+      result=2
+    fi
+  fi
   for name in current previous; do
-    d=$(build_named "$name") && test -n "$d" || continue
+    d=$(build_named "$name") || { result=2; continue; }
+    test -n "$d" || continue
     d=$releases/$d
-    if test "${d##*/}" = initial && ! same_stamp "$d/operator"; then continue; fi
-    if same_engine "$d" && operator_intact "$d"; then printf '%s\n' "$d"; return 0; fi
+    if test "${d##*/}" = initial; then
+      same_stamp "$d/operator" || { test "$?" = 1 || result=2; continue; }
+    fi
+    same_engine "$d" || { test "$?" = 1 || result=2; continue; }
+    operator_intact "$d" || { result=2; continue; }
+    printf '%s\n' "$d"
+    return 0
   done
-  return 1
+  return "$result"
 }
-operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
+operator_intact() {
+  local got want
+  test -f "$1/operator" && got=$(sha "$1/operator") && test -n "$got" &&
+    want=$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt") && test "$got" = "$want"
+}
 
 # build_stamp FILE prints the one distinct linker identity and returns 0.
 # On failure it returns 1 and prints the reason (none, malformed, or more
@@ -748,10 +767,14 @@ build_stamp() {
   printf '%s\n' "$values"
 }
 # same_stamp OPERATOR: OPERATOR, the installed engine and BUILD are one build.
+# A rejected stamp has a reason. No reason means inspection failed.
 same_stamp() {
-  local op eng
-  op=$(build_stamp "$1") && eng=$(build_stamp "$bin/ti-engine") && test "$op" = "$eng" &&
-    valid_build_identity "$bin/BUILD" && test "$eng" = "$(cat "$bin/BUILD")"
+  local op eng installed
+  op=$(build_stamp "$1") || { test -n "$op" || return 2; return 1; }
+  eng=$(build_stamp "$bin/ti-engine") || { test -n "$eng" || return 2; return 1; }
+  test "$op" = "$eng" || return 1
+  valid_build_identity "$bin/BUILD" && installed=$(cat "$bin/BUILD") || return 2
+  test "$eng" = "$installed"
 }
 
 # engine_set_changed: the installed engine, operator or BUILD differs from the
@@ -2753,38 +2776,45 @@ if test "$mode" = release; then
   # install. Equal build names or an unfinished move cannot prove what is
   # installed either (docs/manual/server.md, "Installing by class").
   if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test -z "$state_installing" \
-    && test "$engine" = 0 && ! operator_source >/dev/null; then
+    && test "$engine" = 0 && (operator_source >/dev/null; test "$?" = 1); then
     # No staging or window belongs to this run yet. Leave any earlier
     # download alone on refusal, and check links before the report hashes.
     trap cleanup_release EXIT
     test -d "$releases/$cur" || die "the current build's folder $releases/$cur is missing; nothing installed"
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
+    tags=$(state_entry "$releases/$cur/.tags" file read) \
+      || die "could not inspect $releases/$cur/.tags; nothing installed. Check that file before retrying"
     still_held=0
     for p in $moving; do
+      # Check bin even for a program an older build did not carry.
+      why=
+      if test -L "$bin/$p"; then
+        why="is a symbolic link"
+      elif ! got=$(state_entry "$bin/$p" file program); then
+        die "$bin/$p is not a regular file or could not be read; nothing changed. Check the entry and its permissions before retrying (docs/manual/server.md, Installing by class)"
+      elif test -z "$got"; then
+        still_held=1
+      elif test "${got%% *}" != 0755; then
+        why="has mode ${got%% *}, not 0755"
+      fi
+      if test -n "$why"; then
+        if test ! -f "$releases/$cur/$p"; then
+          die "$bin/$p $why; nothing changed. The kept build lacks $p. Restore a verified regular file with mode 0755 by hand before retrying (docs/manual/server.md, Installing by class)"
+        fi
+        die "$bin/$p $why; nothing changed. Reinstall by hand with 'sudo install -T -m 0755 $releases/$cur/$p $bin/$p' then retry (docs/manual/server.md, Installing by class)"
+      fi
       # An older build can list a program it did not keep. A weekday
       # install can keep one it left on the previous tag. Read that tag
       # directly because recorded tolerates read errors for status.
       if test ! -f "$releases/$cur/$p"; then still_held=1; continue; fi
-      if test -e "$releases/$cur/.tags"; then
+      if test -n "$tags"; then
         saved_tag=$(awk -v f="$p" '$1 == f { print $2 }' "$releases/$cur/.tags") && test -n "$saved_tag" \
           || die "the tag of $p could not be read from $releases/$cur/.tags; nothing installed. Check that file before retrying"
         if test "$saved_tag" != "$cur"; then still_held=1; fi
       fi
       want=$(awk -v f="$p" '$2 == f { print $1 }' "$releases/$cur/checksums.txt") && test -n "$want" \
         || die "the checksum of $p could not be read from $releases/$cur/checksums.txt; nothing installed. Check that file before retrying"
-      why=
-      if test -L "$bin/$p"; then
-        why="is a symbolic link"
-      elif ! got=$(state_entry "$bin/$p" file program); then
-        why="is not a regular file or could not be read"
-      elif test -z "$got"; then
-        still_held=1
-      elif test "${got%% *}" != 0755; then
-        why="has mode ${got%% *}, not 0755"
-      elif test "${got#* }" != "$want"; then
-        still_held=1
-      fi
-      test -z "$why" || die "$bin/$p $why; nothing changed. Reinstall by hand with 'sudo install -m 0755 $releases/$cur/$p $bin/$p' then retry (docs/manual/server.md, Installing by class)"
+      if test "${got#* }" != "$want"; then still_held=1; fi
     done
     trap 'close_window || true; cleanup_release full' EXIT
     if test "$still_held" = 0; then
@@ -2820,8 +2850,20 @@ if test "$mode" = release; then
     check_replay_result "$stage" || die "the engine in $tag is not installable (docs/manual/shadow-replay.md); nothing installed. The other programs install without --engine"
   elif ! fetch "$base_url/$tag/shadow-replay.txt" "$stage/shadow-replay.txt" \
     || ! fetch "$base_url/$tag/shadow-replay.sha256" "$stage/shadow-replay.sha256"; then
-    rm -f "$stage/shadow-replay.txt" "$stage/shadow-replay.sha256" || true
-    log "no shadow-replay result could be fetched for $tag, so --engine --rollback will refuse this build; the other programs do not need it"
+    rm -f "$stage/shadow-replay.txt" "$stage/shadow-replay.sha256" || die "could not remove a partial shadow-replay download; nothing installed"
+    # A repeat replaces the kept folder. Preserve its pair together, still
+    # unjudged until --engine --rollback (docs/manual/shadow-replay.md).
+    if test "$cur" = "$tag" && { ! report_file=$(state_entry "$releases/$tag/shadow-replay.txt" file) ||
+      ! report_sum=$(state_entry "$releases/$tag/shadow-replay.sha256" file); }; then
+      die "could not inspect the kept shadow-replay files for $tag; nothing installed"
+    fi
+    if test "$cur" = "$tag" && test -n "$report_file" && test -n "$report_sum"; then
+      cp "$releases/$tag/shadow-replay.txt" "$releases/$tag/shadow-replay.sha256" "$stage/" \
+        || die "could not keep the shadow-replay files for $tag; nothing installed"
+      log "no shadow-replay result could be fetched for $tag; keeping the existing pair for verification at engine rollback"
+    else
+      log "no shadow-replay result could be fetched for $tag, so --engine --rollback will refuse this build; the other programs do not need it"
+    fi
   fi
   printf 'eight\n' >"$stage/.programs" || die "could not mark the build $tag as a full release build; nothing installed"
   require_native_programs "$stage"
