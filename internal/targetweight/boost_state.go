@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -213,6 +215,15 @@ func startingBookRefusals(book *event.StartingBook, strategy string) []error {
 	// adapter/ibkr/values.py, is_unset_figure).
 	if cash := math.Abs(book.TotalCash); cash >= 1.7e308 || (cash != 0 && cash < 0x1p-1022) {
 		missing = append(missing, errors.New("cannot build "+strategy+" comparison books from unreadable starting cash"))
+	}
+	// Fail closed before either comparison copies a rewritten instrument ID
+	// (ADR 0030 §1, ADR 0015). JSON decoding replaces invalid UTF-8 and
+	// unpaired surrogates with U+FFFD, indistinguishable from a literal one.
+	for _, position := range book.Positions {
+		if id := position.InstrumentID; !utf8.ValidString(id) || strings.ContainsRune(id, utf8.RuneError) {
+			missing = append(missing, errors.New("cannot build "+strategy+" comparison books from an unreadable starting instrument"))
+			break
+		}
 	}
 	return missing
 }
