@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,6 +139,11 @@ func listing(t *testing.T, dir string) string {
 	var b strings.Builder
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			if os.IsPermission(err) && d != nil && d.IsDir() {
+				// A folder made unlistable on purpose is recorded by name.
+				b.WriteString(path + " (unlistable)\n")
+				return filepath.SkipDir
+			}
 			return err
 		}
 		if path == dir || d.Name() == instanceLockName {
@@ -191,7 +197,32 @@ func TestAResumeOfARunASetAsideLogContinuedIsRefused(t *testing.T) {
 			if strings.Contains(first, "#") {
 				t.Errorf("the refusal names a ticket: %s", first)
 			}
+			checkRepeatedKeyWaitComesFirst(t, first, []string{"If none does, start a fresh run from a reconciled baseline", "every entry in quarantine, unchanged, to an evidence folder"})
 		})
+	}
+}
+
+// checkRepeatedKeyWaitComesFirst: the bounded read cannot rule out a key
+// repeated past the start of an entry, so a way on states the owner's wait
+// on a repeated key (ADR 0027, "An unrecoverable log is set aside", note of
+// 2026-12-26: beside an entry that repeats a key, every move-out, fresh run
+// and resume waits for the owner's decision and the engine stays stopped)
+// before any move-out or fresh run it gives, and the uncertainty it names
+// between the two.
+func checkRepeatedKeyWaitComesFirst(t *testing.T, got string, routes []string) {
+	t.Helper()
+	cond := strings.Index(got, "First establish, from its records, whether any entry repeats a key: the engine reads only the start of each entry, so it cannot rule one out further on.")
+	wait := strings.Index(got, "If one does, or you cannot tell, every move-out")
+	if cond < 0 || wait < cond {
+		t.Errorf("want the repeated-key condition, then the owner's wait on it: %s", got)
+	}
+	if !strings.Contains(got, "waits for the owner's decision and the engine stays stopped (docs/runbooks/durable-log.md, \"A log that repeats a key\", step 3)") {
+		t.Errorf("want the owner's wait on a repeated key: %s", got)
+	}
+	for _, route := range append(routes, "start a fresh run") {
+		if i := strings.Index(got, route); i < 0 || i < wait {
+			t.Errorf("want %q only after the repeated-key condition and its wait: %s", route, got)
+		}
 	}
 }
 
@@ -299,7 +330,17 @@ func TestAMomentumResumeRefusesASetAsideEntryNotShownWithinIt(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				refusedResume(t, s.resume(t, modeDryRun), []string{unprovenText, entry, c.want, "no IRA resume goes on"}, []string{continuedText})
+				resumed := filepath.Join(s.dir, "run-1.log")
+				// The resume's two conditions (ADR 0027, "An unrecoverable log
+				// is set aside", note of 2026-12-26), each in full: every
+				// entry of X's start, and any run after X.
+				later := fmt.Sprintf("that every entry of the same start as %s has been shown neither to continue it nor to fork from its history, and that no run after %s released an order or recorded a decision, move every entry to an evidence folder outside the state directory", resumed, resumed)
+				got := refusedResume(t, s.resume(t, modeDryRun), []string{unprovenText, entry, c.want, "no IRA resume goes on",
+					"every move-out, fresh run and resume waits for the owner's decision and the engine stays stopped", later,
+				}, []string{continuedText})
+				// The move, the fresh run and the resume are given only after
+				// the repeated-key condition and its wait.
+				checkRepeatedKeyWaitComesFirst(t, got, []string{"If none does, and an entry may be", "every entry in quarantine, unchanged, to an evidence folder", later})
 			}()
 			select {
 			case <-done:
@@ -312,7 +353,22 @@ func TestAMomentumResumeRefusesASetAsideEntryNotShownWithinIt(t *testing.T) {
 		s := &setAside{dir: t.TempDir(), stopped: s.stopped, full: s.full, groups: s.groups, strategy: s.strategy}
 		s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
 		writeEntry(t, filepath.Join(s.dir, "quarantine"), "x")
-		refusedResume(t, s.resume(t, modeDryRun), []string{"not a plain folder, so no IRA resume goes on"}, nil)
+		refusedResume(t, s.resume(t, modeDryRun), []string{"not a plain folder, so no IRA resume goes on", "Stop for a person", "move nothing"},
+			[]string{"before that fresh run", "and resume."})
+	})
+	t.Run("quarantine cannot be listed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("mode 000 does not stop root from listing")
+		}
+		s := &setAside{dir: t.TempDir(), stopped: s.stopped, full: s.full, groups: s.groups, strategy: s.strategy}
+		s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
+		q := filepath.Dir(s.quarantine(t, "x"))
+		if err := os.Chmod(q, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(q, 0o700) })
+		refusedResume(t, s.resume(t, modeDryRun), []string{"cannot read", "no IRA resume goes on", "Stop for a person", "move nothing"},
+			[]string{"before that fresh run", "and resume."})
 	})
 }
 
@@ -357,7 +413,10 @@ func TestAMixedQuarantineGivesOneRefusalInClassOrder(t *testing.T) {
 	s.crashed(t, s.groups/2-1, s.quarantine(t, "p.log"))
 	// The never-resume instruction is the last word: the unproven entries
 	// are only named, never given the route that ends in a resume.
-	got := refusedResume(t, s.resume(t, modeDryRun), []string{continuedText, unprovenText}, []string{"p.log", "and resume"})
+	got := refusedResume(t, s.resume(t, modeDryRun), []string{continuedText, unprovenText, "The instruction above holds for it too."}, []string{"p.log", "and resume."})
+	// The instruction the unproven entries are pointed to keeps the wait on
+	// a key repeated past the bounded read.
+	checkRepeatedKeyWaitComesFirst(t, got, []string{"every entry in quarantine, unchanged, to an evidence folder"})
 	c1, c2, u := strings.Index(got, "c1.log"), strings.Index(got, "c2.log"), strings.Index(got, "a-garbage.log")
 	if c1 < 0 || c2 < 0 || u < 0 || c1 > c2 || c2 > u {
 		t.Errorf("want c1.log, c2.log, then a-garbage.log: %s", got)
