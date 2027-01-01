@@ -319,17 +319,40 @@ a folder, the command refuses without changing anything: the adapter's
 files are never links. It also refuses when the lock belongs to another
 user than the pending file, or can't be opened. A command that reads the
 pending input refuses if the file appeared, disappeared or was replaced
-(even by a link to the same file) since the owner check.
-`resolve --run-ended` also refuses, changing nothing, a run record
-(`PENDING_FILE.run`) that is a link (even one pointing nowhere), a FIFO
-or a folder ("is not a regular file (a link or a folder?)"); a FIFO put
-in its place before it is opened is refused without waiting or reading
-("is not a regular file (a FIFO or a device?)"). A command also
-refuses if someone replaces an existing lock or the required decisions
-file between the owner check and opening it. After taking the lock, it checks
-that the lock path still names the file it locked. If the lock disappeared
-or changed, the command releases it and refuses. Keep the adapter stopped
-and check the adapter's folder. Never remove the lock file.
+(even by a link to the same file) since the owner check. A command
+also refuses if someone replaces an existing lock or the required
+decisions file between the owner check and opening it. After taking
+the lock, it checks that the lock path still names the file it locked.
+If the lock disappeared or changed, the command releases it and refuses.
+Keep the adapter stopped and check the adapter's folder. Never remove
+the lock file.
+
+Every `resolve` decision, `resolve --run-ended`, `retire` and
+`settle-ended-run` check the run record (`PENDING_FILE.run`) under the
+pending lock whenever they read it. This includes `settle-ended-run`
+when no input waits. The command refuses a symbolic link (even one
+pointing nowhere), a FIFO (named pipe) or a folder without opening it.
+The message names the path and says "is not a regular file" followed
+by "(a link)", "(a FIFO)" or "(a folder)".
+
+If a FIFO replaces a regular file between inspection and opening, the
+command refuses without waiting or reading. A different device or inode
+gives "the run record ... changed". Only if the FIFO reuses the inspected
+inode on the same device does the message say "is not a regular file
+(a FIFO or a device?)".
+
+The commands also refuse an empty run ID, one made up entirely of
+whitespace or one with leading or trailing whitespace. They never trim
+the ID or treat a damaged record as missing. A regular record for a
+different input cannot supply the run for a decision. With an input
+waiting, `settle-ended-run` needs a matching record. Once the input
+is cleared, it checks the ended run against the recorded decisions.
+
+A run-record refusal leaves the pending input and all records intact.
+The command makes no mark, records no decision or settlement and neither
+queues nor strikes an outbox entry. It may have created an empty
+`PENDING_FILE.lock` before checking the run record. Leave that file in
+place too.
 
 Each owner command that reads the pending input refuses it if any
 object repeats a field, even inside the payload or with identical

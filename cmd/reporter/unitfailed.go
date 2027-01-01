@@ -89,8 +89,10 @@ func unitCommand(bin string, args ...string) (string, error) {
 // it, so each failure pages once between them. unsaved is whether a save
 // under this lock failed: a page sent after it says so, since it is never
 // withheld for it (ADR 0019, "Alerting": a duplicate is better than a missed
-// failure). clock is read under the lock, including after the wait for the
-// late journal line of the hook's own run (settleRun). Neither is saved.
+// failure). hookRun names the hook's failed run and is empty for a periodic
+// firing. The hook records its own observation before routing and waits for
+// that run's late journal line. clock is read under the lock, including
+// after that wait. Neither hookRun nor clock is saved.
 type unitState struct {
 	path      string
 	seen      map[string]bool
@@ -98,7 +100,7 @@ type unitState struct {
 	repeats   map[string]int
 	baselines map[string]time.Time
 	unsaved   bool
-	settleRun string
+	hookRun   string
 	clock     func() time.Time
 }
 
@@ -414,7 +416,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		// result line: its page waits for it, under the lock and only once
 		// the page is to be sent (pageRun, docs/manual/server.md, "A failed
 		// unit").
-		u.settleRun, u.clock = run, now
+		u.hookRun, u.clock = run, now
 		// The hold and the route share one classification, near when either
 		// the hook's own observation or the reading under the lock is near, as
 		// a firing's is (alerts-and-dashboard.md, "Maintenance windows" and
@@ -492,10 +494,10 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // for (unnamedRun) joins the open episode uncounted, since it may be the same
 // run, or else begins one under a name of its own, so no two episodes share a
 // key. The incidents of episodes that are over, kept for a channel that has
-// yet to close them, are closed last (closeOver). sampledAt is when the
-// firing sampled systemd (zero for a hook, which names its run itself): a run
-// the sample named joins uncounted when a later run was recorded at or after
-// it, since that run is newer than the sample.
+// yet to close them, are closed last (closeOver). sampledAt is the time of
+// the pre-lock systemd sample, zero for a hook, a resolve-only check or a
+// released guard run. A run the sample named joins uncounted when a later
+// run was recorded at or after it, since that run is newer than the sample.
 func failedRun(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	// A run already resolved does not page again, whichever unit and however
 	// old the sample that names it (the Gateway is sampled by every instance,
@@ -519,7 +521,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 		// A firing observes the new failure now; the hook recorded its
 		// own observation before this (alerts-and-dashboard.md, "Paging
 		// invariant").
-		if !sampledAt.IsZero() {
+		if u.hookRun == "" {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 		}
 		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
@@ -818,7 +820,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	base := report.UnitFailedAlert(hostName(), unit, invocation, "", readAt)
 	all := senders
 	deliverAt := readAt
-	if u.settleRun == "" {
+	if u.hookRun == "" {
 		deliverAt = u.now(readAt)
 	}
 	var policyErr error
@@ -830,11 +832,11 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		if !policy.bypass && loadedObserved.IsZero() {
 			u.sent[observed] = readAt
 		}
-		// A quiet window's cancellation requests are saved before they are
-		// tried, so a reporter stopped during one leaves it for the next
-		// firing; a request whose save failed is left for a later firing,
-		// and the due page is still delivered (ADR 0019, "Alerting":
-		// delivery state is durable).
+		// If this first route's save fails, skip all pending cancellations
+		// for this alert here, including earlier requests. A new request
+		// depends on a later save in this firing to survive a restart.
+		// Every due page still goes (alerts-and-dashboard.md,
+		// "Maintenance windows"; ADR 0019, "Alerting").
 		var quiet bool
 		senders, _, _, quiet, policyErr = policy.route(all, base, u.sent, deliverAt, every)
 		if quiet {
@@ -910,7 +912,7 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		}
 	}
 	var reason string
-	if u.settleRun != "" && u.settleRun == invocation && u.clock != nil {
+	if u.hookRun != "" && u.hookRun == invocation && u.clock != nil {
 		// Save before waiting for the hook's late line so a stopped hook
 		// leaves the observation for the next firing (docs/manual/server.md,
 		// "A failed unit"; ADR 0019, "Alerting").

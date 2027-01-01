@@ -88,7 +88,11 @@ a longer escalation period lengthens that interval. The escalation delay governs
 the first Pushover; a scheduled IBKR window that closes after a Pushover was told
 also restarts that delay from the window's end, so Pushover's reminders resume
 only then plus the delay (ntfy and the alerts repository resume when the window
-closes). Resolution clears the incident's escalation clock. A broken history whose break changes kind at the same link keeps the
+closes). Resolution clears the incident's escalation clock. If the same
+failed run reopens, the full delay starts from the new observation. For a
+resolve-only job, that is when systemd reports the failure under the lock.
+A failure hook keeps its own observation time from before the lock wait.
+A broken history whose break changes kind at the same link keeps the
 earliest kind's clock, so its Pushover page is no later than it would have
 been had the kind not changed ("The history across restarts").
 On entry to a quiet IBKR window, the reporter cancels only outstanding Pushover
@@ -905,13 +909,15 @@ reminder interval at that channel's delivery. If a scheduled IBKR interruption
 ends during the lock wait, the check applies the usual
 [escalation rules](#paging-invariant) from the end of the interruption.
 It leaves an emergency the hook sent after the interruption ringing.
-If the page or reminder first detects a quiet window, the reporter saves
-newly requested cancellations of operational emergencies before it tries
-them. Failed requests carry over to the next firing even if the window ends.
-If that save fails at the first route of a page, the reporter tries none
-of the new requests in that firing. It still delivers
-every due page, reports the failed save, and leaves the requests for a
-later firing.
+When a page or reminder detects a quiet window, the reporter tries to save
+new cancellation requests for operational emergencies before attempting
+them. Saved requests still pending carry over even if the window ends.
+If the save fails on a page's first route, the reporter tries no pending
+cancellation for that alert in that step, including requests from earlier
+firings. It still delivers every due page and reports the failed save.
+Until a later save in the same firing succeeds, the reporter can rely only
+on its in-memory copy of new requests. If none is saved, a later firing
+must see the quiet window again to queue them for that interruption.
 The route is not checked again between one channel's delivery and the next.
 If an escalation deadline or the start of the session passes while an earlier
 channel delivers, the next firing sends the page to the channel that missed

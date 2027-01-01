@@ -199,6 +199,49 @@ func TestAnOldHoldOfANewerFailureDoesNotHandleIt(t *testing.T) {
 	}
 }
 
+// A hold of the episode's recorded later run keeps the episode open even
+// when both runs were recorded before the healthy sample
+// (alerts-and-dashboard.md, "Maintenance windows").
+func TestHoldingALaterRunAfterAHealthySampleKeepsTheEpisodeOpen(t *testing.T) {
+	b := newUnsavedBench(t, false)
+	journal := newStandInSystemd(t).journalctl()
+	start := tuesday(20, 0)
+	step := func(sample unitSample, sampled, at time.Time, window func() time.Time) {
+		t.Helper()
+		soft, hard := unitStep(b.u.path, []string{unsavedUnit}, nil, map[string]unitSample{unsavedUnit: sample},
+			sampled, journal, nil, b.senders, nil, at, nil, sessionNear(at), time.Hour, window, nil, nil, nil)
+		if err := errors.Join(soft, hard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := unitSample{failed: true, invocation: secondRun}
+	recorded := start.Add(time.Second)
+	healthy := start.Add(2 * time.Second)
+	heldAt := start.Add(3 * time.Second)
+	until := start.Add(4 * time.Second)
+	step(unitSample{failed: true, invocation: firstRun}, start, start, nil)
+	step(later, recorded, recorded, nil)
+	step(later, heldAt, heldAt, func() time.Time { return until })
+	step(unitSample{state: "active"}, healthy, until, nil)
+
+	seen, sent, _, _, err := loadUnitRecord(b.u.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := report.UnitFailedKey(unsavedUnit, firstRun)
+	if !seen[channelKey("ntfy", key)] || !sent[failedRunKey(secondRun, key)].Equal(recorded) {
+		t.Error("the stale healthy sample closed the episode or lost its later run")
+	}
+	if !sent[handledKey(unsavedUnit, secondRun)].IsZero() {
+		t.Error("the stale healthy sample marked the later run handled")
+	}
+	due := start.Add(unitReminderInterval)
+	step(later, due, due, nil)
+	if n := count(b.r.to(ntfyHost), unsavedUnit+" still failing"); n != 1 {
+		t.Errorf("got %d reminders after reload, want 1", n)
+	}
+}
+
 // A recovery marker counts only once a save of it succeeded, directory flush
 // included: a unit named twice in one firing, or a second healthy firing
 // while the directory still cannot be flushed, closes nothing (ADR 0019,
@@ -246,8 +289,8 @@ func TestAnUnsavedRecoveryMarkerClosesNothing(t *testing.T) {
 	}
 }
 
-// Two windows can hold the same run, each stamped when its firing sampled
-// it. A healthy sample between the two stamps says nothing about the run's
+// Two windows can hold the same run, each hold stamped with its firing
+// time. A healthy sample between the two stamps says nothing about the run's
 // newer hold, so the older hold does not mark it handled, and the run pages
 // once the window closes (alerts-and-dashboard.md, "Maintenance windows";
 // ADR 0019, "Alerting").
@@ -308,6 +351,62 @@ func TestAReopenedRunStartsAFreshEscalationClock(t *testing.T) {
 	}
 }
 
+// A resolve-only job can reopen the same run without a pre-lock sample.
+// Its full delay starts from when systemd reports the failure under the lock,
+// later than the firing's start, across firings (alerts-and-dashboard.md,
+// "Paging invariant").
+func TestReopenedResolveOnlyJobWaitsTheFullEscalationDelay(t *testing.T) {
+	const delay = 30 * time.Minute
+	b := newUnsavedBench(t, false)
+	journal := newStandInSystemd(t).journalctl()
+	at := tuesday(20, 0)
+	reported := at.Add(5 * time.Minute)
+	key := report.UnitFailedKey(dataJob, firstRun)
+	old := at.Add(-2 * time.Hour)
+	b.u.sent[channelKey("observed", key)] = old
+	b.u.sent[channelKey("escalation", key)] = old
+	b.u.repeats[recoveredKey(key)] = 1
+	if err := b.u.record(); err != nil {
+		t.Fatal(err)
+	}
+	current := currentIs(unitSample{state: "failed", failed: true, invocation: firstRun})
+	// start is the firing's start; locked is what the clock reads under the
+	// lock.
+	step := func(start, locked time.Time, want int) {
+		t.Helper()
+		clock := func() time.Time { return locked }
+		soft, hard := unitStep(b.u.path, nil, []string{dataJob}, nil, start, journal, nil, b.senders, nil,
+			start, clock, sessionNear(start), time.Hour, nil, current, nil, &pagingPolicy{after: delay})
+		if err := errors.Join(soft, hard); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(pushoverForms(t, b.r)); n != want {
+			t.Errorf("%v after the report: got %d Pushover pages, want %d", locked.Sub(reported), n, want)
+		}
+	}
+	step(at, reported, 0)
+	if n := pagesFor(b.r, ntfyHost, dataJob); n != 1 {
+		t.Fatalf("got %d immediate ntfy pages, want 1", n)
+	}
+	_, sent, repeats, _, err := loadUnitRecord(b.u.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeats[recoveredKey(key)] != 0 {
+		t.Error("the reopened job still has its recovery marker")
+	}
+	for _, ch := range []string{"observed", "escalation"} {
+		if got := sent[channelKey(ch, key)]; !got.Equal(reported) {
+			t.Errorf("saved %s = %v, want %v", ch, got, reported)
+		}
+	}
+	early, due := reported.Add(delay-time.Second), reported.Add(delay)
+	step(early, early, 0)
+	step(due, due, 1)
+	again := due.Add(time.Second)
+	step(again, again, 1)
+}
+
 // latestHeld takes the newest hold of the one alert key, from any window,
 // and never goes back before since (alerts-and-dashboard.md, "Maintenance
 // windows").
@@ -341,9 +440,9 @@ func TestLatestHeld(t *testing.T) {
 // A run already paged and then held by two windows stays failed when a
 // healthy sample taken between the two holds arrives: the newer hold says the
 // run failed after that sample, so its episode is neither handled nor
-// resolved, and it keeps reminding, after a reload of the record too. A
-// duplicate page is acceptable, a missed one is not (alerts-and-dashboard.md,
-// "Maintenance windows"; ADR 0019, "Alerting").
+// resolved, and it keeps reminding, after a reload of the record too.
+// A repeated page is accepted, a missed one is not
+// (alerts-and-dashboard.md, "Maintenance windows").
 func TestAPagedRunHeldAgainAfterAHealthySampleStaysOpen(t *testing.T) {
 	b := newUnsavedBench(t, false)
 	journal := newStandInSystemd(t).journalctl()

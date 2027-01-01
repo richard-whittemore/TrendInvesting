@@ -605,7 +605,8 @@ func TestDuplicateKeyStopsServingDuringAbandonedDecision(t *testing.T) {
 			t.Errorf("stop cause = %v, want %v", cause, refusal)
 		}
 		// The decision still running may yet fail to record, so the cause
-		// must send the operator to a fresh run, never a resume (ADR 0027).
+		// must send the operator to the stop sentence first, never a resume
+		// (docs/manual/restart.md, "The stop sentence"; ADR 0027).
 		if !errors.Is(cause, errRefusedDuringDecision) {
 			t.Errorf("stop cause = %v, want it to name the decision still running", cause)
 		}
@@ -677,10 +678,11 @@ func refusedDuringDecision(t *testing.T, newRecorder func(replay.Handler) *journ
 // TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision checks that
 // when a repeated key stops the run while an abandoned decision still runs,
 // and that decision then fails to record, the run's final error names both:
-// the refusal stays first and still sends the operator to a fresh run they
-// approve, and the recording failure follows it in the words the manual
-// quotes (ADR 0027; docs/manual/engine.md, "What can go wrong, and what the
-// program does then").
+// the refusal stays first and still sends the operator to the stop sentence,
+// never a resume (docs/manual/restart.md, "The stop sentence"; ADR 0027), and
+// the recording failure follows it in the words the manual quotes
+// (docs/manual/engine.md, "What can go wrong, and what the program does
+// then").
 func TestTheRunNamesALaterRecordingFailureOfTheAbandonedDecision(t *testing.T) {
 	_, err := refusedDuringDecision(t, journal.NewRecorder, func() ([]event.Envelope, error) {
 		// More decisions than one input may journal: recording fails.
@@ -1018,7 +1020,8 @@ func TestDeciderRefusesABarBeforeConfiguration(t *testing.T) {
 // yet reached the reducer (the identity check and the committed lookup run
 // first). The run's shutdown wait must still hold for that decision, since
 // mu is the barrier answer holds for its whole call, and the stop cause
-// still sends the operator to a fresh run they approve (ADR 0027).
+// still sends the operator to the stop sentence first, never a resume
+// (docs/manual/restart.md, "The stop sentence"; ADR 0027).
 func TestCloseWaitsForADecisionHoldingTheLockAfterADuplicateKeyStop(t *testing.T) {
 	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 		t.Error("a decision reached the handler after the run closed")

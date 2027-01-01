@@ -457,10 +457,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the checks on past settlements. The command
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
-  pending input whose `type` is not a string or whose run record names
-  an empty run, a run record (`PENDING_FILE.run`) that is not a regular
-  file (a link, dangling or not, a FIFO or a folder), and a settlement too
-  deeply nested to write or read back. Only a missing pending file
+  pending input whose `type` is not a string, a run record
+  (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
+  not, a FIFO or a folder) or whose run ID is empty or has leading or
+  trailing whitespace, and a settlement too deeply nested to write or
+  read back. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
@@ -932,8 +933,9 @@ with the required `go` check. A ready docs-only pull request
 also runs all nine deploy shards and `deploy-amd64` to check the runbooks.
 Both drafts and docs-only runs skip the engine shards, their summaries,
 the coverage floor, `marketdata-amd64` and `go-arm64`. A ready pull request
-runs the full suite if the diff is uncertain or it changes any of the
-[manual chapters the engine tests read or runbooks they quote](docs/manual/ci.md).
+runs the full suite for an uncertain diff, any change under `docs/manual/`
+or `docs/runbooks/`, and any filename starting with `README` at any depth.
+See [CI checks before a merge](docs/manual/ci.md) for the other exclusions.
 CodeQL's `Analyze (go)` runs separately.
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 

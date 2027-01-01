@@ -1132,6 +1132,11 @@ def _check_settlement_ownership(path, numbered):
         texts.update(aside)
 
 
+# Only the relay may omit sent_to. Owner commands must pass run_of_for_owner's
+# result, even None (docs/manual/redelivery.md, "Who runs the commands").
+_NOT_INSPECTED = object()
+
+
 class PendingInput:
     """The one input awaiting its reply, kept in a file that survives the adapter's restart."""
 
@@ -1162,7 +1167,7 @@ class PendingInput:
         return self._read_for_owner(self.path, "pending file", inspected, self._read_input_strict)
 
     def _read_for_owner(self, path, what, inspected, read):
-        """Read the file inspected before locking (docs/manual/redelivery.md, "Who runs the commands")."""
+        """Read only the file inspected by the owner command (docs/manual/redelivery.md, "Who runs the commands")."""
         def open_record(path, flags):
             # A FIFO substituted for the file must not block the identity check.
             return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -1287,7 +1292,7 @@ class PendingInput:
             decisions.append(decision)
         return decisions
 
-    def record_decision(self, decision):
+    def record_decision(self, decision, *, sent_to=_NOT_INSPECTED):
         """Append one decision durably; the file is kept for the owner and read strictly by decisions.
 
         decisions' readers are settled_orders, the relay's checks of each
@@ -1300,7 +1305,8 @@ class PendingInput:
         that run under "run" unless it names one, so the decisions say which
         run each was made in once the input and its run record are cleared:
         settle_ended_run reads them to tell the run that ended (fail closed,
-        AGENTS.md).
+        AGENTS.md). Owner commands pass the result of run_of_for_owner,
+        including None for an absent record. Only the relay reads it here.
 
         Written whole or not at all: every decision recorded, byte for byte,
         then this one, to a temporary file flushed and renamed over the
@@ -1310,7 +1316,8 @@ class PendingInput:
         pending file's lock (Relay, resolve, retire, settle_ended_run), so no
         decision is lost between the read and the rename.
         """
-        sent_to = self.run_of()
+        if sent_to is _NOT_INSPECTED:
+            sent_to = self.run_of()
         if "run" not in decision and sent_to is not None and sent_to["input_id"] == decision.get("input_id"):
             decision = dict(decision, run=sent_to["run"])
         try:
@@ -1415,25 +1422,28 @@ class PendingInput:
             return None
 
     def run_of_for_owner(self):
-        """run_of for the settlement path of resolve --run-ended: only the regular file inspected, never a link, a FIFO or a folder.
+        """Read the run once under the pending lock, before an owner command changes any record.
 
-        Other owner paths (settle-ended-run, and record_decision as resolve
-        and retire reach it) still read the record by path through run_of.
-
-        The .run record is inspected without following a link (_owner_stat)
-        and read only from that file (_read_for_owner), so a link, a FIFO or
-        a folder there refuses as ResolveRefused before the command's first
-        write. A FIFO there at the inspection is never opened; one put in its
-        place before the open is opened without waiting and refused before
-        anything is read (docs/manual/redelivery.md, "Who runs the commands";
-        fail closed, AGENTS.md rule 5). An absent record
-        is None, as run_of reads it. The record is then read as run_of
-        reads it.
+        _owner_stat refuses a link, FIFO or folder without opening it.
+        _read_for_owner opens without waiting and checks the identity and
+        regular-file mode before reading, even if a FIFO took the file's
+        place (docs/manual/redelivery.md, "Who runs the commands"). As in
+        run_of, an absent record is None. A present record must name a
+        valid run before the owner can compare it or record a decision.
         """
         inspected = _owner_stat(self.run_path)
         if inspected is None:
             return None
-        return self._read_for_owner(self.run_path, "run record", inspected, self._read_run)
+        record = self._read_for_owner(self.run_path, "run record", inspected, self._read_run)
+        if not _is_run(record["run"]):
+            if record["run"]:
+                reason = f"{self.run_path} records a run with leading or trailing whitespace, not a run's identifier"
+            else:
+                reason = "input {} has no record of the run it was sent to ({} names an empty run)".format(
+                    _shown_id(record["input_id"]), self.run_path)
+            raise ResolveRefused(
+                f"{reason}: this command changed nothing. Check the engine's logs and IBKR before starting")
+        return record
 
     def _read_run(self, f):
         """The record f holds, exactly as record_run writes it, else HandoverRecordInvalid (fail closed, AGENTS.md)."""
@@ -2412,7 +2422,10 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     HANDING_OVER or a resend permission (a SENT mark cannot be undone),
     an unknown decision, an empty reason, a resend of
     an order already allowed one, and a resend of an order not committed in
-    today's session. A resend permission can only be withdrawn, by marking
+    today's session. Before any mark or decision, PendingInput.run_of_for_owner
+    refuses a .run record that is not a regular file (a link, dangling or
+    not, a FIFO or a folder), has changed since inspection or names an
+    empty or whitespace-padded run. A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's
     session is _order_session(input), exactly as on exchange: the recorded
     New York date if no later than the next NYSE session after the event's
@@ -2443,6 +2456,9 @@ def _resolve(pending, inspected, client_order_id, decision, reason, today, engin
     # Kept with the input awaiting its reply, so a settlement of its run
     # reads which input's order each decision is on (settle_ended_run).
     waiting = pending.load_for_owner(inspected)
+    # Even --sent's first AT_BROKER mark must follow the run check
+    # (docs/manual/redelivery.md, "Who runs the commands").
+    sent_to = pending.run_of_for_owner()
     recorded = {"client_order_id": client_order_id, "decision": decision, "reason": reason,
                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "session_date": today.isoformat(),
                 "input_id": waiting.get("id") if isinstance(waiting, dict) else None}
@@ -2460,7 +2476,7 @@ def _resolve(pending, inspected, client_order_id, decision, reason, today, engin
             raise ResolveRefused("the adapter recorded no stop before placeOrder for order {}: it may have reached "
                                  "IBKR, so settle it with --sent, or --resend in the session it was committed, after "
                                  "checking IBKR".format(client_order_id))
-        pending.record_decision(recorded)
+        pending.record_decision(recorded, sent_to=sent_to)
         pending.mark(client_order_id, NEVER_SENT)
         return
     if decision == DECIDE_NEVER_SENT:
@@ -2483,7 +2499,7 @@ def _resolve(pending, inspected, client_order_id, decision, reason, today, engin
             raise ResolveRefused("the adapter refused order {} as a shape IBKR can never accept ({}): settle it only "
                                  "with relay.py retire once the cause is found, which tells the engine it was never "
                                  "sent (docs/manual/ibkr-adapter.md)".format(client_order_id, refusal["reason"]))
-        pending.record_decision(recorded)
+        pending.record_decision(recorded, sent_to=sent_to)
         pending.mark(client_order_id, NEVER_SENT)
         return
     if client_order_id not in marks:
@@ -2507,7 +2523,7 @@ def _resolve(pending, inspected, client_order_id, decision, reason, today, engin
         if mark != AT_BROKER:
             pending.mark(client_order_id, AT_BROKER)
         if not _last_decided(pending, client_order_id, DECIDE_SENT, recorded["input_id"]):
-            pending.record_decision(recorded)
+            pending.record_decision(recorded, sent_to=sent_to)
         _strike_retirements(pending, client_order_id)
         pending.mark(client_order_id, SENT)
         return
@@ -2534,10 +2550,10 @@ def _resolve(pending, inspected, client_order_id, decision, reason, today, engin
                 "session may have filled or been cancelled where IBKR's open orders and today's trades no longer "
                 "show it. Check IBKR's order and trade history for every day since, then mark it sent".format(
                     client_order_id, today, committed or "unknown"))
-        pending.record_decision(recorded)
+        pending.record_decision(recorded, sent_to=sent_to)
         pending.mark(client_order_id, RESEND + today.isoformat())
     else:
-        pending.record_decision(recorded)
+        pending.record_decision(recorded, sent_to=sent_to)
         pending.mark(client_order_id, SENT)
 
 
@@ -2554,7 +2570,7 @@ def _utc_now():
     return datetime.now(timezone.utc)
 
 
-def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_id=None):
+def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_id=None, *, sent_to=_NOT_INSPECTED):
     """Retire a released order that never left the adapter: journal the refusal, record it, and mark it never sent.
 
     The owner's decision of 2026-10-22. In that order: the refusal is
@@ -2572,7 +2588,9 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
     today the session it was judged in; input_id the input awaiting its
     reply that released it, recorded with the retirement so that only that
     input's settlement reads it as begun (_finish_retirement); entry_id the
-    outbox entry's ID, named after the order unless given.
+    outbox entry's ID, named after the order unless given. The owner
+    checks the run before queuing and passes it through as sent_to
+    (docs/manual/redelivery.md, "Who runs the commands").
     """
     order = _plain(order)
     cid = order["client_order_id"]
@@ -2591,7 +2609,7 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
         "event_time": stamp, "payload": payload})
     pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "reason": detail,
                              "retired": reason, "retired_by": by, "at": stamp, "session_date": today.isoformat(),
-                             "input_id": input_id})
+                             "input_id": input_id}, sent_to=sent_to)
     pending.mark(cid, NEVER_SENT)
 
 
@@ -2936,12 +2954,12 @@ def _owner_stat(path, *, regular=True):
     except OSError as err:
         raise ResolveRefused("cannot determine the owner of {}: {}".format(path, err)) from err
     if regular and not stat.S_ISREG(found.st_mode):
-        raise ResolveRefused("{} is not a regular file (a link or a folder?): the adapter's files are never "
-                             "links; check the adapter's folder".format(path))
+        kinds = {stat.S_IFLNK: "a link", stat.S_IFDIR: "a folder", stat.S_IFIFO: "a FIFO",
+                 stat.S_IFSOCK: "a socket", stat.S_IFCHR: "a character device", stat.S_IFBLK: "a block device"}
+        found_type = kinds.get(stat.S_IFMT(found.st_mode), "unknown file type")
+        raise ResolveRefused("{} is not a regular file ({}): the adapter's files are regular files; "
+                             "check the adapter's folder".format(path, found_type))
     return found
-
-
-_NOT_INSPECTED = object()
 
 
 def _lock_for_owner(pending, what, *, inspected=_NOT_INSPECTED):
@@ -2990,8 +3008,11 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
     or as root, while an adapter holds the pending file, no input awaiting
     its reply, any order but the one the relay recorded it is refusing for
     that input, a refusal that is not of a shape IBKR can never accept, and
-    an order the record marks. now defaults to the time now, today to today
-    in New York.
+    an order the record marks. Before queuing the retirement,
+    PendingInput.run_of_for_owner refuses a .run record that is not a
+    regular file (a link, dangling or not, a FIFO or a folder), has changed
+    since inspection or names an empty or whitespace-padded run.
+    now defaults to the time now, today to today in New York.
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is journalled with the retirement")
@@ -3024,8 +3045,9 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
                                  "accept ({}): fix that cause and start the adapter again, or settle the order "
                                  "with resolve --never-sent (docs/manual/redelivery.md)".format(
                                      client_order_id, refusal["reason"]))
+        sent_to = pending.run_of_for_owner()
         retire_order(pending, refusal["order"], RETIRED_BY_OWNER, reason, by, (now or _utc_now)(),
-                     today or _session_today(), waiting.get("id"))
+                     today or _session_today(), waiting.get("id"), sent_to=sent_to)
     finally:
         os.close(held)
 
@@ -3212,9 +3234,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     (earlier_run: that run is asked for its reply again, never settled),
     an input with no record of the run it was sent to (the settlement
     would name no run, which run_ended refuses), and a .run record that is
-    not a regular file (a link, dangling or not, a FIFO or a folder), read
-    only as the file inspected (PendingInput.run_of_for_owner). If a line
-    already settles the waiting input as a report, the command refuses
+    not a regular file (a link, dangling or not, a FIFO or a folder), has
+    changed since inspection or names an empty or whitespace-padded run
+    (PendingInput.run_of_for_owner). If a line already settles the
+    waiting input as a report, the command refuses
     before checking the run or touching the outbox, stricter than rule 3:
     every retry of a report already settled refuses (ADR 0025, note of
     2026-12-31; AGENTS.md rule 5; docs/manual/redelivery.md, "An interrupted
@@ -3526,7 +3549,7 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     can no longer be told, so its log still records the attempt. With the
     adapter stopped and the run whose durable log is engine_log_path ended,
     this reads every input that log commits, the input awaiting its reply
-    (which must have been sent to that run: PendingInput.run_of,
+    (which must have been sent to that run: PendingInput.run_of_for_owner,
     run_identity) and every earlier one, and writes PendingInput.never_sent_path
     (the file `operator approve -never-sent` reads, internal/restart
     ReadSettlements) whole again: one line for each order a committed reply
@@ -3582,7 +3605,11 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     (no input awaiting its reply and no decision recorded), and, with no
     input awaiting its reply, a log whose run is not the run the adapter's
     decisions last record (PendingInput.record_decision), which is the run
-    that ended (fail closed, AGENTS.md). The two lock checks cannot detect
+    that ended (fail closed, AGENTS.md). Before any settlement write,
+    even with no input waiting, PendingInput.run_of_for_owner refuses a
+    .run record that is not a regular file (a link, dangling or not, a
+    FIFO or a folder), has changed since inspection or names an empty
+    or whitespace-padded run. The two lock checks cannot detect
     a replacement before open or after the last check. now, the clock the
     settlement is stamped from, defaults to the time now.
     """
@@ -3689,8 +3716,10 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
     run = run_identity(engine_log_path)
     waiting = pending.load_for_owner(inspected)
     input_id = waiting.get("id") if isinstance(waiting, dict) else None
+    # Check even after clear: the decisions then identify the ended run,
+    # but an unsafe .run still refuses the command (docs/manual/redelivery.md).
+    sent_to = pending.run_of_for_owner()
     if inspected is not None:
-        sent_to = pending.run_of()
         if sent_to is None or sent_to["input_id"] != input_id or sent_to["run"] != run:
             raise ResolveRefused(
                 "input {} awaiting its reply was not sent to the run whose durable log is {} ({} records {}): give "
@@ -3797,7 +3826,7 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
                                      "settled_by": by, "log": log, "run": run,
                                      "input_id": new[cid]["input_id"] if cid in new
                                      else mine[cid]["input_id"], "at": stamp, "session_date": today.isoformat(),
-                                     "outbox": struck[cid]})
+                                     "outbox": struck[cid]}, sent_to=sent_to)
     if torn is not None or new or withdrawn:
         pending.write_never_sent([e for e in entries if e["log"] != log or e["retirement"]["client_order_id"] in still]
                                  + [new[cid] for cid in settled])
