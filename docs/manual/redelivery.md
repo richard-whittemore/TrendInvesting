@@ -126,8 +126,9 @@ Re-delivery closes that gap:
   or removes a queued entry. Leave the adapter stopped and the files intact.
   Have a person check IBKR and the saved records before retrying.
 
-  Lines already in `PENDING_FILE.never-sent` stay as they were. A line for
-  an order you have since marked sent is not withdrawn, so **do not approve
+  After such a stop, lines already in `PENDING_FILE.never-sent` stay as
+  they were. A line for an order you have since marked sent is not
+  withdrawn until the command completes, so **do not approve
   a fresh run with `-never-sent` from that file until a person has checked
   each line against IBKR**.
 
