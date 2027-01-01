@@ -236,3 +236,29 @@ func TestTheFileTheReaderWritesIsRead(t *testing.T) {
 		}
 	}
 }
+
+func TestFlexDividendReversalsKeepTheWholeTransactionID(t *testing.T) {
+	for _, tx := range []string{"restated:7", "T:restated"} {
+		raw := strings.ReplaceAll(dividendLine+"\n"+restatedDividend("1", "0")+"\n", "D1", tx)
+		records, err := event.DecodeFlexDividends([]byte(raw))
+		if err != nil || len(records) != 2 {
+			t.Errorf("%s: got %d records, %v", tx, len(records), err)
+			continue
+		}
+		for n, r := range records {
+			if r.Row.TransactionID != tx || r.Restatement != n {
+				t.Errorf("%s record %d: %+v", tx, n, r)
+			}
+		}
+	}
+}
+
+func TestPaddedTransactionIDRefusesTheWholeDividendsFile(t *testing.T) {
+	for _, tx := range []string{" T-1001", "T-1001 ", "\u00a0T-1001", `T-1001\u001f`} {
+		second := strings.ReplaceAll(dividendLine, "D1", tx)
+		records, err := event.DecodeFlexDividends([]byte(dividendLine + "\n" + second + "\n"))
+		if records != nil || err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), "transaction_id") {
+			t.Errorf("%q: got %d records, %v, want no records and a line 2 transaction_id error", tx, len(records), err)
+		}
+	}
+}

@@ -106,9 +106,18 @@ const (
 )
 
 // FlexCostID splits a costs ledger record's ID into the cost's own ID
-// (FlexLedgerIDPrefix and IBKR's transaction ID) and its restatement's
-// number, 0 for the cost's first record. ok is false when id is no such ID:
-// no prefix, or a restatement not numbered from 1.
+// (FlexLedgerIDPrefix and IBKR's nonempty transaction ID) and its
+// restatement's number, 0 for the cost's first record. The first mark in id
+// starts the restatement. ok is false when id has no prefix or nothing after
+// it, when that mark starts at or before the prefix's end (an empty
+// transaction's restatement, "ibkr-flex::restated:1", or a mark overlapping
+// the prefix's colon, "ibkr-flex:restated:1"), or when the restatement is not
+// a positive number without padding. ValidateRecord would refuse each such
+// ID even if it were split at the mark: "ibkr-flex" is not the prefix and a
+// transaction ID, and "ibkr-flex:" matches only an empty transaction ID,
+// which the schema refuses. So the IDs a costs ledger record is accepted
+// under are unchanged: account.cost is live, and a build under the same
+// rules version must read each recorded cost as the last did (ADR 0016).
 func FlexCostID(id string) (base string, restatement int, ok bool) {
 	if !strings.HasPrefix(id, FlexLedgerIDPrefix) || len(id) == len(FlexLedgerIDPrefix) {
 		return "", 0, false
@@ -117,11 +126,43 @@ func FlexCostID(id string) (base string, restatement int, ok bool) {
 	if i < 0 {
 		return id, 0, true
 	}
+	if i <= len(FlexLedgerIDPrefix) {
+		return "", 0, false
+	}
 	n, err := strconv.Atoi(id[i+len(FlexCostRestated):])
 	if err != nil || n < 1 || strconv.Itoa(n) != id[i+len(FlexCostRestated):] {
 		return "", 0, false
 	}
 	return id[:i], n, true
+}
+
+// flexRecordRevision returns a dividend record's revision: 0 when id is
+// FlexLedgerIDPrefix and the whole transaction ID, n when it is that and
+// FlexCostRestated with n, a positive integer without padding. ok is false
+// for an empty or padded transaction, one holding the mark, or any other
+// suffix. Binding the whole transaction lets it start with "restated:" or
+// end in ":restated" (ADR 0019, "signed Flex dividend postings"); costs keep
+// FlexCostID's reading (ADR 0016).
+func flexRecordRevision(id, transactionID string) (int, bool) {
+	if transactionID == "" || strings.TrimFunc(transactionID, flexStrips) != transactionID || strings.Contains(transactionID, FlexCostRestated) {
+		return 0, false
+	}
+	suffix, ok := strings.CutPrefix(id, FlexLedgerIDPrefix+transactionID)
+	if !ok {
+		return 0, false
+	}
+	if suffix == "" {
+		return 0, true
+	}
+	digits, ok := strings.CutPrefix(suffix, FlexCostRestated)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 1 || strconv.Itoa(n) != digits {
+		return 0, false
+	}
+	return n, true
 }
 
 // ValidateRecord checks the cost as the costs ledger record id holds it:

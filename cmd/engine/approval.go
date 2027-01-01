@@ -144,6 +144,29 @@ func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprove
 // is approved with the starting book (firstRunApproval).
 func reachesAccount(mode string) bool { return mode == modePaper || mode == modeLive }
 
+// firstRunApprovalCommand names the command for the configured strategy.
+// The operator defaults to Boost, so an IRA must name Momentum explicitly
+// (docs/manual/operator.md, "An account's first run", and ADR 0027,
+// "Note (2026-10-28): an IRA's approval states its rebalance in progress").
+func firstRunApprovalCommand(strategyID string) string {
+	command := "operator approve -first-run"
+	if strategyID == event.TargetWeightStrategyMomentum {
+		command += " -strategy momentum"
+	}
+	return command
+}
+
+// firstRunRunbook names the runbook that writes that approval: Boost's
+// first paper order, or the IRA's first dry-run day, step I-2
+// (docs/runbooks/first-dry-run-day.md, "I-2. Approve the IRA's first run
+// with its starting book").
+func firstRunRunbook(strategyID string) string {
+	if strategyID == event.TargetWeightStrategyMomentum {
+		return "docs/runbooks/first-dry-run-day.md, step I-2"
+	}
+	return "docs/runbooks/first-paper-order.md"
+}
+
 // firstRunApproval returns the approval a first run in dir records: a first
 // run's approval stating the starting book, the owner-confirmed holdings and
 // cash the IBKR adapter compares the run's first reading after a close with,
@@ -153,7 +176,8 @@ func reachesAccount(mode string) bool { return mode == modePaper || mode == mode
 func firstRunApproval(opts options, comp composition, dir string) (*event.OperatorRunApprovedPayload, error) {
 	if opts.approvalPath == "" {
 		if reachesAccount(opts.mode) {
-			return nil, fmt.Errorf("engine: %s holds no earlier run, so this is the account's first run, and a first %s run decides nothing until the owner's approval states the starting book, the holdings and cash checked in IBKR that the adapter compares its first reading with: pass -approval with the file `operator approve -first-run` writes (docs/runbooks/first-paper-order.md)", dir, opts.mode)
+			return nil, fmt.Errorf("engine: %s holds no earlier run, so this is the account's first run, and a first %s run decides nothing until the owner's approval states the starting book, the holdings and cash checked in IBKR that the adapter compares its first reading with: pass -approval with the file `%s` writes (%s)",
+				dir, opts.mode, firstRunApprovalCommand(comp.strategyID), firstRunRunbook(comp.strategyID))
 		}
 		return nil, nil
 	}
@@ -162,13 +186,8 @@ func firstRunApproval(opts options, comp composition, dir string) (*event.Operat
 		return nil, err
 	}
 	if !approval.FirstRun() {
-		// An IRA's first run names its strategy: the command writes
-		// Boost's shape otherwise (ADR 0026, point 5).
-		command := "operator approve -first-run"
-		if comp.strategyID == event.TargetWeightStrategyMomentum {
-			command += " -strategy momentum"
-		}
-		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`%s`)", opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix, command)
+		return nil, fmt.Errorf("engine: the approval in %s names an earlier run, %q, but %s holds no earlier run's durable log (*%s): this is a first run, approved with the starting book and no previous log (`%s`)",
+			opts.approvalPath, approval.PreviousLog, dir, durableLogSuffix, firstRunApprovalCommand(comp.strategyID))
 	}
 	if err := checkApprovalFor(opts.approvalPath, comp, approval, true); err != nil {
 		return nil, err
@@ -323,8 +342,8 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 		// start the account from a book nobody checked (ADR 0019 and ADR
 		// 0027, amended 2026-10-18).
 		if stateLog == latest && reachesAccount(opts.mode) && approval.StartingBook == nil {
-			return nil, fmt.Errorf("engine: %s is this account's first start, cut short before its approval was recorded, and no earlier run holds more, so a -mode %s run after it would start from a book nobody checked: resume %s with -resume and the first run's approval (`operator approve -first-run`), or state the starting book in this approval (-positions, -cash, -currency) (ADR 0027, the restart model)",
-				latest, opts.mode, latest)
+			return nil, fmt.Errorf("engine: %s is this account's first start, cut short before its approval was recorded, and no earlier run holds more, so a -mode %s run after it would start from a book nobody checked: resume %s with -resume and the first run's approval (`%s`), or state the starting book in this approval (-positions, -cash, -currency) (ADR 0027, the restart model)",
+				latest, opts.mode, latest, firstRunApprovalCommand(comp.strategyID))
 		}
 	}
 	entries := state.Entries
@@ -370,12 +389,13 @@ func checkApproval(opts options, comp composition, dir, latest string) (*event.O
 // checkApprovalFor checks an approval file and tells the owner how to
 // replace a Boost approval supplied for an IRA. firstStart says the folder
 // holds no earlier run: only then is the remedy a first run's approval with
-// the strategy named, since there is no log to read it from (ADR 0026,
-// point 5).
+// the strategy named, since there is no log to read it from
+// (docs/manual/operator.md, "An account's first run", and ADR 0027,
+// note of 2026-10-28).
 func checkApprovalFor(source string, comp composition, approval event.OperatorRunApprovedPayload, firstStart bool) error {
 	err := approvalMismatch(comp, approval)
 	if errors.Is(err, errBoostForMomentum) && firstStart {
-		return fmt.Errorf("engine: the approval in %s %w; this is a first run, which follows no log, so write it with `operator approve -first-run -strategy momentum` (ADR 0026, point 5)", source, err)
+		return fmt.Errorf("engine: the approval in %s %w; this is a first run, which follows no log, so write it with `%s` (ADR 0026, point 5)", source, err, firstRunApprovalCommand(comp.strategyID))
 	}
 	if errors.Is(err, errBoostForMomentum) {
 		return fmt.Errorf("engine: the approval in %s %w; write it with `operator approve`, which reads the strategy from the previous log (ADR 0026, point 5)", source, err)

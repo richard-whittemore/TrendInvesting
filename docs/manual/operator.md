@@ -983,7 +983,8 @@ sudo -u ti-trader operator approve -first-run -state-dir /var/lib/trend-investin
 ```
 
 (`-positions ""` when the account holds nothing). For an IRA, add
-`-strategy momentum` (the default is `boost`), use
+`-strategy momentum` (the default is `boost`), leave out `-state-dir`
+(it is refused with `-strategy momentum`), use
 `-account "$(engine_account trad-ira)"` and put the same instance in
 `-out` (`engines/trad-ira/...`). The approval then states no rebalance in
 progress in place of Boost's latch. It prints the book and the next step. The cash is IBKR's `TotalCashValue` in USD, the currency the
