@@ -563,39 +563,47 @@ func TestPeriodicUnitPageDeadlineDuringEarlierChannelPagesNextFiring(t *testing.
 	}
 }
 
-// A quiet window found by the firing's first route tries no new cancellation
-// whose request could not be saved: the request stays for a later firing, the
-// due page is still delivered and the failed save is reported (ADR 0019,
-// "Alerting": delivery state is durable; alerts-and-dashboard.md, "Paging
-// invariant").
+// When the page's first route cannot save a cancellation, the reporter
+// tries no cancellation, neither that one nor one an earlier firing left
+// pending, and delivers the due page with a warning. A later successful save
+// preserves both requests (alerts-and-dashboard.md, "Paging invariant" and
+// "Maintenance windows").
 func TestPeriodicUnitQuietWindowFailedSaveTriesNoCancellation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unit-failures.json")
 	systemd := newStandInSystemd(t)
-	at := lockSaturday.Add(11*time.Hour + 41*time.Minute) // inside 23:40-23:45 ET
+	at := lockSaturday.Add(11*time.Hour + 41*time.Minute) // inside 23:40-01:00 ET
 	policy, err := loadPagingPolicy(withSettings(quietWindowAt(t, t.TempDir()), withPushover))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := report.UnitFailedKey(lockUnit, firstRun)
-	ck := channelKey("pushover", key)
-	took := at.Add(-time.Minute)
-	fresh := channelKey(receiptChannel("pushover", "fresh", took)+":"+string(report.Operational), key)
-	if err := saveState(path, map[string]bool{ck: true, fresh: true}, map[string]time.Time{ck: took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
-		t.Fatal(err)
-	}
-	spySync(t, func(string) error { return errors.New("disk full") })
+	old, fresh := seedUnitEmergencies(t, path, lockUnit, at.Add(-time.Minute))
+	fault := errors.New("first route save failed")
+	flushes := failingFlushes{dir: filepath.Dir(path), files: true, only: 1}
+	flushes.install(t, fault)
 	ntfy := &policyRecorder{channel: "ntfy"}
 	phone := &incidentReceiptSender{policyRecorder: policyRecorder{channel: "pushover"}}
 	samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
 	soft, hard := unitStep(path, []string{lockUnit}, nil, samples, at, systemd.journalctl(), nil,
 		[]sender{ntfy, phone}, nil, at, nil, false, time.Hour, nil, nil, nil, policy)
-	if soft == nil && hard == nil {
-		t.Error("unit step reported no error for the failed save")
+	if soft != nil || !errors.Is(hard, fault) {
+		t.Errorf("soft = %v, hard = %v, want the first save failure as a hard error", soft, hard)
 	}
 	if len(phone.cancelled) != 0 {
 		t.Errorf("cancelled %v before its request was saved, want none", phone.cancelled)
 	}
 	if len(ntfy.alerts) != 1 {
-		t.Errorf("got %d ntfy pages, want the due page delivered", len(ntfy.alerts))
+		t.Fatalf("got %d ntfy pages, want the due page delivered", len(ntfy.alerts))
+	}
+	if a := ntfy.alerts[0]; !strings.HasPrefix(a.Title, report.StateNotSavedTitle) || !strings.Contains(a.Body, unitRecordUnsavedNote) {
+		t.Errorf("page missing the unsaved-state warning: %q %q", a.Title, a.Body)
+	}
+	seen, _, _, _, err := loadUnitRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, receipt := range map[string]string{"earlier": old, "new": fresh} {
+		if !seen[receipt] || !seen["cancel:"+receipt] {
+			t.Errorf("the %s request: receipt kept = %t, cancellation pending = %t, want both", name, seen[receipt], seen["cancel:"+receipt])
+		}
 	}
 }
