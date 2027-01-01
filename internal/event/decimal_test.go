@@ -139,3 +139,24 @@ func TestFlexLedgerDecimalRefusalsNameTheFailedCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckStatedDecimalRefusesWhatTheFlexDecodersRefuse(t *testing.T) {
+	if err := event.CheckStatedDecimal([]byte("1000.5"), 1000.5); err != nil {
+		t.Fatalf("a figure stated as its shortest decimal: %v", err)
+	}
+	for _, tc := range []struct {
+		raw    []byte
+		value  float64
+		reason string
+	}{
+		{nil, 0, "is missing"},
+		{[]byte{}, 0, "is missing"},
+		{[]byte("1." + strings.Repeat("0", 63)), 1, "exceeds 64 bytes"},
+		{[]byte("1e-401"), 0, "exponent outside [-400, 400]"},
+		{[]byte("1.0049999999999999"), 1.005, "differs in value"},
+	} {
+		if err := event.CheckStatedDecimal(tc.raw, tc.value); err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("CheckStatedDecimal(%q, %v) = %v, want refusal naming %q", tc.raw, tc.value, err, tc.reason)
+		}
+	}
+}

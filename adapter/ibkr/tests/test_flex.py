@@ -2012,6 +2012,50 @@ class ReadOnceTests(ReadOnceHarness):
         self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270112", state="coverage-gap")
         self.assertIsNone(self.coverage(self.costs_ledger))
 
+    def assert_cost_coverage_removal_refused(self, failure):
+        with unittest.mock.patch.object(flex, "_set_aside", wraps=flex._set_aside) as set_aside:
+            self.assert_costs_set_aside(self.restated_statement("1e-400"), "900000107", "exactly",
+                                        "could not save coverage before 20270113",
+                                        "could not durably remove stale coverage", failure)
+        self.assertIsInstance(set_aside.call_args.args[0], flex.StatementRefused)
+
+    def test_a_failed_unlink_after_a_failed_coverage_write_sets_costs_aside(self):
+        self.assertTrue(self.read(FakeFlex()))
+        path = str(self.costs_ledger) + flex.COVERAGE_SUFFIX
+        Path(path + ".tmp").mkdir()
+        unlink = flex.os.unlink
+
+        def fail_coverage_unlink(target):
+            if target == path:
+                raise OSError("unlink failed")
+            unlink(target)
+
+        with unittest.mock.patch.object(flex.os, "unlink", fail_coverage_unlink):
+            self.assert_cost_coverage_removal_refused("unlink failed")
+
+    def test_a_failed_directory_sync_after_removing_stale_coverage_sets_costs_aside(self):
+        self.assertTrue(self.read(FakeFlex()))
+        path = str(self.costs_ledger) + flex.COVERAGE_SUFFIX
+        Path(path + ".tmp").mkdir()
+        sync = flex._sync_directory
+        failed = False
+
+        synced = []
+
+        def fail_after_unlink(directory):
+            nonlocal failed
+            if not failed and not Path(path).exists():
+                failed = True
+                synced.append(directory)
+                raise OSError("directory sync failed")
+            sync(directory)
+
+        with unittest.mock.patch.object(flex, "_sync_directory", fail_after_unlink):
+            self.assert_cost_coverage_removal_refused("directory sync failed")
+        self.assertEqual(synced, [os.path.dirname(os.path.abspath(path))],
+                         "the ledger's own folder is synced right after the coverage is removed")
+        self.assertIsNone(self.coverage(self.costs_ledger))
+
     def test_a_refused_restatement_on_the_minimum_day_cannot_keep_prior_coverage(self):
         self.assertTrue(self.read(FakeFlex()))
         original = self.costs_ledger.read_bytes()
@@ -3377,6 +3421,26 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.dividends_file.read_bytes(), original)
         self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
 
+    def test_a_stale_statement_removes_coverage_when_reduced_coverage_cannot_be_saved(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        ledgers = (self.dir / flex.COSTS_NAME, self.dividends_file)
+        original = {path: path.read_bytes() for path in ledgers}
+        for path in ledgers:
+            self.assertEqual(self.coverage(path)["covered_to"], "20270114")
+            Path(str(path) + flex.COVERAGE_SUFFIX + ".tmp").mkdir()
+        xml = self.statement().replace(b'amount="-10"', b'amount="1e-400"')
+        xml = xml.replace(b'amount="12.34"', b'amount="1e-400"')
+        self.assertFalse(self.read_dividends(xml, now=datetime(2027, 1, 21, 12, tzinfo=timezone.utc)))
+        self.assertEqual(self.status()["state"], "coverage-gap")
+        for path in ledgers:
+            with self.subTest(ledger=path.name):
+                status = json.loads(Path(str(path) + flex.STATUS_SUFFIX).read_text())
+                self.assertEqual(status["state"], "set-aside")
+                self.assertIn("ends on 20270115", status["reason"])
+                self.assertIn("could not save coverage before 20270113", status["reason"])
+                self.assertIsNone(self.coverage(path))
+                self.assertEqual(path.read_bytes(), original[path])
+
     def assert_late_start_gap(self, xml, covered_to, required_start):
         ledgers = (self.dir / flex.COSTS_NAME, self.dividends_file)
         original = {path: path.read_bytes() for path in ledgers}
@@ -3586,11 +3650,13 @@ class DividendTests(ReadOnceHarness):
         for kind in ("Dividends", "Payment In Lieu Of Dividends"):
             with self.subTest(kind=kind):
                 coverage.write_bytes(kept_coverage)  # each kind must hold coverage back itself
+                self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
                 self.assertFalse(self.read_dividends(self.with_dividends(
                     ("900000301", "Dividends", "20270113", "100.00", "SPY"),
                     ("900000307", kind, "20270114", "12.00", ""))), self.out.getvalue())
                 self.assertEqual(self.dividends_status()["state"], "set-aside")
                 self.assertIn("900000307", self.dividends_status()["reason"])
+                self.assertIn("names no symbol", self.dividends_status()["reason"])
                 self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
                 self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113")
                 self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")

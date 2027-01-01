@@ -24,6 +24,22 @@ import test_relay
 from test_relay_nan_refusal import assert_refused_with_no_write, snapshot
 
 
+BAD_LOG_NAMES = ("", "a/b", "/abs.log", ".", "..", "a\x00.log")
+NESTED_RUN = "[" * 200 + "]" * 200
+
+
+def refuse_nested_run():
+    """Simulate the decoder's depth limit only for the nested .run (AGENTS.md rule 5)."""
+    decode = relay._strict_loads
+
+    def loads(text):
+        if text == NESTED_RUN:
+            raise RecursionError("maximum recursion depth exceeded")
+        return decode(text)
+
+    return mock.patch.object(relay, "_strict_loads", loads)
+
+
 def assert_run_refusal(test, error, path, kind):
     message = str(error)
     test.assertIn(path, message)
@@ -1027,6 +1043,42 @@ class RunEndedPendingReadTests(unittest.TestCase):
         line = assert_refused_with_no_write(self, args, pending.run_path, "no record of the run it was sent to")
         self.assertIn("this command changed nothing", line)
 
+    def test_run_ended_refuses_an_unusable_run_record_before_any_write(self):
+        path, args = self.site()
+        pending = relay.PendingInput(path)
+        current = relay.run_identity(args[args.index("--journal") + 1])
+        for run in ("", " \t", " r ", current + " "):
+            with self.subTest(run=run):
+                pending.record_run("session:1", run, "engine.log")
+                reason = "names an empty run" if not run else "not a run's identifier"
+                line = assert_refused_with_no_write(self, args, pending.run_path, reason)
+                self.assertIn("this command changed nothing", line)
+
+        for log in BAD_LOG_NAMES:
+            with self.subTest(log=log):
+                path, args = self.site()
+                pending = relay.PendingInput(path)
+                pending.record_run("session:1", pending.run_of()["run"], log)
+                line = assert_refused_with_no_write(self, args, pending.run_path, "not a log file name")
+                self.assertIn("this command changed nothing", line)
+
+        # A crash resume can copy the run to another log (ADR 0027 section 6).
+        with self.subTest(log="crashed.log"):
+            path, args = self.site(damaged=False)
+            pending = relay.PendingInput(path)
+            run = pending.run_of()["run"]
+            pending.record_run("session:1", run, "crashed.log")
+            self.settle(args)
+            self.assertEqual([line["run"] for line in pending.run_ended()], [run])
+            self.assertIsNone(pending.load())
+
+    def test_run_ended_refuses_a_deeply_nested_run_record_naming_it(self):
+        path, args = self.site()
+        record = Path(relay.PendingInput(path).run_path)
+        record.write_text(NESTED_RUN, encoding="utf-8")
+        with refuse_nested_run():
+            assert_refused_with_no_write(self, args, str(record), "too deeply nested")
+
     def test_run_ended_refuses_a_settlement_it_cannot_read_back(self):
         # The settlement's line is read back as run_ended reads it before
         # anything is written: one too deeply nested to read refuses with
@@ -1197,6 +1249,17 @@ class OwnerRunTests(unittest.TestCase):
                     self.assertIn(self.pending.run_path, str(error))
                     self.assertIn(reason, str(error))
 
+    def test_refuse_malformed_run_log_before_writing(self):
+        for command in self.commands:
+            for log in BAD_LOG_NAMES:
+                with self.subTest(command=command, log=log):
+                    invoke = self.prepare(command)
+                    self.pending.record_run("session:1", self.run_id, log)
+                    self.assertEqual(self.pending.run_of()["log"], log)
+                    error = self.refusal_without_writes(invoke, self.entries())
+                    self.assertIn(self.pending.run_path, str(error))
+                    self.assertIn("not a log file name", str(error))
+
     def test_refuse_nonregular_run_without_opening_it(self):
         for command in self.commands:
             for kind in ("link", "dangling", "FIFO", "folder"):
@@ -1349,6 +1412,21 @@ class OwnerRunTests(unittest.TestCase):
 
 class LoopRunTests(unittest.TestCase):
     """Relay expiry, recovery and broker findings still read the relay's own run (ADR 0026, "The adapter")."""
+
+    def test_retire_order_reads_the_run_record_before_queuing_the_retirement(self):
+        for text, reason in (("not json", "is not JSON"), ("{}", "is not a record of the run"),
+                             (NESTED_RUN, "too deeply nested")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as folder:
+                pending = relay.PendingInput(str(Path(folder) / "pending.json"))
+                Path(pending.run_path).write_text(text, encoding="utf-8")
+                before = snapshot(folder)
+                with refuse_nested_run(), self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                    relay.retire_order(pending, test_loop.released_order()["payload"], "session over",
+                                       "its session is over", "adapter", test_relay.RETIRED_AT,
+                                       test_loop.SESSION, "session:1")
+                self.assertIn(pending.run_path, str(caught.exception))
+                self.assertIn(reason, str(caught.exception))
+                self.assertEqual(snapshot(folder), before)
 
     def test_loop_decisions_use_only_run_of(self):
         for case in ("expiry", "inputless retirement", "queued retirement", "at broker"):

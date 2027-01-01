@@ -21,7 +21,8 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 	return func(r StateResult) (event.AccountStatePayload, error) {
 		in := r.Input
 		if in.Sequence > 2 && (in.Type == event.CompletedBarEventType || in.Type == event.SessionClosedEventType || in.Type == event.MarkRecordedEventType ||
-			in.Type == event.OrderLifecycleEventType || in.Type == event.OrderRetiredEventType) {
+			in.Type == event.OrderLifecycleEventType || in.Type == event.OrderRetiredEventType ||
+			in.Type == event.KillSwitchEventType || in.Type == event.CashMovementEventType) {
 			p, err := h.momentumLaterState(r, &later)
 			if err == nil {
 				later.previous = fmt.Sprintf("account-state:%d", in.Sequence)
@@ -52,6 +53,7 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 		if r.ApprovalDisposition == "dry" {
 			later = momentumLater{
 				previous: "account-state:2",
+				standing: p.Standing[0],
 				bars:     make(map[string]event.CompletedBarAdjustedPayload),
 				marks:    make(map[string]momentumBuiltMark),
 			}

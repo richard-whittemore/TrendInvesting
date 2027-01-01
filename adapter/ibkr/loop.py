@@ -3381,11 +3381,17 @@ class AdapterLoop:
                     # write, so a stop leaves the batch whole in the outbox
                     # or wholly gone, never its stream without its snapshot.
                     batch = [e["id"] for e in entries if _batch_run(e) == batch_run]
-                    log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
-                             batch_run, len(batch), running)
+                    shown = _shown_name(batch_run, preserve_order_id=False)
                     if self.delivery is not None:
                         self.delivery.dropped(batch_run)
-                    self.outbox.strike_all(batch)
+                    try:
+                        self.outbox.strike_all(batch)
+                    except OutboxLockError:
+                        log.error("ibkr stream batch of run %s (%d inputs) still queued: outbox lock refused",
+                                  shown, len(batch))
+                        raise
+                    log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
+                             shown, len(batch), _shown_name(running, preserve_order_id=False))
                     continue
                 engine_log = self._read_followed_log()
                 committed = None

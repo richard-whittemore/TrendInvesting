@@ -58,9 +58,15 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	}
 	// Only earlier groups can advance. Neither stage is a venue
 	// acknowledgement, including for a synthetically ended order (ADR 0030 §2).
+	selling := false
 	for i, e := range l.entries {
 		if in.Type == event.AccountSnapshotEventType && e.release.Send && e.release.Side == event.OrderSideSell {
-			return errors.New("cannot change a stated Boost sell reservation (ADR 0030 §2)")
+			// Only an accepted snapshot restates the reservation; a refused
+			// one keeps the refusal (ADR 0030 §2).
+			if r.Err != nil {
+				return errors.New("cannot change a stated Boost sell reservation (ADR 0030 §2)")
+			}
+			selling = true
 		}
 		if e.state.Delivery == "committed" {
 			if !staged {
@@ -74,9 +80,17 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 		}
 		p.Orders = append(p.Orders, e.state)
 	}
+	prior := l.snapshot
 	o, err := l.readInput(r)
 	if err != nil {
 		return err
+	}
+	if selling {
+		w, err := l.reservation(prior, l.snapshot)
+		if err != nil {
+			return err
+		}
+		p.WorkingSells = []event.StateWorkingSell{w}
 	}
 	if o != nil {
 		l.entries = append(slices.Clip(l.entries), *o)

@@ -82,7 +82,10 @@ func (s incidentsSender) post(event map[string]any) error {
 // as any unknown channel is, even with that channel's old secrets filled in:
 // the run fails and says which names there are, a channel beside it still
 // delivers and names the one set aside, and with no other channel nothing is
-// recorded as delivered (ADR 0019, "Alerting").
+// sent or recorded as delivered (ADR 0019, "Alerting"). The firing then writes
+// no state; the hook still records the failure it was given, and only that
+// bookkeeping, so a recovery before the next check pages it
+// (alerts-and-dashboard.md, "Paging invariant").
 func TestAConfigurationThatStillNamesPagerDutyFailsClosed(t *testing.T) {
 	old := map[string]string{
 		"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test",
@@ -115,9 +118,16 @@ func TestAConfigurationThatStillNamesPagerDutyFailsClosed(t *testing.T) {
 				}
 				took := r.to("ntfy.private.test")
 				if channels == "pagerduty" {
-					if _, statErr := os.Stat(state); !errors.Is(statErr, os.ErrNotExist) || len(took) != 0 {
-						t.Errorf("nothing could be delivered, yet %v was sent or a state file written (%v)", took, statErr)
+					if len(took) != 0 {
+						t.Errorf("nothing could be delivered, yet %v was sent", took)
 					}
+					if name == "the firing" {
+						if _, statErr := os.Stat(state); !errors.Is(statErr, os.ErrNotExist) {
+							t.Errorf("nothing could be delivered, yet a state file was written (%v)", statErr)
+						}
+						continue
+					}
+					noDeliveryRecorded(t, state, "ti-engine@boost.service")
 					continue
 				}
 				if name == "the hook" && pagesFor(r, "ntfy.private.test", "ti-engine@boost.service") != 1 {
@@ -128,6 +138,35 @@ func TestAConfigurationThatStillNamesPagerDutyFailsClosed(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// noDeliveryRecorded fails t unless the state at path records unit's failure
+// as observed and records no delivery: nothing seen, and no send on any
+// delivery channel (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging
+// invariant").
+func noDeliveryRecorded(t *testing.T, path, unit string) {
+	t.Helper()
+	seen, sent, _, _, err := loadState(path)
+	if err != nil {
+		t.Fatalf("the hook's record cannot be read: %v", err)
+	}
+	if len(seen) != 0 {
+		t.Errorf("nothing was delivered, yet the record marks %v seen", seen)
+	}
+	observed := false
+	for key := range sent {
+		channel, _, _ := strings.Cut(key, "|")
+		switch channel {
+		case "ntfy", "pushover", "github-issues", "pagerduty", "stdout":
+			t.Errorf("nothing was delivered, yet the record has the send %q", key)
+		}
+		if strings.HasPrefix(key, channelKey("observed", report.UnitFailedKeyPrefix(unit))) {
+			observed = true
+		}
+	}
+	if !observed {
+		t.Errorf("the hook did not record the failure of %s, so a recovery before the next check would not page it: %v", unit, sent)
 	}
 }
 

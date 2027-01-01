@@ -636,7 +636,7 @@ func TestAReceiptOutlivesAChannelSetAsideWhileTheIncidentRecovers(t *testing.T) 
 		receiptKey("rcpt1", t0, key): true,
 	}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
 	aside := []channelFault{{channel: "pushover", err: errors.New("TI_PUSHOVER_APP_TOKEN missing")}}
-	if err := resolveKey(u, key, nil, aside, t0.Add(time.Minute)); err != nil {
+	if err := resolveKey(u, "ti-engine@boost.service", "inv1", "", nil, nil, aside, t0.Add(time.Minute), time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !u.seen[receiptKey("rcpt1", t0, key)] {
@@ -684,14 +684,14 @@ func TestAUnitThatRecoversWhilePushoverIsSetAsideLeavesNothingAfterExpiry(t *tes
 		receiptKey("rcpt1", t0, key): true,
 	}, sent: map[string]time.Time{channelKey("pushover", key): t0}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
 	aside := []channelFault{{channel: "pushover", err: errors.New("TI_PUSHOVER_APP_TOKEN missing")}}
-	if err := resolveKey(u, key, nil, aside, t0.Add(time.Minute)); err != nil {
+	if err := resolveKey(u, unit, "inv1", "", nil, nil, aside, t0.Add(time.Minute), time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
 	if u.repeats[recoveredKey(key)] != 1 {
 		t.Fatalf("no recovery marker while the receipt is kept: %v", u.repeats)
 	}
 	late := t0.Add(pushoverExpire + receiptMargin + time.Minute)
-	if err := clearUnit(path, unit, "", nil, aside, late, nil); err != nil {
+	if err := clearUnit(path, unit, "", "", nil, nil, aside, late, nil, time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
 	seen, sent, repeats, _, err := loadState(path)
