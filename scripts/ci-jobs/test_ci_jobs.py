@@ -39,11 +39,28 @@ GO_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[
 
 
 def go_strings(source):
-    """Yield Go string tokens and values, skipping comments and runes."""
+    """Yield Go string tokens and values (docs/development.md, "What CI runs").
+
+    Python agrees with Go on ASCII byte escapes only. Callers must refuse
+    ambiguous bytes before accepting a path and check its surrounding code.
+    """
     for token in GO_TOKEN.finditer(source):
         if token[0][0] in '"`':
             interpreted = token[0].startswith('"') and "\\" in token[0]
             yield token, ast.literal_eval(token[0]) if interpreted else token[0][1:-1]
+
+
+def go_code(source):
+    """Mask literals and comments without moving call sites (docs/development.md, "What CI runs")."""
+    return GO_TOKEN.sub(lambda m: (" " if m[0].startswith("/") else "@") * len(m[0]), source)
+
+
+def go_function(code, offset):
+    """Only exempt sites in named, gofmt-formatted functions (docs/development.md, "What CI runs")."""
+    end = code.find("\n", offset)
+    before = code[:end if end >= 0 else None].rsplit("\n}", 1)[-1]
+    functions = re.findall(r'^func (?:\([^()]*\) )?(\w+)\(', before, re.M)
+    return functions[-1] if functions else None
 
 
 def prerequisites(makefile, target):
@@ -683,27 +700,118 @@ exit "$STATUS"
             with self.subTest(path=path):
                 self.check_output("false", raw_change(path))
 
-    def engine_doc_paths(self, filename, text):
+    def check_inline_reference(self, filename, text, code, token, name):
+        """Only the existing shadow fixtures assemble declarations (docs/development.md, "What CI runs").
+
+        Return true only for references to the temporary ADR tree. Refuse
+        new bindings or uses instead of trying to follow transformations.
+        """
+        function = go_function(code, token.start())
+        message = f"{filename}: unresolved documentation inline reference in {function}"
+        prefix = text[:token.start()].rsplit("\n", 1)[-1].strip()
+        suffix = text[token.end():].split("\n", 1)[0].strip()
+        if filename == "shadow_test.go" and name in {
+                "docs/adr/0026-test.md", "docs/adr/0099-absent.md", "docs/adr/../adr/0026-test.md"}:
+            if function == "TestADeclarationMustCiteAnExistingSection":
+                self.assertIn(prefix, ('"missing file":', '"missing section":', '"malformed":', '"climbs out":'), message)
+                self.assertEqual(suffix, ",", message)
+            else:
+                self.assertIn(function, ("TestADeclaredDifferencePassesWithItsDeclarationShown",
+                                         "TestShadowOlderRefusalConsumesNoDeclaration",
+                                         "TestAChangedConfigurationHashCanNeverBeDeclared"), message)
+                self.assertIn(prefix, ("repo, expected := writeDeclarations(t,", "repo, expected = writeDeclarations(t,"), message)
+                self.assertEqual(suffix, "+", message)
+            return True
+
+        exact = "TestAnExactDeclarationCoversOneDifferenceAcrossTheLogs"
+        shared = "TestADeclarationNamingALogSharedByTwoReplayedLogsIsRefused"
+        stale = "TestACommittedDeclarationNoGatedLogUsesFailsTheReplay"
+        uses = {
+            ("shadow_test.go", exact): ("entry", [
+                "declare(entry)", "declare(entry, entry)",
+                'return strings.TrimSuffix(entry, "}") + `,"log":"` + log + `"}`']),
+            ("shadow_test.go", shared): ("entry", [
+                'declare(entry+`,"log":"run.log"}`, entry+`,"log":"run.log"}`)',
+                'declare(entry+`}`, entry+`}`)']),
+            ("shadow_fixtures_test.go", stale): ("stale", [
+                'if err := narrowCommittedDeclarations(mustReadDeclarations(t, stale)); err != nil {',
+                'if err := os.WriteFile(expected, []byte(stale), 0o644); err != nil {']),
+        }
+        self.assertIn((filename, function), uses, message)
+        variable, expected = uses[filename, function]
+        self.assertEqual((prefix, suffix), (variable + " :=", "+"), message)
+        start = code.rfind("\nfunc ", 0, token.start())
+        end = code.find("\n}", token.end())
+        self.assertTrue(0 <= start < end, message)
+        if variable == "entry":
+            variable = "entry|entries"
+            expected = [
+                'declare := func(entries ...string) {',
+                'if err := os.WriteFile(expected, []byte(`{"declarations":[`+strings.Join(entries, ",")+`]}`), 0o600); err != nil {',
+                *expected,
+            ]
+        lines = [text[m.start():m.end()].strip() for m in
+                 re.compile(rf'(?m)^.*\b(?:{variable})\b.*$').finditer(code, start, end)]
+        self.assertEqual(lines, [prefix + " " + token[0] + " +", *expected], message)
+        return False
+
+    def engine_doc_paths(self, filename, text, sources=None):
         """Pin standalone quoted paths and inline references (docs/development.md, "What CI runs")."""
 
-        # Keep source offsets and delimiters while ignoring names in comments and strings.
-        code = GO_TOKEN.sub(lambda m: (" " if m[0].startswith("/") else "@") * len(m[0]), text)
+        code = go_code(text)
         message = f"{filename}: unresolved documentation expression"
 
+        # Only the approval refusal may use the runbook as message text
+        # (docs/development.md, "What CI runs"). Check every engine file.
+        runbook = list(re.finditer(r'\bfirstRunRunbook\b', code))
+        if runbook:
+            problem = f"{message}: unexpected firstRunRunbook site"
+            self.assertEqual(filename, "approval.go", problem)
+            self.assertEqual([go_function(code, m.start()) for m in runbook],
+                             ["firstRunRunbook", "firstRunApproval"], problem)
+            self.assertRegex(code, r'return nil, fmt\.Errorf\(@+,\s*dir, opts\.mode, '
+                             r'firstRunApprovalCommand\(comp\.strategyID\), firstRunRunbook\(comp\.strategyID\)\)', problem)
+
+        fixtures = list(re.finditer(r'\bwriteDeclarations\b', code))
+        if fixtures:
+            problem = f"{message}: unexpected writeDeclarations site"
+            self.assertEqual(filename, "shadow_test.go", problem)
+            self.assertEqual([go_function(code, m.start()) for m in fixtures], [
+                "writeDeclarations", "TestADeclaredDifferencePassesWithItsDeclarationShown",
+                "TestADeclaredDifferencePassesWithItsDeclarationShown", "TestShadowOlderRefusalConsumesNoDeclaration",
+                "TestADeclarationMustCiteAnExistingSection", "TestAChangedConfigurationHashCanNeverBeDeclared",
+            ], problem)
+
+        def require_receiver(name, package):
+            # Refuse aliases and shadowing instead of resolving identifiers
+            # (docs/development.md, "What CI runs").
+            problem = f"{filename}: unresolved documentation receiver {name}"
+            self.assertNotRegex(code, rf'\b{name}\b(?!\.)', problem)
+            if re.search(r'^package ', code, re.M):
+                self.assertRegex(text, rf'(?m)^(?:import |\t)"{package}"$', problem)
+
         def direct_read(before, after):
-            return (re.search(r'(?<![\w.])os\.(?:ReadFile|Open)\(\s*\Z', before)
-                    and re.match(r'\s*\)', after))
+            if re.search(r'(?<![\w.])os\.(?:ReadFile|Open)\(\s*\Z', before) and re.match(r'\s*\)', after):
+                require_receiver("os", "os")
+                return True
+            return False
 
         def check_expression(start, end):
-            # Check literal contexts and later uses of a bound name in this file,
-            # without inferring Go scopes (docs/development.md, "What CI runs").
+            # Refuse earlier aliases and possible package uses without inferring
+            # Go scopes (docs/development.md, "What CI runs").
             before, after = code[:start], code[end:]
             if (not before.strip() and not after.strip()) or direct_read(before, after):
                 return
             binding = re.search(r'(?:\A|[;{\n])\s*(?:var\s+|const\s+)?(\w+)\s*:?=\s*\Z', before)
             if binding:
                 self.assertRegex(after, r'^[ \t]*(?:[\n;}]|\Z)', message)
-                uses = list(re.finditer(rf'\b{binding[1]}\b', after))
+                name = re.compile(rf'\b{binding[1]}\b')
+                self.assertNotRegex(before[:binding.start(1)], name, message)
+                if ":=" not in binding[0]:
+                    for other, source in (sources or {}).items():
+                        if other != filename:
+                            self.assertNotRegex(GO_TOKEN.sub(" ", source), name, f"{message} in {other}")
+                uses = list(name.finditer(after))
                 self.assertTrue(uses, message)
                 for use in uses:
                     self.assertTrue(direct_read(after[:use.start()], after[use.end():]), message)
@@ -713,9 +821,6 @@ exit "$STATUS"
             if (filename == "approval.go" and text[start:end] == '"docs/runbooks/first-paper-order.md"'
                     and before.endswith("\n\treturn ") and after.startswith("\n}")
                     and before.rsplit("\nfunc ", 1)[-1].startswith("firstRunRunbook(strategyID string) string {")):
-                self.assertEqual(len(re.findall(r'\bfirstRunRunbook\b', code)), 2, message)
-                self.assertRegex(code, r'return nil, fmt\.Errorf\(@+,\s*dir, opts\.mode, '
-                                 r'firstRunApprovalCommand\(comp\.strategyID\), firstRunRunbook\(comp\.strategyID\)\)', message)
                 return
             if re.search(r'\bstrings\.Contains\((?:[^(),]|\([^()]*\))*,\s*\Z', before):
                 self.assertRegex(after, r'^\s*\)', message)
@@ -727,6 +832,7 @@ exit "$STATUS"
             self.assertIsNotNone(loop, message)
             rest = r'^\s*(?:,\s*@+\s*)*'
             if re.match(rest + r',?\}\s*\{\s*os\.(?:ReadFile|Open)\(' + loop[1] + r'\)\s*\}', after):
+                require_receiver("os", "os")
                 return
             # These refusal tests compare runbook names in error messages
             # (docs/development.md, "What CI runs"). One also checks "-mode " + mode.
@@ -740,7 +846,7 @@ exit "$STATUS"
         whole = re.compile(r'(?:(?:\.\.?|<root>)/)*(docs(?:/[^#\n]*\.md|/[^#\s]*)?|[\w.-]+\.md(?=#))(?:#.*)?', re.S)
         embedded = re.compile(r'["`](docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
         partial = re.compile(r'(?:^|["`/\s])(?:d|do|doc|docs(?:/[^"`#\n]*)?)\Z')
-        concatenated = re.compile(r'[\s)]*\+')
+        fragment = re.compile(r'(?:^|["`/])(?:d|do|doc|docs/[^"`#\s]*)\Z')
         names = set()
         for token, value in go_strings(text):
             if token[0].startswith('"') and "\\" in token[0] and ("docs" in value or ".md" in value):
@@ -751,9 +857,21 @@ exit "$STATUS"
                 self.assertNotRegex(value, r'(?:^|["`])docs/[^#"`]*[\x00-\x20]', message)
             if value == "docs":
                 continue
-            if concatenated.match(code, token.end()) and partial.search(value):
-                self.fail(f"{filename}: unresolved documentation fragment {token.group()}")
+            if "\\" in value and ('"reference"' in value or '"declarations"' in value
+                                  or re.search(r'":\s*"[^"]*\\(?:u|/)', value)):
+                self.fail(f"{message}: JSON escape in inline declaration")
             path = whole.fullmatch(value)
+            if path and "#" in value and (code[:token.start()].strip() or code[token.end():].strip()):
+                self.fail(f"{message}: filesystem path contains #")
+            # The selection test's missing case is a label, not a path prefix
+            # (cmd/engine/state_crash_replay_test.go, TestStateCrashReplaySelections).
+            if (value == "d" and filename == "state_crash_replay_test.go"
+                    and go_function(code, token.start()) == "TestStateCrashReplaySelections"
+                    and text[:token.start()].endswith('{"missing_case", map[string][]string{"One": {"a", "b", "c", ')):
+                continue
+            if ((fragment.search(value) and ".md" not in value)
+                    or (partial.search(value) and re.match(r'[\s)]*\+', code[token.end():]))):
+                self.fail(f"{filename}: unresolved documentation fragment {token.group()}")
             if path and path.group(1) == "docs":
                 self.fail(f"{filename}: unresolved documentation root {token.group()}")
             if path:
@@ -762,7 +880,12 @@ exit "$STATUS"
                 continue
             # Only a separate "docs" component has a checked root (docs/development.md, "What CI runs").
             self.assertNotRegex(value, r'/docs(?:/|\Z)', f"{filename}: unresolved documentation root")
-            names.update(match.group(1) for match in embedded.finditer(value))
+            for match in embedded.finditer(value):
+                name = match[1]
+                if code[:token.start()].strip() or code[token.end():].strip():
+                    if self.check_inline_reference(filename, text, code, token, name):
+                        continue
+                names.add(name)
         # Match a simple Join first so a docs literal in any unsupported expression
         # (including a nested call) cannot disappear from the inventory.
         docs = r'"docs"|`docs`'
@@ -781,15 +904,24 @@ exit "$STATUS"
             prefix = tokens[:start]
             # writeDeclarations builds a temporary ADR tree, including deliberately
             # invalid references (cmd/engine/shadow_test.go, TestADeclarationMustCiteAnExistingSection).
-            if (filename == "shadow_test.go" and prefix == ["repo"]
-                    and parts in (["docs", "adr"], ["docs", "adr", "0026-test.md"])):
+            if filename == "shadow_test.go" and prefix == ["repo"]:
+                self.assertEqual(go_function(code, match.start()), "writeDeclarations", message)
+                before = text[:match.start()]
+                if parts == ["docs", "adr"]:
+                    self.assertTrue(before.endswith("\n\trepo = t.TempDir()\n\tif err := os.MkdirAll("), message)
+                    self.assertTrue(text[match.end():].startswith(", 0o750); err != nil {"), message)
+                else:
+                    self.assertEqual(parts, ["docs", "adr", "0026-test.md"], message)
+                    self.assertTrue(before.endswith(
+                        '\n\trepo = t.TempDir()\n\tif err := os.MkdirAll(filepath.Join(repo, "docs", "adr"), 0o750); err != nil {'
+                        '\n\t\tt.Fatal(err)\n\t}\n\tif err := os.WriteFile('), message)
+                    self.assertTrue(text[match.end():].startswith(", []byte("), message)
+                self.assertEqual(text.count('filepath.Join(repo, "docs", "adr"'), 2, message)
                 continue
-            self.assertIn(prefix, (["root"], ['".."', '".."']), f"{filename}: unresolved documentation root")
+            self.assertEqual(prefix, ['".."', '".."'], f"{filename}: unresolved documentation root")
+            require_receiver("filepath", "path/filepath")
             check_expression(match.start(), match.end())
             names.add("/".join(parts))
-        if filename == "shadow_test.go":
-            names.difference_update({"docs/adr/0026-test.md", "docs/adr/0099-absent.md",
-                                     "docs/adr/../adr/0026-test.md"})
         references = set()
         for name in names:
             paths = [ROOT / name] if name.startswith("docs/") else (ROOT / "docs").rglob(name)
@@ -801,11 +933,11 @@ exit "$STATUS"
     def test_engine_doc_paths_include_relative_and_joined_paths_but_not_message_text(self):
         for text in ('"../../docs/manual/engine.md"', '`../../docs/manual/engine.md`',
                      '"<root>/docs/manual/engine.md"', 'filepath.Join("..", "..", "docs", "manual", "engine.md")',
-                     'filepath.Join(root, "docs", "manual", "engine.md")', '"engine.md#heading"',
+                     '"engine.md#heading"',
                      'path := "../../docs/manual/engine.md"; os.ReadFile(path); os.Open(path)',
                      'path = "../../docs/manual/engine.md" // path\nos.Open(path)',
                      'os.ReadFile("../../docs/manual/engine.md")',
-                     'path := filepath.Join(root, "docs", "manual", "engine.md"); os.Open(path)',
+                     'path := filepath.Join("..", "..", "docs", "manual", "engine.md"); os.Open(path)',
                      'strings.Contains(err.Error(), "docs/manual/engine.md")',
                      'for _, p := range []string{"docs/manual/engine.md"} { os.ReadFile(p) }',
                      '`{"reference":"docs/manual/engine.md#heading"}`'):
@@ -822,19 +954,54 @@ exit "$STATUS"
         with self.assertRaises(AssertionError):
             self.engine_doc_paths("shadow_test.go", '"docs/adr"')
 
+    def test_filesystem_paths_refuse_hashes(self):
+        for source in ('os.ReadFile("../../docs/manual/engine.md#notes.md")',
+                       'p := "../../docs/manual/engine.md#notes.md"; os.Open(p)',
+                       'os.Open(filepath.Join("..", "..", "docs", "manual", "engine.md#notes.md"))'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "filesystem.*#"):
+                self.engine_doc_paths("example.go", source)
+
+    def test_indirect_documentation_fragments(self):
+        for source in ('const base = "../../doc"; os.ReadFile(base + "s/manual/restart.md")',
+                       'os.ReadFile(strings.Join([]string{"../../doc", "s/manual/restart.md"}, ""))',
+                       'const start = "d"; os.Open(filepath.Join("..", "..", start + "ocs/manual/restart.md"))',
+                       'const base = "../../docs/man"; os.Open(base + "ual/restart.md")',
+                       'os.Open(fmt.Sprintf("%ss/manual/restart.md", "../../doc"))'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "documentation fragment"):
+                self.engine_doc_paths("example.go", source)
+
+    def test_inline_declarations_refuse_json_escapes(self):
+        for source in (r'`{"reference":"\u0064ocs/manual/restart.md#the-rule"}`',
+                       r'`{"reference":"docs\/manual\/restart.md#the-rule"}`',
+                       r'`{"\u0072eference":"\u0064ocs/manual/restart.md#the-rule"}`',
+                       r'"{\"reference\":\"\\u0064ocs/manual/restart.md#the-rule\"}"'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "JSON escape"):
+                self.engine_doc_paths("example.go", source)
+
+    def test_unverified_receivers_and_roots(self):
+        for source in ('os := os.DirFS("../../archive"); os.Open("docs/manual/engine.md")',
+                       'import os "other"; os.ReadFile("../../docs/manual/engine.md")',
+                       'filepath := other; os.Open(filepath.Join("..", "..", "docs", "manual", "engine.md"))',
+                       'root := "../../archive"; os.ReadFile(filepath.Join(root, "docs", "manual", "engine.md"))'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "documentation (receiver|root)"):
+                self.engine_doc_paths("example.go", source)
+
     def test_joined_engine_docs_require_a_known_repository_root(self):
-        for prefix in ('"..", "..", "archive"', 'root, "archive"', '".."', 'other'):
+        for prefix in ('root', '"..", "..", "archive"', 'root, "archive"', '".."', 'other'):
             with self.subTest(prefix=prefix), self.assertRaises(AssertionError):
                 self.engine_doc_paths("example.go", f'filepath.Join({prefix}, "docs", "manual", "engine.md")')
 
     def test_docs_literals_outside_resolved_joins_fail_the_inventory(self):
-        source = 'package engine\nvar known = filepath.Join(root, "docs", "manual", "engine.md")\nos.Open(known)\n'
+        source = ('package engine\nimport "os"\nimport "path/filepath"\n'
+                  'var known = filepath.Join("..", "..", "docs", "manual", "engine.md")\n'
+                  'func read() { os.Open(known) }\n')
+        self.assertEqual(self.engine_doc_paths("example.go", source), {b"docs/manual/engine.md"})
         for expr in ('filepath.Join("../../docs", "manual", "restart.md")',
                      'filepath.Join(root, "root/docs", "manual", "engine.md")',
                      '"./docs"', '`<root>/docs`',
                      'filepath.Join(repoRoot(t), "docs", "manual", "restart.md")',
-                     'filepath.Join(filepath.Dir(filepath.Join(root, "docs", "manual", "engine.md")), "restart.md")',
-                     'filepath.Join(\n    "archive", /* ) */\n    filepath.Join(root, "docs", "manual", "engine.md"),\n)',
+                     'filepath.Join(filepath.Dir(filepath.Join("..", "..", "docs", "manual", "engine.md")), "restart.md")',
+                     'filepath.Join(\n    "archive", /* ) */\n    filepath.Join("..", "..", "docs", "manual", "engine.md"),\n)',
                      'filepath.Join(root, "docs", manual, "restart.md")',
                      'filepath.Join("docs" + suffix, "docs", "manual", "engine.md")',
                      'other.Join(root, "docs", "manual", "restart.md")', '`docs`',
@@ -847,7 +1014,7 @@ exit "$STATUS"
                 self.engine_doc_paths("example.go", source + "var path = " + expr)
 
     def test_bound_engine_doc_paths_must_go_straight_to_reads(self):
-        for path in ('"../../docs/manual/engine.md"', 'filepath.Join(root, "docs", "manual", "engine.md")'):
+        for path in ('"../../docs/manual/engine.md"', 'filepath.Join("..", "..", "docs", "manual", "engine.md")'):
             for source in (f'p := {path}; os.ReadDir(filepath.Dir(p))',
                            f'p = {path}; os.Open(p); os.ReadFile(p + suffix)',
                            f'p := {path}; os.ReadFile(func() string {{ return p }}())',
@@ -856,10 +1023,84 @@ exit "$STATUS"
                 with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
                     self.engine_doc_paths("example.go", source)
 
+    def test_bound_paths_require_a_later_use(self):
+        for path in ('var p = "../../docs/manual/engine.md"',
+                     'p := filepath.Join("..", "..", "docs", "manual", "engine.md")'):
+            with self.subTest(path=path), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("example.go", path)
+
+    def test_bound_paths_refuse_prior_uses(self):
+        for source in ('var p string; q := &p; p = "../../docs/manual/engine.md"; os.ReadFile(p); os.Open(*q)',
+                       'func f() { os.ReadDir(filepath.Dir(p)) }; const p = "../../docs/manual/engine.md"; os.Open(p)'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("example.go", source)
+
+    def engine_package_paths(self, sources):
+        """Check bindings with all engine files in view (docs/development.md, "What CI runs")."""
+        paths = set()
+        for name, text in sources.items():
+            paths.update(self.engine_doc_paths(name, text, sources))
+        return paths
+
+    def test_package_paths_refuse_cross_file_uses(self):
+        for other in ("b.go", "b_test.go"):
+            for kind in ("var", "const"):
+                sources = {"a.go": kind + ' manual = "../../docs/manual/engine.md"; os.ReadFile(manual)',
+                           other: 'func f() { os.ReadDir(filepath.Dir(manual)) }'}
+                with self.subTest(other=other, kind=kind), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                    self.engine_package_paths(sources)
+
+    def test_go_strings_documents_decoding(self):
+        self.assertIn('docs/development.md, "What CI runs"', go_strings.__doc__)
+        self.assertIn("ASCII", go_strings.__doc__)
+        self.assertIn("byte escapes", go_strings.__doc__)
+
     def test_runbook_message_exception_does_not_cover_a_new_reader(self):
         source = (ROOT / "cmd/engine/approval.go").read_text()
         with self.assertRaisesRegex(AssertionError, "unresolved documentation"):
             self.engine_doc_paths("approval.go", source + '\nvar _ = filepath.Dir(firstRunRunbook("x"))')
+
+    def test_runbook_call_sites_are_package_wide(self):
+        approval = (ROOT / "cmd/engine/approval.go").read_text()
+        caller = 'func read() { os.Open(filepath.Dir(firstRunRunbook("boost"))) }'
+        for sources in ({"approval.go": approval, "other_test.go": caller},
+                        {"approval.go": approval, "other.go": caller},
+                        {"approval.go": approval.replace("func firstRunApproval(", "func other(")}):
+            with self.subTest(files=list(sources)), self.assertRaisesRegex(AssertionError, "firstRunRunbook"):
+                self.engine_package_paths(sources)
+
+    def test_shadow_fixture_is_only_the_temporary_write(self):
+        source = (ROOT / "cmd/engine/shadow_test.go").read_text()
+        read = 'os.ReadFile(filepath.Join(repo, "docs", "adr") + "/0001-modular-monolith.md")'
+        for changed in (source + '\nfunc read() { repo := "../.."; ' + read + ' }',
+                        source.replace("repo = t.TempDir()", 'repo = "../.."'),
+                        source.replace("repo = t.TempDir()", "repo = t.TempDir(); " + read),
+                        source.replace("if err := os.WriteFile(filepath.Join(repo,", 'repo = "../.."\n\tif err := os.WriteFile(filepath.Join(repo,'),
+                        source.replace("func writeDeclarations(", "func other("),
+                        source + '\nfunc read() { os.Open("../../docs/adr/0026-test.md") }',
+                        source + '\nfunc read() { writeDeclarations(t, `{"reference":"docs/adr/0026-test.md#x"}`) }'):
+            with self.subTest(change=changed[-90:]), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("shadow_test.go", changed)
+
+    def test_shadow_fixture_callers_are_package_wide(self):
+        shadow = (ROOT / "cmd/engine/shadow_test.go").read_text()
+        for name in ("shadow_test.go", "new_test.go"):
+            sources = {"shadow_test.go": shadow}
+            sources[name] = sources.get(name, "") + '\nfunc read(t *testing.T) { writeDeclarations(t, input) }'
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, "writeDeclarations"):
+                self.engine_package_paths(sources)
+
+    def test_inline_reference_transformations(self):
+        ref = '`{"reference":"docs/manual/engine.md#the-rule"}`'
+        shadow = (ROOT / "cmd/engine/shadow_test.go").read_text()
+        for source in (f'strings.ReplaceAll({ref}, "engine.md", "restart.md")',
+                       f'{ref}[:n]', f'declaration := {ref}; change(declaration)',
+                       shadow.replace('strings.Join(entries, ",")',
+                                      'strings.ReplaceAll(strings.Join(entries, ","), "shadow-replay", "restart")'),
+                       shadow.replace("declare(entry)", 'declare(strings.ReplaceAll(entry, "shadow-replay", "restart"))'),
+                       shadow.replace("entry := `", "entry := strings.ToUpper(`", 1).replace('` +\n', '`) +\n', 1)):
+            with self.subTest(expr=source[:70]), self.assertRaisesRegex(AssertionError, "inline reference"):
+                self.engine_doc_paths("shadow_test.go", source)
 
     def test_composite_doc_paths_require_a_direct_range_read(self):
         for expr in ('filepath.Dir([]string{"docs/manual/engine.md"}[0])',
@@ -902,7 +1143,7 @@ exit "$STATUS"
                 self.engine_doc_paths("example.go", call)
 
     def test_modified_engine_doc_paths_fail_the_inventory(self):
-        for path in ('filepath.Join(root, "docs", "manual", "engine.md")', '"../../docs/manual/engine.md"',
+        for path in ('filepath.Join("..", "..", "docs", "manual", "engine.md")', '"../../docs/manual/engine.md"',
                      '"../../docs/manual/engine.md#intro"'):
             for expr in ("var path = " + path + " + suffix", "var path = prefix +\n    " + path,
                          "var path = " + path + "[:n]", "var path = " + path + " /* trim */ [n:]",
@@ -922,8 +1163,7 @@ exit "$STATUS"
         references = {entry["reference"].split("#", 1)[0].encode()
                       for file in files for entry in json.loads(file.read_text())["declarations"]}
         self.assertTrue(references)
-        for source in engine.glob("*.go"):
-            references.update(self.engine_doc_paths(source.name, source.read_text()))
+        references.update(self.engine_package_paths({p.name: p.read_text() for p in engine.glob("*.go")}))
         for path in references:
             with self.subTest(path=path):
                 self.assertIn(path, changed_paths.SHADOW_REFERENCES)
@@ -963,6 +1203,59 @@ exit "$STATUS"
         added = raw_change(b"docs/new\nname.md", b"A", old=b"000000")
         self.check_output("false", raw_change(b"src/old\nname.py", b"D", new=b"000000") + added)
         self.check_output("true", raw_change(b"old.md", b"D", new=b"000000") + added)
+
+
+# Engine directory reads cover state, logs and file descriptors (docs/development.md,
+# "What CI runs"). Pin the quarantine walk and every mention of its helper,
+# including unrelated locals, so aliases and duplicate calls require review.
+ENGINE_DIRECTORY_SITES = (
+    ("adapter_identity_test.go", 'engineEvidence', 'notes, err := os.ReadDir(dir)'),
+    ("approval_listing_precedence_test.go", 'TestApprovalListingAndStopPrecedence', 'listing = "state.log cannot be read back: broker snapshot broker:partial may list order(s) joint-sale-1"'),
+    ("approval_listing_precedence_test.go", 'TestApprovalListingAndStopPrecedence', '{name: "listed", partial: true, want: listing},'),
+    ("approval_listing_precedence_test.go", 'TestApprovalListingAndStopPrecedence', '{name: "accepted", partial: true, retired: true, want: listing},'),
+    ("approval_listing_precedence_test.go", 'TestApprovalListingAndStopPrecedence', 'entries, err := os.ReadDir(dir)'),
+    ("boost_listing_test.go", 'TestAListingOfARetiredBoostOrderStopsTheRunAndBothStarts', 'listing := event.BrokerSnapshotPayload{'),
+    ("boost_listing_test.go", 'TestAListingOfARetiredBoostOrderStopsTheRunAndBothStarts', 'if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:listed", at, listing); err == nil ||'),
+    ("boost_listing_test.go", 'TestAListingOfARetiredBoostOrderStopsTheRunAndBothStarts', 'later := listing'),
+    ("durable_test.go", 'TestTheJournalAndTheDurableLogNeverNameTheInstanceLock', 'entries, readErr := os.ReadDir(dir)'),
+    ("log_suffix_test.go", 'listFolder', 'entries, err := os.ReadDir(dir)'),
+    ("momentum_listing_test.go", 'testMomentumListingStop', 'listing := event.BrokerSnapshotPayload{'),
+    ("momentum_listing_test.go", 'testMomentumListingStop', 'if err := feed.trySend(event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:listed", at.Add(time.Minute), listing); err == nil ||'),
+    ("momentum_listing_test.go", 'testMomentumListingStop', 'later := listing'),
+    ("momentum_test.go", None, 'id, listing, sector string'),
+    ("momentum_test.go", 'momentumInputs', 'snap.Rows = append(snap.Rows, event.UniverseRow{InstrumentID: n.id, Type: n.listing, Close: prices[n.id], Volume: n.volume, Sector: n.sector, SectorSource: "ishares-iwv-gics"})'),
+    ("operator.go", 'pending', 'noted, err := os.ReadDir(b.notes)'),
+    ("operator.go", 'pending', 'entries, err := os.ReadDir(b.dir)'),
+    ("operator.go", 'checkInboxIdentity', 'entries, err := os.ReadDir(dir)'),
+    ("operator_test.go", 'TestTheEngineWritesNothingIntoTheOperatorInbox', 'entries, err := os.ReadDir(opts.operatorDir)'),
+    ("recording_failure_test.go", 'TestRecordingFailureDoesNotCountDelivery', 'if notes, err := os.ReadDir(inbox.notes); err != nil || len(notes) != min(i, 1) {'),
+    ("recording_failure_test.go", 'pendingOperatorStaysPending', 'notes, err := os.ReadDir(inbox.notes)'),
+    ("resume_quarantine_recovery_test.go", 'moveQuarantineOut', 'entries, err := os.ReadDir(q)'),
+    ("resume_quarantine_test.go", 'refusedResume', 'before := listing(t, dir)'),
+    ("resume_quarantine_test.go", 'refusedResume', 'if after := listing(t, dir); after != before {'),
+    ("resume_quarantine_test.go", 'listing', 'func listing(t *testing.T, dir string) string {'),
+    ("resume_quarantine_test.go", 'listing', 'err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {'),
+    ("setaside_swap_test.go", 'TestASetAsideEntrySwappedAfterItsLstatIsRefusedUnread', 'if after := listing(t, s.dir); after != s.swapped {'),
+    ("setaside_swap_test.go", 'armSwap', 's.swapped = listing(t, s.dir)'),
+    ("setaside_swap_test.go", 'armSwap', 's.swapped = listing(t, s.dir)'),
+    ("shadow.go", 'listShadowFolder', 'listing, err := openShadowFolder(path)'),
+    ("shadow.go", 'listShadowFolder', 'defer func() { _ = listing.Close() }()'),
+    ("shadow.go", 'listShadowFolder', 'listingInfo, err := listing.Stat()'),
+    ("shadow.go", 'listShadowFolder', 'entries, err := listing.ReadDir(-1)'),
+    ("shadow_fills_fixtures_test.go", 'TestAFillOrHaltDecidedDifferentlyFailsOnlyItsCommittedLog', 'entries, err := os.ReadDir(shadowLogsDir)'),
+    ("shadow_folder_listing_test.go", 'openDescriptors', 'entries, err := os.ReadDir("/dev/fd")'),
+    ("spent_listed_attempt_test.go", 'TestASpentListedWithholdIsCarriedIntoTheNextFreshRunsApproval', 'listing := []event.BrokerOrder{{BrokerOrderID: "ib-9", InstrumentID: "SPY", Side: event.OrderSideSell, Status: event.BrokerOrderWorking, RemainingQuantity: 1}}'),
+    ("spent_listed_attempt_test.go", 'TestASpentListedWithholdIsCarriedIntoTheNextFreshRunsApproval', 'second := run(dir, "run-2", approvalPath, laterAsOf, 3, 15, listing)'),
+    ("state_crash_replay_driver_test.go", 'crashFiles', 'names, err := os.ReadDir(dir)'),
+    ("state_crash_replay_driver_test.go", 'checkNotes', 'files, err := os.ReadDir(operatorNotesDir(dir))'),
+    ("state_divergence_test.go", 'divergenceFiles', 'entries, err := os.ReadDir(dir)'),
+    ("state_encoding_limits_test.go", 'socketLimits', 'names, err := os.ReadDir(filepath.Dir(o.outPath))'),
+    ("state_log_io_driver_test.go", 'checkDelivery', 'files, err := os.ReadDir(operatorNotesDir(r.o.operatorDir))'),
+    ("state_redelivery_driver_test.go", 'evidence', 'files, err := os.ReadDir(dir)'),
+    ("state_redelivery_test.go", 'inboxFiles', 'entries, err := os.ReadDir(d)'),
+    ("state_shutdown_sync_driver_test.go", 'noJournal', 'entries, err := os.ReadDir(filepath.Dir(r.o.outPath))'),
+    ("write_journal_test.go", 'TestWriteJournalFlushesTheDirectoryThatHoldsTheJournal', 'left, err := os.ReadDir(filepath.Join(root, "other"))'),
+)
 
 
 class CIJobsTest(unittest.TestCase):
@@ -1579,12 +1872,13 @@ exit "$STATUS"
                     self.assertEqual(called.exists(), (first, last) == (base, head))
                     self.assertEqual(output.read_text(), f"docs_only={expected}\n")
 
-    def go_test_sources(self):
-        files = subprocess.check_output(["git", "ls-files", "-z", "*_test.go"], cwd=ROOT).decode()
+    def go_sources(self):
+        """Include tracked helpers as well as tests (docs/development.md, "What CI runs")."""
+        files = subprocess.check_output(["git", "ls-files", "-z", "*.go"], cwd=ROOT).decode()
         return {name: (ROOT / name).read_text() for name in files.split("\0") if name}
 
     def test_docs_only_runs_keep_the_documentation_audits_on_amd64(self):
-        self.check_docs_only_readers(self.go_test_sources())
+        self.check_docs_only_readers(self.go_sources())
 
     def test_docs_only_must_cover_new_readers_and_the_existing_margin_audit(self):
         for text in ('os.ReadFile("../../README.md")', 'fs.WalkDir(root, "docs", visit)',
@@ -1603,7 +1897,88 @@ exit "$STATUS"
             with self.subTest(path=path), self.assertRaisesRegex(AssertionError, "margin_alarm_test.go"):
                 self.check_docs_only_readers({audit: (ROOT / audit).read_text()})
 
-    def check_docs_only_readers(self, sources):
+    def test_non_test_documentation_helpers(self):
+        self.assertIn("cmd/engine/operator.go", self.go_sources())
+        for source in ('func read() { filepath.WalkDir(root, visit) }', 'os.Open("../../README.md")'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "helper.go"):
+                self.check_docs_only_readers({"cmd/engine/helper.go": source})
+
+    def test_missing_amd64_readers(self):
+        def missing(command, **kwargs):
+            if "-race" in command:
+                return ""
+            return "example/engine" if command[-1] == "./cmd/engine" else "example/engine\nexample/rest\n"
+
+        for name, source in (("internal/manualaudit/audit_arm64_test.go", 'os.ReadFile("../../README.md")'),
+                             ("cmd/gateway-start/main_arm64_test.go", 'os.ReadFile("../../docs/manual/server.md")'),
+                             ("internal/glossaryaudit/glossary_arm64_test.go", 'os.ReadFile("../../CONTEXT.md")'),
+                             ("internal/manualaudit/whattodo_arm64_test.go", 'os.ReadDir(dir)'),
+                             ("internal/manualaudit/helper_arm64.go", 'filepath.WalkDir(root, visit)')):
+            message = "documentation readers missing from the amd64 test build"
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, message):
+                self.check_docs_only_readers({name: source}, runner=missing)
+
+    def test_rest_discovery_checks_the_race_file_list(self):
+        source = {"internal/manualaudit/helper.go": 'os.ReadDir(dir)'}
+        commands = []
+
+        def run(command, *, cwd, text, env):
+            commands.append(command)
+            if "-race" not in command:
+                return "example/engine" if command[-1] == "./cmd/engine" else "example/engine\nexample/rest\n"
+            self.assertEqual(command[command.index("-f") + 2:], ["example/rest"])
+            for field in ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"):
+                self.assertIn("{{range ." + field + "}}{{$.Dir}}/{{.}}{{println}}{{end}}", command[command.index("-f") + 1])
+            return str(ROOT / "internal/manualaudit/helper.go")
+
+        self.check_docs_only_readers(source, runner=run)
+        self.assertEqual(len(commands), 3)
+
+    def test_rest_discovery_excludes_race_only_packages(self):
+        path = "internal/raceonly/audit_test.go"
+
+        def run(command, *, cwd, text, env):
+            self.assertEqual((env["GOOS"], env["GOARCH"], env["CGO_ENABLED"]), ("linux", "amd64", "1"))
+            if "-race" not in command:
+                return "example/engine" if command[-1] == "./cmd/engine" else "example/engine\nexample/rest\n"
+            return str(ROOT / path) if "./..." in command or "example/raceonly" in command else ""
+
+        with self.assertRaisesRegex(AssertionError, "documentation readers missing"):
+            self.check_docs_only_readers({path: '//go:build race\npackage raceonly\nvar file = "README.md"'}, runner=run)
+
+    def test_quarantine_walk_call_sites(self):
+        quarantine = "cmd/engine/resume_quarantine_test.go"
+        swap = "cmd/engine/setaside_swap_test.go"
+        for name in (quarantine, swap, "cmd/engine/new_test.go"):
+            sources = {p: (ROOT / p).read_text() for p in (quarantine, swap)}
+            sources[name] = sources.get(name, "") + '\nfunc read(t *testing.T) { listing(t, "../..") }'
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, "listing"):
+                self.check_docs_only_readers(sources)
+
+    def test_engine_directory_reads_are_pinned(self):
+        for name in ("cmd/engine/new.go", "cmd/engine/operator.go"):
+            source = 'func read() { os.ReadDir(root) }'
+            with self.subTest(name=name), self.assertRaisesRegex(AssertionError, "ReadDir"):
+                self.check_docs_only_readers({name: source})
+
+    def test_readme_fragments(self):
+        for source in ('const stem = "READ"; const root = "../.."; os.ReadFile(filepath.Join(root, stem + "ME.md"))',
+                       'const stem = "../../REA"; os.Open(stem + "DME.md")'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "README fragment"):
+                self.check_docs_only_readers({"cmd/engine/new_test.go": source})
+
+    def test_rest_test_selection_flags(self):
+        original = self.makefile
+        for flag in ("-skip TestMarginAlarmSilence", "-run=Other", "--test.short", "-short", "-count=0"):
+            with self.subTest(flag=flag):
+                self.makefile = original.replace("-race -timeout", f"-race {flag} -timeout")
+                with self.assertRaisesRegex(AssertionError, "test selection"):
+                    self.check_docs_only_readers({})
+            self.makefile = original
+            with self.subTest(goflags=flag), self.assertRaisesRegex(AssertionError, "test selection"):
+                self.check_docs_only_readers({}, env={"GOFLAGS": flag})
+
+    def check_docs_only_readers(self, sources, *, runner=subprocess.check_output, env=None):
         found = jobs(self.workflow)
         docs = dict(pull_request_event("synchronize", False), docs_only="true")
         selected = started(found, docs)
@@ -1614,32 +1989,57 @@ exit "$STATUS"
 
         # rest-test runs ./... except the sharded package (docs/development.md,
         # "What CI runs"). Ask Go which files the Linux race build includes.
-        self.assertIn("\nrest-test:\n\t$(GO_TEST_SHARDS) --select rest --profile rest.out -- -race ", self.makefile)
+        env = os.environ if env is None else env
+        self.assertIn("\nrest-test:\n\t$(GO_TEST_SHARDS) --select rest --profile rest.out -- "
+                      "-race -timeout 20m -covermode=atomic\n", self.makefile, "rest-test selection changed")
+        self.assertNotRegex(env.get("GOFLAGS", ""), r'--?(?:test\.)?(?:run|skip|short|list|count|bench|fuzz)\b',
+                            "GOFLAGS test selection")
+        self.assertNotRegex(self.makefile + self.workflow, r'\bGOFLAGS\b', "GOFLAGS test selection")
         packages = re.findall(r'^GO_TEST_SHARDS = python3 scripts/go-test-shards/run\.py --shards '
                               r'\$\(ENGINE_TEST_SHARDS\) --shard-package (\./[\w./-]+) '
                               r'--times scripts/go-test-shards/engine-times\.json$', self.makefile, re.M)
         self.assertEqual(len(packages), 1)
         sharded = (ROOT / packages[0]).resolve()
         readers = set()
+        sites = list(ENGINE_DIRECTORY_SITES)
         for name, source in sources.items():
-            # The quarantine listing walks the synthetic state directory. Treat
-            # every other walk as a possible docs walk, even with an indirect root.
-            if name == "cmd/engine/resume_quarantine_test.go":
-                listing = ("func listing(t *testing.T, dir string) string {\n\tt.Helper()\n\tvar b strings.Builder\n"
-                           "\terr := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {")
-                source = source.replace(listing, "", 1)
-            strings = "".join(value for _, value in go_strings(source))
-            if "README" in strings or re.search(r'\bWalk(?:Dir)?\b', source):
-                self.assertNotEqual((ROOT / name).parent, sharded, name)
-                readers.add(str(ROOT / name))
+            path = ROOT / name
+            engine = path.parent == ROOT / "cmd/engine"
+            code = go_code(source)
+            values = [value for _, value in go_strings(source)]
+            for value in values:
+                self.assertNotRegex(value, r'(?:^|/)(?:R|RE|REA|READ|READM)\Z', f"{name}: README fragment")
+            if engine:
+                for match in re.finditer(r'(?m)^.*\b(?:listing|Walk|WalkDir|ReadDir)\b.*$', code):
+                    site = (path.name, go_function(code, match.start()), source[match.start():match.end()].strip())
+                    self.assertTrue(site in sites, f"{name}: unexpected directory access {site}")
+                    sites.remove(site)
+            # The engine inventory separately checks every docs path against
+            # SHADOW_REFERENCES (docs/development.md, "What CI runs").
+            readme = any("README" in value for value in values)
+            document = any(value.endswith(".md") or re.search(r'(?:^|/)docs(?:/|$)', value) for value in values)
+            directory = re.search(r'\b(?:Walk|WalkDir|ReadDir)\b', code)
+            if readme or (not engine and (document or directory)):
+                self.assertNotEqual(path.parent, sharded, name)
+                readers.add(str(path))
 
-        listing = ('{{range .TestGoFiles}}{{$.Dir}}/{{.}}{{println}}{{end}}'
-                   '{{range .XTestGoFiles}}{{$.Dir}}/{{.}}{{println}}{{end}}')
-        files = subprocess.check_output(["go", "list", "-buildvcs=false", "-race", "-f", listing, "./..."],
-                                        cwd=ROOT, text=True, env=dict(os.environ, GOOS="linux", GOARCH="amd64",
-                                                                     CGO_ENABLED="1", GOPROXY="off"))
+        def go_list(*args):
+            return runner(["go", "list", "-buildvcs=false", *args], cwd=ROOT, text=True,
+                          env=dict(env, GOOS="linux", GOARCH="amd64", CGO_ENABLED="1", GOPROXY="off"))
+
+        # Match scripts/go-test-shards/run.py. A race-only package can be
+        # absent from plain discovery even though a race glob would find it.
+        discovered = go_list("./...").split()
+        excluded = go_list(packages[0]).strip()
+        self.assertIn(excluded, discovered)
+        rest = [pkg for pkg in discovered if pkg != excluded]
+        self.assertTrue(rest)
+        listing = "".join("{{range ." + field + "}}{{$.Dir}}/{{.}}{{println}}{{end}}"
+                          for field in ("GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"))
+        files = go_list("-race", "-f", listing, *rest)
         included = set(files.splitlines())
-        self.assertEqual(readers - included, set(), "documentation readers missing from the amd64 test build")
+        missing = readers - included
+        self.assertFalse(missing, f"documentation readers missing from the amd64 test build: {sorted(missing)}")
 
     def test_only_an_explicit_docs_only_output_allows_a_ready_skip(self):
         found = jobs(self.workflow)

@@ -283,13 +283,18 @@ through `make check-main-ci` and `rest-test`. They include the manual and
 reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
 (`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
 deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
-The CI tests scan tracked Go test files for `README` in string literals
-and for `Walk` or `WalkDir`, even with an indirect root. They exempt the
-quarantine test's walk of synthetic state. Each candidate, including
-`TestMarginAlarmSilence` in `internal/manualaudit`, must appear in Go's
-Linux amd64 race test file list outside the package split off by
-`rest-test`. The tests also check that a ready docs-only run selects
-`go-amd64` and reaches `rest-test`.
+The CI tests scan tracked Go files, including helpers, for README and
+documentation paths and for `ReadDir`, `Walk` or `WalkDir`. In `cmd/engine`
+the separate inventory below covers documentation paths. The tests pin
+the engine's directory reads and the quarantine walk's callers to their
+existing files and functions. They reject split README names.
+
+Like `rest-test`, the check lists packages without `-race`, removes the
+sharded package, then enables `-race` for the remaining packages. Each
+candidate reader, including `TestMarginAlarmSilence` in `internal/manualaudit`,
+must appear in that Linux amd64 build. The tests check that a ready
+docs-only run reaches `rest-test` through `go-amd64` and reject test
+selection flags that could skip an audit.
 
 The changed-paths step in `rule-surface-append-only` uses that job's full
 checkout. It checks that both event SHAs are 40 lowercase hexadecimal
@@ -335,15 +340,19 @@ only when both diffs are nonempty and every path in both qualifies.
   `cmd/engine/testdata/shadow-replay/expected.json` when present. In
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
-  with a `"docs"` component after `root` or `"..", ".."`. It decodes
-  interpreted strings and rejects ambiguous byte escapes, escaped join
-  components and partial docs paths continued with `+`. It ignores prose
-  mentions and the temporary ADR fixtures in `shadow_test.go`.
+  with a `"docs"` component after `"..", ".."`. It refuses variable roots,
+  shadowed filesystem receivers, `#` in filesystem paths, ambiguous byte
+  escapes, escaped join components and path fragments. Inline references
+  may name a heading. The scanner refuses JSON escapes and checks the
+  existing declaration assembly and temporary ADR fixtures at their
+  specific call sites.
 
-  The scanner checks source spelling within each file. It accepts direct
-  `os.ReadFile` and `os.Open` arguments. For a simple assignment it
-  requires at least one later use of the name and checks that every later
-  occurrence in code is such an argument. It does not distinguish Go scopes.
+  The scanner accepts direct `os.ReadFile` and `os.Open` arguments. For a
+  simple assignment it refuses earlier occurrences of the name in code,
+  requires at least one later use and checks that every use is such an
+  argument. For bindings that could be package variables or constants,
+  the name must also be absent from code in other engine files. The
+  scanner does not distinguish Go scopes.
   A string slice or array must be ranged over directly with a single
   direct read in the loop. Message checks may use the second argument of
   `strings.Contains`, the refusal loops in `cli_help_approval_test.go` and

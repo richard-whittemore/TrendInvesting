@@ -23,9 +23,10 @@ The engine shards on both architectures, their summaries (including the
 coverage floor), `marketdata-amd64` and `go-arm64` show as skipped.
 Some tests in `go-arm64` read the manual, runbooks, glossary and development
 guide. CI skips that second run on docs-only changes because `go-amd64`
-still runs the same documentation audits. A CI test checks that Go tests
-which name the README or may walk the docs tree remain in the amd64
-test run, including the margin alarm audit. A draft also skips deploy.
+still runs the same documentation audits. CI checks that the amd64 run
+includes the margin alarm audit and other Go tests and helpers that read
+documentation or list its directories. It rejects test filters that
+could skip those audits. A draft also skips deploy.
 It runs the first three checks and `go (draft)`.
 
 Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
@@ -51,6 +52,8 @@ CI checks the list of excluded chapters and runbooks against engine
 source and replay declarations. An `unresolved documentation` failure
 means the check could not verify a path. When adding a read, keep the
 path in one string and pass it directly to `os.ReadFile` or `os.Open`.
+Keep heading anchors in replay declarations. A `#` in a filesystem
+path is part of the filename and fails the check.
 
 CI checks both the pull request's changes since the branches diverged and
 the changes the merge would make to the base branch. Both names of a moved
