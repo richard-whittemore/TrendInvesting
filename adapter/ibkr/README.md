@@ -143,6 +143,10 @@ every install.
   link never quiet within 10 seconds, or lost during the pump, is a
   cut-off reading, read again only on a new link; an unfinished open-order
   list also requires a new link, during an upstream outage too.
+- **Broker numbers** (ADR 0019, ADR 0026). `values.to_decimal` accepts
+  ASCII decimal text with an optional sign and exponent. Whitespace and
+  underscores are invalid. `quantities.units` checks precision and int64
+  range before conversion, without expanding the exponent or rounding.
 - **An unavailable balance is not zero** (ADR 0019). In the stand-alone
   reader (`account.read_snapshot`), a missing tag or end marker, a drop
   mid-read, an IBKR error, or no server time raises `SnapshotIncomplete`,
