@@ -866,11 +866,13 @@ and the reporter's journal until the reporter can save again.
 
 The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The short wait leaves time
-for delivery within both units' start timeouts. These estimates assume the
-usual case of at most one outstanding Pushover receipt per failure. A
-periodic firing first tries any pending cancellation for that failure,
-including one just requested by a scheduled IBKR maintenance window, for
-up to 30 seconds. It then runs up to two journal
+for delivery within both units' start timeouts.
+
+These estimates assume the usual case of at most one outstanding Pushover
+receipt per failure. A periodic firing tries each pending cancellation for
+that failure once, for up to 30 seconds, either before its journal reads or
+after the page. This includes one just requested by a scheduled IBKR
+maintenance window. It also runs up to two journal
 commands of up to 15 seconds each (the run's own output, then systemd's lines
 for a run with none), without waiting for a late line, and spends up to 30
 seconds on each channel in turn. The hook allows four journal reads of up to
@@ -882,8 +884,39 @@ receipts for one failure. Both the firing and the hook process each eligible
 receipt in turn while Pushover is available. Each request can take up to
 30 seconds, so cancellation can take longer than the estimate.
 
+The periodic check keeps the time it read a trading unit's failure before
+waiting for the lock. That time orders failed runs and determines whether
+a later systemd sample can resolve the failure. For a job first checked
+under the lock, the escalation delay starts when systemd reports the
+failure. Time spent checking earlier units does not count toward it.
+
+Under the lock, the reporter checks receipt expiry when it opens the
+record and again at recovery, including its own recovery. It rechecks
+the route after cancellations and journal reads, just before delivery.
+It dates Pushover receipts at delivery and starts each channel's first
+reminder interval at that channel's delivery. If a scheduled IBKR interruption
+ends during the lock wait, the check applies the usual
+[escalation rules](#paging-invariant) from the end of the interruption.
+It leaves an emergency the hook sent after the interruption ringing.
+If the page or reminder first detects a quiet window, the reporter saves
+newly requested cancellations of operational emergencies before it tries
+them. Failed requests carry over to the next firing even if the window ends.
+If that save fails at the first route of a page, the reporter tries none
+of the new requests in that firing. It still delivers
+every due page, reports the failed save, and leaves the requests for a
+later firing.
+The route is not checked again between one channel's delivery and the next.
+If an escalation deadline or the start of the session passes while an earlier
+channel delivers, the next firing sends the page to the channel that missed
+it, as for a deadline that passes between firings. If a quiet window starts
+during delivery, the operational emergency is cancelled at the next routing
+decision that observes the window. That can be a reminder in the same firing.
+A window that ends before any routing decision observes it leaves nothing to
+cancel.
+A reminder gives the time the reporter read the failure as its "as of" time.
+
 If the lock is unavailable, the unrecorded page skips cancellation and the
-wait for a late line. It uses
+wait for a late line. It gives the time of the failure reading and uses
 up to the same two journal commands of up to 15 seconds each. A healthy
 holder keeps the lock through its own sends and journal reads, so
 ordinary contention with a slow holder can produce a duplicate, unrecorded
