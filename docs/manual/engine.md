@@ -555,7 +555,10 @@ the key while the bytes state another, so nothing in it is trusted.
   the same exchange. If the input was instead committed with an error of
   its own (a refusal committed with it, or its deadline passed after it was
   recorded), that error states the sequence the input was recorded at and
-  never says it was not recorded.
+  never says it was not recorded. One committed with incomplete decisions
+  says `was recorded at sequence N with incomplete decisions`, as it does
+  without the overlap: follow that row in "What can go wrong, and what the
+  program does then".
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).
