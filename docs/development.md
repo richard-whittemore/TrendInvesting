@@ -796,12 +796,16 @@ including the `test.` aliases that Go supports. It rejects the following.
   that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
   and digit separators are allowed. Surrounding whitespace is refused.
 - In CI modes (`--select rest` and `--select K`), any caller-supplied
-  `-skip` or `-test.skip`. A skip pattern can suppress assigned tests
-  without changing the list that `go test -list` reports.
+  `-skip` or `-test.skip`, `-overlay`, and `-short` or `-test.short` unless
+  explicitly set to false. A skip pattern or `-short` (which skips tests
+  that check `testing.Short()`) can suppress assigned tests without
+  changing the list that `go test -list` reports. An overlay can replace
+  checked-in test files, dropping their tests from both the listing and
+  the run.
 
 On the command line, a flag that requires a value and has no `=` takes the
 next argument even if it looks like a flag. Local runs (`--select all`, the
-default) still accept a `-skip` pattern, so `-skip --` and `-skip -c` keep
+default) still accept `-short`, `-overlay` and a `-skip` pattern, so `-skip --` and `-skip -c` keep
 their literal patterns. The listing drops every spelling of `-json` and `-v`.
 
 For a single engine shard (`--select K`), the runner injects `-json` to
@@ -850,10 +854,11 @@ share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). That process also
 links the race and coverage test binary and writes the profile, so its wall
-time is longer than the `cmd/engine` package time Go reports. A selected
-shard's `go test` always starts with `-count=1`, because CI restores Go's
-build cache, test results included, and a cached result would pass the
-shard and its budget without running its tests. It comes before the
+time is longer than the `cmd/engine` package time Go reports. In CI modes
+(a selected shard and `--select rest`), `go test` always starts with
+`-count=1`, because CI restores Go's build cache, test results included,
+and a cached result would pass the job, or a shard and its budget, without
+running its tests. It comes before the
 caller's flags, so no caller flag can take it as its value, and a `-count`
 the caller passes on the command line comes later and wins. A count set
 only through `GOFLAGS` is overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.

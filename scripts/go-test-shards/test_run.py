@@ -822,6 +822,32 @@ class MainTest(unittest.TestCase):
                     else:
                         self.assertFalse(self.log.exists())
 
+    def test_ci_refuses_enabled_short_and_overlay_before_listing(self):
+        # -short skips testing.Short() tests and -overlay can drop test files, neither
+        # changing what the shards agree on (docs/development.md, "Sharded Go tests").
+        for select in ("rest", 1):
+            for flags, env, named in ((["-short"], {}, "short"), (["--test.short=true"], {}, "short"),
+                                      (["-test.short=1"], {}, "short"), ([], {"GOFLAGS": "--short"}, "short"),
+                                      ([], {"STANDIN_GOENV": "-test.short=T"}, "short"),
+                                      (["-overlay", "o.json"], {}, "overlay"), (["--overlay=o.json"], {}, "overlay"),
+                                      ([], {"GOFLAGS": "-overlay=o.json"}, "overlay"),
+                                      ([], {"STANDIN_GOENV": "--overlay=o.json"}, "overlay")):
+                with self.subTest(select=select, flags=flags, env=env):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select=select, flags=flags, **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(named, result.stderr)
+                    if "STANDIN_GOENV" in env:
+                        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+                    else:
+                        self.assertFalse(self.log.exists())
+
+    def test_ci_accepts_short_when_explicitly_false(self):
+        for select in ("rest", 1):
+            with self.subTest(select=select):
+                result = self.run_main(select=select, flags=[*FLAGS, "-short=false", "--test.short=0"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unsafe_goflags_fail_before_any_go_command(self):
         for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--n=true", "--args",
                      "-exec=true", "--toolexec=true", "-update", "-race=no", "-json", "--v=false",
@@ -878,10 +904,11 @@ class MainTest(unittest.TestCase):
         self.assertEqual([args[0] for args in self.invocations()], ["env"])
 
     def test_every_go_command_after_lookup_gets_the_validated_goflags(self):
-        for saved in ("-p=2\t-trimpath", ""):
-            with self.subTest(saved=saved):
-                result = self.run_main(STANDIN_GOENV=saved, STANDIN_EXPECT_GOFLAGS=saved or " ")
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for select in ("all", "rest", 1):
+            for saved in ("-p=2\t-trimpath", ""):
+                with self.subTest(select=select, saved=saved):
+                    result = self.run_main(select=select, STANDIN_GOENV=saved, STANDIN_EXPECT_GOFLAGS=saved or " ")
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_supported_goflags_pass(self):
         result = self.run_main(select="all", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
@@ -971,6 +998,8 @@ class MainTest(unittest.TestCase):
         tests = [args for args in self.invocations() if args[0] == "test"]
         self.assertEqual(len(tests), 1)
         self.assertEqual(tests[0][-1], "example.com/m/a")
+        # A restored test cache must not pass the rest job unrun (docs/development.md, "Sharded Go tests").
+        self.assertEqual(tests[0][1], "-count=1")
         self.assertFalse(any("engine" in arg for arg in tests[0]))
         self.assertEqual(self.profile.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\n")
 
