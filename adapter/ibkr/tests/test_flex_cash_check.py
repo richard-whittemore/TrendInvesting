@@ -38,16 +38,22 @@ class FlexCashCheckTests(unittest.TestCase):
         self.assertIn("costs ledger", reasons[0])
 
     def test_a_ledger_refused_on_the_cumulative_read_leaves_the_cash_unverified(self):
-        # A fresh run inheriting a snapshot that states no cash compares its
-        # cash with the starting book through the cumulative read alone, so a
-        # ledger refused there must fail the check as on the daily read
-        # (docs/manual/reconciliation.md; AGENTS.md: fail closed).
+        # A fresh run inheriting the ended run's snapshot, which states no
+        # cash, holds no book of its own, so its cash is compared with the
+        # ended run's starting book through the cumulative read; a ledger
+        # refused there alone must leave the cash unverified as on the daily
+        # read (docs/manual/reconciliation.md; AGENTS.md: fail closed).
         self.ledger = str(Path(self.dir.name) / "cash-movements.jsonl")
         costs = Path(flex.costs_path(self.ledger))
         self.restart_engine(post_close.run_approval(post_close.ACCOUNT, starting_book=post_close.STARTING_BOOK))
         self.paired_close("3", 3, 100000, [])
+        first = self.engine_log
+        self.engine_log = str(Path(self.dir.name) / (post_close.RUN + "-2.log"))
+        self.engine = post_close.LoggedEngine(self.engine_log, approval=post_close.run_approval(
+            post_close.ACCOUNT, previous_log=Path(first).name, previous_log_final_hash=post_close.final_hash(first)))
         loop = self.loop(account_snapshot_version=4)
         transfers = loop._transfers
+        self.assertEqual(self.comparison(loop, 147, "100000"), (0, 0, False, []), "setup: both reads explain the cash")
 
         def inexact_after_the_daily_read(*args):
             total = transfers(*args)
@@ -55,8 +61,9 @@ class FlexCashCheckTests(unittest.TestCase):
             return total
         loop._transfers = inexact_after_the_daily_read
         drift, unexplained, unverified, reasons = self.comparison(loop, 147, "100000")
+        self.assertTrue(unverified, (drift, unexplained, reasons))
         self.assertEqual(len(reasons), 1, (drift, unexplained, unverified, reasons))
         self.assertIn("costs ledger", reasons[0])
         # The same failure a refusal on the daily read gives, stated once.
         loop._transfers = transfers
-        self.assertEqual(self.comparison(loop, 147, "100000")[2:], (unverified, reasons))
+        self.assertEqual(self.comparison(loop, 147, "100000")[2:], (True, reasons))
