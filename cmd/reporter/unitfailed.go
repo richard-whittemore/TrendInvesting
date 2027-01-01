@@ -93,6 +93,9 @@ func unitCommand(bin string, args ...string) (string, error) {
 // failure). settleRun is the hook's own failed run, whose page waits for the
 // run's late journal line (settledReason), and settleNow the hook's clock,
 // read again after that wait; neither is saved, and a firing sets neither.
+// pruned is whether the receipt prune under this lock changed the record: it
+// may have dropped what a stale sample's release relies on, so that release
+// is refused (staleRelease); it is not saved.
 type unitState struct {
 	path      string
 	seen      map[string]bool
@@ -100,6 +103,7 @@ type unitState struct {
 	repeats   map[string]int
 	baselines map[string]time.Time
 	unsaved   bool
+	pruned    bool
 	settleRun string
 	settleNow func() time.Time
 }
@@ -209,6 +213,7 @@ func withUnitStateWait(path string, at time.Time, wait time.Duration, fn func(*u
 	// callback may have nothing else to write.
 	var pruneErr error
 	if pruneReceipts(seen, sent, repeats, at) {
+		u.pruned = true
 		pruneErr = u.record()
 	}
 	return errors.Join(pruneErr, fn(u))
@@ -1576,22 +1581,25 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 // already resolved, which pages nothing itself. It releases only one shape:
 // the unit's single hold is of one systemd-named run, held no later than the
 // clock read under the lock, not handled, and the record holds nothing else
-// for that run nor any episode or recovery of the unit. Then, in memory
-// before any save, the run is recorded observed at that clock and its hold
-// dropped, and it pages through failedRun as a new episode at that clock, so
-// a save that fails still pages and says so, a restart after any save still
-// finds the open episode, and no older sample than the clock can end it
+// for that run nor any episode or recovery of the unit, and the receipt
+// prune under this lock changed nothing. Then, in memory before any save,
+// the run is recorded observed at that clock and its hold dropped, and it
+// pages through failedRun as a new episode at that clock, so a save that
+// fails still pages and says so, a restart after any save still finds the
+// open episode, and no older sample than the clock can end it
 // (alerts-and-dashboard.md, "Maintenance windows" and "Paging invariant").
 //
-// Every other shape is refused: the holds are kept, the record is left as it
-// is, and the sampled unit is paged unrecorded on every channel
-// (pageUnrecorded), with an error so a monitored unit's firing fails. A
-// repeat page at a later firing is accepted; a missed one is not (ADR 0019,
-// "Alerting": a duplicate is better than a missed failure). A hold of a run a
-// healthy sample saw recover after it was held is left for the healthy close
-// and its recovered line. With no delivering channel (only stdout, or none)
-// nothing is released, as the hook keeps its hold then. With no hold there
-// is nothing to release. It reports whether it changed the record.
+// Every other shape is refused: the holds are kept, the record is left as
+// the lock found it (after a prune, as the prune saved it, which may have
+// forgotten the hold itself), and the sampled unit is paged unrecorded on
+// every channel (pageUnrecorded), with an error so a monitored unit's firing
+// fails. A repeat page at a later firing is accepted; a missed one is not
+// (ADR 0019, "Alerting": a duplicate is better than a missed failure). A
+// hold of a run a healthy sample saw recover after it was held is left for
+// the healthy close and its recovered line. With no delivering channel (only
+// stdout, or none) nothing is released, as the hook keeps its hold then.
+// With no hold, and no prune under this lock, there is nothing to release.
+// It reports whether it changed the record.
 func staleRelease(u *unitState, unit, sampled, journalctl string, secrets []string, senders []sender, setAside []channelFault, at time.Time, clock func() time.Time, every time.Duration, policy *pagingPolicy) (bool, error) {
 	if !slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return !echo }) {
 		return false, nil
@@ -1616,6 +1624,12 @@ func staleRelease(u *unitState, unit, sampled, journalctl string, secrets []stri
 // releasableRun is the run staleRelease may release, or "" when there is
 // nothing to release; ok is false when the shape is refused (staleRelease).
 func releasableRun(u *unitState, unit string, lockAt time.Time) (run string, ok bool) {
+	// A prune forgets whole alerts by key suffix, holds and the evidence that
+	// refuses a release among them, so after one, what is left proves
+	// nothing, not even that there is no hold.
+	if u.pruned {
+		return "", false
+	}
 	prefix := report.UnitFailedKeyPrefix(unit)
 	holds := heldOf(u.sent, prefix)
 	if len(holds) == 0 {

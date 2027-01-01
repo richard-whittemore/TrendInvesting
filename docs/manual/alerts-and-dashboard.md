@@ -1214,12 +1214,13 @@ unit failed under the held run itself, as for any open incident.
 If the reporter marked the held run handled **after** the hold, the stale
 check leaves the hold for the next healthy check after the window to clear
 and log as recovered, and pages nothing. With no hold, a stale check pages
-nothing, as before: it does **not** retry an open incident's missed
+nothing, as before, unless an expired receipt was dropped in that firing
+(below): it does **not** retry an open incident's missed
 channels (that retry is not built yet; the incident waits for the hook or
 a check that samples the unit failed under one of its own runs).
 
 **Every other shape is refused.** The check keeps **all** the unit's holds,
-leaves the record exactly as it is, and pages the sampled unit
+leaves the record as it found it, and pages the sampled unit
 **unrecorded on every channel**, including Pushover at any hour. That
 covers more than one hold (even of one run), a hold beside an incident or a
 recovery marker, a held run with anything else recorded under its key,
@@ -1229,7 +1230,12 @@ another incident's later run, any other hold-shaped entry under its key, a
 hold time after the clock (the clock read under the lock, even if it is
 behind the check's start), and a bare `unnamed` or the hook's
 timestamped name for a run systemd did not name, since nothing in the
-record vouches for its time. Each such firing pages once per unit, even if
+record vouches for its time. It also covers any firing that dropped an
+expired Pushover receipt (or a legacy cancel request) from the record
+before the check, with or without a hold left: the drop forgets the receipt's incident by its key,
+holds included, so what is left cannot show that the shape is safe or that
+no hold was lost. That drop is saved before the check, so "as it found it"
+means after the drop. Each such firing pages once per unit, even if
 listed twice. The page uses the sampled run for its journal line and a
 fresh incident key, so an old GitHub issue cannot silence it; each refusal
 can open a separate issue. For a monitored unit the firing fails even if
@@ -1853,9 +1859,14 @@ two checks can go unremarked, and no clock page is promised. A receipt is kept, 
 Pushover channel is set aside for a missing secret, and is cancelled when the
 secret is back. If the channel is still away when the receipt passes its
 expiry and margin, the receipt is dropped anyway, together with the record of
-the cleared incident, so nothing is left in the state file. A maintenance
-window's hold of that alert is never dropped with it: a hold is a page not yet
-sent, so it is still released when its window ends. A receipt Pushover no longer knows (HTTP 400 whose answer says
+the cleared incident, so nothing is left in the state file. In the
+unit-failure record that drop also forgets any maintenance-window hold of
+the alert. A check in the same firing whose failed sample names a run
+already handled then cannot trust what the drop left, so it refuses and
+pages the unit unrecorded on every channel
+([maintenance windows](#maintenance-windows), "Every other shape is
+refused"). A check that samples the unit failed under one of its own runs
+pages it under the usual rules. A receipt Pushover no longer knows (HTTP 400 whose answer says
 the receipt was not found) has nothing left to cancel; any other 400, such as an
 invalid application token, is a failure that is retried. An emergency whose
 answer carries no usable receipt is still a delivery (the phone rings), but
