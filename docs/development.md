@@ -788,18 +788,21 @@ including the `test.` aliases that Go supports. It rejects the following.
   binary. This includes package-specific flags and `-test.paniconexit0`.
 - `-exec` and `-toolexec`, which can bypass test execution.
 - `-C`, which would run `go test` in another directory than the one listed.
-- `-c` unless explicitly set to false. Enabling it compiles the tests
-  without running them.
+- `-c` and `-n` unless explicitly set to false. Enabling `-c` only compiles
+  the tests. Enabling `-n` only prints the commands that Go would run.
 - Explicit boolean values outside Go's `strconv.ParseBool` spellings
   (`1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`).
 - `-run` and `-list`, which replace the shard's selection, and any `-count`
   that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
   and digit separators are allowed. Surrounding whitespace is refused.
+- In CI modes (`--select rest` and `--select K`), any caller-supplied
+  `-skip` or `-test.skip`. A skip pattern can suppress assigned tests
+  without changing the list that `go test -list` reports.
 
 On the command line, a flag that requires a value and has no `=` takes the
-next argument even if it looks like a flag. Callers can choose a `-skip`
-pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
-listing drops every spelling of `-json` and `-v`.
+next argument even if it looks like a flag. Local runs (`--select all`, the
+default) still accept a `-skip` pattern, so `-skip --` and `-skip -c` keep
+their literal patterns. The listing drops every spelling of `-json` and `-v`.
 
 For a single engine shard (`--select K`), the runner injects `-json` to
 collect timings from the same invocation that writes coverage. This runs
@@ -824,7 +827,10 @@ cmd/go applies `GOFLAGS` to `go env` itself and command-line flags
 override it, so a saved `-u` or `-w` cannot change the go env file. Each flag must include
 any required value with `=`, as in `-p=2`. The runner also rejects `-json`
 and `-v` there, even when set to false, because the listing inherits the
-environment.
+environment. Every subsequent `go list` and `go test` inherits the validated
+`GOFLAGS` value. For an empty configuration the runner sets it to a single
+space, which supplies no flags and prevents Go from reading a changed value
+from the go env file.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
 (supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is

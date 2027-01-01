@@ -579,6 +579,11 @@ if args[0] == "env" and args[-1] == "GOFLAGS":
     # STANDIN_GOENV stands for a GOFLAGS the go env file sets.
     print(os.environ.get("GOFLAGS") or os.environ.get("STANDIN_GOENV", ""))
     sys.exit(0)
+if "STANDIN_EXPECT_GOFLAGS" in os.environ:
+    expected = os.environ["STANDIN_EXPECT_GOFLAGS"]
+    actual = os.environ.get("GOFLAGS")
+    if actual != expected:
+        sys.exit("expected GOFLAGS %r, got %r" % (expected, actual))
 if args[0] == "list":
     if os.environ.get("STANDIN_LIST_FAIL"):
         sys.stderr.write("go: cannot list: exploded\\n")
@@ -633,6 +638,7 @@ class MainTest(unittest.TestCase):
         env = os.environ.copy()
         env.pop("GITHUB_ACTIONS", None)
         env.pop("GITHUB_STEP_SUMMARY", None)
+        env.pop("GOFLAGS", None)
         return dict(env, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
@@ -762,20 +768,21 @@ class MainTest(unittest.TestCase):
         self.assertTrue((self.dir / "engine-2.json").exists())
 
     def test_unsafe_or_incomplete_flags_fail_before_any_go_command(self):
-        for flag in ("-args", "--args", "-c", "--c", "-c=true", "--c=1", "-skip", "--test.run", "-test.count",
+        for flag in ("-args", "--args", "-c", "--c", "-c=true", "--c=1", "-n", "--n", "-n=true", "--n=1",
+                     "-skip", "--test.run", "-test.count",
                      "--timeout", "-tags", "-covermode", "-p", "-exec", "-blockprofilerate"):
-            with self.subTest(flag=flag), mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal"):
+            with (self.subTest(flag=flag), mock.patch.object(run, "go", side_effect=self.fail),
+                  mock.patch.object(signal, "signal")):
                 args = self.command(select=1, flags=[*FLAGS, flag])[2:]
                 with self.assertRaises(run.ShardError) as error:
                     run.main(args)
-                go.assert_not_called()
                 self.assertIn(flag, str(error.exception))
 
     def test_flags_that_would_skip_the_shards_tests_fail_before_any_go_command(self):
         # Each would pass a shard without running its own tests, or name a bool
         # flag as value-taking (docs/development.md, "Sharded Go tests").
-        for extra, named in ((["-skip", "x", "--"], "--"), (["./other"], "./other"),
-                             (["-skip", "x", "./other"], "./other"), (["-run", "TestZ"], "-run"),
+        for extra, named in ((["-bench", "x", "--"], "--"), (["./other"], "./other"),
+                             (["-bench", "x", "./other"], "./other"), (["-run", "TestZ"], "-run"),
                              (["-test.run=TestZ"], "-test.run"), (["-list", "."], "-list"),
                              (["--test.list=."], "--test.list"), (["-count=0"], "-count"),
                              (["-count", "0"], "-count"), (["-test.count=-1"], "-test.count"),
@@ -801,31 +808,61 @@ class MainTest(unittest.TestCase):
                 go.assert_not_called()
                 self.assertIn(named, str(error.exception))
 
+    def test_ci_refuses_skip_before_listing(self):
+        for select in ("rest", 1):
+            for flags, env in ((["-skip", "."], {}), (["--test.skip=TestA"], {}),
+                               ([], {"GOFLAGS": "--skip=."}), ([], {"STANDIN_GOENV": "-test.skip=."})):
+                with self.subTest(select=select, flags=flags, env=env):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select=select, flags=flags, **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("skip", result.stderr)
+                    if "STANDIN_GOENV" in env:
+                        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+                    else:
+                        self.assertFalse(self.log.exists())
+
     def test_unsafe_goflags_fail_before_any_go_command(self):
-        for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--args",
+        for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--n=true", "--args",
                      "-exec=true", "--toolexec=true", "-update", "-race=no", "-json", "--v=false",
                      "-test.v", "-skip -count=0", "-C=../other", "-count=1\u00a0", "-c=false\v",
                      "-count=1\x1c"):
             with (self.subTest(flag=flag), mock.patch.dict(os.environ, GOFLAGS="-p=2\t" + flag),
-                  mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal")):
+                  mock.patch.object(run, "go", side_effect=self.fail), mock.patch.object(signal, "signal")):
                 with self.assertRaises(run.ShardError) as error:
                     run.main(self.command(select="rest")[2:])
-                go.assert_not_called()
                 self.assertIn("GOFLAGS", str(error.exception))
 
     def test_goflags_from_the_go_env_file_fail_before_go_list(self):
         # cmd/go reads GOFLAGS from the go env file too (docs/development.md, "Sharded Go tests").
         for select in ("all", "rest", 1):
-            for value in ("-count=0", "-c=false\v"):
+            for value in ("-count=0", "-c=false\v", "-n"):
                 with self.subTest(select=select, value=value):
                     self.log.unlink(missing_ok=True)
-                    env = {"STANDIN_GOENV": value}
-                    result = subprocess.run(self.command(select=select), cwd=self.dir, text=True,
-                                            capture_output=True, timeout=60,
-                                            env={k: v for k, v in self.env(**env).items() if k != "GOFLAGS"})
+                    result = self.run_main(select=select, STANDIN_GOENV=value)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("GOFLAGS", result.stderr)
                     self.assertEqual([args[0] for args in self.invocations()], ["env"])
+
+    def test_goflags_rejects_other_whitespace_and_controls_in_flag_values(self):
+        for source in ("GOFLAGS", "STANDIN_GOENV"):
+            for value in ("-bench=foo\u00a0bar", "-tags=foo\x01bar"):
+                with self.subTest(source=source, value=value):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select="rest", **{source: value})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("does not split on", result.stderr)
+                    if source == "GOFLAGS":
+                        self.assertFalse(self.log.exists())
+                    else:
+                        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+
+    def test_each_go_separator_splits_goflags(self):
+        for separator in (" ", "\t", "\n", "\r"):
+            with self.subTest(separator=separator):
+                output_flags = {}
+                run.check_goflags("-tags=foo" + separator + "-bench=bar", output_flags)
+                self.assertEqual(output_flags, {"bench": "bar"})
 
     def test_the_go_env_lookup_overrides_go_envs_own_flags(self):
         # cmd/go applies GOFLAGS to go env itself, and command-line flags override it
@@ -840,30 +877,38 @@ class MainTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual([args[0] for args in self.invocations()], ["env"])
 
+    def test_every_go_command_after_lookup_gets_the_validated_goflags(self):
+        for saved in ("-p=2\t-trimpath", ""):
+            with self.subTest(saved=saved):
+                result = self.run_main(STANDIN_GOENV=saved, STANDIN_EXPECT_GOFLAGS=saved or " ")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_supported_goflags_pass(self):
-        result = self.run_main(select="rest", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
+        result = self.run_main(select="all", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_go_boolean_flags_and_explicit_values(self):
-        flags = ["-a", "-n", "-x", "-race", "-msan", "-asan", "-cover", "-trimpath", "-work",
+        flags = ["-a", "-x", "-race", "-msan", "-asan", "-cover", "-trimpath", "-work",
                  "-linkshared", "-buildvcs", "-modcacherw", "-short", "-failfast", "-benchmem",
                  "-fullpath", "-artifacts", "-test.short", "-test.failfast", "-test.benchmem",
                  "-test.fullpath", "-test.artifacts"]
         self.assertEqual(run.validate_flags(flags), flags)
         for value in ("0", "f", "F", "FALSE", "false", "False"):
-            self.assertEqual(run.validate_flags(["-c=" + value]), ["-c=" + value])
+            flags = ["-c=" + value, "--n=" + value]
+            self.assertEqual(run.validate_flags(flags), flags)
         for value in ("1", "t", "T", "TRUE", "true", "True"):
             self.assertEqual(run.validate_flags(["-race=" + value]), ["-race=" + value])
-            with self.assertRaises(run.ShardError):
-                run.validate_flags(["-c=" + value])
+            for flag in ("-c", "-n"):
+                with self.subTest(flag=flag, value=value), self.assertRaises(run.ShardError):
+                    run.validate_flags([flag + "=" + value])
 
     def test_listing_drops_every_spelling_of_json_and_v(self):
-        result = self.run_main(select=1, flags=["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
+        result = self.run_main(select=1, flags=["--json", "-json=true", "--v", "-v=true", "-test.v", "-bench", "x"])
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
-        self.assertEqual(listing[1:-4], ["-skip", "x"])
+        self.assertEqual(listing[1:-4], ["-bench", "x"])
         shard, = [args for args in self.invocations() if "-run" in args]
-        self.assertEqual(shard[2:9], ["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
+        self.assertEqual(shard[2:9], ["--json", "-json=true", "--v", "-v=true", "-test.v", "-bench", "x"])
 
     def test_go_integer_counts_of_at_least_one_pass(self):
         for count in ("+2", "0x2", "1_0", "03", "0_7", "0b_1", "9223372036854775807"):
@@ -873,7 +918,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_listing_keeps_flag_values_that_look_like_output_flags(self):
-        result = self.run_main(select=1, flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
+        result = self.run_main(select="all", flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
         self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v"])
@@ -882,8 +927,8 @@ class MainTest(unittest.TestCase):
         # -count=1 comes first, where no caller flag can take it as a value; a
         # caller's own count comes later and wins.
         for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-tags", "count"],
-                      ["-skip", "-count=2"], ["-buildvcs", "-skip", "-count=2"], ["-skip", "--"],
-                      ["--skip", "-c"], ["-test.skip", "--args"], ["--test.skip", "-args"]):
+                      ["-bench", "-count=2"], ["-buildvcs", "-bench", "-count=2"], ["-bench", "--"],
+                      ["--bench", "-c"], ["-test.bench", "--args"], ["--test.bench", "-args"]):
             with self.subTest(extra=extra):
                 self.log.unlink(missing_ok=True)
                 result = self.run_main(select=1, flags=[*FLAGS, *extra])
@@ -985,7 +1030,7 @@ class MainTest(unittest.TestCase):
                   '{"Action":"output","Test":"BenchmarkD","Output":"BenchmarkD-2  42  10 ns/op\\n"}\n'
                   '{"Action":"pass","Test":"TestB","Elapsed":2}\n')
         full = "=== RUN   TestB\nBenchmarkD-2  42  10 ns/op\n"
-        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-skip", "-json"], full),
+        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-tags", "-json"], full),
                             (["-v=false", "--test.v=T"], full), (["-bench", "."], full),
                             (["--test.bench=BenchmarkD"], full), (["-test.bench", "-v"], full),
                             (["-bench=.", "--test.bench=", "-v", "-test.v=0"], "")):
@@ -997,11 +1042,13 @@ class MainTest(unittest.TestCase):
 
     def test_command_line_bench_overrides_goflags(self):
         events = '{"Action":"output","Output":"benchmark output\\n"}\n'
-        for flags, want in (([], "benchmark output\n"), (["-bench="], "")):
-            with self.subTest(flags=flags):
-                result = self.run_main(select=2, flags=flags, GOFLAGS="--test.bench=.", STANDIN_EVENTS=events)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
+        for source in ("GOFLAGS", "STANDIN_GOENV"):
+            for flags, want in (([], "benchmark output\n"), (["-bench="], "")):
+                with self.subTest(source=source, flags=flags):
+                    result = self.run_main(select=2, flags=flags, STANDIN_EVENTS=events,
+                                           **{source: "--test.bench=."})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
 
     def test_shard_failure_keeps_diagnostics_and_writes_no_manifest(self):
         events = ('{"Action":"build-output","Output":"linker warning\\n"}\n'
