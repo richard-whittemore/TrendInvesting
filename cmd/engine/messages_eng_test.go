@@ -10,6 +10,17 @@ import (
 	"testing"
 )
 
+// A frame refused while a decision ran can indicate a stopping refusal
+// (docs/manual/restart.md, "The stop sentence").
+func TestRefusedDuringDecisionDirectsOperatorToStopSentenceFirst(t *testing.T) {
+	requireBriefText(t, errRefusedDuringDecision,
+		"follow the stop sentence (docs/manual/restart.md) first",
+		"never resume this run")
+	if strings.Contains(errRefusedDuringDecision.Error(), "start a fresh run") {
+		t.Errorf("refusal directs the operator to start a fresh run: %v", errRefusedDuringDecision)
+	}
+}
+
 // Only a crash permits a resume, even when another error preceded the
 // missing journal (ADR 0027, amended 2026-10-17 and 2026-12-15).
 func TestMissingJournalNamesTheDurableLogAndRecovery(t *testing.T) {

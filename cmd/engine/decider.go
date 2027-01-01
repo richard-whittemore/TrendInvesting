@@ -337,9 +337,10 @@ func (g *wireGuard) stopWith(cause error) error {
 
 // errRefusedDuringDecision marks a refusal that arrived while an abandoned
 // decision still held mu. That decision may yet fail to record or commit
-// incomplete decisions, so the run's cause sends the operator to a fresh
-// run they approve, never a resume (ADR 0027).
-var errRefusedDuringDecision = errors.New("engine: the wire refused a frame while an abandoned decision was still running, so this engine's state can no longer be vouched for; check the log and every order at IBKR, then start a fresh run you approve")
+// incomplete decisions, so the error directs the operator to the stop
+// sentence first and forbids resuming this run (docs/manual/restart.md,
+// "The stop sentence" and ADR 0027).
+var errRefusedDuringDecision = errors.New("engine: the wire refused a frame while an abandoned decision was still running, so this engine's state can no longer be vouched for; follow the stop sentence (docs/manual/restart.md) first, check the log and every order at IBKR, and never resume this run")
 
 // beforeRefusal records a repeated key without waiting for a decision
 // still holding mu (ADR 0014). An earlier abandonment takes precedence, and
