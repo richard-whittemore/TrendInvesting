@@ -172,8 +172,8 @@ func receiptOver(stamp string, life time.Duration, now time.Time) bool {
 // recovered while its channel was set aside, or the channel is no longer
 // configured), it does what a successful cancel would: the alert's remaining
 // bookkeeping (its recovery marker, runs and reminders) goes too, so nothing
-// is left behind but a maintenance window's hold, which is never dropped
-// here. It reports whether it changed anything, for the caller to
+// is left behind but what names a held run (a maintenance window's hold and
+// the run's later-run entries), which is never dropped here. It reports whether it changed anything, for the caller to
 // save.
 func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time) bool {
 	changed := discardUnscopedCancellations(seen)
@@ -197,23 +197,63 @@ func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[
 			delete(seen, k)
 		}
 	}
-	// A hold is a page not yet sent, so the prune never forgets one: every
-	// held: key is kept whole, matched on the full key and never on the alert
-	// part after a separator (an alert key may itself hold one), and a hold
-	// clears only through its own release or refusal
-	// (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019, "Alerting":
-	// a duplicate is better than a missed failure).
-	holds := map[string]time.Time{}
-	for k, at := range sent {
-		if strings.HasPrefix(k, heldPrefix) {
-			holds[k] = at
-		}
-	}
+	// A hold is a page not yet sent, so the prune never forgets anything
+	// that names a held run: every held: key in any map, matched on the full
+	// key and never on the alert part after a separator (an alert key may
+	// itself hold one), and every later-run entry of a held run, whichever
+	// episode it is recorded under. The hold and its evidence clear only
+	// through its own release or refusal (alerts-and-dashboard.md,
+	// "Maintenance windows"; ADR 0019, "Alerting": a duplicate is better
+	// than a missed failure).
+	names := namesHeldRun(seen, sent, repeats)
+	keptSeen, keptSent, keptRepeats := keptWhere(seen, names), keptWhere(sent, names), keptWhere(repeats, names)
 	for alert := range alerts {
 		if !deliveredAnywhere(seen, alert) {
 			forgetAlert(alert, nil, seen, sent, repeats)
 		}
 	}
-	maps.Copy(sent, holds)
+	maps.Copy(seen, keptSeen)
+	maps.Copy(sent, keptSent)
+	maps.Copy(repeats, keptRepeats)
 	return changed || len(alerts) > 0
+}
+
+// namesHeldRun reports whether a state key names a run held in the record:
+// a held: key, in whichever map, or a later-run entry (failedRunKey) of a
+// held run under any episode of its unit, read as releasableRun reads it
+// (alerts-and-dashboard.md, "Maintenance windows").
+func namesHeldRun(seen map[string]bool, sent map[string]time.Time, repeats map[string]int) func(string) bool {
+	var laterRuns []string
+	for _, keys := range []func(func(string) bool){maps.Keys(seen), maps.Keys(sent), maps.Keys(repeats)} {
+		for k := range keys {
+			if !strings.HasPrefix(k, heldPrefix) {
+				continue
+			}
+			_, alert, _ := strings.Cut(k, "|")
+			cut := strings.LastIndex(alert, "/") + 1
+			laterRuns = append(laterRuns, channelKey("run:"+alert[cut:], alert[:cut]))
+		}
+	}
+	return func(k string) bool {
+		if strings.HasPrefix(k, heldPrefix) {
+			return true
+		}
+		for _, laterRun := range laterRuns {
+			if strings.HasPrefix(k, laterRun) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// keptWhere copies the entries of m whose key keep accepts.
+func keptWhere[V any](m map[string]V, keep func(string) bool) map[string]V {
+	kept := map[string]V{}
+	for k, v := range m {
+		if keep(k) {
+			kept[k] = v
+		}
+	}
+	return kept
 }

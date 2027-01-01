@@ -710,26 +710,129 @@ func TestAReceiptPruneAtAnyLockLeavesEveryHold(t *testing.T) {
 
 // An unrelated alert's expired Pushover receipt, pruned under the lock, does
 // not change the stale check of any unit: the one releasable hold is
-// released and paged under its own key (alerts-and-dashboard.md,
-// "Maintenance windows").
+// released and paged under its own key, on Pushover too while the session
+// is near; off session Pushover is kept for capital-safety and escalations
+// (alerts-and-dashboard.md, "Maintenance windows" and "Paging invariant").
 func TestAnUnrelatedReceiptPruneLeavesTheStaleReleaseAlone(t *testing.T) {
 	const unit = "ti-gateway.service"
-	at := lockSaturday
-	path := staleUnitRecord(t, unit, secondRun, at.Add(-5*time.Minute), func(u *unitState) {
-		u.seen[receiptKey("r", at.Add(-24*time.Hour), "halted:x")] = true
-	})
+	for _, tc := range []struct {
+		name      string
+		at        time.Time
+		wantPhone bool
+	}{
+		{"off session", lockSaturday, false},
+		{"in session", tuesday(11, 0), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := tc.at
+			path := staleUnitRecord(t, unit, secondRun, at.Add(-5*time.Minute), func(u *unitState) {
+				u.seen[receiptKey("r", at.Add(-24*time.Hour), "halted:x")] = true
+			})
+			ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, ntfy, phone)
+			if soft != nil || hard != nil {
+				t.Fatalf("want the release, got soft %v, hard %v", soft, hard)
+			}
+			key := report.UnitFailedKey(unit, secondRun)
+			if len(ntfy.alerts) != 1 || ntfy.alerts[0].Key != key {
+				t.Errorf("ntfy: want one page of the released run, got %v", ntfy.alerts)
+			}
+			if tc.wantPhone && len(phone.alerts) == 0 {
+				t.Error("pushover: want the released run paged, got no page")
+			}
+			for _, a := range phone.alerts {
+				if a.Key != key {
+					t.Errorf("pushover: want only the released run's page, got %v", phone.alerts)
+				}
+			}
+		})
+	}
+}
+
+// pruneAndReload takes the record's lock at at, so that its receipt prune
+// runs and is saved, and reloads the record from disk.
+func pruneAndReload(t *testing.T, path string, at time.Time) *unitState {
+	t.Helper()
+	if err := withUnitState(path, at, func(*unitState) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	seen, sent, repeats, baselines, err := loadUnitRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &unitState{path: path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}
+}
+
+// assertStaleRefusal runs a stale firing on ntfy and Pushover and wants the
+// refusal: a hard error naming the unit and one unrecorded page on each.
+func assertStaleRefusal(t *testing.T, path, unit string, at time.Time) {
+	t.Helper()
 	ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
 	soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, ntfy, phone)
-	if soft != nil || hard != nil {
-		t.Fatalf("want the release, got soft %v, hard %v", soft, hard)
+	if soft != nil || hard == nil || !strings.Contains(hard.Error(), unit) {
+		t.Errorf("want a hard refusal naming the unit, got soft %v, hard %v", soft, hard)
 	}
-	key := report.UnitFailedKey(unit, secondRun)
-	if len(ntfy.alerts) != 1 || ntfy.alerts[0].Key != key {
-		t.Errorf("ntfy: want one page of the released run, got %v", ntfy.alerts)
-	}
-	for _, a := range phone.alerts {
-		if a.Key != key {
-			t.Errorf("pushover: want only the released run's page, got %v", phone.alerts)
+	for _, s := range []*policyRecorder{ntfy, phone} {
+		if len(s.alerts) != 1 || !strings.HasPrefix(s.alerts[0].Key, report.UnitFailedKeyPrefix(unit)+"unrecorded-") {
+			t.Errorf("%s: want one unrecorded page of the unit, got %v", s.name(), s.alerts)
 		}
 	}
+}
+
+// An episode whose last record is an expired Pushover receipt is forgotten
+// by the prune, but not its later run while that run is held: the held run
+// is still a later run of an episode after the saved prune is reloaded, so
+// the stale check refuses it and pages unrecorded rather than taking it for
+// a new failure (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019,
+// "Alerting": a duplicate is better than a missed failure).
+func TestAReceiptPruneKeepsTheLaterRunOfAHeldRun(t *testing.T) {
+	const unit = "ti-gateway.service"
+	const episode = "cccccccccccccccccccccccccccccccc"
+	at := lockSaturday
+	heldAt := at.Add(-5 * time.Minute)
+	other := report.UnitFailedKey(unit, episode)
+	later := failedRunKey(secondRun, other)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, func(u *unitState) {
+		u.sent[channelKey("observed", other)] = heldAt.Add(-time.Hour)
+		u.sent[later] = heldAt.Add(-30 * time.Minute)
+		u.seen[receiptKey("r", at.Add(-24*time.Hour), other)] = true
+	})
+	u := pruneAndReload(t, path, at)
+	if u.seen[receiptKey("r", at.Add(-24*time.Hour), other)] {
+		t.Fatal("the expired receipt was not pruned")
+	}
+	if _, ok := u.sent[later]; !ok {
+		t.Fatalf("the prune forgot the held run's later-run entry: %v", u.sent)
+	}
+	if run, ok := releasableRun(u, unit, at); ok {
+		t.Fatalf("the held run %q was accepted as a new episode", run)
+	}
+	assertStaleRefusal(t, path, unit, at)
+}
+
+// A held-prefixed entry in the repeats, the ambiguous shape the stale check
+// must refuse, is kept by a prune that forgets its alert, so the reloaded
+// record is still refused with an unrecorded page (alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestAReceiptPruneKeepsAHeldPrefixedRepeat(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	heldAt := at.Add(-5 * time.Minute)
+	key := report.UnitFailedKey(unit, secondRun)
+	odd := channelKey("held:garbage", key)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, func(u *unitState) {
+		u.repeats[odd] = 1
+		u.seen[receiptKey("r", at.Add(-24*time.Hour), key)] = true
+	})
+	u := pruneAndReload(t, path, at)
+	if u.seen[receiptKey("r", at.Add(-24*time.Hour), key)] {
+		t.Fatal("the expired receipt was not pruned")
+	}
+	if u.repeats[odd] != 1 {
+		t.Fatalf("the prune forgot the held-prefixed repeat: %v", u.repeats)
+	}
+	if run, ok := releasableRun(u, unit, at); ok {
+		t.Fatalf("the damaged record was accepted as releasable: %q", run)
+	}
+	assertStaleRefusal(t, path, unit, at)
 }

@@ -1853,10 +1853,12 @@ two checks can go unremarked, and no clock page is promised. A receipt is kept, 
 Pushover channel is set aside for a missing secret, and is cancelled when the
 secret is back. If the channel is still away when the receipt passes its
 expiry and margin, the receipt is dropped anyway, together with the record of
-the cleared incident, so nothing is left in the state file. A maintenance
-window's hold is never dropped by this, whichever alert's receipt expired: a
-hold is a page not yet sent, so it clears only through its own release, or
-through a refusal that pages the unit unrecorded
+the cleared incident, so nothing is left in the state file. Nothing that
+names a held run is dropped by this, whichever alert's receipt expired: not a
+maintenance window's hold, nor any other hold-shaped entry, nor the record of
+the held run as a later run of an earlier episode. A hold is a page not yet
+sent, so it clears only through its own release; a refusal pages the unit
+unrecorded and keeps the hold
 ([maintenance windows](#maintenance-windows)), and an unrelated receipt's
 expiry changes no unit's stale check. A receipt Pushover no longer knows (HTTP 400 whose answer says
 the receipt was not found) has nothing left to cancel; any other 400, such as an
