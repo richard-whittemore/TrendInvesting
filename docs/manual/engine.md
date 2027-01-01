@@ -1203,6 +1203,19 @@ reservation against the gate. The gate must still hold the sell as open,
 unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
 
+A later accepted account snapshot restates the reservation. While every
+stated sell is still open, unnamed, unlisted and without a venue end, and
+the Boost holding equals the last stated snapshot's, `working_sells` keeps
+one entry for the instrument: the sum of the release quantities, the
+contributing client order IDs sorted, no listing IDs and the new snapshot
+ID. The quantity is unchanged but the snapshot evidence is new. An owner
+clearance frees nothing. Any other history (a venue word or end, a
+listing, a fill, a holding change or no stated basis) stops construction
+for a person with "the Boost sell reservation history is outside the
+stated rule and stops for a person (ADR 0030 §2)". A refused snapshot
+after a stated sell still stops with "cannot change a stated Boost sell
+reservation (ADR 0030 §2)".
+
 If an applied sell status starts a rejection count, the writer's
 rejection-history check stops construction first with "cannot state
 rejected Boost orders". Otherwise, an applied sell status stops

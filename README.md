@@ -152,7 +152,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. Applied sell statuses, rejection history,
+  sell reservation in force. A later accepted account snapshot, while the
+  stated sells are open, unnamed and unended and the Boost holding is
+  unchanged, restates `working_sells` with the release quantity and the new
+  snapshot ID; any other history stops for a person. A refused snapshot
+  after a stated sell, applied sell statuses, rejection history,
   deciding closes without a release, dry sells and live releases still
   stop construction.
   A second bar before the close keeps its error without a refusal mark.
