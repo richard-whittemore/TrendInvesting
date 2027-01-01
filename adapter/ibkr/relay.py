@@ -4859,8 +4859,9 @@ def _is_log_name(name):
     """Whether name is a bare log file name: text, no folder part, not . or .., and no NUL byte.
 
     A NUL byte names no file, so it is refused before any path call meets it
-    (AGENTS.md: fail closed). Both a Run approval's previous_log and a .run
-    record's log must pass (ADR 0027 section 6; docs/manual/redelivery.md,
+    (AGENTS.md: fail closed). Both a Run approval's previous_log (ADR 0027,
+    amended 2026-10-17: the approval names the latest earlier log's file
+    name) and a .run record's log must pass (docs/manual/redelivery.md,
     "Who runs the commands").
     """
     return _is_text(name) and os.path.basename(name) == name and name not in (".", "..") and "\x00" not in name
