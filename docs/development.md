@@ -786,9 +786,19 @@ including the `test.` aliases that Go supports. It rejects the following.
 On the command line, a flag that requires a value and has no `=` takes the
 next argument even if it looks like a flag. Callers can choose a `-skip`
 pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
-listing drops every spelling of `-json` and `-v`. The shards honour the
-caller's output format. A selected engine shard uses `-json` internally
-to collect timings from the same invocation that writes coverage.
+listing drops every spelling of `-json` and `-v`.
+
+For a single engine shard (`--select K`), the runner injects `-json` to
+collect timings from the same invocation that writes coverage. This runs
+the test binary in `test2json` mode, so `testing.Verbose()` returns true.
+The runner's unit tests check that `cmd/engine` tests never call it.
+
+If `go test` fails, the shard log shows the full verbose stream in event
+order, including output from passing tests and plain stderr. A passing
+shard shows only build output, plain stderr and package summaries (`ok`
+or `?`) unless the caller enables `-v` or supplies a nonempty `-bench`
+pattern. Either option shows the full verbose stream. An explicit `-json`
+request preserves the raw stream on both success and failure.
 
 The runner applies the same checks to each whitespace-separated flag in
 the environment's `GOFLAGS`. Each flag must include any required value
@@ -1071,8 +1081,8 @@ package's summary line (so a name run into other output is not silently
 dropped), every listed test is in exactly one shard, and no shard is empty
 or names a test the listing does not hold; and it fails if any invocation
 fails, cannot start, or writes no coverage profile. A failing `go list`
-shows go's own error. Each invocation's output, stderr included, is
-printed whole and labelled when it ends. Interrupted by a TERM, HUP or INT,
+shows go's own error. The runner labels and prints each invocation's
+output, including stderr, when it ends. Interrupted by a TERM, HUP or INT,
 it ends the `go test` processes it started ("Ending processes", below) and
 exits non-zero. A test binary that a `go test` was running can outlive the
 interrupted run until its own `-timeout`: neither a TERM nor an INT sent to

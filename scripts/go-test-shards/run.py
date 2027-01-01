@@ -104,7 +104,9 @@ def validate_flags(flags, output_flags=None):
     arguments, malformed or unknown flags, missing values, invalid booleans,
     -args, a second separator, enabled -c, -exec, -toolexec, -run, -list and
     counts outside the positive Go int range. Keep the caller's -skip. Drop
-    -json and -v from discovery, so neither is allowed in GOFLAGS."""
+    -json and -v from discovery, so neither is allowed in GOFLAGS. When
+    supplied, output_flags records the last effective value of -json, -v
+    and -bench under each name without the test. prefix."""
     listing = []
     tokens = iter(flags)
     for token in tokens:
@@ -142,6 +144,8 @@ def validate_flags(flags, output_flags=None):
             if output_flags is not None:
                 output_flags[name.removeprefix("test.")] = not equals or value in TRUE_VALUES
             continue  # These wrap or bury the listed names.
+        if name in ("bench", "test.bench") and output_flags is not None:
+            output_flags["bench"] = value
         listing.extend(token)
     return listing
 
@@ -342,10 +346,10 @@ def completed_test(event):
 
 
 def shard_output(output, flags, failed):
-    """Recover Go's display and unambiguous measurements from the same invocation
+    """Keep shard output in event order and collect unambiguous measurements
     (docs/development.md, "Sharded Go tests"). Only the process status decides success."""
     lines, times, seen = [], {}, set()
-    pending = {}
+    full = failed or flags.get("v") or flags.get("bench")
     for line in output.splitlines(keepends=True):
         try:
             event = json.loads(line)
@@ -362,31 +366,12 @@ def shard_output(output, flags, failed):
                 times[name] = event["Elapsed"]
             seen.add(name)
 
-        test = event.get("Test")
-        if not isinstance(test, str):
-            test = ""
-        action = event["Action"]
-        if failed and action == "fail" and not test:
-            lines.append("FAIL\n")
-        if action in ("pass", "skip"):
-            pending.pop(test, None)
         text = event.get("Output")
         if not isinstance(text, str):
             continue
-        if flags.get("v") or action == "build-output":
+        summary = not event.get("Test") and text.startswith(("ok  \t", "?   \t"))
+        if full or event["Action"] == "build-output" or summary:
             lines.append(text)
-        elif failed and test:
-            # Plain Go prints a failure heading before its log and hides
-            # passing tests' logs (docs/development.md, "Sharded Go tests").
-            if text.lstrip().startswith("--- FAIL:"):
-                lines.append(text)
-                lines.extend(pending.pop(test, []))
-            elif not text.lstrip().startswith(("=== RUN ", "=== PAUSE ", "=== CONT ", "--- PASS:", "--- SKIP:")):
-                pending.setdefault(test, []).append(text)
-        elif not test and (failed or text.startswith(("ok  \t", "?   \t"))):
-            lines.append(text)
-    for log in pending.values():  # A panic or interruption can leave a test unfinished.
-        lines.extend(log)
     return (output if flags.get("json") else "".join(lines)), times
 
 
@@ -580,15 +565,15 @@ def main(argv):
             raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
         selected = int(a.select)
     output_flags = {}
-    list_flags = validate_flags(flags, output_flags)
     # Each GOFLAGS word is a complete flag (cmd/go/internal/base/goflags.go).
     # Discovery inherits the environment, so it cannot drop output flags there.
     for token in os.environ.get("GOFLAGS", "").split():
         try:
-            if not validate_flags([token]):
+            if not validate_flags([token], output_flags):
                 raise ShardError(f"{token} would change the test listing")
         except ShardError as e:
             raise ShardError(f"GOFLAGS: {e}") from e
+    list_flags = validate_flags(flags, output_flags)
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action

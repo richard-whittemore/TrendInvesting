@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -106,6 +107,36 @@ class RecordTimesTest(unittest.TestCase):
 
 
 class EngineTimesTest(unittest.TestCase):
+    def test_engine_tests_do_not_depend_on_verbose_mode(self):
+        tests = list((RUN.parents[2] / "cmd/engine").glob("*_test.go"))
+        self.assertTrue(tests)
+        for path in tests:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(), r"\btesting\s*\.\s*Verbose\b")
+
+    @unittest.skipUnless(shutil.which("go"), "go is not on PATH")
+    def test_failed_shard_keeps_diagnostics_from_real_go_test_json(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "go.mod").write_text("module example.com/shard\n")
+            (root / "shard_test.go").write_text("""package shard
+
+import (
+    "fmt"
+    "testing"
+)
+
+func TestFailure(t *testing.T) { t.Error("assertion failed") }
+func TestPass(t *testing.T) { fmt.Println("direct stdout") }
+func TestPanic(t *testing.T) { panic("unexpected exit") }
+""")
+            result = subprocess.run(["go", "test", "-json"], cwd=root, text=True, capture_output=True,
+                                    env=dict(os.environ, GOWORK="off"), timeout=120)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        display, _ = run.shard_output(result.stdout, {}, failed=True)
+        for diagnostic in ("assertion failed", "direct stdout", "panic: unexpected exit"):
+            self.assertIn(diagnostic, display, result.stderr)
+
     def test_ci_recipes_keep_the_literal_test_flags_used_by_isolated_tmp(self):
         makefile = (RUN.parents[2] / "Makefile").read_text()
 
@@ -583,7 +614,7 @@ class MainTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         (self.dir / "bin").mkdir()
         go = self.dir / "bin" / "go"
         go.write_text(STANDIN.format(python=sys.executable))
@@ -885,6 +916,7 @@ class MainTest(unittest.TestCase):
     def test_shard_records_only_its_own_top_level_events_and_keeps_the_summary(self):
         summary = "ok  \texample.com/m/cmd/engine\t1.256s\tcoverage: 12.0% of statements\n"
         events = ('ld: warning\n'
+                  '{"Action":"build-output","Output":"linker warning\\n"}\n'
                   '{"Action":"output","Test":"TestA","Output":"=== RUN   TestA\\n"}\n'
                   '{"Action":"pass","Test":"TestA/sub","Elapsed":1}\n'
                   '{"Action":"pass","Test":"TestA","Elapsed":1.25}\n'
@@ -895,7 +927,7 @@ class MainTest(unittest.TestCase):
                   '{"Action":"pass","Elapsed":1.256}\n')
         result = self.run_main(select=1, STANDIN_EVENTS=events)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/2 (2 tests)\nld: warning\n" + summary)
+        self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/2 (2 tests)\nld: warning\nlinker warning\n" + summary)
         data = json.loads((self.dir / "engine-1.json").read_text())
         self.assertEqual(data["times"], {"TestA": 1.25, "TestC": 0})
 
@@ -912,22 +944,37 @@ class MainTest(unittest.TestCase):
                 data = json.loads((self.dir / "engine-1.json").read_text())
                 self.assertEqual(data["times"], {"TestB": 0.45})
 
-    def test_selected_shard_keeps_explicit_json_or_verbose_output(self):
+    def test_selected_shard_keeps_explicit_json_verbose_or_benchmark_output(self):
         events = ('{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n"}\n'
+                  '{"Action":"output","Test":"BenchmarkD","Output":"BenchmarkD-2  42  10 ns/op\\n"}\n'
                   '{"Action":"pass","Test":"TestB","Elapsed":2}\n')
-        for flags, want in ((["-json"], events), (["--test.v", "-skip", "-json"], "=== RUN   TestB\n")):
+        full = "=== RUN   TestB\nBenchmarkD-2  42  10 ns/op\n"
+        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-skip", "-json"], full),
+                            (["-v=false", "--test.v=T"], full), (["-bench", "."], full),
+                            (["--test.bench=BenchmarkD"], full), (["-test.bench", "-v"], full),
+                            (["-bench=.", "--test.bench=", "-v", "-test.v=0"], "")):
             with self.subTest(flags=flags):
                 result = self.run_main(select=2, flags=flags, STANDIN_EVENTS=events)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
                 self.assertEqual(json.loads((self.dir / "engine-2.json").read_text())["times"], {"TestB": 2})
 
+    def test_command_line_bench_overrides_goflags(self):
+        events = '{"Action":"output","Output":"benchmark output\\n"}\n'
+        for flags, want in (([], "benchmark output\n"), (["-bench="], "")):
+            with self.subTest(flags=flags):
+                result = self.run_main(select=2, flags=flags, GOFLAGS="--test.bench=.", STANDIN_EVENTS=events)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
+
     def test_shard_failure_keeps_diagnostics_and_writes_no_manifest(self):
         events = ('{"Action":"build-output","Output":"linker warning\\n"}\n'
-                  '{"Action":"output","Test":"TestA","Output":"    quiet\\n"}\n'
+                  '{"Action":"output","Test":"TestA","Output":"WARNING: DATA RACE\\n"}\n'
                   '{"Action":"pass","Test":"TestA","Elapsed":1}\n'
                   '{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n","OutputType":"frame"}\n'
+                  'plain stderr\n'
                   '{"Action":"output","Test":"TestB","Output":"    x_test.go:5: mismatch\\n"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"    --- PASS: detail\\n","OutputType":"error-continue"}\n'
                   '{"Action":"output","Test":"TestB","Output":"--- FAIL: TestB (0.50s)\\n"}\n'
                   '{"Action":"fail","Test":"TestB","Elapsed":0.5}\n'
                   '{"Action":"output","Test":"TestC","Output":"    later\\n"}\n'
@@ -938,16 +985,20 @@ class MainTest(unittest.TestCase):
         result = self.run_main(shards=1, select=1, STANDIN_FAIL="TestB", STANDIN_EVENTS=events)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/1 (3 tests)\nlinker warning\n"
-                         "--- FAIL: TestB (0.50s)\n    x_test.go:5: mismatch\nFAIL\n"
-                         "FAIL\texample.com/m/cmd/engine\t0.51s\nFAIL\n"
+                         "WARNING: DATA RACE\n=== RUN   TestB\nplain stderr\n"
+                         "    x_test.go:5: mismatch\n    --- PASS: detail\n--- FAIL: TestB (0.50s)\n"
+                         "    later\nFAIL\nFAIL\texample.com/m/cmd/engine\t0.51s\n"
                          "--- ./cmd/engine shard 1/1 (3 tests): exit status 1\n")
         self.assertFalse((self.dir / "engine-1.json").exists())
 
     def test_incomplete_failure_output_survives_without_a_completion_event(self):
-        events = '{"Action":"output","Test":"TestB","Output":"panic: unexpected exit\\n"}\n'
+        events = ('{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"panic: test timed out\\n"}\n'
+                  '{"Action":"output","Output":"FAIL\\texample.com/m/cmd/engine\\n"}\n'
+                  '{"Action":"fail"}\n')
         result = self.run_main(select=2, STANDIN_FAIL="TestB", STANDIN_EVENTS=events)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("panic: unexpected exit\n", result.stdout)
+        self.assertIn("=== RUN   TestB\npanic: test timed out\nFAIL\texample.com/m/cmd/engine\n", result.stdout)
 
     def test_invalid_selection_fails_before_starting_go(self):
         for k in (0, -1, 3, "bad"):
