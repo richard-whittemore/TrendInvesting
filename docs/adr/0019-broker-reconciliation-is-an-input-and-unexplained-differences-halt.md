@@ -2021,13 +2021,22 @@ does not change.
 (costs) and 2026-12-12 (dividends). It only refuses more.
 
 A late posting or a restatement can fall on a day that Flex already
-covered. If the reader cannot write its amount exactly, leaving that day
-covered would let the next statement omit the row and still pass.
+covered. Leaving that day covered after a refusal would let a later
+statement omit the row and still pass.
 
-On such a refusal, the costs or dividends step keeps its own `covered_to`
-at the earlier of its previous value and the day before the earliest
-refused amount's New York posting day. This includes withholding tax.
-With no coverage kept, the first reading must still reach the approval
-day. Once the statement starts after the refused day, the existing
-coverage check stops that step with a coverage gap. No ledger entry is
-changed and there is no new way to clear a refusal.
+Any row refusal holds back coverage for the affected costs or dividends
+ledger, including withholding tax. This applies to malformed or inexact
+amounts, reserved transaction IDs and missing required symbols. A new
+withholding without a symbol remains unattributed only if its amount
+is exact. A malformed amount still refuses the whole statement.
+
+Each affected ledger keeps the earlier of its previous `covered_to` and
+the day before its earliest discarded posting, by New York date. This
+includes valid new or changed rows discarded with the refusal. A later
+statement that starts too late trips the existing coverage gap check.
+
+If the day is unknown, has no representable predecessor or the reader
+cannot save the reduced coverage, it removes stale coverage and refuses
+the reading. With no coverage, the first reading must reach the approval
+day. No ledger entry changes. The last accepted value still counts and
+there is no new way to clear a refusal.
