@@ -22,6 +22,7 @@ for p in (tests_dir, adapter_dir):
 from tws import Inbox
 from datetime import date
 from decimal import Decimal
+from handover_message import assert_handover_message
 from test_connection import config
 from thread_guard import fail_on_thread_exceptions
 from relay import HandoverUnconfirmed
@@ -939,23 +940,15 @@ class PlacingOrdersTests(unittest.TestCase):
         client._client.conn = None
         self.assertFalse(client.is_connected())
 
-    def test_a_socket_closed_before_placeorder_says_nothing_was_handed_over_and_to_resend(self):
-        # placeOrder was never called, so IBKR cannot have the order: the
-        # owner is told so and that resolve --resend settles it today.
+    def test_a_socket_closed_before_placeorder_requires_broker_checks_before_any_decision(self):
         client = self.client(paper_config())
         client._client.conn.socket = None
         with self.assertRaises(HandoverUnconfirmed) as caught:
             client.place_order(7, *request_shape(paper_request()))
         message = str(caught.exception)
-        self.assertIn("nothing was handed to IB Gateway", message)
-        self.assertIn("--resend", message)
         self.assertNotIn("is not known", message)
-        # The relay records that nothing reached IBKR, so the owner can
-        # settle it on a later day with the one decision resolve accepts for
-        # it; --never-sent is refused for any marked order.
         self.assertIs(caught.exception.handed_over, False)
-        self.assertIn("--not-handed-over", message)
-        self.assertNotIn("--never-sent", message)
+        assert_handover_message(self, message, "tw-paper-1")
 
     def test_an_order_whose_socket_closed_during_placeorder_is_unconfirmed_never_taken_as_sent(self):
         client = self.client(paper_config())
