@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,49 @@ func failTwiceAfter(t *testing.T, path string, check standInCheck, senders []sen
 
 func TestAClockCloseWaitsForADurableForget(t *testing.T) {
 	now := t0.Add(time.Hour)
+	t.Run("a Pushover emergency waits for the retry after a failed flush and a cut", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		key := report.ClockDriftKey(syntheticHost)
+		at := now.Add(-5 * time.Minute)
+		phone := channelKey("pushover", key)
+		receipt := channelKey(receiptChannel("pushover", "synthetic-active", at)+":"+string(report.CapitalSafety), key)
+		writeClockState(t, path, append(clockDeliveredKeys(), phone, receipt), &report.ClockCheck{At: at, Output: clockFailure}, 2)
+		ntfy, tracker := clockSenders()
+		push := &incidentReceiptSender{policyRecorder: policyRecorder{channel: "pushover"}}
+		senders := []sender{ntfy, push, tracker}
+		check := newStandInCheck(t)
+		d := newDurableDisk(t, path)
+		d.failFlush = func() bool { return true }
+		if _, err := clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return now }, time.Hour); !errors.Is(err, errSyntheticDisk) {
+			t.Fatalf("got %v, want the failed pre-close flush", err)
+		}
+		if len(push.cancelled) != 0 || len(tracker.resolutions) != 0 {
+			t.Fatal("cancelled the emergency or closed the issue before the forget was durable")
+		}
+		d.cut(t)
+		d.failFlush = nil
+		// Keep only what was durable before the cancel (ADR 0019, "Alerting";
+		// alerts-and-dashboard.md, "How an issue closes").
+		d.hold = func() bool { return len(push.cancelled) > 0 }
+		retry := now.Add(5 * time.Minute)
+		if _, err := clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return retry }, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(push.cancelled, []string{"synthetic-active"}) || !slices.Equal(tracker.resolutions, []string{key}) {
+			t.Fatal("want exactly one cancellation of the original emergency and one issue close on retry")
+		}
+		d.cut(t)
+		d.hold = nil
+		h, err := loadHostClock(path)
+		if err != nil || h.Last == nil || !h.Last.Passed || slices.Contains(h.Keys, phone) ||
+			!slices.Contains(h.Keys, receipt) || !slices.Contains(h.Keys, "cancel:"+receipt) {
+			t.Fatalf("want a saved pass with the phone forgotten and its cancel queued before cancellation, load error %v", err)
+		}
+		failTwiceAfter(t, path, check, senders, retry)
+		if len(push.alerts) != 1 || len(tracker.alerts) != 1 || len(push.cancelled) != 1 {
+			t.Fatalf("got %d Pushover pages, %d tracker alerts and %d cancels, want 1 each", len(push.alerts), len(tracker.alerts), len(push.cancelled))
+		}
+	})
 	t.Run("a fresh passing check cut after its save pages a recurrence", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "host-clock.json")
 		writeClockState(t, path, clockDeliveredKeys(), &report.ClockCheck{At: now.Add(-10 * time.Minute), Output: clockFailure}, 2)
