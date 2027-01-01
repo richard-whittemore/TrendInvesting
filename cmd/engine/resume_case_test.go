@@ -275,3 +275,40 @@ func TestAWrongCaseSpellingOfAnAbandonedLogGetsTheLatestRunRefusal(t *testing.T)
 		})
 	}
 }
+
+// TestAWrongCaseSpellingOfALoneAbandonedStartGetsTheFirstRunStep: beside
+// only an abandoned start, a -resume spelling it in another letter case
+// matches no log exactly and the directory holds no run, so the latest-run
+// refusal says there is no run to resume and gives the first-run step the
+// abandoned start's own refusal gives, never a latest run named "" (fail
+// closed, ADR 0027, the restart model; ADR 0019; docs/manual/restart.md).
+func TestAWrongCaseSpellingOfALoneAbandonedStartGetsTheFirstRunStep(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		want []string
+	}{
+		{modeDryRun, []string{"operator approve -first-run", "docs/runbooks/first-dry-run-day.md"}},
+		{modeLive, []string{"operator approve -first-run", "docs/runbooks/first-paper-order.md", "-mode " + modeLive}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			dir, opts := emptyLogAlone(t)
+			opts.mode = tc.mode
+			opts.resumePath = filepath.Join(dir, "RUN-1.log")
+			err := checkResumesLatest(opts)
+			if err == nil {
+				t.Fatal("checkResumesLatest() = nil, want a refusal")
+			}
+			got := err.Error()
+			for _, w := range append([]string{"holds no run to resume", "as the account's first run"}, tc.want...) {
+				if !strings.Contains(got, w) {
+					t.Errorf("refusal %q does not say %q", got, w)
+				}
+			}
+			for _, wrong := range []string{`is ""`, "resume that log", "holds no committed record"} {
+				if strings.Contains(got, wrong) {
+					t.Errorf("refusal %q says %q", got, wrong)
+				}
+			}
+		})
+	}
+}
