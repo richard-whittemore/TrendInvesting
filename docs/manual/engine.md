@@ -1754,12 +1754,20 @@ group.
 
 On resume the recorder holds a group that matches the source until the
 outer handler's error has passed inspection, and only then writes it to
-the new log. Formatting happens during that inspection, so the
-recorder records the refusal text it already has and never formats
-the handler's error after the write. Resume stops for a person, with
-nothing of the group written, flushed or committed, when the outer
-error cannot be inspected or reports a durability failure or
-divergence the recorder did not. It also stops when inspecting the
+the new log. The recorder formats the handler's refusal once, while
+inspecting it in Apply, records that text, and never formats the
+handler's error after the write. A recorder with account-state checks
+compares a refusal's mark with that same text, and formats a
+processing failure's cause under a guard, so an error whose text
+changes or that panics on a later call neither validates other text
+nor panics through Apply: the mark fails its check instead. Apply
+returns none of the group's decisions on resume. A live refusal with
+empty text is refused too, with nothing released or written. Resume
+stops for a person, with nothing of the group written, flushed or
+committed, when the outer error cannot be inspected or reports a
+durability failure or divergence the recorder did not, or when the
+inner handler reported a durability failure, divergence or processing
+failure the outer error hides. It also stops when inspecting the
 outer error applies an input, when the handler applies the input a
 second time or from inside its own Apply, or when a refusal's text is
 empty, which would read as a success. An error whose method passes

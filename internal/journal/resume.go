@@ -131,7 +131,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
 		if err := recorder.resumeError(input, applyErr); err != nil {
-			recorder.staged = nil
+			recorder.staged, recorder.stagedFailed = nil, false
 			return err
 		}
 	}
@@ -175,6 +175,13 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		}
 		if staged == nil {
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "Apply was called while the handler's error was inspected"}
+			return r.failed
+		}
+		// A processing failure stops resume even when the group matches,
+		// so an outer error that hides the inner one stops it before the
+		// group is written.
+		if r.stagedFailed && len(failures) == 0 {
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error hid the processing failure the recorder saw"}
 			return r.failed
 		}
 		if err := r.commitStaged(); err != nil {

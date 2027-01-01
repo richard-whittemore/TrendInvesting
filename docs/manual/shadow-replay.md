@@ -589,6 +589,10 @@ snapshot or reconciliation.
   refusal in production's log for that input with the same non-empty reason.
   The six inputs above are the only ones the engine marks, so a candidate
   refusal of any other input fails the check.
+- **A refusal with an empty reason** is not recorded at all, as in the
+  engine ([engine](engine.md), "Apply error inspection"): the input is
+  reported as `input not recorded` and the replay of that log stops
+  there.
 
 The report names each refused close once per New York date. It lists
 other refusals that failed the check individually by record, input type,

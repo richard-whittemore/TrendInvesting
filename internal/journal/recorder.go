@@ -130,8 +130,10 @@ type Recorder struct {
 	// handler's error passes inspection, with the refusal text captured
 	// when it was inspected (ADR 0027 §6, docs/manual/engine.md, "Apply
 	// error inspection").
+	// stagedFailed says the inner error carried a processing failure.
 	staged        []Entry
 	stagedRefusal string
+	stagedFailed  bool
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
@@ -386,14 +388,14 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	resuming := r.expected != nil
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
 	if resuming && (r.expected == nil || r.staged != nil || r.failed != nil) {
-		// The handler applied an input again from inside this Apply.
-		// Stop replay for a person (ADR 0027 §6).
-		r.failed = errors.Join(&ResumeDivergenceError{Input: input.ID, Reason: "Apply was called again while the input was being applied"}, r.failed)
-		r.expected = nil
-		return nil, r.failed
+		return nil, r.refuseReentry(input)
 	}
 	var walk errorWalk
 	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
+	// Inspecting the handler's error can apply an input too.
+	if resuming && (r.expected == nil || r.staged != nil || r.failed != nil) {
+		return nil, r.refuseReentry(input)
+	}
 	if r.expected != nil && invalid != nil {
 		r.report.panicked = walk.met
 		if d := r.report.diagnostics.include(&walk); d != nil {
@@ -429,7 +431,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// A recorder without account-state checks keeps a stamp failure's
 	// valid prefix below even when the Apply error is also invalid (ADR 0027).
 	if invalid == nil {
-		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
+		invalid = r.missingAccountState(group, applyErr, stampErr, failures, walk.text)
 	}
 	if stampErr != nil || invalid != nil {
 		// On resume an indexed stamp failure and the missing-state
@@ -477,11 +479,18 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		return nil, r.failed
 	}
 	if r.expected != nil {
-		return r.stage(input, group, decisions, applyErr, walk.text)
+		return r.stage(input, group, applyErr, &walk, len(failures) != 0)
 	}
 	var refusal string
 	if applyErr != nil {
 		refusal = walk.text
+		if refusal == "" {
+			// A refusal with no text would be indexed and answered as a
+			// success, and resume would refuse its group. Release and
+			// write nothing (ADR 0027 §6).
+			r.failed = errors.Join(applyErr, fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID))
+			return nil, r.failed
+		}
 	}
 	if err := r.record(input, group, refusal); err != nil {
 		// The divergence or append failure goes first, so a bounded
@@ -492,30 +501,46 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	return decisions, applyErr
 }
 
+// refuseReentry stops replay for a person when the handler, or inspecting
+// its error, applied an input from inside this Apply (ADR 0027 §6).
+func (r *Recorder) refuseReentry(input event.Envelope) error {
+	r.failed = errors.Join(&ResumeDivergenceError{Input: input.ID, Reason: "Apply was called again while the input was being applied"}, r.failed)
+	r.expected = nil
+	return r.failed
+}
+
 // stage holds a group that reproduces the recovered one until Resume has
 // inspected the outer handler's error, so nothing of it is written,
-// flushed or committed before then. text is the refusal as inspection
-// formatted it: no method of the handler's error is called again. A
-// refusal with no text would be indexed as a success, so resume stops
-// for a person instead (ADR 0027 §6, docs/manual/engine.md, "Apply error
-// inspection").
-func (r *Recorder) stage(input event.Envelope, group []Entry, decisions []event.Envelope, applyErr error, text string) ([]event.Envelope, error) {
+// flushed or committed before then. It returns none of the group's
+// decisions: they are not yet durable in the new log (ADR 0027 §4).
+// walk.text is the refusal as inspection formatted it: no method of the
+// handler's error is called again. A refusal with no text would be indexed
+// as a success, and a durability failure or divergence the handler reports
+// leaves the match unclear, so either stops resume for a person. failed
+// says the inner error carries a processing failure, which must still stop
+// resume if the outer error hides it (ADR 0027 §6, docs/manual/engine.md,
+// "Apply error inspection").
+func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, walk *errorWalk, failed bool) ([]event.Envelope, error) {
 	if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 		r.report.divergence = divergence
 		r.failed = errors.Join(divergence, applyErr)
 		return nil, r.failed
 	}
 	r.expected = nil
-	if applyErr != nil && text == "" {
+	if applyErr != nil && walk.text == "" {
 		r.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the handler refused it without a reason, so the refusal cannot be recorded"}
 		return nil, r.failed
 	}
-	r.staged = group
-	r.stagedRefusal = ""
-	if applyErr != nil {
-		r.stagedRefusal = text
+	if walk.stop {
+		r.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the handler reported a durability failure or divergence the recorder did not"}
+		return nil, r.failed
 	}
-	return decisions, applyErr
+	r.staged = group
+	r.stagedRefusal, r.stagedFailed = "", failed
+	if applyErr != nil {
+		r.stagedRefusal = walk.text
+	}
+	return nil, applyErr
 }
 
 // commitStaged appends the staged group to the new log once the outer
@@ -524,7 +549,7 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, decisions []event.
 // (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
 func (r *Recorder) commitStaged() error {
 	group, refusal := r.staged, r.stagedRefusal
-	r.staged, r.stagedRefusal = nil, ""
+	r.staged, r.stagedRefusal, r.stagedFailed = nil, "", false
 	if err := r.record(group[0].Envelope, group, refusal); err != nil {
 		r.failed = &DurabilityError{Input: group[0].Envelope.ID, Err: appendDiagnostic(err.Err)}
 		return r.failed

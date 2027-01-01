@@ -498,6 +498,15 @@ func resumeStopsWritingNothing(t *testing.T, inner replay.Handler, recovery jour
 	if d.written.Len() != written || len(d.calls) != calls {
 		t.Errorf("resume wrote %d bytes and made %d calls before stopping, want none", d.written.Len()-written, len(d.calls)-calls)
 	}
+	// Nothing of the rejected group is held or indexed in memory either.
+	if r.Len() != 0 || len(r.Entries()) != 0 {
+		t.Errorf("resume holds %d records after stopping, want none", r.Len())
+	}
+	for _, entry := range recovery.Entries {
+		if _, ok := r.Committed(entry.Envelope.ID); ok && entry.Kind == journal.KindInput {
+			t.Errorf("input %s is indexed as committed after resume stopped", entry.Envelope.ID)
+		}
+	}
 }
 
 // A matching group is committed only after the outer error passes
@@ -580,7 +589,150 @@ func TestResumeRefusesARefusalWhoseErrorMethodIsCalledAgain(t *testing.T) {
 }
 
 // An empty refusal text would index the reproduced group as a success.
+// The log holds no refusal text, so a group recorded as a success is the
+// source here.
 func TestResumeRefusesARefusalWithNoText(t *testing.T) {
-	inner, recovery := matchingLog(t, errors.New(""))
+	_, recovery := matchingLog(t, nil)
+	inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, errors.New("")
+	})
 	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler { return r })
+}
+
+// A live refusal with no text would be indexed, and answered, as a
+// success, so the recorder releases nothing and writes nothing.
+func TestApplyRefusesALiveRefusalWithNoText(t *testing.T) {
+	d := &disk{}
+	r := durableRecorder(t, replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, errors.New("")
+	}), d)
+	written := d.written.Len()
+	out, err := r.Apply(t.Context(), testEnvelope(1))
+	if err == nil || len(out) != 0 || !r.Failed() {
+		t.Fatalf("out=%v err=%v failed=%v", out, err, r.Failed())
+	}
+	if d.written.Len() != written || r.Len() != 0 {
+		t.Errorf("wrote %d bytes and holds %d records, want none", d.written.Len()-written, r.Len())
+	}
+	if _, ok := r.Committed(testEnvelope(1).ID); ok {
+		t.Error("the refused input is indexed as committed")
+	}
+}
+
+// applyingOnce calls Apply the first time it is formatted only, so the
+// inner inspection applies the input once from inside the handler's error.
+type applyingOnce struct {
+	r     **journal.Recorder
+	in    event.Envelope
+	ended *bool
+}
+
+func (e *applyingOnce) Error() string {
+	if !*e.ended {
+		*e.ended = true
+		_, _ = (*e.r).Apply(context.Background(), e.in)
+	}
+	return "applies while inspected"
+}
+
+func TestResumeRefusesAnApplyMadeWhileTheInnerErrorIsInspected(t *testing.T) {
+	_, recovery := matchingLog(t, errors.New("applies while inspected"))
+	var r *journal.Recorder
+	ended := false
+	inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, &applyingOnce{&r, in, &ended}
+	})
+	resumeStopsWritingNothing(t, inner, recovery, func(rec *journal.Recorder) replay.Handler {
+		r = rec
+		return rec
+	})
+}
+
+// A stopping error the inner handler reports must stop resume even when
+// the outer handler hides it.
+func TestResumeRefusesAnInnerStopTheOuterHandlerHides(t *testing.T) {
+	for name, stop := range map[string]error{
+		"divergence": &journal.ResumeDivergenceError{Input: "other", Reason: "synthetic"},
+		"durability": &journal.DurabilityError{Input: "other", Err: errors.New("synthetic")},
+		"failure":    &event.ProcessingFailedError{InputID: "evt-1", InputType: testEnvelope(1).Type, Err: errors.New("synthetic")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, recovery := matchingLog(t, nil)
+			inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+				return []event.Envelope{decisionFor(in.Sequence, 0)}, stop
+			})
+			resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+				return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					_, _ = r.Apply(ctx, in)
+					return nil, nil
+				})
+			})
+		})
+	}
+}
+
+// A resumed group is not durable in the new log until the outer error has
+// passed inspection, so Apply returns none of its decisions (ADR 0027 §4).
+func TestResumeReturnsNoDecisionBeforeTheGroupIsWritten(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	d := &disk{}
+	r := durableRecorder(t, inner, d)
+	var seen []event.Envelope
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		out, err := r.Apply(ctx, in)
+		seen = append(seen, out...)
+		return out, err
+	})
+	if err := journal.Resume(t.Context(), through, r, recovery); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 0 {
+		t.Errorf("Apply returned %d decisions before their group was written", len(seen))
+	}
+}
+
+// A handler that applied the input and then returns an error that applies
+// it again while inspected leaves nothing written.
+func TestResumeRefusesAnApplyMadeWhileTheOuterErrorOfAStagedGroupIsInspected(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			_, _ = r.Apply(ctx, in)
+			return nil, &applyingError{r, in}
+		})
+	})
+}
+
+// A rejected group leaves the committed prefix as it was.
+func TestResumeKeepsTheCommittedPrefixWhenALaterGroupIsRejected(t *testing.T) {
+	handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, nil
+	})
+	source := &disk{}
+	live := durableRecorder(t, handler, source)
+	for n := uint64(1); n <= 2; n++ {
+		if _, err := live.Apply(t.Context(), testEnvelope(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovery := recoverLog(t, source.durable)
+	d := &disk{}
+	r := durableRecorder(t, handler, d)
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		out, err := r.Apply(ctx, in)
+		if in.Sequence == 2 {
+			return out, errors.Join(err, (*event.ProcessingFailedError)(nil))
+		}
+		return out, err
+	})
+	if err := journal.Resume(t.Context(), through, r, recovery); err == nil {
+		t.Fatal("resume did not stop")
+	}
+	first, ok := r.Committed(testEnvelope(1).ID)
+	if !ok || first.Refusal != "" || r.Len() != 2 {
+		t.Errorf("first group committed=%v %+v, records=%d, want it alone", ok, first, r.Len())
+	}
+	if _, ok := r.Committed(testEnvelope(2).ID); ok {
+		t.Error("the rejected input is indexed as committed")
+	}
 }

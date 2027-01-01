@@ -288,7 +288,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   with nothing of that group written, if the outer error cannot be
   inspected, applies an input while inspected, or reports a durability
   failure or divergence of its own, if an input is applied twice or from
-  inside its own Apply, or if a refusal has no text.
+  inside its own Apply, or if a refusal has no text. A live refusal
+  with no text is refused the same way, with nothing released or
+  written, since it would read as a success.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.
