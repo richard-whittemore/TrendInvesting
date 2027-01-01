@@ -1371,8 +1371,10 @@ func (r *momentumRun) forAccount(in event.Envelope, account string) error {
 
 // refusedReport reads the venue's report in by read. A refused report
 // blocks retirement as never sent for the order whose client order ID it
-// carries, even for another account. A missing, unreadable or unmatched ID
-// blocks retirement for every order the run released before the report.
+// carries, even for another account. A missing, unreadable or unmatched ID,
+// or an ambiguous payload (a repeated or unreadable key), blocks retirement
+// for every order the run released before the report
+// (event.VenueReportNames).
 // Each may have reached IBKR (event.OrderReports' Refused; ADR 0026,
 // point 2, "Boost", amended 2026-10-22, clarified 2026-12-16, read alike
 // here; fail closed, AGENTS.md).

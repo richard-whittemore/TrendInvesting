@@ -223,7 +223,8 @@ func (v *BoostVerdicts) Holds(id string) bool {
 // order the count holds (Holds) with no venue order ID, else it refuses
 // retirement and changes nothing (fail closed). Even a submission with a
 // venue order ID shows the order was sent. The caller must first rule out
-// orders named by a refused report (RetirementVerdict). The caller retires
+// every order a venue record named, a refused report included
+// (RetirementVerdict, RetirementState.Named). The caller retires
 // orders outside the count, including the sale back to 98%, by its own rule.
 func (v *BoostVerdicts) Retire(inputID, id string) error {
 	i, err := v.retirable(inputID, id)

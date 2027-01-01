@@ -237,10 +237,9 @@ import (
 //     of a released order it never sent because its session was over, or
 //     the owner's retirement of one the adapter can never send (the owner's
 //     decision of 2026-10-22; ADR 0026, point 2, "Boost", amended
-//     2026-10-22, clarified 2026-12-16 for refused reports in 1.42.0).
-//     The order must be one the run released, as released, that no venue
-//     has reported on. It ends with nothing filled in every strategy.
-//     In Boost one awaiting the venue's word leaves those orders,
+//     2026-10-22). The order must be one the run released, as released,
+//     that no venue has reported on; it ends with nothing filled, in every
+//     strategy. In Boost one awaiting the venue's word leaves those orders,
 //     and any other, the sale back to 98% included, is retired by its own
 //     rule; a retired sell is no longer counted as being sold, the watched
 //     order so retired is re-planned at the next decided session as
@@ -2187,8 +2186,9 @@ func (h *Handler) isRetired(id string) bool {
 // refusedReport returns err, the refusal of the venue's report in, or nil
 // when it was read. A refused report names the released order whose client
 // order ID it carries, even for another account, and changes nothing else.
-// If the ID is missing, unreadable or unmatched, the report names every
-// order the run released before it (event.VenueReportNames).
+// If the ID is missing, unreadable or unmatched, or the report's payload is
+// ambiguous (a repeated or unreadable key), the report names every order
+// the run released before it (event.VenueReportNames).
 // Each named order may have reached IBKR, so the run refuses its retirement
 // as never sent and records it as named in the decision
 // (BoostFigures.NamedOrders, ADR 0026, point 5; point 2, "Boost",
