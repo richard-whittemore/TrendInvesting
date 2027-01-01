@@ -55,8 +55,9 @@ func OpenInformation(alerts []Alert) string {
 
 // WhatToDoAbout selects the phone instruction when a title covers several
 // causes (alerts-and-dashboard.md, "Pushover details"). A reconciliation for
-// information skips the recovery runbook. A Flex expiry gives the renewal
-// instruction without copying journal text to the phone. A break at an
+// information skips the recovery runbook. Only an active Flex reader
+// failure gives the expiry instruction, without copying journal text to
+// the phone (ADR 0019, "Alerting"). A break at an
 // earlier log refused for a reconciliation result recorded as an input,
 // told by its key's historyReconciliationInputMarker, gives only the stop
 // that leaves that log exactly as it is, never the restore advice
@@ -73,7 +74,7 @@ func WhatToDoAbout(a Alert) string {
 		return recordsRefusedDo
 	}
 	const expired = "error 1012: token expired: generate a new one with that account's paper login"
-	if a.Kind == KindUnitFailed && strings.HasPrefix(a.Key, "unit-failed:ti-flex@") {
+	if a.Kind == KindUnitFailed && strings.HasPrefix(a.Key, "unit-failed:ti-flex@") && strings.HasSuffix(a.Title, " failed") {
 		_, field, _ := strings.Cut(a.Body, unitFailedReasonLabel)
 		reason, _, complete := strings.Cut(field, "\n")
 		if complete && reason == "flex: "+expired {

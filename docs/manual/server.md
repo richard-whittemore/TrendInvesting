@@ -3225,7 +3225,10 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   runs it again at the next firing, so a failed data job is paged once by the
   hook and never reminded: a retry that fails again is the same failure, with
   no second page. If the hook could not deliver its page (a channel was down),
-  the reporter's next firing sends it once; it never reminds. The reporter
+  the reporter's next firing sends it once; it never reminds. If the job has
+  already ended well by then, the reporter instead pages `<host>: <unit>
+  failed and recovered` once ([alerts and
+  dashboard](alerts-and-dashboard.md#paging-invariant)). The reporter
   does not name the data job in a state-at-start page. The data job being
   failed never holds back the outside heartbeat (only the engine, the
   adapter or the Gateway being failed does), and a page the reporter cannot deliver for it
@@ -3349,8 +3352,16 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   unit is still failed when it asks systemd: an engine, adapter or Gateway
   (paged, then reminded) or a data job, Flex reader or other job that pages
   once (paged once). A job that ran again and ended well before that firing
-  is not paged. The reporter's own failure is paged again only by the hook of
-  a later firing that fails too. The hook can also fail after delivering an
+  is paged at recovery instead, once, as "<unit> failed and recovered", if
+  the hook recorded the failure before its page failed, even when no channel
+  could be set up; a failure the hook never recorded is not paged. The same
+  holds for the reporter's own failure and for the monitored trading units:
+  the next firing that finds the unit well sends the owed recovery page, and
+  otherwise the reporter is paged again only by the hook of a later firing
+  that fails too. An issue alone never counts as delivering a recovery page:
+  it stays owed until a phone channel takes it. Until then the firing fails,
+  except for jobs checked only for recovery, whose delivery errors go to the
+  journal; a failed save always fails the firing. The hook can also fail after delivering an
   unrecorded page, when the record's lock was not got or the record could not
   be read.
 
