@@ -852,7 +852,7 @@ tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with
 `sudo ti-release vX.Y.Z`. A plain `sudo ti-release --rollback` puts back
-the non-engine programs changed by the last install. `ti-release --status`
+the non-engine programs changed by the last install that finished. `ti-release --status`
 says which release each program is on.
 `--auto-only` installs only the `auto` class below. To change the engine
 build, use `--engine` at an owner-approved fresh run with all engines

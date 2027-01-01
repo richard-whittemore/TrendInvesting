@@ -5995,6 +5995,39 @@ for at in bin/ti-reporter releases/.replaced; do
   expect "the rollback after a whole repeat killed at $at" 0 "$(run --rollback)"
   on "the rollback after a whole repeat killed at $at" v1.0.0 own
 done
+# Nor does a whole repeat that did not finish, though the weekend programs put
+# in by hand are the tag's own: its moved.next is not the last install's list
+# until it records that it finished. It did not finish when killed after its
+# lists were written, or when it was put back and its last flush failed
+# (docs/manual/server.md, "Installing by class").
+for form in killed:bin/ti-gateway-heal killed:releases/current put-back; do
+  for next in v1.2.0 v1.1.0; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run v1.1.0 >/dev/null
+    run --rollback >/dev/null
+    own_weekend v1.1.0
+    still_auto "--auto-only before a repeat that did not finish ($form, $next)"
+    if test "$form" = put-back; then
+      expect "a whole repeat put back, not flushed ($next)" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+      # The stand-in mv fails only once per path: reset it for the next run.
+      rm -f "$TI_PREFIX/bin/ti-dashboard.failed-once"
+    else
+      expect "a whole repeat killed at ${form#*:} ($next)" 137 "$(FAKE_MV_KILL=$TI_PREFIX/${form#*:} run v1.1.0 2>/dev/null)"
+      # The kept build it was replacing is set aside, as the refusal says.
+      rm -r "$TI_PREFIX/releases/.lock"
+      if test -d "$TI_PREFIX/releases/.replaced"; then mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"; fi
+    fi
+    if test "$next" = v1.2.0; then
+      expect "v1.2.0 put back after a repeat that did not finish ($form)" 1 "$(run v1.2.0)"
+    else
+      expect "v1.1.0 put back after a repeat that did not finish ($form)" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run v1.1.0)"
+    fi
+    on "$next put back after a repeat that did not finish ($form)" v1.1.0 v1.1.0
+    expect "the rollback after a repeat that did not finish ($form, $next)" 0 "$(run --rollback)"
+    on "the rollback after a repeat that did not finish ($form, $next)" v1.0.0 v1.1.0
+  done
+done
 # Nor does one killed between its two lists, so that moved.next names the
 # weekend programs and the mark does not: --auto-only may finish that install,
 # and its rollback leaves them alone.
