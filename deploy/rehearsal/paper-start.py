@@ -19,9 +19,31 @@ def require(ok, message):
         sys.exit("paper start: " + message)
 
 
-def unambiguous(log):
-    """Whether no committed line states a key twice (engine_log.Repeated; docs/runbooks/durable-log.md)."""
-    return not any(isinstance(envelope, engine_log.Repeated) for group in log.groups for _, _, envelope in group)
+class Twice(Exception):
+    """A JSON object of a log line states a key twice, or two keys that differ only in case."""
+
+
+def once(pairs):
+    """The object of pairs, or Twice. Go's JSON decoding matches field names regardless of case, so keys
+    equal under casefold are the same key (docs/runbooks/durable-log.md)."""
+    seen = set()
+    for key, _ in pairs:
+        if key.casefold() in seen:
+            raise Twice(key)
+        seen.add(key.casefold())
+    return dict(pairs)
+
+
+def unambiguous(path):
+    """Whether no line of the log at path states a key twice at any depth, payloads included."""
+    for line in path.read_bytes().splitlines():
+        try:
+            json.loads(line, object_pairs_hook=once)
+        except Twice:
+            return False
+        except ValueError:
+            pass  # engine_log.read judges a line that is not JSON.
+    return True
 
 
 def check(dry, approval, paper, stream):
@@ -36,7 +58,7 @@ def check(dry, approval, paper, stream):
     require(prior.chain_break is None and prior.groups and raw.count(b"\n") == prior.groups[-1][-1][0] + 1
             and raw.endswith(b"\n" + mark),
             "the dry run did not stop cleanly at its last commit")
-    require(unambiguous(prior), "a committed line of the dry run states a key twice")
+    require(unambiguous(dry), "a line of the dry run states a key twice")
     require(prior.groups[0][0][2]["payload"]["mode"] == "dry-run" and
             approved["previous_log_final_hash"] == prior.final_hash, "the approval must cover the final dry-run hash")
     require(approved["account_id"] == "DUX1234567" and approved["approved_by"] == "owner" and
@@ -44,7 +66,7 @@ def check(dry, approval, paper, stream):
             "the approved book differs from the fake Gateway's holdings or cash")
 
     log = engine_log.read(paper)
-    require(unambiguous(log), "a committed line of the paper run states a key twice")
+    require(unambiguous(paper), "a line of the paper run states a key twice")
     inputs = [group[0][2] for group in log.groups]
     require(log.chain_break is None and [i["type"] for i in inputs[:2]] == [
         "strategy.target-weight.configuration", "operator.run.approved"], "missing committed paper start")

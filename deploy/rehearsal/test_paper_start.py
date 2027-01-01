@@ -30,6 +30,17 @@ def repeat_last_commit_key(log):
     log.write_bytes(raw[:end] + b"," + raw[at + len(b'{"commit":{'):end] + raw[end:])
 
 
+class Pairs(dict):
+    """A payload that json.dumps writes as these pairs in order, repeats included, so its hash still matches."""
+
+    def __init__(self, pairs):
+        super().__init__(pairs)
+        self.pairs = list(pairs)
+
+    def items(self):
+        return iter(getattr(self, "pairs", None) or list(super().items()))
+
+
 def deliver(engine, kind, payload, ident=None, at="2026-10-26T20:00:00Z", source=None):
     raw = json.dumps(payload, separators=(",", ":"))
     event = dict(id=ident or kind, type=kind, source=source or ("marketdata" if ident else "ibkr"),
@@ -56,10 +67,11 @@ class PaperStartTest(unittest.TestCase):
         self.pending = self.dry.read_bytes()[len(self.committed):].splitlines(keepends=True)[0]
         self.dry.write_bytes(self.committed + self.mark)
 
-    def warmup(self, omit=None, alter=None):
+    def warmup(self, omit=None, alter=None, result=None):
         approved = run_approval("DUX1234567", self.dry.name, self.digest, ({}, 100000))
         self.approval.write_text(json.dumps(approved))
-        result = {"type": "risk.reconciliation.result", "payload": {"classification": "matched", "action": "continue"}}
+        result = {"type": "risk.reconciliation.result",
+                  "payload": result or {"classification": "matched", "action": "continue"}}
         paper = LoggedEngine(self.paper, configuration={"mode": "paper"}, started_at="2026-10-28T20:00:00Z",
                              approval=approved, decisions={"account.reconciliation": [result]})
         deliver(paper, "account.snapshot", {})
@@ -161,6 +173,31 @@ class PaperStartTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, f"of the {name} run states a key twice"):
                     self.check()
 
+    def test_a_key_twice_inside_a_committed_payload_is_refused(self):
+        """Hash-valid logs that engine_log.Repeated does not mark: the repeat is inside a payload, or in
+        another letter case, which Go's decoding reads as the same field."""
+        twice = Pairs([("classification", "unmatched"), ("action", "degrade"),
+                       ("classification", "matched"), ("action", "continue")])
+        cased = Pairs([("Classification", "unmatched"), ("classification", "matched"), ("action", "continue")])
+        cases = {"mode twice in the dry run's configuration": ("dry", Pairs([("mode", "paper"), ("mode", "dry-run")])),
+                 "Mode and mode in the dry run's configuration": ("dry", Pairs([("Mode", "paper"),
+                                                                              ("mode", "dry-run")])),
+                 "classification twice in a reconciliation result": ("paper", twice),
+                 "Classification and classification in a reconciliation result": ("paper", cased)}
+        for name, (run, payload) in cases.items():
+            with self.subTest(name=name):
+                self.paper.unlink(missing_ok=True)
+                self.dry.unlink()
+                LoggedEngine(self.dry, configuration=payload if run == "dry" else {"mode": "dry-run"})
+                self.digest = final_hash(self.dry)
+                self.dry.write_bytes(self.dry.read_bytes() + (
+                    '{"stopped":{"sequence":1,"record_hash":"%s"}}' % self.digest).encode())
+                self.warmup(result=payload if run == "paper" else None)
+                for path in (self.dry, self.paper):
+                    self.assertIsNone(start.engine_log.read(path).chain_break)
+                with self.assertRaisesRegex(SystemExit, f"a line of the {run} run states a key twice"):
+                    self.check()
+
 
 class PastedBlocks(unittest.TestCase):
     """Paste B4's blocks in one shell against stand-ins for sudo, systemd and the journal."""
@@ -193,6 +230,7 @@ class PastedBlocks(unittest.TestCase):
           echo "$*" >>"$root/systemctl.calls"
           case "$*" in
             "start ti-adapter-boost")
+              if test -e "$root/start-exits"; then touch "$root/adapter.failed"; return 5; fi
               if test -e "$root/start-fails"; then touch "$root/adapter.failed"; else touch "$root/adapter.active"; fi ;;
             "stop ti-adapter-boost") rm -f "$root/adapter.active" ;;
             "reset-failed ti-adapter-boost")
@@ -224,10 +262,10 @@ class PastedBlocks(unittest.TestCase):
         return subprocess.run(["bash", "-c", "\n".join((stubs, *blocks))], text=True,
                               capture_output=True, timeout=60)
 
-    def dry_run(self, mark=True, mode="dry-run", repeated=False):
+    def dry_run(self, mark=True, mode="dry-run", repeated=False, configuration=None):
         """A dry run's log named by run.env, as a clean stop leaves it (ADR 0027, "The marker") or not."""
         log = self.root / "dry.log"
-        engine = LoggedEngine(log, configuration={"mode": mode})
+        engine = LoggedEngine(log, configuration=configuration or {"mode": mode})
         deliver(engine, "account.snapshot", {})
         if repeated:
             repeat_last_commit_key(log)
@@ -273,7 +311,13 @@ class OwnerBlocksTest(PastedBlocks):
     def test_stop_refuses_a_predecessor_that_is_not_an_unambiguous_dry_run(self):
         for name, kwargs, message in (("paper mode", dict(mode="paper"), "dry.log is not a dry run's log"),
                                       ("repeated commit key", dict(repeated=True),
-                                       "dry.log has a committed line that states a key twice")):
+                                       "dry.log has a line that states a key twice"),
+                                      ("mode twice in the configuration",
+                                       dict(configuration=Pairs([("mode", "paper"), ("mode", "dry-run")])),
+                                       "dry.log has a line that states a key twice"),
+                                      ("Mode and mode in the configuration",
+                                       dict(configuration=Pairs([("Mode", "paper"), ("mode", "dry-run")])),
+                                       "dry.log has a line that states a key twice")):
             with self.subTest(name=name):
                 (self.root / "dry.log").unlink(missing_ok=True)
                 self.dry_run(**kwargs)
@@ -317,6 +361,8 @@ class AdapterBlockTest(PastedBlocks):
              "type=account.reconciliation answered with 1 decisions risk.reconciliation.result\n"
              "input=marketdata:session-closed:2026-10-26 type=market.session.closed answered with 0 decisions\n")
 
+    UNCONFIRMED = "the Gateway healer may still start it"
+
     def setUp(self):
         super().setUp()
         (self.root / "boost.config").write_text(json.dumps({"account_id": "DUX1234567"}))
@@ -329,10 +375,12 @@ class AdapterBlockTest(PastedBlocks):
             "fetched_at": fetched, "from_date": from_date, "query": "trades", "section": "TradeConfirms",
             "state": "read", "to_date": to_date}))
 
-    def paper(self, *later, degraded=False, repeated=False):
-        """The paper run's log: its first reading matched, then each later (classification, action) reading,
-        then a Degraded state if degraded, with its last commit's key restated if repeated."""
-        matched = {"type": "risk.reconciliation.result", "payload": {"classification": "matched", "action": "continue"}}
+    def paper(self, *later, degraded=False, repeated=False, first=None):
+        """The paper run's log: its first reading matched (or the result payload first), then each later
+        (classification, action) reading, then a Degraded state if degraded, with its last commit's key
+        restated if repeated."""
+        matched = {"type": "risk.reconciliation.result",
+                   "payload": first or {"classification": "matched", "action": "continue"}}
         engine = LoggedEngine(self.root / "paper.log", configuration={"mode": "paper"},
                               decisions={"account.reconciliation": [matched]})
         deliver(engine, "account.reconciliation", {})
@@ -384,7 +432,9 @@ class AdapterBlockTest(PastedBlocks):
                 self.assertIn("stop ti-adapter-boost", self.calls())
                 self.assertFalse((self.root / "adapter.active").exists())
                 self.assertIn("stop ti-adapter-boost\nreset-failed ti-adapter-boost\n", self.calls())
-                self.assertNotIn("may still run", result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(self.UNCONFIRMED, result.stderr)
+                self.assertNotIn("the adapter is stopped", result.stderr)
                 (self.root / "systemctl.calls").unlink(missing_ok=True)
 
     def test_failed_readiness_vetoes_the_healer_and_checks_the_adapter_is_inactive(self):
@@ -401,13 +451,51 @@ class AdapterBlockTest(PastedBlocks):
                 result = self.start()
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertIn("stop ti-adapter-boost\nreset-failed ti-adapter-boost\n", self.calls())
+                # The trap never confirms the stop: a healer past its last
+                # adapter check can still start it (docs/manual/server.md).
+                self.assertIn(self.UNCONFIRMED, result.stderr)
                 if message is None:
                     self.assertFalse((self.root / "adapter.failed").exists(), "the healer could still restart it")
-                    self.assertNotIn("may still run", result.stderr)
+                    self.assertIn("ActiveState=inactive", result.stderr)
                 else:
-                    self.assertIn("STOP: ti-adapter-boost may still run (" + message, result.stderr)
+                    self.assertIn(message, result.stderr)
                 for path in (*flags, "adapter.failed", "systemctl.calls"):
                     (self.root / path).unlink(missing_ok=True)
+
+    def test_start_that_fails_at_once_is_stopped_and_keeps_its_status(self):
+        self.paper()
+        (self.root / "journal.txt").write_text(self.READY)
+        (self.root / "start-exits").touch()
+        result = self.start()
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn("start ti-adapter-boost\nstop ti-adapter-boost\nreset-failed ti-adapter-boost\n", self.calls())
+        self.assertFalse((self.root / "adapter.failed").exists())
+        self.assertIn(self.UNCONFIRMED, result.stderr)
+
+    def test_cleanup_runs_when_stderr_is_closed(self):
+        self.paper()
+        (self.root / "journal.txt").write_text("ibkr adapter starting mode=paper\n")
+        (self.root / "start-fails").touch()
+        result = self.paste("settled=2026-10-26; next=paper; exec 2>&-", self.block("adapter"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stop ti-adapter-boost\nreset-failed ti-adapter-boost\nshow -p ActiveState --value "
+                      "ti-adapter-boost\n", self.calls())
+        self.assertFalse((self.root / "adapter.failed").exists())
+
+    def test_a_key_twice_inside_a_reconciliation_result_stops_the_adapter(self):
+        for name, payload in (("classification twice", Pairs([("classification", "unmatched"),
+                                                              ("classification", "matched"), ("action", "continue")])),
+                              ("Action and action", Pairs([("classification", "matched"), ("Action", "degrade"),
+                                                          ("action", "continue")]))):
+            with self.subTest(name=name):
+                (self.root / "paper.log").unlink(missing_ok=True)
+                self.paper(first=payload)
+                self.assertIsNone(start.engine_log.read(self.root / "paper.log").chain_break)
+                (self.root / "journal.txt").write_text(self.READY)
+                result = self.start()
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("STOP: a line of the log states a key twice", result.stderr)
+                self.assertFalse((self.root / "adapter.active").exists())
 
     def test_a_later_reconciliation_that_did_not_match_stops_the_adapter(self):
         self.paper(("unmatched", "degrade"))
@@ -431,5 +519,5 @@ class AdapterBlockTest(PastedBlocks):
         (self.root / "journal.txt").write_text(self.READY)
         result = self.start()
         self.assertNotEqual(result.returncode, 0, result.stderr)
-        self.assertIn("STOP: a committed line states a key twice", result.stderr)
+        self.assertIn("STOP: a line of the log states a key twice", result.stderr)
         self.assertFalse((self.root / "adapter.active").exists())
