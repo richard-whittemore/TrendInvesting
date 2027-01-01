@@ -114,10 +114,27 @@ Re-delivery closes that gap:
   when it names the input and the run it was made in: one an earlier
   build recorded without its input or its run is never evidence, so its
   order is listed not settled with that reason and its sale stays
-  attempted (check IBKR and sell by hand if the sale is still needed). A retirement of it still queued for the ended run's engine
-  does not stop it being settled: it is struck off. For each order a committed
-  reply released to be sent that the adapter's records show never sent, it
-  writes one settlement line to `PENDING_FILE.never-sent`: the log, the
+  attempted (check IBKR and sell by hand if the sale is still needed).
+
+  The command checks every outbox entry named or typed as a retirement.
+  Its entry ID must name the same order as its payload and the engine
+  must read the ID unchanged. Both timestamps must give valid New York
+  dates. If a retirement to be removed names an input after the order ID,
+  it must name the exact input that released the order in the ended log.
+  A mismatch or any malformed retirement stops the whole command before
+  it records a decision, creates or withdraws a settlement, changes a mark
+  or removes a queued entry. Leave the adapter stopped and the files intact.
+  Have a person check IBKR and the saved records before retrying.
+
+  After such a stop, lines already in `PENDING_FILE.never-sent` stay as
+  they were. A line for an order you have since marked sent is not
+  withdrawn until the command completes, so **do not approve
+  a fresh run with `-never-sent` from that file until a person has checked
+  each line against IBKR**.
+
+  When a committed reply released an order for sending and the adapter's
+  records show it was never sent, the command writes one settlement line
+  to `PENDING_FILE.never-sent`. The line includes the log, the
   run, the input that released it, the adapter's evidence (`unmarked`,
   `refused` or `never-sent`) and the retirement it amounts to, retired by
   you with your reason. It then marks the order never sent, so no adapter
@@ -156,6 +173,27 @@ Re-delivery closes that gap:
   a reason. A damaged line in the decisions file refuses it naming the
   line; do not edit the file.
 
+  **Which reports count.** The command checks the ended log and the
+  lifecycle reports and fills recorded and still queued when it takes
+  the outbox lock. It makes no IBKR query. A writer waiting behind the
+  command records too late for this pass, even if the trade happened
+  earlier. Each retry checks the evidence again. A matching report
+  defeats a never-sent claim even for an earlier input whose marks
+  were cleared. The command withdraws any such line for this log,
+  preserves the decisions, marks, report and queued retirements for that
+  order, and judges other orders separately. If the order has no hand-over
+  mark, even after an interrupted settlement, `--sent` cannot resolve it.
+  Leave the adapter stopped and have a person check IBKR and the saved
+  records. Never add a mark by hand.
+
+  The command takes three locks in order. It takes `PENDING_FILE.lock`
+  exclusively and shares the instance's `engine.lock`, both without
+  waiting. It then takes `PENDING_FILE.outbox.lock` exclusively, waiting
+  for a writer to finish. It holds all three from the first queue read
+  through classification, the final engine check, the decisions, the
+  settlement file, the marks and the removal of queued retirements.
+  It releases them in reverse order, including on refusal.
+
   The engine locks `engine.lock` in its state folder (the folder of its
   `-log`, `/var/lib/trend-investing/engines/<instance>/` on the server)
   for as long as it runs, even when it resumes into a newer log.
@@ -182,7 +220,13 @@ Re-delivery closes that gap:
   old file. Neither approval nor the next engine start proves the file
   was never replaced.
 
-  The command writes the file whole each time (a temporary file renamed
+  An [outbox lock failure](#who-runs-the-commands) also leaves every
+  applicable line in force. Do not approve a fresh run until the cause
+  and the evidence have been checked. A later write failure can leave
+  some steps complete. Each file is replaced separately. Check the
+  files before retrying, even if the error mentions a failed sync.
+
+  The command writes the settlement file whole each time (a temporary file renamed
   over it), so a stop never leaves half a line. A file left with a torn
   last line (a write cut short, by a power loss under an earlier build) is
   repaired by running the command again: it drops that line, prints
@@ -200,7 +244,8 @@ Re-delivery closes that gap:
   it only once you have found the order there.
 
   If you find an order it settled at IBKR (open, cancelled or traded), it
-  was sent. With the adapter stopped, mark it sent with
+  was sent. If the order is marked `never-sent` or `at-broker`, keep the
+  adapter stopped and mark it sent with
   `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR shows"`.
   Then run `settle-ended-run` again, which
   now refuses that order and withdraws its line (it prints "settlement
@@ -209,8 +254,8 @@ Re-delivery closes that gap:
   every start, removing any retirement of it still queued), then records
   your finding, strikes off any retirement of the order still queued, and
   marks it sent last; if it stops part way (it prints a refusal or an
-  error), run the same `--sent` again before anything else: it finishes
-  what the stop left and records your finding only once.
+  error), investigate the stop first. Once it is safe, repeat the same
+  `--sent` to finish what the stop left. It records your finding only once.
   Then
   approve with `operator approve ... -never-sent PENDING_FILE.never-sent`
   (or without `-never-sent` when the command says no order is settled): the
@@ -326,6 +371,33 @@ the lock, it checks that the lock path still names the file it locked.
 If the lock disappeared or changed, the command releases it and refuses.
 Keep the adapter stopped and check the adapter's folder. Never remove
 the lock file.
+
+**An outbox lock failure.** Every writer opens `PENDING_FILE.outbox.lock`
+without following a symbolic link or waiting on a FIFO. The writer can
+create an absent outbox lock and leave it in place even on refusal.
+The lock must be a regular file with one hard link, distinct from the
+pending lock the writer holds and, for ended-run settlement, the engine
+lock. After taking the lock the writer
+checks that the path still names the same single file. A change before
+opening or after verification can escape detection. **Never remove or
+replace any lock.** Leave the adapter stopped and all files intact. Have
+the developer investigate the named path and failed step before retrying,
+restarting or approving a fresh run. Check IBKR and the saved records.
+Never bypass the lock or edit the queue.
+
+- `settle-ended-run` creates or withdraws no settlement on this failure.
+  `retire` stops before recording the retirement. A failure to take the
+  lock for a set-aside copy stops `resolve --run-ended` before its new record.
+- If `resolve --sent` cannot lock the queue to remove retirements, the
+  `at-broker` mark and your sent finding stand. The retirements remain
+  queued and the final sent mark is still due.
+- If `resolve --run-ended` cannot lock the queue for the removal, the
+  `.run-ended` record and any set-aside copies stand. The command prints
+  the masked notices, leaves the entries queued and keeps the pending
+  input. For a pending status report or fill, [stop for a person](#an-interrupted-report-settlement).
+  For other inputs, after investigation repeat the same command with
+  unchanged evidence. It checks the input and listed copies, repeats the
+  notices and finishes without duplicating a line or copy.
 
 Every `resolve` decision, `resolve --run-ended`, `retire` and
 `settle-ended-run` check the run record (`PENDING_FILE.run`) under the

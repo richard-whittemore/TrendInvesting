@@ -574,7 +574,32 @@ class HandoverRecordInvalid(ValueError):
 
 
 class ResolveRefused(ValueError):
-    """The resolve command refused a decision and changed nothing unless it raised SettledNotCleared."""
+    """An owner command refused without changing evidence, except for SettledNotCleared.
+
+    Interrupted strikes after a finding or settlement raise OutboxLockError
+    on lock failure, with the progress already made.
+    """
+
+
+class OutboxLockError(Exception):
+    """The outbox lock could not be safely acquired. Stop for a person.
+
+    Distinct from a missed reading's write error (OSError) and a refusal
+    without progress (ResolveRefused). The failed operation never began.
+    Earlier writes stand. Owner commands add progress and any set-aside
+    notices (docs/manual/redelivery.md, "Who runs the commands").
+    """
+
+    def __init__(self, path, step, cause):
+        super().__init__(f"outbox lock {path}: {step} failed: {cause}. Leave the adapter stopped and check its files.")
+        self.path = path
+        self.step = step
+        self.progress = ""
+        self.set_aside = ()
+
+    def __str__(self):
+        message = super().__str__()
+        return f"{message} {self.progress}" if self.progress else message
 
 
 class SettledNotCleared(ResolveRefused):
@@ -878,15 +903,39 @@ def _handover_json(text, location):
         raise HandoverRecordInvalid("{} is too deeply nested to read as JSON".format(location)) from None
 
 
+# The loop creates its Outbox before Relay takes the pending lock. Other
+# writers construct their own instances. Compare with live descriptors
+# across those instances, even if the lock was renamed. Serialize fstat
+# with close so a reused descriptor cannot stand for a held lock
+# (docs/manual/redelivery.md, "Who runs the commands").
+_writer_guard = threading.Lock()
+_writer_locks = set()
+
+
+def _register_writer(fd):
+    with _writer_guard:
+        _writer_locks.add(fd)
+
+
+def _close_writer(fd):
+    with _writer_guard:
+        _writer_locks.remove(fd)
+        os.close(fd)
+
+
 class Outbox:
     """The inputs recorded for the engine and not yet struck off, oldest first, in a JSON file rewritten atomically.
 
     Every change is a read-modify-write of the whole file, made only under
     an exclusive lock on lock_path (path + ".lock"), held for that one
-    change: the adapter and any producer of its inputs in another process
-    (the session's close, say) write it only through append, so neither
-    loses the other's entry. Never edit the file by hand while either runs.
-    Reads need no lock: each write replaces the file whole.
+    change. Producers in other processes must use the same lock through
+    append. Whole-file replacement allows unlocked snapshot reads, but
+    settle_ended_run holds the lock from its queue read through its strike.
+    Only reports recorded and still queued at acquisition count alongside
+    the ended log (ADR 0019, "A sale an ended run never sent").
+    OutboxLockError stops the writer before the protected operation.
+    Never edit the queue or replace the lock. A substitution before open
+    or after verification can escape detection.
     """
 
     def __init__(self, path):
@@ -992,10 +1041,14 @@ class Outbox:
         """
         gone = set(input_ids)
         with self._locked():
-            texts = self.load_texts()
-            kept = [t for e, t in texts if e["id"] not in gone]
-            if len(kept) != len(texts):
-                self._write_text("[" + ",".join(kept) + "]", self.path)
+            self._strike_locked(gone)
+
+    def _strike_locked(self, gone):
+        """Strike the IDs in gone while the caller holds this outbox's exclusive lock."""
+        texts = self.load_texts()
+        kept = [t for e, t in texts if e["id"] not in gone]
+        if len(kept) != len(texts):
+            self._write_text("[" + ",".join(kept) + "]", self.path)
 
     def set_aside_texts(self):
         """The text of each entry set aside (set_aside), oldest first; a file that is not a list of entries raises OutboxInvalid."""
@@ -1042,14 +1095,33 @@ class Outbox:
                 self._write_text("[" + ",".join(kept + added) + "]", self.set_aside_path)
 
     @contextlib.contextmanager
-    def _locked(self):
-        # Never removed: the lock lives on the file's inode.
-        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    def _locked(self, *held):
+        """Wait for cooperating writers only on a verified, distinct lock file."""
+        fd = None
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            step = "open"
+            try:
+                fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+                step = "inspect before flock"
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+                    raise ResolveRefused("expected a regular file with exactly one hard link")
+                # A second flock on our own inode could wait forever. A
+                # rename can leave just one link, so compare by descriptor.
+                step = "compare held locks"
+                with _writer_guard:
+                    if any(os.path.samestat(opened, os.fstat(other)) for other in (*held, *_writer_locks)):
+                        raise ResolveRefused("the file is already held as another lock")
+                step = "flock"
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                step = "verify after flock"
+                _lock_intact(fd, self.lock_path)
+            except (OSError, ResolveRefused) as err:
+                raise OutboxLockError(self.lock_path, step, err) from err
             yield
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
     def _with_added(self, texts, new):
         """Write each (entry, text) of texts as its own text, then new as the adapter encodes it, behind them.
@@ -1925,6 +1997,7 @@ class Relay:
         # callback may close its own relay.
         self._step = threading.RLock()
         self._close_timeout = close_timeout
+        _register_writer(self._held)
 
     def close(self, timeout=None):
         """Release the pending file, as the adapter stopping does; the closed relay edits and sends nothing more.
@@ -1946,7 +2019,7 @@ class Relay:
                                         wait, self._pending.path))
         try:
             if self._held is not None:
-                os.close(self._held)
+                _close_writer(self._held)
                 self._held = None
             engine, self._engine = self._engine, None
             if engine is not None and hasattr(engine, "close"):
@@ -2424,6 +2497,10 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     refuses it. It is kept as a refusal with its reason, and the relay
     passes over the order while IBKR shows nothing under its tag. A
     never-sent order IBKR shows after all may be marked sent.
+    If the strike cannot take the outbox lock, OutboxLockError reports
+    the standing AT_BROKER mark and sent finding. Retirements remain
+    queued. After investigation the same decision finishes the strike
+    and final SENT mark without a duplicate finding.
 
     Refuses (ResolveRefused, nothing changed) when run as root or as any user but the one
     that owns the adapter's files (`sudo -u ti-trader` on the server),
@@ -2454,11 +2531,8 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
         raise ResolveRefused("decision {!r} is not one of {}".format(decision, ", ".join(map(repr, DECISIONS))))
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the decision")
-    held, inspected = _lock_for_owner(pending, "resolves an order")
-    try:
+    with _owner_writer(pending, "resolves an order") as inspected:
         _resolve(pending, inspected, client_order_id, decision, reason, today or _session_today(), engine_log_path)
-    finally:
-        os.close(held)
 
 
 def _resolve(pending, inspected, client_order_id, decision, reason, today, engine_log_path=None):
@@ -2534,7 +2608,7 @@ def _resolve(pending, inspected, client_order_id, decision, reason, today, engin
             pending.mark(client_order_id, AT_BROKER)
         if not _last_decided(pending, client_order_id, DECIDE_SENT, recorded["input_id"]):
             pending.record_decision(recorded, sent_to=sent_to)
-        _strike_retirements(pending, client_order_id)
+        _strike_retirements(pending, client_order_id, owner_sent=True)
         pending.mark(client_order_id, SENT)
         return
     if mark == AT_BROKER:
@@ -2800,10 +2874,18 @@ def _last_decided(pending, cid, decision, input_id):
     return last is not None and last.get("decision") == decision and last.get("input_id") == input_id
 
 
-def _strike_retirements(pending, cid):
-    """Strike off every retirement of cid still in the outbox, in either ID form, in one write (_retirements_of)."""
+def _strike_retirements(pending, cid, *, owner_sent=False):
+    """Strike both retirement ID forms after recording the finding and AT_BROKER mark (ADR 0019)."""
     outbox = Outbox(pending.path + OUTBOX_SUFFIX)
-    outbox.strike_all([e["id"] for e in _retirements_of(outbox.load(), cid)])
+    try:
+        outbox.strike_all([e["id"] for e in _retirements_of(outbox.load(), cid)])
+    except OutboxLockError as err:
+        finding = "The owner's sent finding" if owner_sent else "The broker finding"
+        err.progress = (f"Order {_shown_name(cid)} is marked at-broker. {finding} stands. "
+                        "Any queued retirements remain queued.")
+        if owner_sent:
+            err.progress += " The final sent mark is outstanding."
+        raise
 
 
 def _recorded_retirement(pending, d):
@@ -2856,9 +2938,12 @@ def _is_queued_retirement(entry):
     adapter stamps it with, an event time as real, never before the
     retirement's session (retire_order stamps both alike), and an entry ID
     named after that order (RETIRED_ID and the client order ID) or after the
-    order and an input ID (_finish_retirement; INPUT_ID_SHAPE).
+    order and an input ID the engine reads unchanged (_finish_retirement;
+    INPUT_ID_SHAPE, _engine_safe_id).
     """
     if tuple(sorted(entry)) != OUTBOX_FIELDS or entry["event_type"] != RETIRED_TYPE:
+        return False
+    if not _engine_safe_id(entry["id"]):
         return False
     if not _quantity_schema(entry["schema_version"], entry["payload"], RETIRED_VERSION, RETIRED_FRACTIONAL_VERSION):
         return False
@@ -2875,7 +2960,10 @@ def _is_queued_retirement(entry):
         return False
     if not _is_time(p["retired_at"], WHOLE_SECOND) or not _is_time(entry["event_time"], WHOLE_SECOND):
         return False
-    if _session_date(entry) < _session_date({"event_time": p["retired_at"]}):
+    try:
+        if _session_date(entry) < _session_date({"event_time": p["retired_at"]}):
+            return False
+    except OverflowError:
         return False
     named = RETIRED_ID + cid
     return entry["id"] == named or (entry["id"].startswith(named + ":")
@@ -3003,6 +3091,17 @@ def _lock_for_owner(pending, what, *, inspected=_NOT_INSPECTED):
     return held, inspected
 
 
+@contextlib.contextmanager
+def _owner_writer(pending, what, *, inspected=_NOT_INSPECTED):
+    """Hold the owner's pending lock and exclude its inode from every outbox acquisition."""
+    held, inspected = _lock_for_owner(pending, what, inspected=inspected)
+    _register_writer(held)
+    try:
+        yield inspected
+    finally:
+        _close_writer(held)
+
+
 def retire(pending, client_order_id, by, reason, now=None, today=None):
     """The owner's retirement of the order the adapter stopped at because IBKR can never accept it as it stands.
 
@@ -3018,7 +3117,9 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
     or as root, while an adapter holds the pending file, no input awaiting
     its reply, any order but the one the relay recorded it is refusing for
     that input, a refusal that is not of a shape IBKR can never accept, and
-    an order the record marks. Before queuing the retirement,
+    an order the record marks. An outbox lock failure also refuses before
+    queuing, recording a decision or marking the order.
+    Before queuing the retirement,
     PendingInput.run_of_for_owner refuses a .run record that is not a
     regular file (a link, dangling or not, a FIFO or a folder), has changed
     since inspection or names an empty or whitespace-padded run.
@@ -3032,8 +3133,7 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
     if inspected is None:
         raise ResolveRefused("no input awaits its reply in {}, so no order is stopped; check the pending "
                              "file".format(pending.path))
-    held, inspected = _lock_for_owner(pending, "retires an order", inspected=inspected)
-    try:
+    with _owner_writer(pending, "retires an order", inspected=inspected) as inspected:
         waiting = pending.load_for_owner(inspected)
         if waiting is None:
             raise ResolveRefused("no input awaits its reply in {}, so no order is stopped; check the pending "
@@ -3056,10 +3156,11 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
                                  "with resolve --never-sent (docs/manual/redelivery.md)".format(
                                      client_order_id, refusal["reason"]))
         sent_to = pending.run_of_for_owner()
-        retire_order(pending, refusal["order"], RETIRED_BY_OWNER, reason, by, (now or _utc_now)(),
-                     today or _session_today(), waiting.get("id"), sent_to=sent_to)
-    finally:
-        os.close(held)
+        try:
+            retire_order(pending, refusal["order"], RETIRED_BY_OWNER, reason, by, (now or _utc_now)(),
+                         today or _session_today(), waiting.get("id"), sent_to=sent_to)
+        except OutboxLockError as err:
+            raise ResolveRefused(f"{err} This command changed nothing.") from err
 
 
 def run_identity(path):
@@ -3262,7 +3363,12 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     supported kind and pass the stream envelope checks (ADRs 0015 and 0017,
     docs/manual/redelivery.md, "Who runs the commands").
     If the pending file has changed at the check before recording, the command also refuses
-    without changing anything. A failed check just before removal raises
+    without changing anything. Failure to lock for set-aside refuses
+    before a new settlement. Failure to lock for the strike raises
+    OutboxLockError with the set-aside notices. The settlement and
+    copies stand, the entries remain queued and the input still waits.
+    After investigation only a non-report may be retried as above.
+    A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
     recorded, its outbox entries struck and the pending file in place.
     A refusal record that is not as record_refusal writes one
@@ -3293,8 +3399,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with the settlement")
-    held, inspected = _lock_for_owner(pending, "settles an earlier run's input")
-    try:
+    with _owner_writer(pending, "settles an earlier run's input") as inspected:
         waiting, waiting_text = _owner_read(lambda: pending.load_for_owner(inspected, with_text=True), pending.path)
         # Only a pending file that is absent reads as no input: one that is
         # there and holds anything but an object (null included) is not one
@@ -3581,14 +3686,23 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
         _owner_read(unchanged, pending.path)
         if malformed:
-            outbox.set_aside(malformed_texts)
+            try:
+                outbox.set_aside(malformed_texts)
+            except OutboxLockError as err:
+                raise ResolveRefused(f"{err} Cannot set aside entries. This command changed nothing.") from err
         if settlement is not None:
             pending.record_run_ended(settlement, text=text)
         # Recorded first, so a stop before the strike still keeps every
         # entry it names from the fresh run (the loop strikes what a
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
-        outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed])
+        try:
+            outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed])
+        except OutboxLockError as err:
+            err.progress = (f"The settlement in {pending.run_ended_path} stands. The strike did not run. "
+                            f"Queued entries remain queued and the pending input remains in {pending.path}.")
+            err.set_aside = named + unnamed
+            raise
         try:
             unchanged()
         except (ValueError, RecursionError) as err:
@@ -3604,8 +3718,6 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # Every entry this input's settlements set aside, so a rerun after a
         # stop past the strike still tells the owner of each.
         return named + unnamed
-    finally:
-        os.close(held)
 
 
 def settle_ended_run(pending, engine_log_path, by, reason, now=None):
@@ -3628,6 +3740,16 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     other logs are kept as they are, and so is a line of this log whose
     order is still never sent; a line whose order is no longer (the owner
     found it at IBKR and marked it sent) is withdrawn.
+
+    Take the pending lock exclusively and engine lock shared without
+    waiting, then wait for the exclusive outbox lock. Hold all three from
+    the queue read through the strike. An unsafe outbox lock or a malformed
+    queued retirement stops the command before it creates or withdraws
+    evidence. The command makes no broker query. Each pass considers
+    the ended log and lifecycle reports and
+    fills recorded and still queued at outbox acquisition, regardless of
+    event time. A producer waiting behind this command records too late
+    for this pass (docs/manual/redelivery.md).
 
     The records that show an order never sent (fail closed, AGENTS.md):
     for the waiting input's orders, the write-ahead record leaves it
@@ -3699,8 +3821,10 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     try:
         ended = _ended_instance(engine_log_path)
         try:
-            return _settle_ended_run(pending, inspected, decisions, engine_log_path, ended, by, reason,
+            return _settle_ended_run(pending, inspected, decisions, engine_log_path, held, ended, by, reason,
                                      (now or _utc_now)())
+        except OutboxLockError as err:
+            raise ResolveRefused(f"{err} This command changed nothing. No settlement was created or withdrawn.") from err
         finally:
             os.close(ended)
     finally:
@@ -3779,7 +3903,7 @@ def _engine_lock_intact(fd, engine_log_path):
             path, err, unproved)) from err
 
 
-def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, ended, by, reason, now):
+def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, held, ended, by, reason, now):
     log = os.path.basename(engine_log_path)
     run = run_identity(engine_log_path)
     waiting = pending.load_for_owner(inspected)
@@ -3830,79 +3954,98 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
                     and envelope["type"] in (RETIRED_TYPE, LIFECYCLE_TYPE, FILL_TYPE)):
                 (retired if envelope["type"] == RETIRED_TYPE else reported).add(payload["client_order_id"])
     outbox = Outbox(pending.path + OUTBOX_SUFFIX)
-    queued = outbox.load()
-    reported |= {e["payload"].get("client_order_id") for e in queued
-                 if e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)}
-    marks = pending.handovers()
-    refusal = pending.refusal()
-    if decisions is None:
-        decisions = pending.decisions()
-    last = {}
-    for d in decisions:
-        last[d["client_order_id"]] = d
-    entries, torn = pending.read_never_sent(repair=True)
-    mine = {e["retirement"]["client_order_id"]: e for e in entries if e["log"] == log}
-    stamp = _stamp(now)
-    today = now.astimezone(SESSION_ZONE).date()
-    releases = [(g[0][2]["id"], _plain(envelope["payload"])) for g in groups for _, kind, envelope in g[1:]
-                if kind == LOG_DECISION and envelope["type"] == RELEASED and isinstance(envelope["payload"], dict)
-                and envelope["payload"].get("send") is True
-                and _is_text(envelope["payload"].get("client_order_id"))]
-    times = Counter(order["client_order_id"] for _, order in releases)
-    settled, kept, refused, sent, new = [], [], [], [], {}
-    judged = set()
-    for released_by, order in releases:
-        cid = order["client_order_id"]
-        if cid in judged:
-            # Released more than once: refused once, at its first release.
-            continue
-        judged.add(cid)
-        why, evidence = _never_sent_evidence(cid, released_by, released_by == input_id, marks.get(cid),
-                                             last.get(cid), refusal, retired, reported, times[cid], run)
-        if evidence is None:
-            if why:
-                refused.append((cid, why))
-            else:
-                sent.append(cid)
-            continue
-        if cid in mine:
-            kept.append(cid)
-            continue
-        settled.append(cid)
-        new[cid] = {
-            "log": log, "run": run, "input_id": released_by, "evidence": evidence,
-            "retirement": {"account_id": order.get("account_id"), "client_order_id": cid,
-                           "instrument_id": order.get("instrument_id"), "side": order.get("side"),
-                           "quantity": order.get("quantity"), "limit_price": order.get("limit_price"),
-                           "reason": RETIRED_BY_OWNER, "detail": reason, "retired_by": by, "retired_at": stamp}}
-        if order.get("quantity_scale", 0):
-            new[cid]["retirement"]["quantity_scale"] = order["quantity_scale"]
-    still = set(settled) | set(kept)
-    why_not = dict(refused)
-    withdrawn = [(cid, why_not.get(cid, "its order is no longer one the ended run's records show never sent"))
-                 for cid in mine if cid not in still]
-    struck = {cid: _retirements_of(queued, cid) for cid in still}
-    # Even with no decisions to record, a withdrawal can rewrite the file (ADR 0019).
-    _engine_lock_intact(ended, engine_log_path)
-    # The decision first: a stop before the file leaves an order settled
-    # again on the next run from the same evidence, never one marked never
-    # sent with no decision behind it.
-    for cid in sorted(still):
-        d = last.get(cid)
-        if not (d is not None and d.get("decision") == DECIDE_NEVER_SENT and d.get("log") == log):
-            pending.record_decision({"client_order_id": cid, "decision": DECIDE_NEVER_SENT, "reason": reason,
-                                     "settled_by": by, "log": log, "run": run,
-                                     "input_id": new[cid]["input_id"] if cid in new
-                                     else mine[cid]["input_id"], "at": stamp, "session_date": today.isoformat(),
-                                     "outbox": struck[cid]}, sent_to=sent_to)
-    if torn is not None or new or withdrawn:
-        pending.write_never_sent([e for e in entries if e["log"] != log or e["retirement"]["client_order_id"] in still]
-                                 + [new[cid] for cid in settled])
-    for cid in sorted(still):
-        if marks.get(cid) is None:
-            pending.mark(cid, NEVER_SENT)
-    outbox.strike_all([e["id"] for cid in sorted(still) for e in struck[cid]])
-    return EndedRunSettlement(tuple(settled), tuple(kept), tuple(withdrawn), tuple(refused), tuple(sent), torn)
+    # A report queued before this acquisition defeats a never-sent claim.
+    # Keep that evidence current through the strike (ADR 0019, "A sale
+    # an ended run never sent").
+    with outbox._locked(held, ended):
+        queued = outbox.load()
+        retirements, malformed = _queued_retirements(queued)
+        guidance = ("Nothing was settled, withdrawn or struck. Keep the files intact and leave the adapter stopped "
+                    "for a person to check IBKR and the saved records.")
+        if malformed:
+            raise ResolveRefused(
+                f"outbox entry {_shown_id(malformed[0]['id'])} is not a retirement as the relay queues one. {guidance}")
+        reported |= {e["payload"].get("client_order_id") for e in queued
+                     if e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)}
+        marks = pending.handovers()
+        refusal = pending.refusal()
+        if decisions is None:
+            decisions = pending.decisions()
+        last = {}
+        for d in decisions:
+            last[d["client_order_id"]] = d
+        entries, torn = pending.read_never_sent(repair=True)
+        mine = {e["retirement"]["client_order_id"]: e for e in entries if e["log"] == log}
+        stamp = _stamp(now)
+        today = now.astimezone(SESSION_ZONE).date()
+        releases = [(g[0][2]["id"], _plain(envelope["payload"])) for g in groups for _, kind, envelope in g[1:]
+                    if kind == LOG_DECISION and envelope["type"] == RELEASED and isinstance(envelope["payload"], dict)
+                    and envelope["payload"].get("send") is True
+                    and _is_text(envelope["payload"].get("client_order_id"))]
+        times = Counter(order["client_order_id"] for _, order in releases)
+        settled, kept, refused, sent, new = [], [], [], [], {}
+        struck = {}
+        judged = set()
+        for released_by, order in releases:
+            cid = order["client_order_id"]
+            if cid in judged:
+                # Released more than once: refused once, at its first release.
+                continue
+            judged.add(cid)
+            why, evidence = _never_sent_evidence(cid, released_by, released_by == input_id, marks.get(cid),
+                                                 last.get(cid), refusal, retired, reported, times[cid], run)
+            if evidence is None:
+                if why:
+                    refused.append((cid, why))
+                else:
+                    sent.append(cid)
+                continue
+            # A reused order ID does not make another input's retirement
+            # ours. Check the log even on retry (ADR 0026, "The adapter").
+            struck[cid] = _retirements_of(retirements, cid)
+            named = RETIRED_ID + cid
+            for entry in struck[cid]:
+                if entry["payload"]["client_order_id"] != cid or entry["id"] not in (named, named + ":" + released_by):
+                    raise ResolveRefused(
+                        f"outbox entry {_shown_id(entry['id'])} does not match the ended log's release of order "
+                        f"{_shown_name(cid)} by input {_shown_id(released_by)}. {guidance}")
+            if cid in mine:
+                kept.append(cid)
+                continue
+            settled.append(cid)
+            new[cid] = {
+                "log": log, "run": run, "input_id": released_by, "evidence": evidence,
+                "retirement": {"account_id": order.get("account_id"), "client_order_id": cid,
+                               "instrument_id": order.get("instrument_id"), "side": order.get("side"),
+                               "quantity": order.get("quantity"), "limit_price": order.get("limit_price"),
+                               "reason": RETIRED_BY_OWNER, "detail": reason, "retired_by": by, "retired_at": stamp}}
+            if order.get("quantity_scale", 0):
+                new[cid]["retirement"]["quantity_scale"] = order["quantity_scale"]
+        still = set(settled) | set(kept)
+        why_not = dict(refused)
+        withdrawn = [(cid, why_not.get(cid, "its order is no longer one the ended run's records show never sent"))
+                     for cid in mine if cid not in still]
+        # Even with no decisions to record, a withdrawal can rewrite the file (ADR 0019).
+        _engine_lock_intact(ended, engine_log_path)
+        # The decision first: a stop before the file leaves an order settled
+        # again on the next run from the same evidence, never one marked never
+        # sent with no decision behind it.
+        for cid in sorted(still):
+            d = last.get(cid)
+            if not (d is not None and d.get("decision") == DECIDE_NEVER_SENT and d.get("log") == log):
+                pending.record_decision({"client_order_id": cid, "decision": DECIDE_NEVER_SENT, "reason": reason,
+                                         "settled_by": by, "log": log, "run": run,
+                                         "input_id": new[cid]["input_id"] if cid in new
+                                         else mine[cid]["input_id"], "at": stamp, "session_date": today.isoformat(),
+                                         "outbox": struck[cid]}, sent_to=sent_to)
+        if torn is not None or new or withdrawn:
+            pending.write_never_sent([e for e in entries if e["log"] != log or e["retirement"]["client_order_id"] in still]
+                                     + [new[cid] for cid in settled])
+        for cid in sorted(still):
+            if marks.get(cid) is None:
+                pending.mark(cid, NEVER_SENT)
+        outbox._strike_locked({e["id"] for cid in still for e in struck[cid]})
+        return EndedRunSettlement(tuple(settled), tuple(kept), tuple(withdrawn), tuple(refused), tuple(sent), torn)
 
 
 def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired, reported, times, run):
@@ -3919,9 +4062,12 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
     often the ended log, of run run, released cid.
     """
     decided = last.get("decision") if last is not None else None
+    # A finding can survive a missing mark. Only an outstanding hand-over
+    # mark permits --sent (docs/manual/redelivery.md, "Who runs the commands").
+    action = ("leave the adapter stopped and have a person check IBKR and the saved records"
+              if mark in (None, SENT) else "mark it sent with relay.py resolve --sent once checked")
     if mark == AT_BROKER or decided == DECIDE_AT_BROKER:
-        return ("the relay found IBKR showing it (at-broker), so it was sent; mark it sent with relay.py resolve "
-                "--sent once checked"), None
+        return f"the relay found IBKR showing it (at-broker), so it was sent; {action}", None
     if mark == HANDING_OVER or resend_date(mark) is not None:
         return "it is marked {!r}, so it may have reached IBKR".format(mark), None
     if times > 1:
@@ -3939,8 +4085,7 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
     if cid in reported:
         if claims_never_sent:
             return ("IBKR reported on it (the ended log or the outbox holds a venue's report) though the adapter's "
-                    "records show it never sent, so it was sent; mark it sent with relay.py resolve --sent once "
-                    "checked"), None
+                    f"records show it never sent, so it was sent; {action}"), None
         return "", None
     if cid in retired:
         return "", None
@@ -5285,6 +5430,11 @@ def main(argv=None, today=None):
         if args.set_aside_malformed:
             raise ResolveRefused("--set-aside-malformed is only for --run-ended")
         resolve(pending, args.client_order_id, args.decision, args.reason, today=today, engine_log_path=args.journal)
+    except OutboxLockError as err:
+        _say(f"stopped: {err}", file=sys.stderr)
+        for text in err.set_aside:
+            _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX), file=sys.stderr)
+        return 1
     except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid, FileNotEncodable) as err:
         _say("refused: {}".format(err), file=sys.stderr)
         return 1
