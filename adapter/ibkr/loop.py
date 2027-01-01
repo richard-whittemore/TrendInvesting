@@ -210,11 +210,12 @@ from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
                           check_while_running)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
-from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
+from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, SOURCE, LOG_INPUT,
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _classify_run, _engine_safe_id, _is_text, _same_json, _shown_id, _shown_name, _StatedTwice,
+                   _classify_run, _engine_safe_id, _is_text, _matches_stream_copy, _same_json, _same_market_data_kind,
+                   _shown_id, _shown_name, _StatedTwice,
                    _stated_float, _stated_once, _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
@@ -235,9 +236,6 @@ from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SN
 log = logging.getLogger("ibkr")
 engine_log = marketdata_module("engine_log")
 
-# The adapter's name in every input it sends (event.AdapterIBKR; ADR 0025
-# point 3).
-SOURCE = "ibkr"
 # The adapter's files beside its pending file (relay.PendingInput's own
 # suffixes are .handover, .refused, .not-handed-over, .run, .run-ended,
 # .corrections, .late-fills and .lock, and relay.OUTBOX_SUFFIX the outbox's).
@@ -280,7 +278,7 @@ BROKER_SNAPSHOT_ATTEMPTS = len(SNAPSHOT_RETRY_WAITS) + 1
 RECONCILE_CUTOFFS = 3
 # The source a mark names: the data job, whose delivered bar's official close
 # it is (adapter/marketdata/kinds.py SOURCE).
-MARK_SOURCE = "marketdata"
+MARK_SOURCE = kinds.SOURCE
 # The cash drift since the previous close a reading may show and still stand
 # for this close, as a share of its net liquidation at the close: room for
 # the postings IBKR makes with no order or execution (interest, a fee, a
@@ -469,16 +467,6 @@ def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
     if not _matches_commit(entry["event_type"], entry["schema_version"], entry["payload"], committed):
         raise _content_conflict(entry["id"])
-
-
-def _same_market_data_kind(queued, settled):
-    """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
-    for envelope in (queued, settled):
-        version = envelope.get("schema_version")
-        if (envelope.get("source") != kinds.SOURCE or type(version) is not int or not _is_text(envelope.get("type"))
-                or (envelope.get("type"), version) not in kinds.KINDS):
-            return False
-    return _same_json([queued["type"], queued["schema_version"]], [settled["type"], settled["schema_version"]])
 
 
 def _next_entry(entries):
@@ -3225,7 +3213,7 @@ class AdapterLoop:
         """Whether the selected outbox entry matches the settled input (docs/manual/redelivery.md).
 
         A fresh warm-up can repeat a market-data ID across runs, configurations
-        and rules versions. Only the five run and send fields below may vary,
+        and rules versions. Only the five run and send fields may vary,
         and only at the top level. Both envelopes must state them and prove
         the same market-data kind before the rest is compared whole, hash
         included (ADR 0027, the restart model).
@@ -3241,16 +3229,7 @@ class AdapterLoop:
         not compared: _envelope makes them anew at each send.
         """
         if "envelope" in entry:
-            queued = entry["envelope"]
-            if not _same_market_data_kind(queued, settled):
-                return False
-            text = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
-            for envelope in (queued, settled):
-                if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in text):
-                    return False
-            exempt = (*text, "sequence")
-            return _same_json({k: v for k, v in queued.items() if k not in exempt},
-                              {k: v for k, v in settled.items() if k not in exempt})
+            return _matches_stream_copy(entry["envelope"], settled, warm_up=True)
         for field, value in (("source", SOURCE), ("id", entry["id"]), ("type", entry["event_type"]),
                              ("schema_version", entry["schema_version"]), ("event_time", entry["event_time"]),
                              ("payload", entry["payload"])):

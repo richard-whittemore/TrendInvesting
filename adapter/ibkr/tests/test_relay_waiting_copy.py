@@ -37,8 +37,8 @@ def sent(entry):
     return loop.AdapterLoop._envelope(sender, entry, log)
 
 
-def stream(ident="stream:one"):
-    entry = dict(ordinary(kinds.SESSION_CLOSED), id=ident)
+def stream(ident="stream:one", kind=kinds.SESSION_CLOSED, **fields):
+    entry = dict(ordinary(kind), id=ident, **fields)
     envelope = dict(sent(entry), source=kinds.SOURCE, correlation_id="stream-folder", sequence=1, recorded_at=STAMP)
     assert tuple(sorted(envelope)) == relay.engine_log.STREAM_FIELDS
     return dict(entry, envelope=envelope)
@@ -111,8 +111,11 @@ class WaitingCopyTests(unittest.TestCase):
             if retry:
                 self.assertEqual(self.record.read_bytes(), before)
 
-    def refusal(self, copy, error=relay.ResolveRefused, flag=False):
-        self.outbox._write_text(json.dumps([copy]), self.outbox.path)
+    def refusal(self, copy, error=relay.ResolveRefused, flag=False, preceding=()):
+        self.outbox._write_text(json.dumps([*preceding, copy]), self.outbox.path)
+        return self.check_refused(error, flag)
+
+    def check_refused(self, error=relay.ResolveRefused, flag=False):
         before = self.files()
         with self.assertRaises(error) as caught:
             self.resolve(flag)
@@ -219,6 +222,107 @@ class WaitingCopyTests(unittest.TestCase):
                 payload = dict(entry["payload"], count=count)
                 copy = dict(entry, payload=payload, envelope=dict(entry["envelope"], payload=payload))
                 self.check_mismatch(sent(entry), entry, copy)
+
+    def test_run_ended_requires_send_fields_in_both_stream_envelopes(self):
+        entry = stream()
+        missing = object()
+        for field, values in (("sequence", (missing, None, True, 1.0, "1")),
+                              ("recorded_at", (missing, None, "", 1, "2026-02-30T20:00:00Z"))):
+            for value in values:
+                for side in ("queued", "pending"):
+                    with self.subTest(field=field, value=value, side=side):
+                        waiting = sent(entry)
+                        copy = dict(entry, envelope=dict(entry["envelope"]))
+                        damaged = waiting if side == "pending" else copy["envelope"]
+                        if value is missing:
+                            del damaged[field]
+                        else:
+                            damaged[field] = value
+                        if side == "pending" and field == "recorded_at":
+                            # The earlier-log walk already needs a readable pending time, even without a copy.
+                            with self.waiting(waiting, entry, False):
+                                self.assertIn("recorded_at", self.refusal(copy))
+                        else:
+                            self.check_mismatch(waiting, entry if side == "queued" else None, copy)
+
+    def test_run_ended_refuses_matching_stream_envelopes_without_a_supported_kind(self):
+        for version in (True, 1.0, 99):
+            with self.subTest(version=version):
+                copy = stream(kind=(kinds.SESSION_CLOSED[0], version))
+                self.check_mismatch(sent(copy), None, copy)
+
+    def test_run_ended_requires_a_stream_timestamp_even_if_the_session_date_is_readable(self):
+        entry = stream()
+        waiting = dict(sent(entry), recorded_at="2026-10-16 20:00:00Z")
+        self.check_mismatch(waiting, None, entry)
+
+    def test_run_ended_refuses_a_fill_or_cancellation_disguised_as_market_data(self):
+        for kind, payload in ((kinds.TARGET_WEIGHT_FILL, test_relay.fill_payload("e.1.01", "synthetic")),
+                              (kinds.ORDER_LIFECYCLE_LIMIT, {"client_order_id": "tw-1", "status": "canceled"})):
+            copy = stream(kind=kind, payload=payload)
+            with self.subTest(kind=kind), self.waiting(sent(copy), copy, False):
+                self.assertIn("does not match the input awaiting its reply", self.refusal(copy))
+
+    def test_run_ended_requires_stream_fields_even_when_both_copies_agree(self):
+        for field in ("correlation_id", "configuration_hash", "strategy_version", "payload_hash", "envelope_version"):
+            with self.subTest(missing=field):
+                copy = stream()
+                del copy["envelope"][field]
+                self.check_mismatch(sent(copy), None, copy)
+        for field in ("correlation_id", "configuration_hash", "strategy_version"):
+            with self.subTest(empty=field):
+                copy = stream()
+                copy["envelope"][field] = ""
+                self.check_mismatch(sent(copy), None, copy)
+
+    def test_run_ended_refuses_a_rounded_amount_on_either_side(self):
+        for entry in (dict(ordinary(), payload={"amount": 0.005}), stream(payload={"amount": 0.005})):
+            for retry in (False, True):
+                for side in ("pending", "outbox"):
+                    with self.subTest(shape=sorted(entry), retry=retry, side=side), \
+                            self.waiting(sent(entry), entry, retry):
+                        path = Path(self.pending.path if side == "pending" else self.outbox.path)
+                        raw = path.read_bytes()
+                        self.assertIn(b"0.005", raw)
+                        path.write_bytes(raw.replace(b"0.005", b"0.0049999999999999999999"))
+                        message = self.check_refused()
+                        self.assertIn(str(path), message)
+                        self.assertIn(self.ident, message)
+                        self.assertIn("number", message)
+
+    def test_run_ended_accepts_equivalent_decimal_text_in_the_waiting_copy(self):
+        entry = dict(ordinary(), payload={"amount": 0.005})
+        for retry in (False, True):
+            with self.subTest(retry=retry), self.waiting(sent(entry), entry, retry):
+                path = Path(self.outbox.path)
+                path.write_bytes(path.read_bytes().replace(b"0.005", b"5.00e-3"))
+                self.assertEqual(self.resolve(), [])
+                self.check_record(sent(entry))
+                self.assertEqual(self.outbox.load(), [])
+                self.assertFalse(Path(self.pending.path).exists())
+
+    def test_run_ended_checks_the_waiting_copy_before_setting_aside_another_retirement(self):
+        malformed = dict(retirement(), run="stream-folder")
+        for entry in (ordinary(), stream()):
+            for retry in (False, True):
+                for count, reason in ((2, "does not match"), (float("inf"), "non-finite")):
+                    with self.subTest(shape=sorted(entry), retry=retry, count=count), \
+                            self.waiting(sent(entry), entry, retry):
+                        copy = dict(entry, payload=dict(entry["payload"], count=count))
+                        if "envelope" in entry:
+                            copy["envelope"] = dict(entry["envelope"], payload=copy["payload"])
+                        message = self.refusal(copy, flag=True, preceding=[malformed])
+                        self.assertIn(self.ident, message)
+                        self.assertIn(reason, message)
+
+    def test_run_ended_keeps_duplicate_and_underflow_refusals_on_both_sides(self):
+        entry = dict(ordinary(), payload={"amount": 0.005})
+        for replacement, reason in ((b'0.005,"amount":0.005', "twice"), (b"1e-400", "reads as zero")):
+            for side in ("pending", "outbox"):
+                with self.subTest(reason=reason, side=side), self.waiting(sent(entry), entry, True):
+                    path = Path(self.pending.path if side == "pending" else self.outbox.path)
+                    path.write_bytes(path.read_bytes().replace(b"0.005", replacement))
+                    self.assertIn(reason, self.check_refused(relay.OutboxInvalid))
 
     def test_run_ended_refuses_a_copy_whose_shape_does_not_match_the_source(self):
         entry = stream()

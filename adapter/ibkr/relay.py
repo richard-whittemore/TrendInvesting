@@ -327,6 +327,8 @@ NEVER_SENT_RETIREMENT_FIELDS = ("account_id", "client_order_id", "detail", "inst
                                 "reason", "retired_at", "retired_by", "side")
 NEVER_SENT_UNMARKED = "unmarked"
 NEVER_SENT_REFUSED = "refused"
+# The source stamped on the adapter's own inputs (event.AdapterIBKR, ADR 0025 point 3).
+SOURCE = "ibkr"
 # The adapter's outbox (Outbox), beside the pending file, and the fields of
 # one of its entries.
 OUTBOX_SUFFIX = ".outbox"
@@ -1165,9 +1167,13 @@ class PendingInput:
         except FileNotFoundError:
             return None
 
-    def load_for_owner(self, inspected):
-        """Read only the input _lock_for_owner saw (docs/manual/redelivery.md, "Who runs the commands")."""
-        return self._read_for_owner(self.path, "pending file", inspected, self._read_input_strict)
+    def load_for_owner(self, inspected, *, with_text=False):
+        """Read only the inspected input, optionally retaining its number tokens (docs/manual/redelivery.md)."""
+        def read(f):
+            return self._read_input_strict(f, with_text=with_text)
+
+        result = self._read_for_owner(self.path, "pending file", inspected, read)
+        return (None, None) if with_text and result is None else result
 
     def _read_for_owner(self, path, what, inspected, read):
         """Read only the file inspected by the owner command (docs/manual/redelivery.md, "Who runs the commands")."""
@@ -1202,7 +1208,7 @@ class PendingInput:
         except _ReadsAsZero as err:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
-    def _read_input_strict(self, f):
+    def _read_input_strict(self, f, *, with_text=False):
         """The owner commands' read: also refuses a field stated twice at any depth.
 
         An owner command settles only an input it can read one way
@@ -1211,7 +1217,9 @@ class PendingInput:
         (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
         try:
-            return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float)
+            text = f.read()
+            value = json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
+            return (value, text) if with_text else value
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except _ReadsAsZero as err:
@@ -3249,7 +3257,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     type for type as JSON (AGENTS.md rule 5). Before any settlement write,
     even on the first attempt, the waiting input's own copy, if still
     queued, must match its source and contents (_matches_waiting_copy).
-    Its numbers must be finite and it can never be set aside as a
+    Its numbers must be finite, neither copy may round a decimal on
+    reading, and the waiting copy can never be set aside as a
     malformed retirement (docs/manual/redelivery.md, "Who runs the commands").
     If the pending file has changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
@@ -3285,7 +3294,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         raise ResolveRefused("a reason is required: it is kept with the settlement")
     held, inspected = _lock_for_owner(pending, "settles an earlier run's input")
     try:
-        waiting = _owner_read(lambda: pending.load_for_owner(inspected), pending.path)
+        waiting, waiting_text = _owner_read(lambda: pending.load_for_owner(inspected, with_text=True), pending.path)
         # Only a pending file that is absent reads as no input: one that is
         # there and holds anything but an object (null included) is not one
         # the adapter wrote, so it never stands for a settled input (fail
@@ -3373,13 +3382,25 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # 2026-12-12, item 4; fail closed, AGENTS.md).
         pending.refusal()
 
+        def check_decimals(text, path):
+            # Duplicate and underflow checks run first. Rounding can still hide a cent (ADR 0019).
+            try:
+                engine_log.exact_loads(text)
+            except engine_log.Inexact:
+                raise ResolveRefused(
+                    f"input {shown(input_id)} in {path} holds a number that would change when read. "
+                    "This command changed nothing. Keep the adapter stopped and check the pending input and "
+                    "its copy against the engine's logs (docs/manual/redelivery.md).") from None
+
         def unchanged():
             # The input settled and cleared is only ever the one inspected and
             # read: one saved or rewritten while the command reads refuses it
             # (fail closed, AGENTS.md rule 5).
-            checked = pending.load_for_owner(inspected)
+            checked, checked_text = pending.load_for_owner(inspected, with_text=True)
             if not _same_json(checked, waiting):
                 raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
+            if checked_text != waiting_text:
+                check_decimals(checked_text, pending.path)
             return checked
 
         ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path), owner=True)
@@ -3450,14 +3471,16 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 f"against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
         if malformed and not set_aside_malformed:
             raise _not_a_queued_retirement(outbox.path, malformed[0])
-        by_id = {e["id"]: e for e in queued}
+        by_id = {e["id"]: (e, text) for e, text in texts}
         if input_id in by_id:
-            copy = by_id[input_id]
+            copy, copy_text = by_id[input_id]
             if not _finite_copy_numbers(copy):
                 raise ResolveRefused(
                     f"outbox entry {shown(input_id)} in {outbox.path} holds a non-finite number or an integer "
                     "outside a float's range. This command changed nothing. Keep the adapter stopped and check "
                     f"the copy against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
+            check_decimals(waiting_text, pending.path)
+            check_decimals(copy_text, outbox.path)
             if not _owner_read(lambda: _matches_waiting_copy(copy, waiting), outbox.path):
                 raise ResolveRefused(
                     f"outbox entry {shown(input_id)} in {outbox.path} does not match the input awaiting its reply "
@@ -3484,7 +3507,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 ident = entry["id"]
                 if ident not in by_id:
                     continue
-                if not _same_json(by_id[ident], entry):
+                if not _same_json(by_id[ident][0], entry):
                     raise ResolveRefused(
                         "outbox entry {} does not match the settlement record in {}; check the adapter's "
                         "folder before starting".format(_shown_id(ident), pending.run_ended_path))
@@ -4689,23 +4712,48 @@ def _matches_entry_fields(entry, envelope):
     return True
 
 
+def _same_market_data_kind(queued, other):
+    """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
+    for envelope in (queued, other):
+        version = envelope.get("schema_version")
+        if (envelope.get("source") != kinds.SOURCE or type(version) is not int or not _is_text(envelope.get("type"))
+                or (envelope["type"], version) not in kinds.KINDS):
+            return False
+    return _same_json([queued["type"], queued["schema_version"]], [other["type"], other["schema_version"]])
+
+
+def _matches_stream_copy(queued, other, *, warm_up):
+    """Compare stream envelopes after checking their kind and send fields (docs/manual/redelivery.md).
+
+    Only the drain can match a settled input across runs. The waiting
+    input and its copy must still have the stream's fields and times,
+    and agree on the run as well as the payload.
+    """
+    if not _same_market_data_kind(queued, other):
+        return False
+    text = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
+    for envelope in (queued, other):
+        if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in text):
+            return False
+        if not warm_up and (tuple(sorted(envelope)) != engine_log.STREAM_FIELDS
+                            or not _is_time(envelope["recorded_at"], TIME)):
+            return False
+    exempt = (*text, "sequence") if warm_up else ("sequence", "recorded_at")
+    return _same_json({k: v for k, v in queued.items() if k not in exempt},
+                      {k: v for k, v in other.items() if k not in exempt})
+
+
 def _matches_waiting_copy(entry, waiting):
     """Match a loaded outbox entry to the input awaiting a reply (docs/manual/redelivery.md, "Who runs the commands").
 
-    AdapterLoop._envelope stamps ordinary and batch inputs with loop.SOURCE
-    ("ibkr") and replaces only sequence and recorded_at on a stream.
+    AdapterLoop._envelope stamps ordinary and batch inputs with SOURCE
+    and replaces only sequence and recorded_at on a stream.
     A batch's run names the stream folder, never the engine identity in .run.
     """
     source = waiting.get("source")
     if source == kinds.SOURCE:
-        if "envelope" not in entry:
-            return False
-
-        def before_send(envelope):
-            return {k: v for k, v in envelope.items() if k not in ("sequence", "recorded_at")}
-
-        return _same_json(before_send(entry["envelope"]), before_send(waiting))
-    if source != "ibkr" or "envelope" in entry:
+        return "envelope" in entry and _matches_stream_copy(entry["envelope"], waiting, warm_up=False)
+    if source != SOURCE or "envelope" in entry:
         return False
     if "run" in entry and entry["event_type"] not in OUTBOX_BATCH_TYPES:
         return False
