@@ -73,7 +73,7 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    costs and said once; the latest value counts. A restatement to nothing is a
    reversal, written as a restatement of amount 0 (only a restatement may be 0). A new or restated cost whose
    amount its JSON number cannot hold exactly (not finite, underflowing to 0, or more places than a float
-   carries; _exactly_written) sets the costs aside, nothing written, and a restatement is found by comparing
+   carries; _exactly_written) sets the costs aside, no cost written, and a restatement is found by comparing
    amounts exactly, never as floats. The costs keep their own status file
    ("running" when their step starts, as the cash status) and their own
    period (COVERAGE_SUFFIX beside the costs ledger), checked as the cash
@@ -150,6 +150,9 @@ first reading, or the coverage file lost), the statement must start on or
 before the New York day of the first run's approval, since every transfer
 from that day on is to be written; otherwise it is a coverage gap naming
 both days, read again by a statement whose period reaches back to it.
+For costs and dividends, an amount refused as inexact cuts that ledger's
+coverage back to before the posting's New York day if already covered.
+The next statement must still include that day (ADR 0019, 2027-01-01).
 
 The equity before a transfer (equity_before) is, in order:
 
@@ -232,6 +235,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections import deque, namedtuple
+from contextlib import contextmanager
 from datetime import datetime, time as clock, timedelta, timezone
 from decimal import MAX_PREC, Decimal, Inexact, InvalidOperation, Overflow, localcontext
 from zoneinfo import ZoneInfo
@@ -426,8 +430,16 @@ class StatementRefused(ValueError):
 
 
 class CoverageGap(StatementRefused):
-    """The statement starts later than the day after the last accepted reading's covered_to (or, with none kept,
-    after the first run's approval day): days are in neither."""
+    """The statement leaves days uncovered, or ends too early to be current (_check_coverage)."""
+
+
+class AmountRefused(StatementRefused):
+    """A cost or dividend amount the reader cannot write exactly (ADR 0019, 2027-01-01)."""
+
+    def __init__(self, message, posting):
+        super().__init__(message)
+        self.day = posting.as_of.astimezone(NEW_YORK).date()
+        self.transaction_id = posting.transaction_id
 
 
 class AmbiguousTransfer(StatementRefused):
@@ -1473,26 +1485,31 @@ def new_costs(statement, costs, approved_at):
             # ledger could not hold is a restatement, which _checked_cost then refuses, never read as unchanged.
             if (_stated(stated["amount"]) != posting.amount or stated["currency"] != posting.currency
                     or stated["as_of"] != _stamp(posting.as_of) or stated["kind"] != posting.kind):
-                restatements.append(_checked_cost(_cost_record(posting, restates=recorded), posting.amount,
-                                                  restatement=True))
+                restatements.append(_checked_cost(posting, restates=recorded))
             continue
         if posting.as_of.astimezone(NEW_YORK).date() < first_day:
             before.append(posting.transaction_id)
         elif posting.amount != 0:
-            written.append(_checked_cost(_cost_record(posting), posting.amount))
+            written.append(_checked_cost(posting))
     return written, before, restatements
 
 
-def _checked_cost(record, amount, restatement=False):
-    """record, once its JSON number is exactly amount, the cost as IBKR states it (_exactly_written), and it passes
+def _checked_cost(posting, restates=None):
+    """The cost record, once its JSON number is exactly IBKR's amount (_exactly_written), and it passes
     the test read_costs applies to every line (_cost_as_written); StatementRefused naming the transaction
     otherwise, so a cost the ledger cannot hold exactly (or a new cost of nothing) is set aside with its reason and
     never appended as a line both readers then refuse, or as a figure other than IBKR's."""
-    if not _exactly_written(amount) or not _cost_as_written(record["payload"], restatement):
+    record = _cost_record(posting, restates)
+    if not _exactly_written(posting.amount):
+        raise AmountRefused("cost {} is stated as {} {}, which is not a cost this reader can write exactly "
+                            "as a JSON number. Nothing is written for it{}".format(
+                                posting.transaction_id, posting.amount, posting.currency, _recorded_said(record)),
+                            posting)
+    if not _cost_as_written(record["payload"], restates is not None):
         raise StatementRefused("cost {} is stated as {} {}, which is not a cost this reader can write (a finite "
                                "amount its JSON number holds exactly, non-zero unless a restatement, and a "
                                "transaction ID not holding {!r}); nothing is written for it{}".format(
-                                   record["payload"]["transaction_id"], amount, record["payload"]["currency"],
+                                   posting.transaction_id, posting.amount, posting.currency,
                                    RESTATED, _recorded_said(record)))
     return record
 
@@ -1532,7 +1549,7 @@ def _line(record):
 
 
 def read_coverage(path):
-    """{"from_date", "covered_to"} of the last accepted reading, kept at path (None when there is none yet);
+    """{"from_date", "covered_to"} kept at path, including any reduction for a refused amount (None if absent);
     StatementRefused when the file is not as this reader writes it."""
     try:
         with open(path, encoding="utf-8") as f:
@@ -1568,8 +1585,8 @@ def _session_before(day):
 
 
 def _check_coverage(statement, coverage, approved_at, today):
-    """CoverageGap when statement starts later than the day after coverage's covered_to (the last accepted
-    reading's), or, with no coverage kept, later than the New York day of the first run's approval at approved_at;
+    """CoverageGap when statement starts later than the day after coverage's covered_to,
+    or, with no coverage kept, later than the New York day of the first run's approval at approved_at;
     or when statement ends more than one NYSE session before the last session before today (the New York day of
     the reading), a custom period left in place, whose transfers after its end would be in no statement. IBKR's
     last day for Last 30 Calendar Days is yesterday's date or the last business day: both pass."""
@@ -1957,11 +1974,27 @@ def _running(checked_at):
 
 
 def _covered_to(statement, coverage):
-    """The last day statement covers, the day before its toDate, never earlier than coverage's covered_to."""
+    """On success, the day before the statement's toDate, never earlier than coverage's covered_to."""
     covered_to = _day_text(_flex_day(statement.to_date) - timedelta(days=1))
     if coverage is not None and coverage["covered_to"] > covered_to:
         covered_to = coverage["covered_to"]
     return covered_to
+
+
+@contextmanager
+def _hold_coverage_on_refusal(path, coverage):
+    """Keep a refused amount's day uncovered (ADR 0019, 2027-01-01). Both steps check postings in time
+    order, so the first amount refused is the earliest. With no coverage, the approval day still governs."""
+    try:
+        yield
+    except AmountRefused as refused:
+        if coverage is not None and refused.day <= _flex_day(coverage["covered_to"]):
+            earlier = dict(coverage, covered_to=_day_text(refused.day - timedelta(days=1)))
+            try:
+                _write_whole(path, json.dumps(earlier, sort_keys=True) + "\n")
+            except OSError as err:
+                raise StatementRefused("{} (could not save the earlier coverage: {})".format(refused, err)) from err
+        raise
 
 
 def _set_aside(refused, token, account_id, credentials="secrets file", query_setting="TI_IBKR_FLEX_QUERY_ID"):
@@ -1985,7 +2018,7 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
     saying why, sets the costs aside with it; a costs refusal sets aside the costs alone. A cost IBKR restates is
     recorded as its restatement beside the reading's other costs, and said once as a notice (the status's
     "restated"): the reading goes on and advances the period, so a cost restated every day cannot grow the ledger
-    without the period moving. A restatement that is not a cost this reader can write sets the costs aside, nothing
+    without the period moving. A restatement that is not a cost this reader can write sets the costs aside, no cost
     written. The costs status says "running" first, as the cash status does, as the reporter reads it
     alone (internal/report, LoadCostLedgerFor)."""
     costs_status = {"state": "read", "checked_at": status["checked_at"]}
@@ -1997,7 +2030,8 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         costs = read_costs(costs_file)
         coverage = read_coverage(coverage_path)
         _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
-        cost_records, costs_before, restatements = new_costs(statement, costs, approved_at)
+        with _hold_coverage_on_refusal(coverage_path, coverage):
+            cost_records, costs_before, restatements = new_costs(statement, costs, approved_at)
         # A restatement is written with the reading's other costs and the reading goes on: one restated every
         # reading still advances the period.
         for transaction_id in costs_before:
@@ -2094,7 +2128,12 @@ def _dividend_record(posting, restates=None):
             RESTATED_NOTE, was["posting"], was["symbol"], was["cash_amount"], was["currency"],
             was["effective_at"], payload["posting"], payload["symbol"], payload["cash_amount"],
             payload["currency"], payload["effective_at"])
-    if not _exactly_written(posting.amount) or not _dividend_as_written(payload, restates is not None):
+    if not _exactly_written(posting.amount):
+        raise AmountRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
+                            "write exactly as a JSON number. No dividend is written{}".format(
+                                posting.kind, posting.transaction_id, posting.amount, posting.currency,
+                                posting.symbol, _recorded_said(record)), posting)
+    if not _dividend_as_written(payload, restates is not None):
         raise StatementRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
                                "write (a symbol, a finite amount its JSON number holds exactly, non-zero unless a "
                                "restatement, and a transaction ID not holding {!r}); nothing is written{}".format(
@@ -2156,7 +2195,8 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         dividends = read_dividends(dividends_file)
         coverage = read_coverage(coverage_path)
         _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
-        records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
+        with _hold_coverage_on_refusal(coverage_path, coverage):
+            records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
         if records or restatements:
             _append(dividends_file, dividends, restatements + records)
         covered_to = _covered_to(statement, coverage)

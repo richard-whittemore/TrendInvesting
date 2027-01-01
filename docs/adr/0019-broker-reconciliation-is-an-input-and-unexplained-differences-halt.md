@@ -2013,3 +2013,21 @@ cash difference, Degraded on cash, for a person to explain):
 
 No engine decision, emission or replay byte changes, so the rules version
 does not change.
+
+### Note (2027-01-01): a refused cost or dividend holds coverage back
+
+**Status.** Ratified by the supervisor under the standing permission of
+2026-12-16 for stricter notes. This adds to the amendments of 2026-12-04
+(costs) and 2026-12-12 (dividends). It only refuses more.
+
+A late posting or a restatement can fall on a day that Flex already
+covered. If the reader cannot write its amount exactly, leaving that day
+covered would let the next statement omit the row and still pass.
+
+On such a refusal, the costs or dividends step keeps its own `covered_to`
+at the earlier of its previous value and the day before the earliest
+refused amount's New York posting day. This includes withholding tax.
+With no coverage kept, the first reading must still reach the approval
+day. Once the statement starts after the refused day, the existing
+coverage check stops that step with a coverage gap. No ledger entry is
+changed and there is no new way to clear a refusal.
