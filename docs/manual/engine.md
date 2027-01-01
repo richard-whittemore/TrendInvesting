@@ -1162,16 +1162,22 @@ group with one state. It names the preceding state in that run, repeats
 the full Boost strategy state and replaces only entries that changed
 (ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
 a later bar and a mark leave every replacement list empty unless an
-order's delivery changes. A second bar before the close keeps its
-original error and gets a state with no refusal mark or report. The next input links to that state.
+order's delivery changes.
+
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. A wrong source stops construction even if Boost refused the input.
+In that case the recorder reports both errors. It commits no group for
+that input and leaves earlier orders' delivery unchanged. With the right source,
+a second bar before the close keeps its original error and gets a state
+with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+Recorded bars and marks that Boost accepts must match the handler's
+values, including the mark's schema version.
+
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
 A quiet close with a SPY bar pending for its period must name SPY. A gap
 with neither SPY nor that bar stays quiet.
-Bars and closes must come from `marketdata` and marks from the configured
-adapter. The recorded bars and marks must match what the handler accepted,
-including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
