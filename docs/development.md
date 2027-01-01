@@ -798,18 +798,32 @@ including the `test.` aliases that Go supports. It rejects the following.
 On the command line, a flag that requires a value and has no `=` takes the
 next argument even if it looks like a flag. Callers can choose a `-skip`
 pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
-listing drops every spelling of `-json` and `-v`. The shards keep them.
+listing drops every spelling of `-json` and `-v`.
+
+For a single engine shard (`--select K`), the runner injects `-json` to
+collect timings from the same invocation that writes coverage. This runs
+the test binary in `test2json` mode, so `testing.Verbose()` returns true.
+The runner's unit tests check that `cmd/engine` tests never call it.
+
+If `go test` fails, the shard log shows the full verbose stream in event
+order, including output from passing tests and plain stderr. A passing
+shard shows only build output, plain stderr and package summaries (`ok`
+or `?`) unless the caller enables `-v` or supplies a nonempty `-bench`
+pattern. Either option shows the full verbose stream. An explicit `-json`
+request preserves the raw stream on both success and failure.
 
 The runner applies the same checks to each whitespace-separated flag in
 the environment's `GOFLAGS`. Each flag must include any required value
 with `=`, as in `-p=2`. The runner also rejects `-json` and `-v` there, even
 when set to false, because the listing inherits the environment.
 
-The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
-(supervisor decision 2026-12-31 12:35Z). If the tests pass but take more
-than 12 minutes, GitHub Actions shows a warning annotation on the run page
-and the check stays green. Over 14 minutes, the annotation is an error and
-the check fails. The runner keeps the plain message on stderr and appends
+The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
+(supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is
+temporary: it was 14 (supervisor decision 2026-12-31 12:35Z), and the
+rebalance fitted from CI times (below) puts it back to 14. If the tests
+pass but take more than 12 minutes, GitHub Actions shows a warning
+annotation on the run page and the check stays green. Over 16 minutes, the
+annotation is an error and the check fails. The runner keeps the plain message on stderr and appends
 it to the step summary when `GITHUB_STEP_SUMMARY` is set. A summary write
 error is logged without changing the result.
 The 20-minute `go test` timeout is unchanged. The fail
@@ -831,12 +845,12 @@ only through `GOFLAGS` is overridden. The runner checks the budget after Go exit
 With or without `--times`, and with a timing file of `{}`, the same lines
 apply. If a passing shard took more than 12 minutes, the runner prints a
 warning and writes the profile and manifest as usual. If it took more
-than 14 minutes, the runner fails before writing them. Both messages give
+than 16 minutes, the runner fails before writing them. Both messages give
 the time rounded up to a tenth of a minute.
 
 ```text
-warning: shard 3 took 12.6m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
-FAIL: shard 3 took 14.2m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+warning: shard 3 took 12.6m (warn above 12m, fail above 16m): rebalance engine-times.json or split the slow test
+FAIL: shard 3 took 16.2m (warn above 12m, fail above 16m): rebalance engine-times.json or split the slow test
 ```
 
 Use the partition from another successful shard's `engine-K.json` to find the
@@ -859,7 +873,13 @@ so contention with other tests cannot consume its timeout. A single-shard
 run fails if the partition has fewer groups than requested. After a successful
 run, the runner writes the shard count (`shards`), K (`selected`) and all
 groups as ordered lists of test names (`partition`) beside the profile in
-`engine-K.json`. Each arm64 shard uploads only the manifest, which GitHub
+`engine-K.json`. The manifest also holds `times`, a map from this shard's
+top-level test names to elapsed seconds reported by Go. Subtests are
+included in their parent. A missing, repeated, negative or non-finite
+measurement leaves that test out of `times`. Even an empty map is valid.
+Timings are evidence only. They affect neither the result nor the
+partition checks, which also accept older manifests without `times`.
+Each arm64 shard uploads only the manifest, which GitHub
 retains for one day. The arm64 `--select rest` job writes its profile to
 `/dev/null` because no arm64 job merges coverage.
 
@@ -885,6 +905,26 @@ Removed tests have no effect.
 Without `--times`, the runner splits tests round-robin by name. An unreadable
 file, invalid JSON or anything other than an object of finite, non-negative
 numbers stops the runner before it starts Go.
+
+**Refitting from CI measurements.** Download the engine artifacts from
+both architectures, keeping each run in its own directory and each
+artifact in its own subdirectory. For example, with the downloads under
+`runs/<run>/<artifact>/`, run this from the repository root.
+
+```bash
+python3 scripts/go-test-shards/record_times.py --manifests \
+  runs/*/go-profile-*-engine-*/engine-*.json \
+  runs/*/go-arm64-manifest-*-engine-*/engine-*.json > engine-times.json.new
+```
+
+The recorder takes the largest observed seconds per test across shards,
+runs and architectures. It refuses missing or malformed `times`, duplicate
+keys within a manifest and a collection with no measurements. After it
+succeeds, compare the candidate with the current test listing. Keep the
+existing weights for unmeasured tests or collect the missing measurements.
+Use measured CI seconds directly in `scripts/go-test-shards/engine-times.json`
+without applying the local conversion below. Check the resulting partition
+and each shard's wall time on both architectures against the budget.
 
 To fill gaps, replace `TestA|TestB` with the names from the warning. Run
 just those tests from the repository root in Bash, without the race
@@ -982,10 +1022,11 @@ budget times the whole `go test -run` process (above), so leave headroom
 below the line. Refitting with any one of the ten shards left out keeps
 every shard's prediction well under that line. CI times vary between runs,
 so check the shard times of later runs. Much more growth needs another
-shard or faster tests. When a shard goes over, add that run
-to the fit and refit every weight as below; do not rescale single shards.
+shard or faster tests. When a shard goes over, refit from per-test CI
+measurements as above. Do not rescale single shards.
 
-To refresh the entire file, run the package without the race detector
+If per-test CI measurements are unavailable, the following procedure
+reproduces the local refresh and fit. Run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
 
 ```bash
@@ -1017,7 +1058,8 @@ and verify the new partition.
 4. Write each test's weight as a × its base weight + b and the separate
    test's fitted seconds, to two decimal places in name order. Check the
    runner's predicted partition, then rerun CI and check each shard's wall
-   time on both architectures against the warn 12 / fail 14 budget.
+   time on both architectures against a warn 12 / fail 14 budget, and put
+   the fail line back to 14.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already
@@ -1054,8 +1096,8 @@ package's summary line (so a name run into other output is not silently
 dropped), every listed test is in exactly one shard, and no shard is empty
 or names a test the listing does not hold; and it fails if any invocation
 fails, cannot start, or writes no coverage profile. A failing `go list`
-shows go's own error. Each invocation's output, stderr included, is
-printed whole and labelled when it ends. Interrupted by a TERM, HUP or INT,
+shows go's own error. The runner labels and prints each invocation's
+output, including stderr, when it ends. Interrupted by a TERM, HUP or INT,
 it ends the `go test` processes it started ("Ending processes", below) and
 exits non-zero. A test binary that a `go test` was running can outlive the
 interrupted run until its own `-timeout`: neither a TERM nor an INT sent to
