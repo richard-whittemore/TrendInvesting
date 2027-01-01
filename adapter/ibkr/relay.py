@@ -1470,6 +1470,16 @@ class PendingInput:
         entries = []
         for n, line in lines:
             entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n))
+            try:
+                # Comparing copies as JSON (_same_json) encodes them again,
+                # and json reads deeper nesting than it writes: a line too
+                # deeply nested to encode is refused here by number, so no
+                # later comparison of its parts is a traceback (fail closed,
+                # AGENTS.md rule 5).
+                _canonical_json(entry)
+            except RecursionError:
+                raise HandoverRecordInvalid("{} line {} is too deeply nested to read as JSON".format(
+                    self.run_ended_path, n)) from None
             if (not isinstance(entry, dict) or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))
@@ -3248,9 +3258,24 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             if named:
                 return named
             raise ResolveRefused("no input awaits its reply in {}, so there is nothing to settle".format(pending.path))
-        if waiting.get("id") != input_id:
+        def shown(ident):
+            # As in EarlierRunInput, only generated report IDs are safe to show whole (ADR 0028).
+            generated = _is_text(ident) and re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", ident)
+            return ident if generated else _shown_name(ident, preserve_order_id=False) if _is_text(ident) else _shown_id(ident)
+
+        def refuse_unsafe(where):
+            raise ResolveRefused(
+                "{} has an ID the engine would read changed, so which input it settles cannot be known. Stop for a "
+                "person. See docs/manual/redelivery.md. This command changed nothing.".format(where))
+
+        # Checked before it is compared: a command line cannot carry a lone
+        # surrogate, and Go reads one as U+FFFD, so a damaged saved ID is
+        # refused as damaged, never as a mismatch (fail closed, AGENTS.md rule 5).
+        if not _engine_safe_id(waiting.get("id")):
+            refuse_unsafe("the input awaiting its reply ({})".format(shown(waiting.get("id"))))
+        if waiting["id"] != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
-                                 "names".format(waiting.get("id"), input_id))
+                                 "names".format(shown(waiting["id"]), shown(input_id)))
         # run_ended refuses a settlement whose input type is not a string at
         # every later start, so none is written (fail closed, AGENTS.md
         # rule 5).
@@ -3271,13 +3296,18 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 text += "; this command changed nothing"
             raise ResolveRefused(text) from None
         if line_number is not None:
-            # As in EarlierRunInput, only generated report IDs are safe to show whole (ADR 0028).
-            generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
-            shown = input_id if generated else _shown_name(input_id, preserve_order_id=False)
             raise ResolveRefused(
-                f"line {line_number} of .run-ended already settles input {shown}. The settlement stopped part way "
+                f"line {line_number} of .run-ended already settles input {shown(input_id)}. The settlement stopped part way "
                 "and this command changed nothing. Stop for a person to reconcile the account by hand "
                 "(docs/runbooks/reconciliation.md). Do not run this command again or start the adapter.")
+        # Every settled input and listed outbox ID is compared below with
+        # the IDs being settled, so one Go would read changed could alias
+        # an ID Python calls different: it refuses before any settlement
+        # write (docs/manual/redelivery.md, "What can
+        # go wrong"; fail closed, AGENTS.md rule 5).
+        for number, entry in pending.run_ended(numbered=True):
+            if not all(_engine_safe_id(i) for i in [entry["input"]["id"]] + [o["id"] for o in entry["outbox"]]):
+                refuse_unsafe("line {} of .run-ended".format(number))
         # Read strictly before anything is recorded or struck: a refusal
         # record the adapter cannot read is never removed when the input is
         # settled, so it refuses the settlement (ADR 0026, note of

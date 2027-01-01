@@ -90,8 +90,8 @@ class SettledReportStartTests(unittest.TestCase):
             spy.assert_not_called()
         self.assertEqual(self.evidence(), before)
 
-    def command(self):
-        args = ["resolve", "--run-ended", self.pending, self.waiting["id"], "--journal", str(self.current.path),
+    def command(self, ident=None):
+        args = ["resolve", "--run-ended", self.pending, ident or self.waiting["id"], "--journal", str(self.current.path),
                 "--reason", "fresh run"]
         with self.unchanged_by_command(), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
             code = relay.main(args, today=test_loop.SESSION)
@@ -492,11 +492,13 @@ class SettledReportStartTests(unittest.TestCase):
     def test_the_cli_masks_a_later_settlement_naming_no_run(self):
         self.prepare()
         self.interrupt()
-        self.append_settlement_line(input=dict(self.cancel, id="saved-DU0000000\nline"), run="", outbox=[])
+        # Inside a longer word, so only the refusal's own masking hides it.
+        self.append_settlement_line(input=dict(self.cancel, id="savedDU0000000x\nline"), run="", outbox=[])
         err = self.assert_command_refused()
         self.assertIn("line 2", err)
         self.assertIn("no recorded run", err)
         self.assertNotIn("DU0000000", err)
+        self.assertIn(r'"saved<account>x\nline"', err)
         self.assertNotIn("\n", err.rstrip("\n"))
 
     def test_the_cli_refuses_a_set_aside_text_nested_too_deeply(self):
@@ -534,3 +536,66 @@ class SettledReportStartTests(unittest.TestCase):
         self.interrupt()
         self.files.save(dict(self.waiting, payload=dict(self.waiting["payload"], quantity=-4)))
         self.assert_retry_refused(FILL)
+
+    def append_deep_line(self, **fields):
+        """Append a settlement line as append_settlement_line does, each DEEP value nested deeper than JSON re-encodes."""
+        deep = '{"a":' * 100000 + '{}' + '}' * 100000
+        line = relay.json.loads(Path(self.files.run_ended_path).read_text(encoding="utf-8").splitlines()[0])
+        line.pop("set_aside", None)
+        line.update(fields)
+        with open(self.files.run_ended_path, "a", encoding="utf-8") as f:
+            f.write(relay.json.dumps(line, sort_keys=True).replace('"DEEP"', deep) + "\n")
+
+    def test_a_line_nested_too_deeply_to_compare_refuses_by_number(self):
+        for repeated in (False, True):
+            with self.subTest(repeated=repeated):
+                self.setUp()
+                self.prepare()
+                self.interrupt()
+                if repeated:
+                    other = dict(self.cancel, id="other", payload="DEEP")
+                    self.append_deep_line(input=other, outbox=[])
+                    self.append_deep_line(input=other, outbox=[], run="run-9")
+                else:
+                    entry = dict(self.cancel, id="deep", payload="DEEP")
+                    envelope = dict(id="deep", type=entry["event_type"], schema_version=entry["schema_version"],
+                                    event_time=entry["event_time"], payload="DEEP")
+                    self.append_deep_line(input=dict(self.cancel, id="other"), outbox=[dict(entry, envelope=envelope)])
+                err = self.assert_command_refused()
+                self.assertIn("line 2 is too deeply nested", err)
+                self.assertIn("this command changed nothing", err)
+                stop = self.assert_refused(relay.HandoverRecordInvalid)
+                self.assertIn("line 2 is too deeply nested", str(stop))
+
+    def test_the_cli_refuses_a_damaged_saved_id_before_comparing_it(self):
+        damaged = "saved" + ACCOUNT + "x\n\ud800"
+        self.prepare(damaged)
+        # A command line cannot carry a lone surrogate: U+FFFD stands in its place.
+        err = self.assert_command_refused_for(damaged.replace("\ud800", "\ufffd"))
+        self.assertIn("engine would read changed", err)
+        self.assertNotIn(ACCOUNT, err)
+        self.assertIn(r'"saved<account>x\n\ud800"', err)
+
+    def assert_command_refused_for(self, ident):
+        code, out, err = self.command(ident)
+        self.assertEqual((code, out), (1, ""))
+        self.assertTrue(err.startswith("refused: "))
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertNotIn("Traceback", err)
+        return err
+
+    def test_the_cli_masks_and_escapes_both_ids_of_a_mismatch(self):
+        self.prepare("saved" + ACCOUNT + "x\nline")
+        err = self.assert_command_refused_for("typed" + ACCOUNT + "y\nline")
+        self.assertNotIn(ACCOUNT, err)
+        self.assertIn(r'"saved<account>x\nline"', err)
+        self.assertIn(r'"typed<account>y\nline"', err)
+
+    def test_a_listed_outbox_id_the_engine_would_read_changed_refuses_the_settlement(self):
+        self.prepare("saved-\ufffd")
+        self.record_settlement(self.close_input)
+        # Go reads this listed ID as the waiting input's own.
+        self.append_settlement_line(input=dict(self.close_input, id="session:2"),
+                                    outbox=[dict(self.cancel, id="saved-\ud800")])
+        with self.unchanged_by_command(), self.assertRaisesRegex(relay.ResolveRefused, "engine would read changed"):
+            self.resolve()
