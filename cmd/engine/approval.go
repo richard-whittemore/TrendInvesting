@@ -572,13 +572,14 @@ func checkResumesLatest(opts options) error {
 		// such as a spelling that matches an abandoned start only with case
 		// folded, gets the abandoned start's first-run step, never a latest
 		// run named "". A -resume in another directory, or one whose
-		// directory cannot be compared, names a run this check never read:
-		// a resume continues the crashed run in its own folder, so it is
-		// refused without the first-run step, which would abandon that run's
-		// recorded state (fail closed, ADR 0027, the restart model).
+		// directory cannot be compared, names a log this check never read: it
+		// may be the account's crashed latest run, a stopped run or a log
+		// set aside, so it is refused with a stop for a person, never a
+		// retry or first-run step (fail closed, ADR 0027, the restart
+		// model).
 		resumeDir, _ := journal.SplitAsSpelled(opts.resumePath)
 		if !sameDirectory(resumeDir, dir) {
-			return fmt.Errorf("engine: -resume names %s, a log outside the directory of -log, and %s, the directory of -log, holds no run: a resume continues the crashed run in its own folder (ADR 0027, the restart model); pass -log in the folder of the run being resumed",
+			return fmt.Errorf("engine: -resume names %s, a log outside the directory of -log, and %s, the directory of -log, holds no run: this check cannot tell whether that log is the account's crashed latest run, a stopped run, or a log set aside in quarantine or an evidence folder, none of which a start in this directory may resume (ADR 0027, the restart model); stop for a person: find the account's state directory and its latest run before starting again (docs/manual/restart.md)",
 				opts.resumePath, dir)
 		}
 		return fmt.Errorf("engine: -resume names %s, but %s, the directory of -log, holds no run to resume: only a crash is resumed, and the crashed run is the latest one (ADR 0027, the restart model); %s",
