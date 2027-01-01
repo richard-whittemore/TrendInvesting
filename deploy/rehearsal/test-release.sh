@@ -27,20 +27,24 @@ section() {
 # bash cannot undo a signal ignored on entry (CI and nohup start it that way).
 # Re-exec once through python3, which can (docs/manual/server.md, "Installing
 # a build"). Without python3 the checks skip and the section fails closed.
-if test -z "${TEST_RELEASE_SIGNALS_RESET:-}" && command -v python3 >/dev/null; then
+# Python itself ignores PIPE and XFSZ, so those are reset too. The guard is
+# this process's pid (exec keeps it) and is dropped before any test runs.
+if test "${TEST_RELEASE_SIGNALS_RESET:-}" != "$$" && command -v python3 >/dev/null; then
   for sig in HUP INT TERM; do
     trap : "$sig"
     if [[ $(trap -p "$sig") != *:* ]]; then
-      TEST_RELEASE_SIGNALS_RESET=1 exec python3 -I -c '
+      TEST_RELEASE_SIGNALS_RESET=$$ exec python3 -I -c '
 import os, signal, sys
-for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-    signal.signal(s, signal.SIG_DFL)
+for name in ("SIGHUP", "SIGINT", "SIGTERM", "SIGPIPE", "SIGXFSZ"):
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
 os.execv(sys.argv[1], sys.argv[1:])
 ' /bin/bash "$0" ${1+"$@"}
     fi
     trap - "$sig"
   done
 fi
+unset TEST_RELEASE_SIGNALS_RESET
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
