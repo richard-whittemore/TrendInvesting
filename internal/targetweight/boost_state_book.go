@@ -26,7 +26,8 @@ type boostBasis struct {
 }
 
 // boostReading keeps the stated currency even when decoding missing or
-// null cash clears it (ADR 0019, "An unavailable balance is not zero").
+// null cash clears it (ADR 0030 §2, the daily basis, and ADR 0019,
+// "An unavailable balance is not zero").
 type boostReading struct {
 	read     bool
 	cash     float64
@@ -56,13 +57,14 @@ type boostBook struct {
 	cash         func(event.Envelope, event.ReconciliationPayload) (boostReading, error)
 }
 
+// newBoostBook starts one run with no observed pair (ADR 0030 §§2, 4).
 func newBoostBook(h *Handler) *boostBook {
 	return &boostBook{h: h, seen: map[string]string{}, readings: map[string]boostReading{}, cash: boostComparisonCash}
 }
 
 // boostPairOf is the reconciliation input ID that pairs with snapshot id:
-// only a final :account.snapshot suffix is replaced (docs/manual/restart.md,
-// "Resuming after a crash").
+// only a final :account.snapshot suffix is replaced (ADR 0030 §2, the
+// daily basis, and docs/manual/restart.md, "Resuming after a crash").
 func boostPairOf(id string) (string, bool) {
 	suffix := ":" + event.AccountSnapshotEventType
 	if !strings.HasSuffix(id, suffix) {
@@ -92,11 +94,10 @@ func boostCompletePair(basis *boostBasis, reading boostReading) (*boostReading, 
 	return &reading, nil
 }
 
-// observe is the memory transition for one later input. A refused snapshot
-// moves only latestSnapshotID; it is never decoded (ADR 0015, fail
-// closed). An input
-// of another type under the latest snapshot's paired ID is a log whose IDs
-// and types disagree, so it is an error, as restart treats it.
+// observe tracks the latest snapshot and its daily pair (ADR 0030 §2).
+// It checks readings at their recorded version (ADR 0015). A refused
+// snapshot moves only latestSnapshotID and is never decoded. A different
+// input type under the paired ID contradicts the log's evidence.
 func (b *boostBook) observe(r StateResult) error {
 	in := r.Input
 	b.seen[in.ID] = in.Type
@@ -104,9 +105,10 @@ func (b *boostBook) observe(r StateResult) error {
 	case event.AccountSnapshotEventType:
 		b.latestSnapshotID = in.ID
 		if r.Err == nil {
-			// Recorded inputs bypass the socket's source check, so the
-			// writer repeats it before trusting the evidence (ADR 0025,
-			// point 3).
+			// ADR 0025's 2026-12-15 identity note exempts recorded inputs
+			// from the socket check. The writer independently requires
+			// this run's adapter for both book inputs (ADR 0030 §2,
+			// docs/manual/engine.md, "The book section").
 			if in.Source != b.h.cfg.Adapter {
 				return fmt.Errorf("snapshot %s names source %q, not this run's adapter %q", in.ID, in.Source, b.h.cfg.Adapter)
 			}
@@ -130,6 +132,17 @@ func (b *boostBook) observe(r StateResult) error {
 		}
 		if in.Source != b.h.cfg.Adapter {
 			return fmt.Errorf("reconciliation %s names source %q, not this run's adapter %q", in.ID, in.Source, b.h.cfg.Adapter)
+		}
+		// ReconciliationPayload decodes total_cash as float64, even
+		// when the reading is listed as unavailable (ADR 0019).
+		var raw struct {
+			TotalCash json.RawMessage `json:"total_cash"`
+		}
+		if err := json.Unmarshal(in.Payload, &raw); err != nil {
+			return fmt.Errorf("reconciliation %s: %w", in.ID, err)
+		}
+		if err := boostNumberBounds(raw.TotalCash); err != nil {
+			return fmt.Errorf("reconciliation %s total cash: %w", in.ID, err)
 		}
 		var p event.ReconciliationPayload
 		if err := json.Unmarshal(in.Payload, &p); err != nil {
@@ -162,9 +175,9 @@ func (b *boostBook) observe(r StateResult) error {
 }
 
 // boostComparisonCash checks the original members against the decoded
-// reading (adapter/ibkr/book_basis.py, _cash; ADR 0030 §2). A missing
-// or null value implies unreadable cash, but only an explicit listing
-// permits an empty currency.
+// reading at the input's version (ADR 0015, ADR 0030 §2 and
+// adapter/ibkr/book_basis.py, _cash). Missing or null cash is unreadable.
+// Only an explicit listing permits an empty currency.
 func boostComparisonCash(in event.Envelope, p event.ReconciliationPayload) (boostReading, error) {
 	if err := event.RefuseRewrittenText(in.Payload); err != nil {
 		return boostReading{}, err
@@ -193,14 +206,13 @@ func boostComparisonCash(in event.Envelope, p event.ReconciliationPayload) (boos
 		return boostReading{}, errors.New("invalid unreadable list")
 	}
 	token := m["total_cash"]
-	stated := token != nil && string(token) != "null"
+	stated := token != nil && !bytes.Equal(token, []byte("null"))
 	var amount float64
 	if stated {
-		if err := json.Unmarshal(token, &amount); err != nil {
-			return boostReading{}, errors.New("not a number")
-		}
-		if err := boostExactCash(token); err != nil {
-			return boostReading{}, fmt.Errorf("%s %w", token, err)
+		var err error
+		amount, err = boostExactCash(token)
+		if err != nil {
+			return boostReading{}, err
 		}
 	}
 	// Both signs are unset (adapter/ibkr/values.py, is_unset_figure).
@@ -255,13 +267,28 @@ func readBoostBasis(in event.Envelope) (boostBasis, error) {
 	if err := boostWholeSecondCutoff(members["as_of"]); err != nil {
 		return boostBasis{}, fmt.Errorf("snapshot %s as_of: %w", in.ID, err)
 	}
+	// The versioned decoder also reads these floats under folded keys.
+	// Quantity and scale are int64, which rejects any exponent (ADR 0015).
+	for _, name := range []string{"net_liquidation", "settled_cash"} {
+		if name == "settled_cash" && in.SchemaVersion != event.AccountSnapshotCashVersion {
+			continue
+		}
+		for key, token := range members {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			if err := boostNumberBounds(token); err != nil {
+				return boostBasis{}, fmt.Errorf("snapshot %s %s: %w", in.ID, name, err)
+			}
+		}
+	}
 	if in.SchemaVersion == event.AccountSnapshotCashVersion {
 		token, ok := members["total_cash"]
 		if !ok {
 			return boostBasis{}, fmt.Errorf("snapshot %s states no total cash", in.ID)
 		}
-		if err := boostExactCash(token); err != nil {
-			return boostBasis{}, fmt.Errorf("snapshot %s total cash %s: %w", in.ID, token, err)
+		if _, err := boostExactCash(token); err != nil {
+			return boostBasis{}, fmt.Errorf("snapshot %s total cash: %w", in.ID, err)
 		}
 		p, err := decodeInput[event.AccountCashSnapshotPayload](in, event.AccountSnapshotCashVersion)
 		return boostBasis{in: in, p: p, cash: true}, err
@@ -288,24 +315,24 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 	return nil
 }
 
-// adapter/marketdata/engine_log.py exact_loads constructs a Decimal even
-// for zero. These are 64-bit CPython _decimal.MAX_EMAX and MIN_ETINY.
+// adapter/ibkr/relay.py reads through adapter/marketdata/engine_log.py
+// exact_loads. Its Decimal constructor uses 64-bit CPython _decimal's
+// MAX_EMAX and MIN_ETINY, even for zero.
 const (
-	boostMaxEmax  = 999999999999999999
-	boostMinEtiny = -1999999999999999997
+	boostMaxEmax        = 999999999999999999
+	boostMinEtiny       = -1999999999999999997
+	boostMaxNumberBytes = 64
 )
 
-// boostExactCash refuses a total cash token the writer could not publish as
-// stated: one whose float64 is not the token's value (an underflow to zero
-// or a rounded decimal) or a subnormal. It also refuses a token whose
-// exponent minus its fraction digit count falls outside [boostMinEtiny,
-// boostMaxEmax], even for zero, because adapter/marketdata/engine_log.py
-// exact_loads cannot construct it as a Decimal. IBKR's unset marker reads
-// back exactly and is left to the gate's own fault. Otherwise explicit zero and
-// fractional cents stay (ADR 0019; docs/manual/ibkr-adapter.md, "The book
-// basis", adapter/ibkr/values.py, is_unset_figure).
-func boostExactCash(token json.RawMessage) error {
-	text := string(bytes.TrimSpace(token))
+// boostNumberBounds limits work before float or rational conversion and
+// checks the written exponent less the fractional digit count against the
+// adapter's range (docs/manual/engine.md, "The book section"). Missing
+// and null readings are left to the versioned decoder (ADR 0015).
+func boostNumberBounds(token json.RawMessage) error {
+	if len(token) > boostMaxNumberBytes {
+		return fmt.Errorf("number exceeds %d bytes", boostMaxNumberBytes)
+	}
+	text := string(token)
 	if i := strings.IndexAny(text, "eE"); i >= 0 {
 		exp, err := strconv.ParseInt(text[i+1:], 10, 64)
 		_, fraction, _ := strings.Cut(text[:i], ".")
@@ -315,18 +342,33 @@ func boostExactCash(token json.RawMessage) error {
 			return errors.New("is not a number the adapter can read exactly")
 		}
 	}
-	// An underflow to zero and a subnormal both parse without error: the
-	// exact big.Rat comparison below catches the underflow.
+	return nil
+}
+
+// boostExactCash returns total cash only if the float reads back as the
+// stated decimal and is not subnormal (ADR 0030 §2, ADR 0019 and
+// docs/manual/ibkr-adapter.md, "The book basis"). Explicit zero and
+// fractional cents stay. The gate checks IBKR's unset marker separately.
+func boostExactCash(token json.RawMessage) (float64, error) {
+	if err := boostNumberBounds(token); err != nil {
+		return 0, err
+	}
+	text := string(token)
+	// ParseFloat("1e-400", 64) returns zero without an error. Comparing
+	// the exact decimals below distinguishes that underflow from zero.
 	v, err := strconv.ParseFloat(text, 64)
-	if cash := math.Abs(v); err != nil || cash != 0 && cash < 0x1p-1022 {
-		return errors.New("is unreadable")
+	if err != nil {
+		return 0, errors.New("not a number representable as float64")
+	}
+	if cash := math.Abs(v); cash != 0 && cash < 0x1p-1022 {
+		return 0, errors.New("is unreadable")
 	}
 	stated, ok := new(big.Rat).SetString(text)
 	read, ok2 := new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
 	if !ok || !ok2 || stated.Cmp(read) != 0 {
-		return errors.New("does not read back as the figure stated")
+		return 0, errors.New("does not read back as the figure stated")
 	}
-	return nil
+	return v, nil
 }
 
 // boostSnapshotBook is the entry basis states for its holdings, cutoff and
@@ -428,12 +470,12 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 		if b.basis == nil && g.AnchorID != "" || b.basis != nil && g.AnchorID != b.basis.in.ID {
 			return fmt.Errorf("refused snapshot %s moved the Boost gate's book", in.ID)
 		}
-		// To keep a missing pair visible (ADR 0030 §2), the writer stops
-		// conservatively whenever a refused snapshot would leave an older
-		// daily pair in force, even if its cash was unavailable. The
-		// owner's starting book is not a snapshot pair.
+		// The writer cannot state the latest refused snapshot's daily
+		// basis, even if its mate arrived (ADR 0030 §2). An older pair
+		// cannot stand for it, even with unavailable cash. The owner's
+		// starting book is not a snapshot pair.
 		if b.basis != nil && b.reading != nil {
-			return fmt.Errorf("refused snapshot %s is the latest, with a missing pair, but the stated daily pair is complete", in.ID)
+			return fmt.Errorf("the latest snapshot %s is refused, but the stated daily pair is complete", in.ID)
 		}
 		return nil
 	}
@@ -448,9 +490,10 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 	return nil
 }
 
-// boostOwnResult checks the whole group against its input and the gate
-// before routing the result (ADR 0030 §2; internal/restart/endstate.go,
-// inGroup). Settlements share the result type and reserve an ID marker
+// boostOwnResult decodes the input and result at their recorded versions
+// (ADR 0015) and checks the group against the input and gate before routing
+// it (ADR 0030 §2 and internal/restart/endstate.go, inGroup).
+// Settlements share the result type and reserve an ID marker
 // (ADR 0019, amended 2026-10-21).
 func (b *boostBook) boostOwnResult(r StateResult) (event.ReconciliationResultPayload, error) {
 	var result event.ReconciliationResultPayload
@@ -556,13 +599,11 @@ func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayl
 	if !b.pairsBasis(id) {
 		return nil
 	}
-	// Mirror write's conservative stop when the refusal arrives first
-	// (ADR 0030 §2). Even a readable mate for the refused snapshot cannot
-	// make it an accepted basis. Restart checks the latest snapshot's
-	// paired ID, input type and cash readability regardless of acceptance
-	// (internal/restart/endstate.go, latestSnapshotMissingCash).
+	// Mirror write's stop when the refusal arrives first (ADR 0030 §2).
+	// Even a readable mate cannot make the latest refused snapshot an
+	// accepted daily basis.
 	if latest := b.latestSnapshotID; latest != b.basis.in.ID {
-		return fmt.Errorf("reconciliation %s pairs snapshot %s, but the latest snapshot %s is refused with a missing pair", id, b.basis.in.ID, latest)
+		return fmt.Errorf("reconciliation %s pairs snapshot %s, but the latest snapshot %s is refused", id, b.basis.in.ID, latest)
 	}
 	p.Book = []event.StateBook{boostDailyBook(b.basis, b.reading)}
 	return nil

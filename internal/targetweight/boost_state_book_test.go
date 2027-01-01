@@ -327,6 +327,13 @@ func bookResult(t *testing.T, r *laterRun, in event.Envelope, class string) (Sta
 // A refusal publishes neither book nor pending cash (ADR 0030 §§1–2).
 func writeBookResult(t *testing.T, r *laterRun, res StateResult, want string) []event.StateBook {
 	t.Helper()
+	books, _ := checkBookResult(t, r, res, want)
+	return books
+}
+
+// checkBookResult also returns the build error for checking its cause.
+func checkBookResult(t *testing.T, r *laterRun, res StateResult, want string) ([]event.StateBook, error) {
+	t.Helper()
 	before, ok := r.gate.BookSnapshot()
 	var p event.AccountStatePayload
 	err := r.book.write(res, boostStateFrame{}, &p)
@@ -339,7 +346,7 @@ func writeBookResult(t *testing.T, r *laterRun, res StateResult, want string) []
 	if want == "" && err != nil || want != "" && (err == nil || err.Error() != want) {
 		t.Fatalf("want %q, got %v", want, err)
 	}
-	return p.Book
+	return p.Book, err
 }
 
 func testBookBoundary(t *testing.T) {
@@ -483,17 +490,15 @@ func testBookBoundary(t *testing.T) {
 		})
 	})
 	// A late mate of an older accepted snapshot cannot complete its pair
-	// once a newer refused snapshot is the latest with its pair missing:
-	// restart pairs the latest snapshot, and "a missing pair must remain
-	// visible" (ADR 0030 §2). The refused-snapshot branch of write stops
-	// on the same state when the mate arrives first.
+	// while the latest snapshot is refused. The writer cannot state that
+	// snapshot's daily basis, whichever mate arrives first (ADR 0030 §2).
 	t.Run("late_mate_after_refused", func(t *testing.T) {
 		_, r := startBook(t, true)
 		cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
 		x := bookSnapshot(t, r.Handler, "s2:account.snapshot", 4, laterDepositAt.Add(30*time.Minute), 9000)
 		writeBookResult(t, r, StateResult{Input: x, Err: errors.New("refused")}, "")
 		res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 5, 8530.5), event.ReconciliationMatched)
-		writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
+		writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused")
 	})
 	for _, order := range []string{"pair_first", "refusal_first"} {
 		t.Run("unavailable_pair/"+order, func(t *testing.T) {
@@ -515,14 +520,14 @@ func testBookBoundary(t *testing.T) {
 			}
 			res, _ := bookResult(t, r, in, event.ReconciliationMatched)
 			if order == "refusal_first" {
-				writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot x:account.snapshot is refused with a missing pair")
+				writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot x:account.snapshot is refused")
 				return
 			}
 			got := writeBookResult(t, r, res, "")
 			if len(got) != 1 || got[0].ReconciliationInputID == nil || *got[0].ReconciliationInputID != id || got[0].TotalCashRead || got[0].TotalCash != nil {
 				t.Fatalf("want a completed pair with unavailable cash, got %+v", got)
 			}
-			refuse(5, "refused snapshot x:account.snapshot is the latest, with a missing pair, but the stated daily pair is complete")
+			refuse(5, "the latest snapshot x:account.snapshot is refused, but the stated daily pair is complete")
 		})
 	}
 	// Even a readable mate for the refused snapshot cannot make it an
@@ -545,7 +550,7 @@ func testBookBoundary(t *testing.T) {
 				mate(6)
 			}
 			res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 7, 8530.5), event.ReconciliationMatched)
-			writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
+			writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused")
 		})
 	}
 	// Without cash the refusal is conservative: an explained result may
@@ -605,9 +610,9 @@ func rawSnapshot(t *testing.T, in event.Envelope, old, replacement string) event
 	return in
 }
 
-// An accepted snapshot whose evidence the writer cannot state as read
-// exactly fails closed: nothing is recorded (ADR 0030 §2; ADR 0015, fail
-// closed; ADR 0025, point 3).
+// An accepted snapshot whose evidence the writer cannot state exactly
+// stops the recorder before commit (ADR 0030 §§1–2, ADR 0015 and
+// docs/manual/engine.md, "The book section").
 func testBookEvidence(t *testing.T) {
 	testSnapshotTokens(t)
 	for _, tc := range []struct {
@@ -1096,11 +1101,11 @@ func TestBoostBookPairing(t *testing.T) {
 					t.Fatalf("latest %q", r.book.latestSnapshotID)
 				}
 				if name == "refused_after_complete" {
-					// The stated daily basis reads the completed pair's cash,
-					// so the refused latest snapshot's missing pair would be
-					// hidden: the writer stops (ADR 0030 §2).
+					// The older pair cannot stand for the latest refused
+					// snapshot's daily basis (ADR 0030 §2).
 					res := StateResult{Opening: r.rec.Entries()[0].Envelope, Input: steps[2].in, Err: errors.New("refused")}
-					if err := r.book.write(res, boostStateFrame{}, &event.AccountStatePayload{}); err == nil || !strings.Contains(err.Error(), "missing pair") {
+					want := "the latest snapshot " + res.Input.ID + " is refused, but the stated daily pair is complete"
+					if err := r.book.write(res, boostStateFrame{}, &event.AccountStatePayload{}); err == nil || err.Error() != want {
 						t.Fatalf("write after a completed pair = %v", err)
 					}
 				}
@@ -1347,6 +1352,25 @@ func testRealBookPairing(t *testing.T) {
 			}
 		})
 	}
+	t.Run("interleaved/own_reading_first", func(t *testing.T) {
+		_, r := startBook(t, true)
+		own := bookReconciliation(t, r.Handler, bookMate, 3, 8530.5)
+		other := bookReconciliation(t, r.Handler, "s2:account.reconciliation", 4, 9999)
+		for _, in := range []event.Envelope{own, other} {
+			if err := r.book.observe(StateResult{Input: in}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s := bookSnapshot(t, r.Handler, "s1:account.snapshot", 5, bookAt, 8530)
+		if _, err := r.Handler.Apply(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		want := wantBooks(t, s)
+		want[0].ReconciliationInputID, want[0].TotalCashRead, want[0].TotalCash = new(own.ID), true, new(8530.5)
+		if got := writeBookResult(t, r, StateResult{Input: s}, ""); !reflect.DeepEqual(got, want) {
+			t.Fatalf("want daily from %s at 8530.5 and the snapshot gate, got %+v", own.ID, got)
+		}
+	})
 	for _, order := range []string{"snapshot_first", "reconciliation_first"} {
 		first := order == "reconciliation_first"
 		for _, name := range []string{"close_stamped", "interleaved", "refused_mate", "wrong_type"} {
@@ -1448,6 +1472,74 @@ func testRealBookPairing(t *testing.T) {
 	}
 }
 
+// The writer must check the original numbers before decoding them. Even
+// zero must fit the adapter's Decimal range (adapter/marketdata/engine_log.py,
+// exact_loads). A refused reading must not become a basis (ADR 0030 §2).
+func TestBoostBookNumberBounds(t *testing.T) {
+	const outside = "0e1000000000000000000"
+	const exponent = "adapter can read exactly"
+	const length = "exceeds 64 bytes"
+	atLimit := "1." + strings.Repeat("0", 62)
+	for _, tc := range []struct{ name, member, token, want string }{
+		{"total_65", "total_cash", atLimit + "0", length},
+		{"total_64", "total_cash", atLimit, ""},
+		{"net_exp", "net_liquidation", outside, exponent},
+		{"net_65", "net_liquidation", atLimit + "0", length},
+		{"settled_exp", "settled_cash", outside, exponent},
+		{"settled_65", "settled_cash", atLimit + "0", length},
+		{"settled_case", "Settled_Cash", "0.00E-1999999999999999996", exponent},
+		{"settled_limit", "settled_cash", "0.0e1000000000000000000", ""},
+	} {
+		t.Run("snapshot/"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			in = editRaw(t, in, func(m map[string]json.RawMessage) {
+				delete(m, strings.ToLower(tc.member))
+				m[tc.member] = json.RawMessage(tc.token)
+			})
+			err := r.book.observe(StateResult{Input: in})
+			if tc.want == "" {
+				if err != nil || r.book.basis == nil {
+					t.Fatalf("valid %s: %v", tc.member, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) || r.book.basis != nil {
+				t.Fatalf("want %s refusal naming %q, got %v", tc.member, tc.want, err)
+			}
+		})
+	}
+	// Quantity and scale are integers in both inputs. The versioned
+	// decoder already refuses every exponent on them (ADR 0015).
+	for _, kind := range []string{"snapshot", "reconciliation"} {
+		for _, field := range []string{"quantity_scale", "quantity"} {
+			t.Run(kind+"/"+field, func(t *testing.T) {
+				_, r := startBook(t, true)
+				in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+				if kind == "reconciliation" {
+					in = bookReconciliation(t, r.Handler, bookMate, 3, 8530)
+				}
+				if field == "quantity" {
+					in = rawSnapshot(t, in, `"quantity":3`, `"quantity":`+outside)
+				} else {
+					in = editRaw(t, in, func(m map[string]json.RawMessage) { m[field] = json.RawMessage(outside) })
+				}
+				err := r.book.observe(StateResult{Input: in})
+				var bad *json.UnmarshalTypeError
+				if !errors.As(err, &bad) || !strings.HasSuffix(bad.Field, field) || r.book.basis != nil || len(r.book.readings) != 0 {
+					t.Fatalf("want %s decoding refusal, got %v", field, err)
+				}
+			})
+		}
+	}
+	t.Run("reconciliation/total_65", func(t *testing.T) {
+		_, r := startBook(t, true)
+		refuseReading(t, r, cashInput(t, r.Handler, atLimit+"0", `"USD"`, "[]"), length)
+	})
+	t.Run("reconciliation/before_float", func(t *testing.T) {
+		_, r := startBook(t, true)
+		refuseReading(t, r, cashInput(t, r.Handler, "1e1000000000000000000", `"USD"`, "[]"), exponent)
+	})
+}
+
 // The adapter reads every total_cash through engine_log.exact_loads.
 // Pin the 64-bit CPython _decimal endpoints, including fractional zeros.
 func testCashTokens(t *testing.T) {
@@ -1488,6 +1580,7 @@ func testCashTokens(t *testing.T) {
 		{"exp_at_max", "0e999999999999999999", 0}, {"frac_exp_at_max", "0.0e1000000000000000000", 0}, {"exp_at_min", "0e-1999999999999999997", 0},
 		{"min_normal_pos", "2.2250738585072014e-308", 0x1p-1022}, {"min_normal_neg", "-2.2250738585072014e-308", -0x1p-1022},
 		{"fractional_cent", "8530.004", 8530.004},
+		{"total_64", "1." + strings.Repeat("0", 62), 1},
 	} {
 		t.Run("token_control/"+tc.name, func(t *testing.T) {
 			_, r := startBook(t, true)
@@ -1584,8 +1677,13 @@ func TestBoostBookBoundary(t *testing.T) {
 			res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, bookMate, 4, 8530), event.ReconciliationMatched)
 			const original = `"cash_compared":false`
 			res.Decisions[0] = rawSnapshot(t, res.Decisions[0], original, member+","+original)
-			writeBookResult(t, r, res, prefix+" has an unreadable own result: "+event.ReconciliationResultEventType+
-				` payload: key "cash_compared" is stated more than once, at cash_compared`)
+			want := event.ReconciliationResultEventType + ` payload: key "cash_compared" is stated more than once, at cash_compared`
+			_, err := checkBookResult(t, r, res, prefix+" has an unreadable own result: "+want)
+			// RefuseAmbiguousPayload creates a fresh error for each finding.
+			var wrapped interface{ Unwrap() error }
+			if !errors.As(err, &wrapped) || wrapped.Unwrap() == nil || wrapped.Unwrap().Error() != want {
+				t.Fatalf("want wrapped ambiguity %q, got %v", want, err)
+			}
 		})
 	}
 	for _, name := range []string{
@@ -1714,6 +1812,9 @@ func testRawComparison(t *testing.T) {
 			}
 		})
 	}
+	bad := in
+	bad.Payload = []byte(`{"total_cash":`)
+	refuseReading(t, r, bad, "unexpected end of JSON input")
 	refuseReading(t, r, cashInput(t, r.Handler, "8530", `"USD"`, ""), "unreadable must be stated")
 	in.SchemaVersion = 99
 	refuseReading(t, r, in, "unsupported reconciliation version")
