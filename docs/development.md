@@ -283,6 +283,13 @@ through `make check-main-ci` and `rest-test`. They include the manual and
 reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
 (`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
 deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
+The CI tests scan tracked Go test files for `README` in string literals
+and for `Walk` or `WalkDir`, even with an indirect root. They exempt the
+quarantine test's walk of synthetic state. Each candidate, including
+`TestMarginAlarmSilence` in `internal/manualaudit`, must appear in Go's
+Linux amd64 race test file list outside the package split off by
+`rest-test`. The tests also check that a ready docs-only run selects
+`go-amd64` and reaches `rest-test`.
 
 The changed-paths step in `rule-surface-append-only` uses that job's full
 checkout. It checks that both event SHAs are 40 lowercase hexadecimal
@@ -328,14 +335,21 @@ only when both diffs are nonempty and every path in both qualifies.
   `cmd/engine/testdata/shadow-replay/expected.json` when present. In
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
-  with a `"docs"` component. It ignores paths embedded in longer messages
-  and the temporary ADR fixtures in `shadow_test.go`. The test fails
-  closed: an unresolved repository path fails it. A standalone docs path
-  must be assigned or returned whole, a composite-literal element or a
-  `strings.Contains` argument. A join must be assigned or returned whole
-  from `root` or `"..", ".."`. Anything else fails the test: a `"docs"`
-  literal outside such a join, a prefix before a `docs` component, a
-  wrapping call such as `filepath.Dir`, or concatenation, `+=` or slicing.
+  with a `"docs"` component after `root` or `"..", ".."`. It decodes
+  interpreted strings and rejects ambiguous byte escapes, escaped join
+  components and partial docs paths continued with `+`. It ignores prose
+  mentions and the temporary ADR fixtures in `shadow_test.go`.
+
+  The scanner checks source spelling within each file. It accepts direct
+  `os.ReadFile` and `os.Open` arguments. For a simple assignment it
+  requires at least one later use of the name and checks that every later
+  occurrence in code is such an argument. It does not distinguish Go scopes.
+  A string slice or array must be ranged over directly with a single
+  direct read in the loop. Message checks may use the second argument of
+  `strings.Contains`, the refusal loops in `cli_help_approval_test.go` and
+  `durable_test.go`, or the runbook returned by `firstRunRunbook` for the
+  approval refusal. Other returns, calls such as `filepath.Dir(path)`
+  after a binding, and unresolved paths fail the inventory test.
 
 On a ready pull request, missing or invalid SHAs, an unverified merge or
 parent list, an unavailable base script, a blob read error, an ambiguous

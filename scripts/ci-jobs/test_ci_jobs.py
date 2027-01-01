@@ -1,5 +1,6 @@
 """Check CI coverage, the required job and retried downloads (docs/development.md, "What CI runs" and
 "Retried downloads"). Read the Makefile as text and job boundaries from the parsed workflows."""
+import ast
 import fnmatch
 import hashlib
 import json
@@ -34,6 +35,15 @@ CHECKS = ("deps", "fmt-check", "fmt-check-test", "vet", "staticcheck", "golangci
           "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test",
           "go-test-shards-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
+GO_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
+
+
+def go_strings(source):
+    """Yield Go string tokens and values, skipping comments and runes."""
+    for token in GO_TOKEN.finditer(source):
+        if token[0][0] in '"`':
+            interpreted = token[0].startswith('"') and "\\" in token[0]
+            yield token, ast.literal_eval(token[0]) if interpreted else token[0][1:-1]
 
 
 def prerequisites(makefile, target):
@@ -675,40 +685,74 @@ exit "$STATUS"
 
     def engine_doc_paths(self, filename, text):
         """Pin standalone quoted paths and inline references (docs/development.md, "What CI runs")."""
-        go_token = re.compile(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
 
-        def check_expression(start, end, *, joined=False):
-            # Fail closed: a docs path counts only where the file read is the path
-            # itself (docs/development.md, "What CI runs").
-            code = go_token.sub("", text[:start])
-            message = f"{filename}: unresolved documentation expression"
-            if joined:
-                self.assertEqual(code.count("("), code.count(")"), f"{filename}: nested documentation join")
-                self.assertRegex(code, r'(?:\A|(?<!\+)=|\breturn)\s*\Z', message)
-            else:
-                opened = []
-                for bracket in re.finditer(r"[(){}\[\]]", code):
-                    if bracket.group() in "({[":
-                        opened.append(bracket)
-                    elif opened:
-                        opened.pop()
-                inner = opened[-1] if opened else None
-                direct = re.search(r'(?:\A|(?<![-+*/%&|^<>!=:])=|:=|\breturn)\s*\Z', code)
-                element = inner and inner.group() == "{" and re.search(r'[{,]\s*\Z', code)
-                checked = (inner and inner.group() == "(" and re.search(r',\s*\Z', code)
-                           and re.search(r'\bstrings\.Contains\($', code[:inner.end()]))
-                self.assertTrue(direct or element or checked, message)
-            self.assertRegex(text[end:], r'^[ \t)]*(?://|[\n,;{}]|\Z)', message)
+        # Keep source offsets and delimiters while ignoring names in comments and strings.
+        code = GO_TOKEN.sub(lambda m: (" " if m[0].startswith("/") else "@") * len(m[0]), text)
+        message = f"{filename}: unresolved documentation expression"
 
-        # A whole Go string literal that is a docs path must be read as written;
-        # references embedded in longer literals are only recorded.
+        def direct_read(before, after):
+            return (re.search(r'(?<![\w.])os\.(?:ReadFile|Open)\(\s*\Z', before)
+                    and re.match(r'\s*\)', after))
+
+        def check_expression(start, end):
+            # Check literal contexts and later uses of a bound name in this file,
+            # without inferring Go scopes (docs/development.md, "What CI runs").
+            before, after = code[:start], code[end:]
+            if (not before.strip() and not after.strip()) or direct_read(before, after):
+                return
+            binding = re.search(r'(?:\A|[;{\n])\s*(?:var\s+|const\s+)?(\w+)\s*:?=\s*\Z', before)
+            if binding:
+                self.assertRegex(after, r'^[ \t]*(?:[\n;}]|\Z)', message)
+                uses = list(re.finditer(rf'\b{binding[1]}\b', after))
+                self.assertTrue(uses, message)
+                for use in uses:
+                    self.assertTrue(direct_read(after[:use.start()], after[use.end():]), message)
+                return
+            # firstRunRunbook supplies the approval refusal's wording, not a read
+            # (docs/development.md, "What CI runs"). Pin just its runbook return.
+            if (filename == "approval.go" and text[start:end] == '"docs/runbooks/first-paper-order.md"'
+                    and before.endswith("\n\treturn ") and after.startswith("\n}")
+                    and before.rsplit("\nfunc ", 1)[-1].startswith("firstRunRunbook(strategyID string) string {")):
+                self.assertEqual(len(re.findall(r'\bfirstRunRunbook\b', code)), 2, message)
+                self.assertRegex(code, r'return nil, fmt\.Errorf\(@+,\s*dir, opts\.mode, '
+                                 r'firstRunApprovalCommand\(comp\.strategyID\), firstRunRunbook\(comp\.strategyID\)\)', message)
+                return
+            if re.search(r'\bstrings\.Contains\((?:[^(),]|\([^()]*\))*,\s*\Z', before):
+                self.assertRegex(after, r'^\s*\)', message)
+                return
+
+            # A composite can be indexed, sliced or passed on. Accept only a
+            # range over literal strings with a single direct read in the body.
+            loop = re.search(r'\bfor _, (\w+) := range \[(?:\d*|\.\.\.)\]string\{\s*(?:@+,\s*)*\Z', before)
+            self.assertIsNotNone(loop, message)
+            rest = r'^\s*(?:,\s*@+\s*)*'
+            if re.match(rest + r',?\}\s*\{\s*os\.(?:ReadFile|Open)\(' + loop[1] + r'\)\s*\}', after):
+                return
+            # These refusal tests compare runbook names in error messages
+            # (docs/development.md, "What CI runs"). One also checks "-mode " + mode.
+            self.assertIn(filename, ("cli_help_approval_test.go", "durable_test.go"), message)
+            self.assertEqual(loop[1], "want", message)
+            self.assertRegex(after, rest + r'(?:, @+ \+ mode)?\} \{\s*if !strings\.Contains\(err\.Error\(\), want\) \{'
+                             r'\s*t\.Errorf\(@+, (?:mode, )?err, want\)\s*\}\s*\}', message)
+
+        # Check the context of whole paths. For inline declarations, record the
+        # quoted reference and reject fragments continued by concatenation.
         whole = re.compile(r'(?:(?:\.\.?|<root>)/)*(docs(?:/[^#\n]*\.md|/[^#\s]*)?|[\w.-]+\.md(?=#))(?:#.*)?', re.S)
         embedded = re.compile(r'["`](docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
+        partial = re.compile(r'(?:^|["`/\s])(?:d|do|doc|docs(?:/[^"`#\n]*)?)\Z')
+        concatenated = re.compile(r'[\s)]*\+')
         names = set()
-        for token in go_token.finditer(text):
-            value = token.group()[1:-1]
-            if token.group()[0] not in "\"`" or value == "docs":
+        for token, value in go_strings(text):
+            if token[0].startswith('"') and "\\" in token[0] and ("docs" in value or ".md" in value):
+                # Go octal and hex escapes denote bytes. Python agrees for ASCII
+                # only, so refuse ambiguous bytes and escaped Join components.
+                self.assertNotRegex(token[0], r'\\(?:x[89a-fA-F]|[23][0-7]{2})', message)
+                self.assertNotEqual(value, "docs", message)
+                self.assertNotRegex(value, r'(?:^|["`])docs/[^#"`]*[\x00-\x20]', message)
+            if value == "docs":
                 continue
+            if concatenated.match(code, token.end()) and partial.search(value):
+                self.fail(f"{filename}: unresolved documentation fragment {token.group()}")
             path = whole.fullmatch(value)
             if path and path.group(1) == "docs":
                 self.fail(f"{filename}: unresolved documentation root {token.group()}")
@@ -741,7 +785,7 @@ exit "$STATUS"
                     and parts in (["docs", "adr"], ["docs", "adr", "0026-test.md"])):
                 continue
             self.assertIn(prefix, (["root"], ['".."', '".."']), f"{filename}: unresolved documentation root")
-            check_expression(match.start(), match.end(), joined=True)
+            check_expression(match.start(), match.end())
             names.add("/".join(parts))
         if filename == "shadow_test.go":
             names.difference_update({"docs/adr/0026-test.md", "docs/adr/0099-absent.md",
@@ -758,9 +802,12 @@ exit "$STATUS"
         for text in ('"../../docs/manual/engine.md"', '`../../docs/manual/engine.md`',
                      '"<root>/docs/manual/engine.md"', 'filepath.Join("..", "..", "docs", "manual", "engine.md")',
                      'filepath.Join(root, "docs", "manual", "engine.md")', '"engine.md#heading"',
-                     'path := "../../docs/manual/engine.md"', 'return "../../docs/manual/engine.md"',
+                     'path := "../../docs/manual/engine.md"; os.ReadFile(path); os.Open(path)',
+                     'path = "../../docs/manual/engine.md" // path\nos.Open(path)',
+                     'os.ReadFile("../../docs/manual/engine.md")',
+                     'path := filepath.Join(root, "docs", "manual", "engine.md"); os.Open(path)',
                      'strings.Contains(err.Error(), "docs/manual/engine.md")',
-                     'range []string{"step 2", "docs/manual/engine.md", "-mode"}',
+                     'for _, p := range []string{"docs/manual/engine.md"} { os.ReadFile(p) }',
                      '`{"reference":"docs/manual/engine.md#heading"}`'):
             with self.subTest(text=text):
                 self.assertEqual(self.engine_doc_paths("example.go", text), {b"docs/manual/engine.md"})
@@ -781,7 +828,7 @@ exit "$STATUS"
                 self.engine_doc_paths("example.go", f'filepath.Join({prefix}, "docs", "manual", "engine.md")')
 
     def test_docs_literals_outside_resolved_joins_fail_the_inventory(self):
-        source = 'package engine\nvar known = filepath.Join(root, "docs", "manual", "engine.md")\n'
+        source = 'package engine\nvar known = filepath.Join(root, "docs", "manual", "engine.md")\nos.Open(known)\n'
         for expr in ('filepath.Join("../../docs", "manual", "restart.md")',
                      'filepath.Join(root, "root/docs", "manual", "engine.md")',
                      '"./docs"', '`<root>/docs`',
@@ -798,6 +845,61 @@ exit "$STATUS"
                      'strings.Replace("../../docs/manual/engine.md", "engine", "restart", 1)'):
             with self.subTest(expr=expr), self.assertRaises(AssertionError):
                 self.engine_doc_paths("example.go", source + "var path = " + expr)
+
+    def test_bound_engine_doc_paths_must_go_straight_to_reads(self):
+        for path in ('"../../docs/manual/engine.md"', 'filepath.Join(root, "docs", "manual", "engine.md")'):
+            for source in (f'p := {path}; os.ReadDir(filepath.Dir(p))',
+                           f'p = {path}; os.Open(p); os.ReadFile(p + suffix)',
+                           f'p := {path}; os.ReadFile(func() string {{ return p }}())',
+                           f'func path() string {{ return {path} }}',
+                           f'var p = {path}; os.ReadFile(p); mutate(&p)'):
+                with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                    self.engine_doc_paths("example.go", source)
+
+    def test_runbook_message_exception_does_not_cover_a_new_reader(self):
+        source = (ROOT / "cmd/engine/approval.go").read_text()
+        with self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+            self.engine_doc_paths("approval.go", source + '\nvar _ = filepath.Dir(firstRunRunbook("x"))')
+
+    def test_composite_doc_paths_require_a_direct_range_read(self):
+        for expr in ('filepath.Dir([]string{"docs/manual/engine.md"}[0])',
+                     'os.ReadFile([]string{"docs/manual/engine.md"}[0] + suffix)',
+                     'paths := []string{"docs/manual/engine.md"}; change(paths)',
+                     'for _, p := range []string{"docs/manual/engine.md"} { os.Open(filepath.Dir(p)) }',
+                     'for _, p := range []string{"docs/manual/engine.md"} { os.Open(p); change(p) }',
+                     'for _, want := range []string{"docs/runbooks/durable-log.md"} { change(want) }'):
+            with self.subTest(expr=expr), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("durable_test.go", expr)
+
+    def test_split_inline_doc_paths_fail_the_inventory(self):
+        for source in ('"prefix docs/man" + "ual/engine.md"',
+                       '`{"reference":"docs/man` + `ual/engine.md#heading"}`',
+                       '`{"reference":"do` + /* split */\n `cs/manual/engine.md#heading"}`',
+                       'r := `{"reference":"docs/manual/` + file + `#heading"}`',
+                       r'"{\"reference\":\"docs/man" + "ual/engine.md#heading\"}"'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("example.go", source)
+
+    def test_escaped_doc_paths_cannot_disappear(self):
+        for source in (r'"\x64ocs/manual/engine.md"', r'"d\157cs/manual/engine.md"',
+                       r'"\u0064ocs/manual/engine.md"', r'"\U00000064ocs/manual/engine.md"',
+                       r'"docs\x2fmanual/engine.md"', r'"{\"reference\":\"docs/manual/engine.md#title\"}"'):
+            with self.subTest(source=source):
+                self.assertEqual(self.engine_doc_paths("example.go", source), {b"docs/manual/engine.md"})
+        for source in (r'filepath.Join(root, "\x64ocs", "manual", "engine.md")',
+                       r'"{\"reference\":\"\x64ocs/manual/missing.md#title\"}"',
+                       r'"docs/manual/engine.md\\extra"', r'"docs/manual/engine.md\n"',
+                       r'"docs/manual/engine.md\r"', r'"docs/manual/eng\x20ine"',
+                       r'"{\"reference\":\"docs/man\nual/engine.md#title\"}"',
+                       r'"docs/manual/engine.md\t"'):
+            with self.subTest(source=source), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("example.go", source)
+
+    def test_docs_literals_after_commas_require_a_known_context(self):
+        for call in ('filepath.Join(x, "../../docs/manual/engine.md")',
+                     'strings.HasSuffix(s, "docs/manual/engine.md")'):
+            with self.subTest(call=call), self.assertRaisesRegex(AssertionError, "unresolved documentation"):
+                self.engine_doc_paths("example.go", call)
 
     def test_modified_engine_doc_paths_fail_the_inventory(self):
         for path in ('filepath.Join(root, "docs", "manual", "engine.md")', '"../../docs/manual/engine.md"',
@@ -1477,7 +1579,31 @@ exit "$STATUS"
                     self.assertEqual(called.exists(), (first, last) == (base, head))
                     self.assertEqual(output.read_text(), f"docs_only={expected}\n")
 
+    def go_test_sources(self):
+        files = subprocess.check_output(["git", "ls-files", "-z", "*_test.go"], cwd=ROOT).decode()
+        return {name: (ROOT / name).read_text() for name in files.split("\0") if name}
+
     def test_docs_only_runs_keep_the_documentation_audits_on_amd64(self):
+        self.check_docs_only_readers(self.go_test_sources())
+
+    def test_docs_only_must_cover_new_readers_and_the_existing_margin_audit(self):
+        for text in ('os.ReadFile("../../README.md")', 'fs.WalkDir(root, "docs", visit)',
+                     r'os.Open("\x52EADME.md")', 'os.Open("READ" + "ME.md")',
+                     'filepath.WalkDir(root, visit)', 'filepath.Walk(root, visit)'):
+            with self.subTest(text=text), self.assertRaisesRegex(AssertionError, "cmd/engine/shadow_test.go"):
+                self.check_docs_only_readers({"cmd/engine/shadow_test.go": text})
+        quarantine = "cmd/engine/resume_quarantine_test.go"
+        walk = 'dir := "../../docs"; err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {'
+        with self.assertRaisesRegex(AssertionError, "resume_quarantine_test.go"):
+            self.check_docs_only_readers({quarantine: walk})
+        audit = "internal/manualaudit/margin_alarm_test.go"
+        original = self.makefile
+        for path in ("./internal/manualaudit", "./internal/manualaudit/"):
+            self.makefile = self.changed(original, "--shard-package ./cmd/engine", "--shard-package " + path)
+            with self.subTest(path=path), self.assertRaisesRegex(AssertionError, "margin_alarm_test.go"):
+                self.check_docs_only_readers({audit: (ROOT / audit).read_text()})
+
+    def check_docs_only_readers(self, sources):
         found = jobs(self.workflow)
         docs = dict(pull_request_event("synchronize", False), docs_only="true")
         selected = started(found, docs)
@@ -1485,6 +1611,35 @@ exit "$STATUS"
         self.assertNotIn("go-arm64", selected)
         self.assertIn("check-main-ci", targets_run(found["go-amd64"]))
         self.assertIn("rest-test", checks(self.makefile, "check-main-ci"))
+
+        # rest-test runs ./... except the sharded package (docs/development.md,
+        # "What CI runs"). Ask Go which files the Linux race build includes.
+        self.assertIn("\nrest-test:\n\t$(GO_TEST_SHARDS) --select rest --profile rest.out -- -race ", self.makefile)
+        packages = re.findall(r'^GO_TEST_SHARDS = python3 scripts/go-test-shards/run\.py --shards '
+                              r'\$\(ENGINE_TEST_SHARDS\) --shard-package (\./[\w./-]+) '
+                              r'--times scripts/go-test-shards/engine-times\.json$', self.makefile, re.M)
+        self.assertEqual(len(packages), 1)
+        sharded = (ROOT / packages[0]).resolve()
+        readers = set()
+        for name, source in sources.items():
+            # The quarantine listing walks the synthetic state directory. Treat
+            # every other walk as a possible docs walk, even with an indirect root.
+            if name == "cmd/engine/resume_quarantine_test.go":
+                listing = ("func listing(t *testing.T, dir string) string {\n\tt.Helper()\n\tvar b strings.Builder\n"
+                           "\terr := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {")
+                source = source.replace(listing, "", 1)
+            strings = "".join(value for _, value in go_strings(source))
+            if "README" in strings or re.search(r'\bWalk(?:Dir)?\b', source):
+                self.assertNotEqual((ROOT / name).parent, sharded, name)
+                readers.add(str(ROOT / name))
+
+        listing = ('{{range .TestGoFiles}}{{$.Dir}}/{{.}}{{println}}{{end}}'
+                   '{{range .XTestGoFiles}}{{$.Dir}}/{{.}}{{println}}{{end}}')
+        files = subprocess.check_output(["go", "list", "-buildvcs=false", "-race", "-f", listing, "./..."],
+                                        cwd=ROOT, text=True, env=dict(os.environ, GOOS="linux", GOARCH="amd64",
+                                                                     CGO_ENABLED="1", GOPROXY="off"))
+        included = set(files.splitlines())
+        self.assertEqual(readers - included, set(), "documentation readers missing from the amd64 test build")
 
     def test_only_an_explicit_docs_only_output_allows_a_ready_skip(self):
         found = jobs(self.workflow)
