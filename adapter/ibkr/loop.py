@@ -211,10 +211,10 @@ from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pe
                           check_while_running)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
-                   OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
+                   OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _earlier_run, _engine_safe_id, _is_text, _same_json, _shown_id, _shown_name, _StatedTwice,
+                   _classify_run, _engine_safe_id, _is_text, _same_json, _shown_id, _shown_name, _StatedTwice,
                    _stated_float, _stated_once, _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
@@ -899,12 +899,14 @@ class AdapterLoop:
         # Preserve the evidence for reconciliation before the book check
         # can create or replace .basis (docs/manual/redelivery.md,
         # "An interrupted report settlement"). Judge the same pending copy
-        # against both the settlement and the engine runs.
+        # against the settlement and the running log. An earlier log's
+        # reports must never replace this stop with other recovery advice.
         waiting = self.pending.load()
         settlement = self.pending.report_settlement(waiting)
         if settlement is not None:
-            ended = _earlier_run(self.pending, self._engine_log_path, waiting)
-            if ended is not None:
+            earlier, _ = _classify_run(self.pending, self._engine_log_path, waiting)
+            if earlier:
+                ended = EarlierRun(waiting["id"], None, False, (), None)
                 raise EarlierRunInput(ended, self._pending_path, self._engine_log_path, settlement=settlement)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a

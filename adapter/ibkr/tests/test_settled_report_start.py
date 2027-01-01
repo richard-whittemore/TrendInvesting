@@ -27,12 +27,15 @@ class SettledReportStartTests(unittest.TestCase):
     lifecycle_entry = test_loop.LoopTests.lifecycle_entry
     save_pending_entry = test_loop.LoopTests.save_pending_entry
     envelope_of = test_loop.LoopTests.envelope_of
+    settle_as_resolve_does = test_loop.LoopTests.settle_as_resolve_does
 
-    def prepare(self, ident=STATUS):
+    def prepare(self, ident=STATUS, *, earlier_report=None):
         first = self.loop()
         close = dict(id="session:1", event_type="market.session.closed", schema_version=1,
                      event_time=test_loop.SESSION_CLOSED, payload=test_loop.CLOSE_PAYLOAD)
         self.engine.decide(self.envelope_of(first, close))
+        if earlier_report is not None:
+            self.engine.decide(self.envelope_of(first, earlier_report))
         self.files, self.queue = first.pending, first.outbox
         status = self.lifecycle_entry()
         self.cancel = dict(status, id="cancel", payload=dict(status["payload"], status="canceled"))
@@ -133,6 +136,49 @@ class SettledReportStartTests(unittest.TestCase):
         message = self.assert_stopped(r'"saved-<account>\nline"')
         self.assertNotIn(ACCOUNT, message)
         self.assertNotIn("\n", message)
+
+    def record_settlement(self, report):
+        # As with an interrupted resolve, its lock file already exists at startup.
+        Path(self.files.lock_path).touch()
+        self.settle_as_resolve_does(report, run=self.files.run_of()["run"])
+
+    def test_an_unreadable_earlier_report_cannot_replace_the_settlement_stop(self):
+        earlier = dict(self.lifecycle_entry(), id="history-" + ACCOUNT + "\ninjected", schema_version=99)
+        self.prepare("saved-" + ACCOUNT, earlier_report=earlier)
+        self.record_settlement(self.waiting)
+        message = self.assert_stopped('"saved-<account>"')
+        for text in (ACCOUNT, "\n", "history-", "injected", "version 99", "install", "fresh run"):
+            self.assertNotIn(text, message)
+
+    def test_an_unsupported_settlement_version_cannot_replace_the_stop(self):
+        self.prepare("saved-" + ACCOUNT + "\nline")
+        self.record_settlement(dict(self.waiting, schema_version=99))
+        message = self.assert_stopped(r'"saved-<account>\nline"')
+        for text in (ACCOUNT, "\n", "version 99", "install", "fresh run"):
+            self.assertNotIn(text, message)
+
+    def test_a_report_id_shaped_like_a_client_order_id_is_masked(self):
+        self.prepare("tw-123456781234567812345678")
+        self.interrupt()
+        message = self.assert_stopped('"tw-<account>"')
+        self.assertNotIn(self.waiting["id"], message)
+
+    def test_an_input_committed_in_the_running_log_is_current(self):
+        self.prepare()
+        earlier, _ = relay._classify_run(self.files, self.current.path, self.current.received[0])
+        self.assertFalse(earlier)
+
+    def test_a_run_record_naming_the_running_run_is_current(self):
+        self.prepare()
+        earlier, _ = relay._classify_run(self.files, self.engine_log, self.waiting)
+        self.assertFalse(earlier)
+
+    def test_an_uncommitted_input_without_a_run_record_is_earlier(self):
+        self.prepare()
+        Path(self.files.run_path).unlink()
+        earlier, sent_to = relay._classify_run(self.files, self.current.path, self.waiting)
+        self.assertTrue(earlier)
+        self.assertIsNone(sent_to)
 
     def assert_ordinary_stop(self):
         with self.assertRaisesRegex(relay.EarlierRunInput, "awaits its reply from an earlier engine run") as stop:

@@ -601,13 +601,12 @@ class EarlierRunInput(Exception):
 
     def __init__(self, ended, pending_path, engine_log_path, *, settlement=None):
         self.ended = ended
-        self.settlement = settlement
         if settlement is not None:
             number, _ = settlement
             # Show generated IDs whole. Other saved text could expose an
             # account number or split the stop across lines (ADR 0028).
             generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", ended.input_id)
-            shown = ended.input_id if generated else _shown_id(ended.input_id)
+            shown = ended.input_id if generated else _shown_name(ended.input_id, preserve_order_id=False)
             super().__init__(
                 f"line {number} of .run-ended already settles input {shown}. The settlement stopped part way. "
                 "Stop for a person. See docs/manual/redelivery.md. "
@@ -751,7 +750,7 @@ def _mask_name_token(match):
     return token
 
 
-def _shown_name(name):
+def _shown_name(name, *, preserve_order_id=True):
     """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64.
 
     Only a name of the engine's own client order ID shape (_ENGINE_ORDER_ID:
@@ -759,9 +758,10 @@ def _shown_name(name):
     SHA-256; ADR 0026, point 2, "Order identity") is shown whole, since the
     owner checks the order at IBKR by it (docs/manual/redelivery.md). Every
     other name is masked, a tw- one included: digits have no case, so a
-    lowercase name can still hold an account number.
+    lowercase name can still hold an account number. A report ID is
+    never an order ID, so its settlement stop disables the exemption.
     """
-    masked = name if _ENGINE_ORDER_ID.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
+    masked = name if preserve_order_id and _ENGINE_ORDER_ID.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
     shown = json.dumps(masked)
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
 
@@ -3057,22 +3057,31 @@ def earlier_run(pending, engine_log_path):
     return _earlier_run(pending, engine_log_path, pending.load())
 
 
-def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
-    """earlier_run for waiting: an input the running log has not committed, sent to an earlier run (ADR 0027, the restart model).
+def _classify_run(pending, engine_log_path, waiting, *, owner=False):
+    """Return whether waiting belongs to an earlier run and its matching .run record if read (ADR 0027).
 
+    Only the running log and .run decide this. An interrupted report
+    settlement must stop before reading earlier reports (docs/manual/redelivery.md).
     owner reads the .run record only as the regular file inspected
     (PendingInput.run_of_for_owner; fail closed, AGENTS.md rule 5).
     """
-    if waiting is None:
-        return None
     input_id = waiting.get("id")
     if input_id in {i.id for i in read_engine_log(engine_log_path).inputs}:
-        return None
+        return False, None
     sent_to = pending.run_of_for_owner() if owner else pending.run_of()
     if sent_to is not None and sent_to["input_id"] != input_id:
         sent_to = None
-    if sent_to is not None and sent_to["run"] == run_identity(engine_log_path):
+    return sent_to is None or sent_to["run"] != run_identity(engine_log_path), sent_to
+
+
+def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
+    """earlier_run for waiting: find what the earlier run committed and released (ADR 0027, the restart model)."""
+    if waiting is None:
         return None
+    earlier, sent_to = _classify_run(pending, engine_log_path, waiting, owner=owner)
+    if not earlier:
+        return None
+    input_id = waiting.get("id")
     run = sent_to["run"] if sent_to is not None else None
     for path in _earlier_logs(pending, engine_log_path, waiting):
         for group in _committed_groups(path).groups:
