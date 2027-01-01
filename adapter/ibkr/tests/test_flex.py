@@ -1995,6 +1995,181 @@ class ReadOnceTests(ReadOnceHarness):
         self.assert_costs_set_aside(xml, "900000121:restated:1")
         self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270111")
 
+    def engine_files(self):
+        """The first run's own files, before any reading, so a subtest can start again from them (reset)."""
+        return {p.name for p in self.dir.iterdir()}
+
+    def reset(self, kept):
+        for p in self.dir.iterdir():
+            if p.name not in kept:
+                p.unlink()
+
+    def hold_cost_restatement(self):
+        """Costs read through Jan 14, then the recorded fee 900000107 restated inexactly: costs held to Jan 12
+        (docs/manual/reconciliation.md, "Coverage after a refusal")."""
+        self.assertTrue(self.read(FakeFlex()))
+        original = self.costs_ledger.read_bytes()
+        self.assert_costs_set_aside(self.restated_statement("1e-400"), "900000107", "recorded: fee -10.0 USD")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
+        return original
+
+    def read_at(self, statement, day):
+        """A reading at 21:30 New York on day (a date) of statement."""
+        at = datetime(day.year, day.month, day.day, 21, 30, tzinfo=flex.NEW_YORK).astimezone(timezone.utc)
+        return self.read(FakeFlex(statements=(statement,)), now=at)
+
+    @staticmethod
+    def with_period(xml, first, last):
+        return xml.replace(b'fromDate="20270112" toDate="20270115"',
+                           'fromDate="{}" toDate="{}"'.format(first, last).encode())
+
+    def test_a_held_cost_is_read_by_a_statement_starting_on_the_discarded_day(self):
+        # The latest permitted start after a hold is the discarded day itself (covered_to + 1).
+        original = self.hold_cost_restatement()
+        xml = self.with_period(self.restated_statement("-11"), "20270113", "20270115")
+        self.assertTrue(self.read(FakeFlex(statements=(xml,))), self.out.getvalue())
+        self.assertTrue(self.costs_ledger.read_bytes().startswith(original))
+        record, = [json.loads(x) for x in self.costs_ledger.read_bytes()[len(original):].splitlines()]
+        self.assertEqual((record["id"], record["payload"]["amount"]), ("ibkr-flex:900000107:restated:1", -11))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+
+    def test_a_statement_ending_on_the_discarded_day_records_it_and_keeps_the_day_uncovered(self):
+        original = self.hold_cost_restatement()
+        summary = (b'        <CashTransaction accountId="DU0000001" currency="USD" type="Deposits/Withdrawals" '
+                   b'dateTime="20270114" amount="2500" levelOfDetail="SUMMARY"/>\n')
+        xml = self.statement(period=("20270112", "20270113")).replace(summary, b"")
+        xml = xml.replace(b'amount="-10" transactionID', b'amount="-11" transactionID')
+        self.assertNotIn(b'dateTime="20270114', xml, "no row outside the period")
+        self.assertTrue(self.read_at(xml, date(2027, 1, 15)), self.out.getvalue())
+        record, = [json.loads(x) for x in self.costs_ledger.read_bytes()[len(original):].splitlines()]
+        self.assertEqual((record["id"], record["payload"]["amount"]), ("ibkr-flex:900000107:restated:1", -11))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112",
+                         "the statement's last day is always read again")
+        self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
+
+    def test_a_statement_reaching_the_held_day_without_the_row_advances_coverage(self):
+        # The documented S0 limit (ADR 0019, note of 2027-01-01): coverage checks the period, not the rows, so a
+        # statement reaching the held day that omits the refused row is accepted. Pinned as today's behaviour.
+        kept = self.engine_files()
+        omitted = re.sub(rb'        <CashTransaction[^\n]*transactionID="900000107"[^\n]*\n', b"",
+                         fixture("statement.xml"))
+        for name, xml in (("omitted", omitted), ("repeated value", fixture("statement.xml"))):
+            with self.subTest(name):
+                self.reset(kept)
+                self.hold_cost_restatement()
+                held = self.costs_ledger.read_bytes()
+                self.assertTrue(self.read_at(self.with_period(xml, "20270113", "20270116"), date(2027, 1, 17)),
+                                self.out.getvalue())
+                self.assertEqual(self.costs_ledger.read_bytes(), held, "nothing is written")
+                latest = flex.read_costs(str(self.costs_ledger))
+                self.assertEqual(latest["ibkr-flex:900000107"]["payload"]["amount"], -10.0, "the -10 keeps counting")
+                self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270115")
+
+    def test_a_padded_fee_refuses_the_statement_beside_a_late_deposit_in_all_three_steps(self):
+        # A whole-statement refusal keeps cash coverage and writes no transfer (docs/manual/reconciliation.md,
+        # "Amounts are kept exact"); costs and dividends hold before their own first discarded posting.
+        kept = self.engine_files()
+        deposit = (b'        <CashTransaction accountId="DU0000001" currency="USD" type="Deposits/Withdrawals" '
+                   b'dateTime="20270112;120000" amount="100" transactionID="900000140" levelOfDetail="DETAIL"/>\n'
+                   b'        <CashTransaction accountId="DU0000001" currency="USD" type="Dividends"')
+        anchor = b'        <CashTransaction accountId="DU0000001" currency="USD" type="Dividends"'
+
+        def statement(fee, dividend_day="20270113"):
+            xml = fixture("statement.xml").replace(anchor, deposit, 1)
+            xml = xml.replace(b'amount="-10" transactionID', 'amount="{}" transactionID'.format(fee).encode())
+            return xml.replace(b'type="Dividends" dateTime="20270113"',
+                               'type="Dividends" dateTime="{}"'.format(dividend_day).encode())
+
+        def read(xml):
+            return flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(self.ledger),
+                                  get=FakeFlex(statements=(xml,)), sleep=lambda s: None,
+                                  now=lambda: datetime(2027, 1, 16, 2, 30, tzinfo=timezone.utc), err=self.out,
+                                  dividends=True)
+
+        dividends_file = self.dir / flex.DIVIDENDS_NAME
+        with self.subTest("control: the unpadded fee records the deposit"):
+            self.assertTrue(read(fixture("statement.xml")), self.out.getvalue())
+            self.assertEqual(self.coverage()["covered_to"], "20270114")
+            self.assertTrue(read(statement("-11")), self.out.getvalue())
+            self.assertIn("ibkr-flex:900000140", [r["id"] for r in self.records()])
+        for name, dividend_day, dividends_to in (("no dividend pending", "20270113", "20270114"),
+                                                 ("a changed recorded dividend", "20270111", "20270110")):
+            with self.subTest(name):
+                self.reset(kept)
+                self.assertTrue(read(fixture("statement.xml")), self.out.getvalue())
+                cash = self.ledger.read_bytes()
+                cash_coverage = Path(str(self.ledger) + flex.COVERAGE_SUFFIX).read_bytes()
+                costs, dividends = self.costs_ledger.read_bytes(), dividends_file.read_bytes()
+                self.assertFalse(read(statement("-11 ", dividend_day)))
+                self.assertEqual(self.status()["state"], "set-aside")
+                self.assertIn("900000107", self.status()["reason"])
+                self.assertEqual(self.ledger.read_bytes(), cash, "no transfer is written")
+                self.assertEqual(Path(str(self.ledger) + flex.COVERAGE_SUFFIX).read_bytes(), cash_coverage)
+                self.assertEqual((self.costs_ledger.read_bytes(), dividends_file.read_bytes()), (costs, dividends))
+                self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
+                self.assertEqual(self.coverage(dividends_file)["covered_to"], dividends_to)
+
+    # A cost record whose transaction ID contains "restated" is one the engine's FlexCostID split can refuse, first
+    # record or correction, so the reader refuses every new cost ID containing it before writing (ADR 0019, note
+    # of 2027-01-01; docs/manual/reconciliation.md, "A transaction ID holding `:restated:`").
+    def test_a_cost_id_holding_restated_is_refused_before_writing(self):
+        kept = self.engine_files()
+
+        def read(xml):
+            return flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(self.ledger),
+                                  get=FakeFlex(statements=(xml,)), sleep=lambda s: None,
+                                  now=lambda: datetime(2027, 1, 16, 2, 30, tzinfo=timezone.utc), err=self.out,
+                                  dividends=True)
+
+        def seeded(ident):
+            """Costs read through Jan 14, with a first record of ident (-2 on Jan 13) already in the ledger."""
+            self.assertTrue(read(fixture("statement.xml")), self.out.getvalue())
+            if ident is not None:
+                with open(self.costs_ledger, "a") as ledger:
+                    ledger.write(flex._line({
+                        "id": "ibkr-flex:" + ident, "type": "account.cost", "schema_version": 1,
+                        "event_time": "2027-01-13T05:00:00Z", "source": "ibkr-flex",
+                        "payload": {"kind": "fee", "amount": -2.0, "currency": "USD",
+                                    "as_of": "2027-01-13T05:00:00Z", "transaction_id": ident}}))
+            self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+
+        def assert_refused(xml, ident):
+            before = self.costs_ledger.read_bytes()
+            self.assertFalse(read(xml))
+            status = self.costs_status()
+            self.assertEqual(status["state"], "set-aside")
+            self.assertIn(ident, status["reason"])
+            self.assertIn("restated", status["reason"])
+            self.assertEqual(self.costs_ledger.read_bytes(), before, "nothing is written")
+            self.assertEqual(self.status()["state"], "read", "cash proceeds")
+            self.assertEqual(json.loads(Path(str(self.dir / flex.DIVIDENDS_NAME) + flex.STATUS_SUFFIX)
+                                        .read_text())["state"], "read", "dividends proceed")
+            self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
+            self.assertFalse(read(self.empty_statement("20270114", "20270116")))
+            self.assertEqual(self.costs_status()["state"], "coverage-gap")
+            self.assertIn("20270113", self.costs_status()["reason"])
+
+        for name, ident, amount in (("a new restated:7", "restated:7", "-2"), ("a new bare restated", "restated", "-2"),
+                                    ("a new T:restated", "900000120:restated", "-2"),
+                                    ("a new unrestated", "unrestated", "-2"),
+                                    ("a new zero restated:7", "restated:7", "0")):
+            with self.subTest(name):
+                self.reset(kept)
+                seeded(None)
+                assert_refused(self.statement((ident, "20270113", amount, "USD", "Other Fees")), ident)
+        for ident in ("restated", "900000120:restated"):
+            with self.subTest("an unchanged recorded {} line still reads".format(ident)):
+                self.reset(kept)
+                seeded(ident)
+                before = self.costs_ledger.read_bytes()
+                self.assertIn("ibkr-flex:" + ident, flex.read_costs(str(self.costs_ledger)))
+                self.assertTrue(read(self.statement((ident, "20270113", "-2", "USD", "Other Fees"))),
+                                self.out.getvalue())
+                self.assertEqual(self.costs_status()["state"], "read")
+                self.assertEqual(self.costs_ledger.read_bytes(), before)
+            with self.subTest("a restatement of a recorded {} line".format(ident)):
+                assert_refused(self.statement((ident, "20270113", "-3", "USD", "Other Fees")), ident)
+
     def test_a_late_cost_discarded_with_a_refusal_must_be_reread(self):
         self.assertTrue(self.read(FakeFlex()))
         xml = self.statement(("900000120", "20270112", "-2", "USD", "Other Fees"))
@@ -3676,6 +3851,100 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
         self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113", "the dividend is read again")
         self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
+
+    def seed_dividends(self):
+        """Dividends read through Jan 14 with 900000301 recorded; returns the file's bytes."""
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))), self.out.getvalue())
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
+        return self.dividends_file.read_bytes()
+
+    def assert_dividends_held(self, xml, covered_to, gap_from, *said):
+        """A reading of xml sets the dividends aside alone, holds them to covered_to, and a following window from
+        gap_from is a coverage gap."""
+        self.assert_dividends_alone_set_aside(xml, *said)
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], covered_to)
+        self.assertFalse(self.read_dividends(self.empty_statement(gap_from, "20270116")))
+        self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+
+    def test_a_reserved_dividend_or_withholding_id_alone_holds_dividend_coverage_back(self):
+        kept = {p.name for p in self.dir.iterdir()}
+        for ibkr_type, amount in (("Dividends", "12.00"), ("Withholding Tax", "-1.80")):
+            with self.subTest(ibkr_type):
+                for p in self.dir.iterdir():
+                    if p.name not in kept:
+                        p.unlink()
+                self.seed_dividends()
+                self.assert_dividends_held(self.with_dividends(
+                    ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+                    ("900000310:restated:1", ibkr_type, "20270114", amount, "SPY")), "20270113", "20270115",
+                    "900000310:restated:1")
+
+    def test_a_new_zero_row_is_skipped_in_each_ledger_and_validated_when_it_becomes_nonzero(self):
+        # A new row of amount 0 with an ordinary ID (and a symbol) records nothing (ADR 0019, amended 2026-12-12);
+        # the same ID stated nonzero later is a new pending row, checked and held like any other.
+        self.assertTrue(self.read_dividends(fixture("statement.xml")), self.out.getvalue())
+        costs = self.dir / flex.COSTS_NAME
+        kept = (costs.read_bytes(), self.dividends_file.read_bytes())
+
+        def statement(cost, dividend, tax):
+            return self.with_dividends(("900000103", "Dividends", "20270113", "12.34", "SPY"),
+                                       ("900000320", "Other Fees", "20270113", cost, ""),
+                                       ("900000321", "Dividends", "20270113", dividend, "SPY"),
+                                       ("900000322", "Withholding Tax", "20270113", tax, "SPY"))
+
+        zero = statement("0", "0", "0").replace(b'toDate="20270115"', b'toDate="20270116"')
+        self.assertTrue(self.read_dividends(zero, now=datetime(2027, 1, 17, 2, 30, tzinfo=timezone.utc)),
+                        self.out.getvalue())
+        self.assertEqual((costs.read_bytes(), self.dividends_file.read_bytes()), kept, "nothing is written")
+        for ledger in (costs, self.dividends_file):
+            self.assertEqual(self.coverage(ledger)["covered_to"], "20270115", "and coverage advances")
+        self.assertFalse(self.read_dividends(statement("1e-400", "1e-400", "1e-400")))
+        self.assertEqual((self.costs_status_at(costs)["state"], self.dividends_status()["state"]),
+                         ("set-aside", "set-aside"))
+        self.assertEqual((costs.read_bytes(), self.dividends_file.read_bytes()), kept)
+        for ledger in (costs, self.dividends_file):
+            self.assertEqual(self.coverage(ledger)["covered_to"], "20270112", "held before the row's day")
+        self.assertTrue(self.read_dividends(statement("-2", "5.00", "-0.75")), self.out.getvalue())
+        ids = [json.loads(x)["id"] for x in costs.read_text().splitlines()]
+        ids += [r["id"] for r in self.dividends()]
+        for ident in ("900000320", "900000321", "900000322"):
+            self.assertIn("ibkr-flex:" + ident, ids, "written as the first record, with no revision suffix")
+        self.assertFalse(any(":restated:" in i for i in ids))
+
+    @staticmethod
+    def costs_status_at(costs):
+        return json.loads(Path(str(costs) + flex.STATUS_SUFFIX).read_text())
+
+    # A dividend always names its security, so a new one with no symbol is refused whatever its amount, checked
+    # before the zero and pre-approval skips (ADR 0019, note of 2027-01-01; docs/manual/reconciliation.md).
+    def test_a_new_dividend_with_no_symbol_is_refused_whatever_its_amount(self):
+        kept_files = {p.name for p in self.dir.iterdir()}
+        recorded = ("900000301", "Dividends", "20270113", "100.00", "SPY")
+        cases = (
+            ("zero dividend", [("900000309", "Dividends", "20270114", "0", "")], "20270113", "20270115"),
+            ("zero payment in lieu", [("900000309", "Payment In Lieu Of Dividends", "20270114", "0", "")],
+             "20270113", "20270115"),
+            ("zero dividend beside an exact withholding with no symbol",
+             [("900000309", "Dividends", "20270114", "0", ""),
+              ("900000305", "Withholding Tax", "20270114", "-0.40", "")], "20270113", "20270115"),
+            ("pre-approval dividend beside an exact withholding with no symbol",
+             [("900000306", "Dividends", "20270111", "5.00", ""),
+              ("900000305", "Withholding Tax", "20270113", "-0.40", "")], "20270110", "20270112"),
+        )
+        for name, rows, covered_to, gap_from in cases:
+            with self.subTest(name):
+                for p in self.dir.iterdir():
+                    if p.name not in kept_files:
+                        p.unlink()
+                self.seed_dividends()
+                self.out.seek(0)
+                self.out.truncate(0)
+                self.assert_dividends_held(self.with_dividends(recorded, *rows), covered_to, gap_from,
+                                           rows[0][0], "names no symbol")
+                self.assertNotIn("unattributed", self.dividends_status())
+                self.assertNotIn("withholding 900000305 names no symbol", self.out.getvalue(),
+                                 "the withholding is not reported unattributed: the dividends batch is refused")
 
     def test_the_cli_switch_is_off_unless_asked_for(self):
         from cli import _parser as parser

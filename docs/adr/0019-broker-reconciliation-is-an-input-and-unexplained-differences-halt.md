@@ -2026,8 +2026,14 @@ holds coverage back for the affected costs or dividends ledger, including
 withholding tax. This includes a coverage gap, a malformed statement
 period and a refusal while validating a pending posting for an inexact
 amount, a reserved transaction ID or a missing required symbol. A new
-withholding without a symbol remains unattributed only if its amount
-is exact. A malformed amount still refuses the whole statement.
+cost whose transaction ID contains `restated` is checked before a new row
+of amount 0 is skipped, and a new dividend with no symbol before both that
+skip and the skip of a row dated before the approval day. Each is refused
+whatever its amount. The costs rule is wider than the engine's
+`FlexCostID` split so that no new cost record, first or corrected, can be
+one the engine refuses; recorded lines are read as before. A new
+withholding without a symbol remains unattributed only if its amount is
+exact. A malformed amount still refuses the whole statement.
 
 Each affected ledger keeps the earlier of its previous `covered_to` and
 the day before its earliest discarded posting, by New York date. This
