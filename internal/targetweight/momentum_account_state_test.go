@@ -431,17 +431,22 @@ func TestMomentumOpeningUnreadableInstrument(t *testing.T) {
 			in.Payload = bytes.Replace(in.Payload, []byte(`"instrument_id":"ABC"`), []byte(`"instrument_id":`+tc.raw), 1)
 			in.PayloadHash = event.HashPayload(in.Payload)
 			var result StateResult
+			var built event.AccountStatePayload
+			var buildErr error
+			calls := 0
 			build := w.build
 			w.build = func(r StateResult) (event.AccountStatePayload, error) {
+				calls++
 				result = r
-				return build(r)
+				built, buildErr = build(r)
+				return built, buildErr
 			}
 			out, err := rec.Apply(t.Context(), in)
 			if result.ApprovalDisposition != "accepted" || result.Err != nil || !h.approved {
 				t.Fatalf("unexpected disposition %q or handler result %v", result.ApprovalDisposition, result.Err)
 			}
-			if s, err := w.build(result); err == nil || err.Error() != reason || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
-				t.Fatalf("builder returned state or missed refusal %q: %v", reason, err)
+			if calls != 1 || buildErr == nil || buildErr.Error() != reason || !reflect.DeepEqual(built, event.AccountStatePayload{}) {
+				t.Fatalf("recorder's build (%d calls) returned state or missed refusal %q: %v", calls, reason, buildErr)
 			}
 			if len(out) != 0 || err == nil || !strings.Contains(err.Error(), "build account state") || !strings.Contains(err.Error(), reason) {
 				t.Fatalf("want build refusal %q, got %d decisions and %v", reason, len(out), err)
