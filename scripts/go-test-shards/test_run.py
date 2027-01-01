@@ -679,7 +679,7 @@ class MainTest(unittest.TestCase):
     def assert_warned(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, before +
-                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
+                         f"warning: shard {shard} took {minutes}m (warn above 10m, fail above 12m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertIn("engine.go:1.1,2.2 1 1", self.profile.read_text())
         self.assertTrue((self.dir / f"engine-{shard}.json").exists())
@@ -687,49 +687,49 @@ class MainTest(unittest.TestCase):
     def assert_failed_budget(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, before +
-                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
+                         f"FAIL: shard {shard} took {minutes}m (warn above 10m, fail above 12m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertFalse(self.profile.exists())
         self.assertFalse((self.dir / f"engine-{shard}.json").exists())
 
-    def test_shard_budget_excludes_listing_and_allows_exactly_twelve_minutes(self):
-        result = self.timed_run(1, 720)
+    def test_shard_budget_excludes_listing_and_allows_exactly_ten_minutes(self):
+        result = self.timed_run(1, 600)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertTrue((self.dir / "engine-1.json").exists())
 
-    def test_shard_between_twelve_and_fourteen_minutes_warns_and_keeps_its_artifacts(self):
-        self.assert_warned(self.timed_run(2, 754), 2, "12.6")
+    def test_shard_between_ten_and_twelve_minutes_warns_and_keeps_its_artifacts(self):
+        self.assert_warned(self.timed_run(2, 634), 2, "10.6")
 
     def test_actions_annotates_a_slow_shard_as_a_warning(self):
-        result = self.timed_run(2, 754, GITHUB_ACTIONS="true")
-        self.assert_warned(result, 2, "12.6")
+        result = self.timed_run(2, 634, GITHUB_ACTIONS="true")
+        self.assert_warned(result, 2, "10.6")
         self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("::")],
                          ["::warning::" + result.stderr.removeprefix("warning: ").rstrip()])
 
     def test_actions_annotates_a_budget_failure_as_an_error(self):
-        result = self.timed_run(2, 960.1, GITHUB_ACTIONS="true")
-        self.assert_failed_budget(result, 2, "16.1")
+        result = self.timed_run(2, 840.1, GITHUB_ACTIONS="true")
+        self.assert_failed_budget(result, 2, "14.1")
         self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("::")],
                          ["::error::" + result.stderr.removeprefix("FAIL: ").rstrip()])
 
     def test_no_budget_annotation_off_actions(self):
-        result = self.timed_run(2, 754)
-        self.assert_warned(result, 2, "12.6")
+        result = self.timed_run(2, 634)
+        self.assert_warned(result, 2, "10.6")
         self.assertNotIn("::", result.stdout)
 
     def test_budget_messages_append_to_the_step_summary(self):
         summary = self.dir / "summary.md"
         summary.write_text("Earlier step output\n")
-        warning = self.timed_run(2, 754, GITHUB_STEP_SUMMARY=str(summary))
+        warning = self.timed_run(2, 634, GITHUB_STEP_SUMMARY=str(summary))
         self.assertNotIn("::", warning.stdout)
-        failure = self.timed_run(1, 900, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(summary))
+        failure = self.timed_run(1, 780, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(summary))
         self.assertEqual(summary.read_text(), f"Earlier step output\n- {warning.stderr}- {failure.stderr}")
 
     def test_unwritable_step_summary_keeps_the_shard_passing(self):
-        result = self.timed_run(2, 754, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(self.dir))
+        result = self.timed_run(2, 634, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(self.dir))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("::warning::shard 2 took 12.6m", result.stdout)
+        self.assertIn("::warning::shard 2 took 10.6m", result.stdout)
         self.assertIn("cannot append to GITHUB_STEP_SUMMARY", result.stderr)
 
     def test_budget_annotation_escapes_workflow_command_data(self):
@@ -739,13 +739,13 @@ class MainTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), "::warning::100%25%0D%0A::error::text\n")
 
     def test_shard_warning_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
-        self.assert_warned(self.timed_run(1, 720.1), 1, "12.1")
+        self.assert_warned(self.timed_run(1, 600.1), 1, "10.1")
 
-    def test_shard_of_exactly_fourteen_minutes_only_warns(self):
-        self.assert_warned(self.timed_run(1, 840), 1, "14.0")
+    def test_shard_of_exactly_twelve_minutes_only_warns(self):
+        self.assert_warned(self.timed_run(1, 720), 1, "12.0")
 
-    def test_shard_over_fourteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
-        for seconds, minutes in [(840.1, "14.1"), (900, "15.0"), (960, "16.0"), (960.1, "16.1"), (1000, "16.7")]:
+    def test_shard_over_twelve_minutes_fails_with_rebalance_message_and_no_artifacts(self):
+        for seconds, minutes in [(720.1, "12.1"), (780, "13.0"), (840, "14.0"), (840.1, "14.1"), (880, "14.7")]:
             with self.subTest(seconds=seconds):
                 self.assert_failed_budget(self.timed_run(2, seconds), 2, minutes)
 
@@ -753,9 +753,9 @@ class MainTest(unittest.TestCase):
         empty = self.dir / "empty-times.json"
         empty.write_text("{}")
         missing = "go-test-shards: warning: missing timings for TestA, TestB, TestC\n"
-        self.assert_warned(self.timed_run(1, 800, times=empty), 1, "13.4", missing)
-        self.assert_failed_budget(self.timed_run(2, 1020, times=empty), 2, "17.0", missing)
-        self.assert_failed_budget(self.timed_run(2, 1020), 2, "17.0")
+        self.assert_warned(self.timed_run(1, 680, times=empty), 1, "11.4", missing)
+        self.assert_failed_budget(self.timed_run(2, 900, times=empty), 2, "15.0", missing)
+        self.assert_failed_budget(self.timed_run(2, 900), 2, "15.0")
 
     def test_rest_has_no_shard_budget(self):
         result = self.timed_run("rest", 900)
