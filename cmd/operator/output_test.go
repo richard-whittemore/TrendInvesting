@@ -48,8 +48,6 @@ func TestOperatorMasksStderr(t *testing.T) {
 	}{
 		{"mismatched account", []string{"acknowledge", "-account", "DU0000001", "-alert", "recon@DU0000002", "-inbox", dir, "-by", "owner"},
 			`-account "<account …01>" is not the account the alert key ends with "<account …02>"`},
-		{"lower-case mismatched account", []string{"acknowledge", "-account", "du0000001", "-alert", "recon@du0000002", "-inbox", dir, "-by", "owner"},
-			`-account "<account …01>" is not the account the alert key ends with "<account …02>"`},
 		{"missing log", []string{"approve", "-account", "DU0000001", "-log", filepath.Join(dir, "runDU0000002.log"), "-out", filepath.Join(dir, "approval.json"), "-by", "owner"},
 			"run<account …02>.log"},
 	} {

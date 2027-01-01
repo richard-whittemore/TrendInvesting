@@ -976,7 +976,8 @@ replace JSON `account_id` values with `<account>`. Elsewhere they show only
 the last two characters of an IBKR account number, as in `<account …01>`:
 every number written as a whole word, and, inside a longer word such as a
 file name, only a `DU` or `DF` account run or a `U` followed by seven or more
-digits. Letters are read in either case, so `du0000001` is masked too. Other
+digits. Only upper-case letters are read, so a lower-case hash such as a
+sha256 digest prints whole. Other
 account shapes inside a longer word stay visible. The inbox files, private
 refusal notes and durable log retain full identifiers.
 

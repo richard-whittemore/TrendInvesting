@@ -916,8 +916,8 @@ an escape such as `\n` in a reason a handler quoted, and every `account_id` valu
 (`docs/live-trading/lessons-2026-10.md`, L12). Inside a longer word, such as
 a copied log's file name, it masks only the two shapes the
 [operator tool](operator.md#checking-the-switch) does, a `DU` or `DF`
-account run and a `U` followed by seven or more digits, with letters read
-in either case: `boost/runDU0000001.log` prints as
+account run and a `U` followed by seven or more digits, in upper case only:
+`boost/runDU0000001.log` prints as
 `boost/run<account …01>.log`. Any other account shape inside a longer word
 stays visible, so check file names before sharing a report. The copied
 logs themselves still hold the IDs: keep them out of the repository, issues

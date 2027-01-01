@@ -434,7 +434,8 @@ account's sale back to 98%.
    digits, or `DU` or `DF` and five or more letters and digits, at least
    one a digit), and a `U` followed by seven or more digits. Any other
    account shape inside a longer word stays visible. Letters are read in
-   either case, so `du0000001` is masked like `DU0000001`. The inbox file
+   upper case only, so a lower-case hash such as a sha256 digest prints
+   whole. The inbox file
    and durable log keep the full ID. The engine reads the file only before
    its next input from the adapter.
 2. **Journalled.** Look for the same masked ID and the input sequence in
