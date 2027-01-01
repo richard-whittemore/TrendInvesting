@@ -1645,8 +1645,9 @@ class AdapterLoop:
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
         # Before any cleanup: judge the pending input and every outbox entry
-        # saved before this turn by the start scan's rules, except the zero
-        # rule, and stop for a person on a refusal with the pending input,
+        # saved before this turn by the start scan's per-entry margin checks,
+        # except the zero rule (the start scan's own pending-file checks run
+        # only at startup), and stop for a person on a refusal with the pending input,
         # outbox and the other saved evidence untouched; run() then ends an
         # open incomplete-read episode, as at every stop for a person
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
