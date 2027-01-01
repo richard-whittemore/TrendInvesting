@@ -441,16 +441,13 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 						}
 						check(t, err, in.Sequence == 2)
 					}
-					c, committed := r.Committed("evt-1")
-					keep := stamp && !writer
-					if committed != keep || keep && len(c.Decisions) != 1 {
-						t.Fatalf("commit=%+v, %t", c, committed)
+					// The refusal's own message was never read, so it may
+					// be empty: even a bad stamp's prefix is not kept
+					// (ADR 0027 §§4, 6).
+					if c, committed := r.Committed("evt-1"); committed || r.Len() != 0 {
+						t.Fatalf("commit=%+v, %t, records=%d", c, committed, r.Len())
 					}
-					if keep {
-						assertEntries(t, recoverLog(t, d.durable).Entries, r.Entries())
-					} else {
-						assertEntries(t, recoverLog(t, d.durable).Entries, nil)
-					}
+					assertEntries(t, recoverLog(t, d.durable).Entries, nil)
 				})
 				t.Run(name+"/resume", func(t *testing.T) {
 					d := &disk{}

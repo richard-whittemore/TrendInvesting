@@ -382,6 +382,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// Resume commits it stops replay for a person (ADR 0027 §6).
 	if r.staged != nil {
 		r.failed = &ResumeDivergenceError{Input: r.staged[0].Envelope.ID, Reason: fmt.Sprintf("Apply was called again, for event %s, before the group was committed", input.ID)}
+		r.report.recording = r.failed
 		return nil, r.failed
 	}
 	if r.handler == nil {
@@ -411,6 +412,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// Reentry during inspection clears expected. Remember failed methods
 	// so the outer handler's error cannot invoke them again (ADR 0027 §6).
 	resuming := r.expected != nil
+	refused := applyErr != nil
 	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, resuming)
 	if resuming && invalid != nil {
 		r.report.panicked = walk.met
@@ -437,10 +439,17 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 			}
 		}
 	}
-	// Replace the empty refusal before even the emission limit can keep
-	// it. Reading the failure must never call Error again (ADR 0027 §6).
-	if !resuming && walk.emptyRoot {
+	// Replace the empty refusal before even the emission limit or a
+	// divergence can keep it, live or on resume. Reading the failure must
+	// never call Error again (ADR 0027 §6).
+	if walk.emptyRoot {
 		applyErr = fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID)
+	}
+	// A cause that failed inspection left the refusal's own reason
+	// unread, so it may be empty too (ADR 0027 §§4, 6).
+	unread := refused && walk.met && walk.text == "" && !walk.emptyRoot
+	if !resuming && unread {
+		applyErr = fmt.Errorf("journal: event %s was refused, but its reason could not be inspected, so the refusal cannot be recorded", input.ID)
 	}
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
@@ -473,8 +482,9 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	}
 	// An empty refusal would be answered as a success. Stop before
 	// keeping even a failed stamp's prefix in memory or in the log,
-	// regardless of other inspection failures (ADR 0027 §§4, 6).
-	if !resuming && walk.emptyRoot {
+	// regardless of other inspection failures. So does a refusal whose
+	// reason inspection could not read (ADR 0027 §§4, 6).
+	if !resuming && (walk.emptyRoot || unread) {
 		r.failed = errors.Join(stampErr, invalid, applyErr)
 		return nil, r.failed
 	}

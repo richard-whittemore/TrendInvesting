@@ -153,3 +153,27 @@ func TestResumeKeepsHandlerReentryWhenOuterErrorPanics(t *testing.T) {
 		t.Fatalf("want both diagnostics once, got %q", msg)
 	}
 }
+
+// An outer error that applies an input while a group is staged, and then
+// panics, must not lose the report of that Apply when resume rebuilds its
+// failure from the diagnostics (ADR 0027 §6).
+func TestResumeKeepsStagedReentryWhenOuterErrorPanics(t *testing.T) {
+	inner, recovery := matchingLog(t, errors.New("synthetic refusal"))
+	var r *journal.Recorder
+	outer := &reenteringPanicError{enter: func() { _, _ = r.Apply(context.Background(), testEnvelope(2)) }}
+	d := &disk{}
+	r = durableRecorder(t, inner, d)
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, _ = r.Apply(ctx, in)
+		return nil, outer
+	})
+	before := len(d.calls)
+	err := journal.Resume(t.Context(), through, r, recovery)
+	if err == nil || !r.Failed() || len(d.calls) != before || r.Len() != 0 {
+		t.Fatalf("resume did not stop before writing: %v", err)
+	}
+	msg := err.Error()
+	if outer.calls != 1 || strings.Count(msg, "before the group was committed") != 1 || strings.Count(msg, "Error() panicked") != 1 {
+		t.Fatalf("want one call and both diagnostics once, got calls=%d err=%q", outer.calls, msg)
+	}
+}

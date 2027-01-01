@@ -3,6 +3,7 @@ package journal_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -160,5 +161,94 @@ func TestLiveEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// namedWrap states a reason of its own over a cause.
+type namedWrap struct{ cause error }
+
+func (namedWrap) Error() string   { return "named refusal" }
+func (e namedWrap) Unwrap() error { return e.cause }
+
+// A cause that fails inspection leaves the refusal's own reason unread.
+// Without it the refusal may be empty, so even a bad stamp's valid prefix
+// is not kept (ADR 0027 §§4, 6).
+func TestLiveUnreadRefusalPreventsStampPrefixCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		refusal    error
+		diagnostic string
+	}{
+		{"empty over invalid journal match", emptyRefusal{nilStopMatch{}}, "matches a journal error but supplies none"},
+		{"named over invalid journal match", namedWrap{nilStopMatch{}}, "matches a journal error but supplies none"},
+		{"empty over causeless log read", emptyRefusal{emptyRefusal{&journal.LogReadError{}}}, "LogReadError with nil cause"},
+	} {
+		for _, writer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/writer=%t", tc.name, writer), func(t *testing.T) {
+				d := &disk{}
+				r := recorderForMode(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					return invalidGroup(1), tc.refusal
+				}), d, writer)
+				before := len(d.calls)
+				out, err := r.Apply(t.Context(), testEnvelope(1))
+				_, ok := r.Committed(testEnvelope(1).ID)
+				if err == nil || !strings.Contains(err.Error(), "cannot be recorded") || !strings.Contains(err.Error(), "emission 1") ||
+					!strings.Contains(err.Error(), tc.diagnostic) || !r.Failed() || ok || r.Len() != 0 || len(out) != 0 || len(d.calls) != before {
+					t.Fatalf("error=%v committed=%t records=%d released=%d log calls=%d", err, ok, r.Len(), len(out), len(d.calls)-before)
+				}
+			})
+		}
+	}
+}
+
+// On resume too, an empty refusal is read once. The stamp, ceiling and
+// divergence diagnostics still reach the person, directly and through the
+// replay engine's wrapper (ADR 0027 §6).
+func TestResumeEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		decisions  []event.Envelope
+		diagnostic string
+	}{
+		{"stamp", invalidGroup(1), "emission 1"},
+		{"ceiling", make([]event.Envelope, journal.MaxEmissionsPerInput+1), "more than"},
+		{"divergence", []event.Envelope{decisionFor(1, 0)}, "beyond what the log records"},
+	} {
+		for _, path := range []string{"direct", "engine"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				cause := &emptyOnceError{}
+				d := &disk{}
+				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					return tc.decisions, cause
+				}), d)
+				var through replay.Handler = r
+				if path == "engine" {
+					engine, err := replay.New(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					through = engine
+				}
+				before := len(d.calls)
+				var err error
+				func() {
+					defer func() {
+						if p := recover(); p != nil {
+							t.Fatalf("resume called Error again: %v", p)
+						}
+					}()
+					err = journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+				}()
+				if err == nil || !r.Failed() || len(d.calls) != before || r.Len() != 0 {
+					t.Fatalf("resume did not stop before writing: %v", err)
+				}
+				for _, got := range []error{err, func() error { _, e := r.Apply(t.Context(), testEnvelope(2)); return e }()} {
+					msg := got.Error()
+					if !strings.Contains(msg, "without a reason") || !strings.Contains(msg, tc.diagnostic) || errors.Is(got, cause) || cause.calls != 1 {
+						t.Fatalf("got %q after %d calls to Error", msg, cause.calls)
+					}
+				}
+			})
+		}
 	}
 }

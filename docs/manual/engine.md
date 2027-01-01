@@ -1919,15 +1919,21 @@ message from the live handler's error, the recorder adds no entries to
 the journal, the durable log or the committed index. This holds even if
 the error wraps a `LogReadError` with no cause, its own `As` method
 returns an invalid match, or a decision fails to stamp. An empty
-message in the index would answer a repeated input as a success.
-The recorder reports the missing reason without calling the handler's
-`Error()` again when someone reads the failure or retries the input.
+message in the index would answer a repeated input as a success. The
+same holds when inspection never reads the error's own message because
+a method of one of its causes panicked, failed to unwrap or returned an
+invalid match: that message may be empty too. The recorder reports the
+missing reason without calling the handler's `Error()` again when
+someone reads the failure or retries the input, and so does resume,
+even when the group also diverges, a decision fails to stamp or the
+handler decides too many.
 
 If a decision fails to stamp during live recording without account-state
 checks, the plain durable recorder normally commits the input and the
 valid decisions before the bad stamp as evidence only (ADR 0027).
-An empty refusal or a second `Apply` during the handler or its error
-inspection prevents that append. A partial commit does not permit a resume.
+An empty refusal, one whose message inspection could not read, or a
+second `Apply` during the handler or its error inspection prevents that
+append. A partial commit does not permit a resume.
 
 With account-state checks enabled, the recorder checks every stamped
 envelope in order, including any output from the opening configuration.

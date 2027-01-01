@@ -166,6 +166,10 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		walk.diagnostics = slices.Clip(report.diagnostics)
 	}
 	handler, failures, problem := walk.inspectApplyError(in, applyErr)
+	// An Apply made while the outer error was inspected reports here
+	// only. Keep it even if that error then panics (ADR 0027 §6).
+	reentry := r.report.recording
+	r.report = resumeReport{}
 	// Even if another Apply has already stopped the recorder, joining
 	// the original refusal would call Error again when the person reads
 	// the report. Keep the captured message instead (ADR 0027 §6).
@@ -264,7 +268,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	// the first difference and the diagnostics (ADR 0027 §6, ADR 0030 §3,
 	// docs/manual/engine.md, "Apply error inspection").
 	if report.panicked || walk.met {
-		r.failed = errors.Join(report.divergence, missing, report.recording, report.diagnostics.include(&walk))
+		r.failed = errors.Join(report.divergence, missing, report.recording, reentry, report.diagnostics.include(&walk))
 		return r.failed
 	}
 	recorder := errorWalk{target: report.divergence, allowance: resumeWrapperAllowance}
