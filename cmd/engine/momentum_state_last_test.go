@@ -89,14 +89,12 @@ type momentumLaterPlan struct {
 func TestMomentumStateLast(t *testing.T) {
 	for _, kind := range []string{"quiet", "second_bar", "stale_mark", "status", "retire"} {
 		for _, path := range []string{"live", "resume_redeliver"} {
-			name := kind
+			name := kind + "/" + path
 			switch {
 			case kind == "status" || kind == "retire":
 				name = "plain/" + path + "/" + kind
 			case kind != "quiet":
 				name = "unmarked/" + path + "/" + kind
-			case path == "resume_redeliver":
-				continue
 			}
 			t.Run(name, func(t *testing.T) {
 				f := dryMomentumOpening(t, false)
@@ -174,6 +172,13 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 			}
 			send(p.requests[len(p.requests)-1], "")
 			got := q.check(t, p.inputs)
+			// Once the successor is committed, the quiet mark is stale.
+			// Its old ID must still return its original reply (ADR 0027 §4).
+			if repeat && target.sent.Type == event.MarkRecordedEventType && p.reason == "" {
+				if !bytes.Equal(first, send(target, "")) || !bytes.Equal(q.check(t, p.inputs), got) {
+					t.Fatal("redelivering the older mark changed the reply or log")
+				}
+			}
 			if resume && !bytes.Equal(got, whole) {
 				t.Fatal("resume changed continuation")
 			}
@@ -308,8 +313,9 @@ func (p *momentumLaterPlan) directLater(t *testing.T, o options, q *momentumLate
 	defer guard.close()
 	decide := newDecider(guard, engine, rec, c.strategyVersion, c.configurationHash, nil)
 	drive(q, func(req replyRequest, reason string) []byte {
+		before, _ := engine.Next()
 		reply, cause := decide(t.Context(), req.sent)
-		if next, ok := engine.Next(); !ok || next != req.at+1 || rec.Failed() || guard.failure() != nil {
+		if next, ok := engine.Next(); !ok || next != max(before, req.at+1) || rec.Failed() || guard.failure() != nil {
 			t.Fatalf("%s next=%d failed=%t: %v", req.sent.ID, next, rec.Failed(), cause)
 		}
 		if cause != nil {
