@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -52,6 +53,41 @@ type CostPayload struct {
 	// the reader's key, and the key a commission is matched to a journalled
 	// fill by when the broker's ID is that fill's execution ID.
 	TransactionID string `json:"transaction_id"`
+}
+
+// UnmarshalJSON decodes the cost and requires its amount to be stated as
+// the exact decimal it decodes to (checkJSONDecimal): one left out, null or
+// underflowing would read as 0, which on a restatement reverses the cost
+// unsaid, and a rounded decimal to another amount (ADR 0019, "Quantities and
+// unexplained cash residuals both have zero tolerance"). The costs ledger
+// line and the recorded account.cost journalled from it are read by this one
+// rule (ADR 0019, amended 2026-12-04, "the costs the Flex reader records
+// explain cash").
+func (p *CostPayload) UnmarshalJSON(raw []byte) error {
+	type plain CostPayload
+	var stated struct {
+		plain
+		Amount json.RawMessage `json:"amount"`
+	}
+	if err := json.Unmarshal(raw, &stated); err != nil {
+		return err
+	}
+	if len(stated.Amount) == 0 || string(stated.Amount) == "null" {
+		return errors.New("cost payload states no amount")
+	}
+	if len(stated.Amount) > maxJSONDecimalLength {
+		return fmt.Errorf("cost amount %w", errDecimalLength)
+	}
+	var amount float64
+	if err := json.Unmarshal(stated.Amount, &amount); err != nil {
+		return fmt.Errorf("cost amount: %w", err)
+	}
+	if err := checkJSONDecimal(stated.Amount, amount); err != nil {
+		return fmt.Errorf("cost amount %s %w", stated.Amount, err)
+	}
+	*p = CostPayload(stated.plain)
+	p.Amount = amount
+	return nil
 }
 
 // ValidateSchema checks the cost at the version it arrived at.
@@ -106,9 +142,11 @@ const (
 )
 
 // flexRecordRevision binds a cost or dividend record to the whole transaction
-// ID before reading its optional restatement (ADR 0019, "signed Flex dividend
-// postings"). Only a mark entirely inside the transaction ID is reserved,
-// so the ID may start with "restated:" or end in ":restated".
+// ID before reading its optional restatement: a cost record's ID as ADR 0019,
+// amended 2026-12-04 ("the costs the Flex reader records explain cash"),
+// states it, and a dividend record's as the amendment of 2026-12-31 ("signed
+// Flex dividend postings") does. Only a mark entirely inside the transaction
+// ID is reserved, so the ID may start with "restated:" or end in ":restated".
 func flexRecordRevision(id, transactionID string) (int, bool) {
 	if transactionID == "" || strings.TrimFunc(transactionID, flexStrips) != transactionID || strings.Contains(transactionID, FlexCostRestated) {
 		return 0, false
@@ -142,8 +180,11 @@ func (p CostPayload) ValidateRecord(id string) error {
 // restatement number, 0 for the original. A restatement appends
 // FlexCostRestated and a positive decimal integer that fits in an int, with
 // no sign or leading zeros. Only a restatement may reverse the cost with
-// amount 0 (ADR 0019, amended 2026-12-04). The accepted set of recorded
-// costs is fixed for a rules version (ADR 0016).
+// amount 0 (ADR 0019, amended 2026-12-04). Binding the whole transaction ID
+// accepts a transaction ID that starts with "restated:" or ends in
+// ":restated", which reading from the first mark refused; a change to the
+// recorded costs a build accepts takes effect with the next rules-version
+// change (ADR 0016).
 func FlexCostID(id string, p CostPayload) (base string, restatement int, err error) {
 	restatement, ok := flexRecordRevision(id, p.TransactionID)
 	if !ok {

@@ -939,7 +939,10 @@ pending cash read the morning it posts, is settled `explained` by the
 reader's record of it (target-weight rules 1.33.0). A costs ledger the engine
 cannot read is refused whole and said once in the engine's log. A line that
 states no amount (missing, or `null`) is one it cannot read; only a stated 0
-on a restatement is a reversal. While the ledger is refused, no further cost
+on a restatement is a reversal. A cost the engine has journalled is held to the
+same rule when it reads the journal back: one whose amount is missing, `null`,
+or not exactly the decimal it states (`1e-400`) is refused, never counted as
+a reversal. While the ledger is refused, no further cost
 is delivered from it, so a difference an undelivered cost would have explained
 stays a difference; a cost the run had already journalled still counts. The adapter's cash check after the close subtracts the same
 costs, with the transfers, before it applies its 1% bound, so the

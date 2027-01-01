@@ -1,6 +1,7 @@
 package event_test
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -55,8 +56,8 @@ func TestCostValidation(t *testing.T) {
 }
 
 // TestFlexCostIDBindsTheWholeTransaction checks that a mark crossing the
-// prefix or suffix does not split the transaction ID (ADR 0019, "signed
-// Flex dividend postings").
+// prefix or suffix does not split the transaction ID (ADR 0019,
+// amended 2026-12-04, "the costs the Flex reader records explain cash").
 func TestFlexCostIDBindsTheWholeTransaction(t *testing.T) {
 	for _, tx := range []string{"restated:7", "T:restated"} {
 		p := validCost()
@@ -72,6 +73,49 @@ func TestFlexCostIDBindsTheWholeTransaction(t *testing.T) {
 		if err != nil || len(records) != 2 || records[0].ID != base || records[0].Restatement != 0 ||
 			records[1].ID != base+":restated:1" || records[1].Restatement != 1 || records[1].Payload.Amount != 10 {
 			t.Errorf("%q: got %+v, %v, want the cost and its first correction to 10", tx, records, err)
+		}
+	}
+}
+
+// TestARecordedCostThatDoesNotStateItsAmountIsRefused decodes a recorded
+// account.cost payload as replay does, with encoding/json: a restatement's
+// amount left out, null or underflowing would decode to 0 and reverse the
+// cost unsaid, so it is refused; a stated 0 is the reversal (ADR 0019,
+// amended 2026-12-04, "the costs the Flex reader records explain cash").
+func TestARecordedCostThatDoesNotStateItsAmountIsRefused(t *testing.T) {
+	const id = "ibkr-flex:restated:7:restated:1"
+	payload := func(amount string) []byte {
+		return []byte(`{"kind":"fee",` + amount + `"currency":"USD","as_of":"2027-01-13T05:00:00Z","transaction_id":"restated:7"}`)
+	}
+	for name, amount := range map[string]string{
+		"no amount":           ``,
+		"a null amount":       `"amount":null,`,
+		"an underflow":        `"amount":1e-400,`,
+		"a rounded amount":    `"amount":1.0049999999999999,`,
+		"a too-long exponent": `"amount":1e-99999,`,
+		"a string amount":     `"amount":"-1",`,
+		"a long amount":       `"amount":-1.` + strings.Repeat("0", 64) + `,`,
+	} {
+		var p event.CostPayload
+		err := json.Unmarshal(payload(amount), &p)
+		if err == nil {
+			_, _, err = event.FlexCostID(id, p)
+		}
+		if err == nil || !strings.Contains(err.Error(), "amount") {
+			t.Errorf("%s: recorded cost %s decoded to %+v, %v; want it refused for its amount", name, id, p, err)
+		}
+	}
+	var p event.CostPayload
+	if err := json.Unmarshal([]byte(`{"kind":1,"amount":-1}`), &p); err == nil {
+		t.Errorf("a cost of kind 1 decoded to %+v", p)
+	}
+	for _, zero := range []string{"0", "0.0", "-0"} {
+		var p event.CostPayload
+		if err := json.Unmarshal(payload(`"amount":`+zero+`,`), &p); err != nil {
+			t.Fatalf("a stated %s: %v", zero, err)
+		}
+		if _, restatement, err := event.FlexCostID(id, p); err != nil || restatement != 1 || p.Amount != 0 {
+			t.Errorf("a stated %s = %+v, restatement %d, %v; want the reversal", zero, p, restatement, err)
 		}
 	}
 }
