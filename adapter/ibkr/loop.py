@@ -244,6 +244,10 @@ HELD_SUFFIX = ".held"
 # The bases the runs before the one now running give its readings, kept once
 # per run (book_basis).
 BASIS_SUFFIX = ".basis"
+# The stop's reason when an outbox ID or an ID in .run-ended is one the
+# engine would read changed, in the drain and in outbox cleanup alike
+# (docs/manual/redelivery.md, "What can go wrong").
+_UNSAFE_SETTLED_ID = "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent"
 # The input types whose event time is in their payload.
 EVENT_TIME_FIELD = {LIFECYCLE_TYPE: "occurred_at", FILL_TYPE: "filled_at"}
 # How long, in seconds, the loop waits on the engine's thread between reads
@@ -1728,6 +1732,15 @@ class AdapterLoop:
             raise self._cleanup_stop("an outbox ID or the pending input ID is not valid UTF-8 text, kept unsent")
 
         candidates = {e["id"]: text for e, text in saved if e["id"] in ids}
+        # Every candidate .run-ended names must match it before the log is
+        # read or anything is struck; a match only passes the candidate on
+        # to the commit check below (docs/manual/redelivery.md, "What can go
+        # wrong"; docs/manual/ibkr-adapter.md, "Never late").
+        settled = self.pending.run_ended()
+        self._check_settled_ids(settled, self._cleanup_stop)
+        for entry, _ in saved:
+            if entry["id"] in ids:
+                self._check_settled_copy(entry, settled, self._cleanup_stop)
 
         matched = set()
         try:
@@ -3252,6 +3265,55 @@ class AdapterLoop:
                 return False
         return True
 
+    @staticmethod
+    def _check_settled_ids(settled, stop):
+        """Raise stop(_UNSAFE_SETTLED_ID) when an input or listed ID in settled is not engine-safe; strike nothing.
+
+        An ID the engine would read changed could alias another, so no
+        comparison is made with it (docs/manual/redelivery.md, "What can go
+        wrong").
+        """
+        ids = [e["input"]["id"] for e in settled]
+        ids.extend(o["id"] for e in settled for o in e["outbox"])
+        if not all(_engine_safe_id(ident) for ident in ids):
+            raise stop(_UNSAFE_SETTLED_ID)
+
+    def _check_settled_copy(self, entry, settled, stop):
+        """Whether .run-ended names entry's ID, raising stop(reason) when it names it with other content; strike nothing.
+
+        Never send or drop an earlier run's settled entry unseen. Under a
+        settled input's ID, the entry must match every line settling that
+        input (_is_settled_copy). A listed entry must match the whole saved
+        copy, even a stream's envelope (relay._same_json: decoded-JSON
+        equality, so it cannot see every difference in the recorded text).
+        The reader allows just one listing per ID and never also as an
+        input. The drain and outbox cleanup both stop on disagreement before
+        any strike, batch drop or committed check; a match passes cleanup's
+        candidate on to its commit check, never past it (ADR 0025 point 3;
+        ADR 0027, the restart model; docs/manual/redelivery.md, "What can go
+        wrong"). Call _check_settled_ids on settled first.
+        """
+        ident = entry["id"]
+        if not any(e["input"]["id"] == ident or any(o["id"] == ident for o in e["outbox"]) for e in settled):
+            return False
+        inputs = [e["input"] for e in settled if e["input"]["id"] == ident]
+        hash_ok = not inputs or "envelope" not in entry or _queued_payload_hash_matches(entry["envelope"])
+        if not hash_ok or not all(self._is_settled_copy(entry, s) for s in inputs):
+            reason = "differs from .run-ended"
+            if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
+                reason = "is no market-data copy"
+            elif not hash_ok:
+                reason = "fails its payload hash"
+            raise stop("outbox {} {}, kept unsent".format(_shown_id(ident), reason))
+        if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"] if listed["id"] == ident):
+            raise stop("outbox {} differs from .run-ended (listed), kept unsent".format(_shown_id(ident)))
+        return True
+
+    def _drain_stop(self, reason):
+        """The drain's stop for a person: reason, then the check-IBKR line when a pending file is there and the do-not-edit list."""
+        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+        return OutboxInvalid("{}: {}{}".format(reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+
     def _settle_waiting(self):
         """Ask again, byte for byte, for the reply to the input a stop left awaiting one; strike it off the outbox.
 
@@ -3337,38 +3399,10 @@ class AdapterLoop:
                     return
                 entry = _next_entry(entries)
                 settled = self.pending.run_ended()
-                settled_ids = [e["input"]["id"] for e in settled]
-                settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
-                if not _engine_safe_id(entry["id"]) or not all(_engine_safe_id(ident) for ident in settled_ids):
-                    check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                    raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
-                                        "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
-                if entry["id"] in settled_ids:
-                    # Never send an earlier run's settled entry. Under a
-                    # settled input's ID, the selected entry must
-                    # match every line settling that input. A listed entry
-                    # must match the whole saved copy, even a stream's
-                    # envelope. The reader allows just one listing per ID
-                    # and never also as an input. Stop on disagreement before
-                    # the strike, batch drop or committed check (ADR 0025
-                    # point 3; ADR 0027, the restart model;
-                    # docs/manual/redelivery.md, "What can go wrong").
-                    inputs = [e["input"] for e in settled if e["input"]["id"] == entry["id"]]
-                    hash_ok = not inputs or "envelope" not in entry or _queued_payload_hash_matches(entry["envelope"])
-                    if not hash_ok or not all(self._is_settled_copy(entry, s) for s in inputs):
-                        reason = "differs from .run-ended"
-                        if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
-                            reason = "is no market-data copy"
-                        elif not hash_ok:
-                            reason = "fails its payload hash"
-                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                        raise OutboxInvalid("outbox {} {}, kept unsent: {}{}".format(
-                            _shown_id(entry["id"]), reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
-                    if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"]
-                               if listed["id"] == entry["id"]):
-                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                        raise OutboxInvalid("outbox {} differs from .run-ended (listed), kept unsent: {}{}".format(
-                            _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                if not _engine_safe_id(entry["id"]):
+                    raise self._drain_stop(_UNSAFE_SETTLED_ID)
+                self._check_settled_ids(settled, self._drain_stop)
+                if self._check_settled_copy(entry, settled, self._drain_stop):
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
