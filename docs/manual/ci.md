@@ -23,10 +23,13 @@ The engine shards on both architectures, their summaries (including the
 coverage floor), `marketdata-amd64` and `go-arm64` show as skipped.
 Some tests in `go-arm64` read the manual, runbooks, glossary and development
 guide. CI skips that second run on docs-only changes because `go-amd64`
-still runs the same documentation audits. CI checks that the amd64 run
-includes the margin alarm audit and other Go tests and helpers that read
-documentation or list its directories. It rejects test filters that
-could skip those audits. A draft also skips deploy.
+still runs the documentation audits. CI checks that the margin alarm
+test still contains its directory walk. Outside the engine, CI checks
+the amd64 build for files that match its documentation and directory
+patterns, along with the test files in those packages. It also checks for test filters
+and overrides of the shard command. Review changes to computed paths
+and helper calls separately. The file list alone cannot show whether a
+test reaches a particular read. A draft also skips deploy.
 It runs the first three checks and `go (draft)`.
 
 Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
@@ -50,10 +53,15 @@ commands printed in it.
 
 CI checks the list of excluded chapters and runbooks against engine
 source and replay declarations. An `unresolved documentation` failure
-means the check could not verify a path. When adding a read, keep the
-path in one string and pass it directly to `os.ReadFile` or `os.Open`.
+means the check could not verify a path. When adding a read under `docs/`,
+keep the path in one string and pass it directly to `os.ReadFile` or
+`os.Open`. The inventory refuses standalone Markdown paths outside
+`docs/`, such as `../../CONTEXT.md`. An `unexpected directory access`
+failure means an engine directory operation, helper use or checked
+directory assignment needs review against the docs-only exclusions.
 Keep heading anchors in replay declarations. A `#` in a filesystem
-path is part of the filename and fails the check.
+path is part of the filename, so the inventory rejects it in recognized
+documentation paths.
 
 CI checks both the pull request's changes since the branches diverged and
 the changes the merge would make to the base branch. Both names of a moved
