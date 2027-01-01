@@ -1436,9 +1436,32 @@ the recorder stops before committing the approval or its acceptance. An
 incident's ID and order scope belong to the earlier run, and a reference
 across runs must name the earlier group (ADR 0030 §§2, 4). The previous log's name and
 final hash alone cannot identify the group that supplied each fact.
-Only the configuration remains. Other inputs that reach this builder
-also stop before commit. For example, after a successful opening, a failed
-build at input 3 leaves the log unchanged through `account-state:2`.
+Only the configuration remains.
+
+Only a successful dry calendar opening lets the Momentum test writer
+record later states. The run must stay in dry-run mode with no evidence
+of an accepted approval, including after resume. A bar, a quiet session
+close or a price mark gets one state linked to the last state built.
+A quiet close is a non-decision session with no pending or missed
+decision and no emissions. Even a decision session that emits nothing
+during warm-up stops the builder.
+
+A second bar for the same instrument and session keeps its original
+error. So does a new mark whose `as_of` is equal to or earlier than
+the last committed mark for that instrument. Neither replaces the
+price. The group contains just the input and its state, with no refusal
+mark. The next state links to it. Asking again for that input after
+resume returns the same refusal without another group (ADR 0030 §§1–4).
+
+In all these later states, `start` and `report` are null, the replacement
+lists are empty and Momentum has no rebalance, outcome or buy budget.
+The builder checks the run identity and payload keys again. It requires
+an empty order history, including ended orders, and no rebalance,
+snapshot, universe, close history, retraction, unavailable mark or sell
+fill. The gate must still match a fresh Normal gate. Even a switch set
+to off, a book or a pending sell on another instrument stops the build.
+Any other input reaching the builder stops before commit. For example,
+a second calendar at input 3 leaves the log at `account-state:2`.
 
 The startup tests below use a synthetic writer for inherited sales,
 carried rebalances and accepted Momentum openings. The clean stop after
@@ -1905,7 +1928,9 @@ recorder inspects a repeated error each time until one of its methods
 panics. It skips that error on later visits, including in the outer
 handler's error on resume. It reports a diagnostic in place of a
 typed nil, a cycle or a branch past a limit, and keeps other causes it
-can inspect safely.
+can inspect safely. A depth limit applies to the path. If a shorter path
+reaches the same error, the recorder still inspects it. Replay reports
+each depth limit once per input.
 
 An error can pass once and panic the next time. After a panic or a
 failed unwrap, the recorder discards the entire handler error, including
@@ -1926,8 +1951,16 @@ that panicked. To recognize shared errors, replay uses Go equality
 only. An error that equality cannot compare, such as a slice, has no
 known identity. Replay stops on it before calling any of its methods,
 in the recorder's Apply, the outer handler's error and the writer's
-cause alike. The recorder refuses such an input before committing its
-group.
+cause alike. A live durable recorder also refuses a tree with an unknown
+identity before it can commit an otherwise valid group.
+
+If a handler or its error calls `Apply` again on the same recorder, the
+nested input never reaches the handler. The recorder stops for a person
+and writes neither group. If an error method also panics during
+inspection, including in the outer handler's error, resume reports
+both problems. It skips an error that panicked if the outer handler
+returns it again. If the second call comes from the log
+writer, the first append is already under way. The flush rules below apply.
 
 On resume the recorder holds a group that matches the source until the
 outer handler's error has passed inspection, and only then writes it to
@@ -1940,9 +1973,16 @@ inspected, and the failure's text must be the one its cause's text gives.
 No method of the handler's error runs during that check, so an error whose
 text changes or that panics on a later call neither validates other text
 nor panics through Apply: the mark fails its check instead. Apply
-returns none of the group's decisions on resume. A live refusal with
-empty text is refused too, with nothing released or written. Resume
-stops for a person, with nothing of the group written, flushed or
+returns none of the group's decisions on resume. If `Error()` panics
+while the recorder reads a mark's reason, the diagnostic names the method.
+
+If the outer handler returns the same custom refusal with no `Unwrap`
+method, resume checks its matchers but cannot verify its message without
+calling `Error()` again. That call could panic or hang. Resume stops
+before writing and reports the captured message. Errors from `errors.New`
+store their text and can be checked again.
+
+Resume stops for a person, with nothing of the group written, flushed or
 committed, when the outer error cannot be inspected or reports a
 durability failure or divergence the recorder did not, including
 through a custom `As` method that matches a journal error but supplies
@@ -1968,22 +2008,38 @@ a success. An error whose method passes once and panics on a later call
 stops resume the same way. A failed write or flush after that keeps only
 the log's own message.
 
-An Apply made while the group is being written or flushed is refused,
-releases nothing and stops resume, but the group it interrupts is already
-being appended. If that flush succeeds, the group is durable and indexed
-as committed, and the restart that follows reads it. If the flush fails,
+An Apply made while a group is being written or flushed stops the live
+recorder or resume and releases nothing. If that flush succeeds, the
+original group is durable and indexed as committed. If the flush fails,
 the group is not indexed and its durability is unknown: the bytes
 appended before the flush may survive, so recovering that log may still
-find the complete group (ADR 0027 §4). That recovers the copied bytes
-only: the new log is still an abandoned resume attempt, not the run a
-restart resumes (ADR 0027, amendment of 2026-10-17 on abandoned resume
-attempts).
+find the complete group (ADR 0027 §4). During resume, even a successful
+flush leaves the new log as an abandoned attempt. A restart uses the
+original log (ADR 0027, amendment of 2026-10-17 on abandoned resume attempts).
 
-None of these failures releases decisions. Apart from that write or
-flush case, the group stays out of the durable log unless a decision also
-fails to stamp and the recorder runs without account-state checks. In that case the plain durable recorder
-commits the input and the valid decisions before the bad stamp as
-evidence only (ADR 0027). That commit does not permit a resume.
+None of these failures releases decisions. If inspection reads an empty
+message from the live handler's error, the recorder adds no entries to
+the journal, the durable log or the committed index. This holds even if
+the error wraps a `LogReadError` with no cause, its own `As` method
+returns an invalid match, or a decision fails to stamp. An empty
+message in the index would answer a repeated input as a success. The
+same holds when inspection never reads the error's own message because
+a method of one of its causes panicked, failed to unwrap or returned an
+invalid match: that message may be empty too. It also holds when a
+decision fails to stamp and inspection stopped before that message for
+any other reason, such as a nil journal error or nil processing failure
+among the causes, a cycle, or a chain past the depth or node limit. The
+recorder reports the missing reason without calling the handler's
+`Error()` again when someone reads the failure or retries the input, and
+so does resume, even when the group also diverges, a decision fails to
+stamp or the handler decides too many.
+
+If a decision fails to stamp during live recording without account-state
+checks, the plain durable recorder normally commits the input and the
+valid decisions before the bad stamp as evidence only (ADR 0027).
+An empty refusal, one whose message inspection could not read, or a
+second `Apply` during the handler or its error inspection prevents that
+append. A partial commit does not permit a resume.
 
 With account-state checks enabled, the recorder checks every stamped
 envelope in order, including any output from the opening configuration.
@@ -1997,9 +2053,10 @@ including its wrappers, the processing failure and its cause, and any
 errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
-a valid mark or state came first. The original run's journal keeps the
-input and only the decisions before the fault. For example, if a refusal
-mark fails the check, the journal keeps any earlier release and leaves
+a valid mark or state came first. Unless the refusal message was empty,
+the original run's journal keeps the input and only the decisions
+before the fault. For example, if a refusal mark fails the check, the
+journal keeps any earlier release and leaves
 out both the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.

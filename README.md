@@ -171,6 +171,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no account snapshot. A carried rebalance, a restored incident or a
   comparison that needs an earlier log stops the recorder before commit.
   The approval alone cannot identify the earlier group.
+  Only after a dry calendar opening, Momentum tests link later states
+  across bars, quiet session closes and price marks. A second bar for
+  the same instrument and session or a stale mark keeps its original
+  error and gets a state without a refusal mark. The next input links
+  to that state. Other later inputs stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -309,9 +314,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   with nothing of that group written, if the outer error cannot be
   inspected, applies an input while inspected, or reports a durability
   failure or divergence of its own, if an input is applied twice or from
-  inside its own Apply, or if a refusal has no text. A live refusal
-  with no text is refused the same way, with nothing released or
-  written, since it would read as a success.
+  inside its own Apply, or if a refusal has no text. If inspection
+  reads an empty live refusal, the recorder releases and writes
+  nothing, even if a decision fails to stamp. An empty refusal would
+  read as a success.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.

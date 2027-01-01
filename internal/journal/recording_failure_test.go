@@ -111,22 +111,14 @@ func TestRecorderRejectsNilProcessingFailure(t *testing.T) {
 				before := len(d.calls)
 				for _, in := range testInputs(2) {
 					out, err := r.Apply(t.Context(), in)
-					c, committed := r.Committed(in.ID)
+					_, committed := r.Committed(in.ID)
 					var got *event.ProcessingFailedError
 					if err == nil || errors.As(err, &got) || !strings.Contains(err.Error(), "nil processing failure") {
 						t.Fatalf("want diagnostic without a nil processing failure: %v", err)
 					}
-					// A plain durable recorder keeps a stamp failure's input and
-					// valid prefix as evidence, as for any stamp failure (ADR 0027).
-					if keep := mode == "durable" && tc.badStamp && in.ID == "evt-1"; keep {
-						if out != nil || !r.Failed() || !committed || len(c.Decisions) != 1 || len(d.calls) == before {
-							t.Fatalf("stamp-failure evidence: released=%d failed=%t commit=%+v,%t log calls=%d err=%v",
-								len(out), r.Failed(), c, committed, len(d.calls)-before, err)
-						}
-						before = len(d.calls)
-						continue
-					}
-					if out != nil || !r.Failed() || calls != 1 || committed || (r.Len() != 0 && !tc.badStamp) || len(d.calls) != before ||
+					// A nil failure leaves the refusal's reason unread, so even a
+					// plain durable recorder keeps no stamp prefix (ADR 0027 §§4, 6).
+					if out != nil || !r.Failed() || calls != 1 || committed || r.Len() != 0 || len(d.calls) != before ||
 						strings.Contains(err.Error(), "cannot be journalled") != tc.badStamp {
 						t.Fatalf("released=%d failed=%t calls=%d committed=%t records=%d log calls=%d err=%v",
 							len(out), r.Failed(), calls, committed, r.Len(), len(d.calls)-before, err)
@@ -441,16 +433,13 @@ func TestRecorderUninspectableApplyError(t *testing.T) {
 						}
 						check(t, err, in.Sequence == 2)
 					}
-					c, committed := r.Committed("evt-1")
-					keep := stamp && !writer
-					if committed != keep || keep && len(c.Decisions) != 1 {
-						t.Fatalf("commit=%+v, %t", c, committed)
+					// The refusal's own message was never read, so it may
+					// be empty: even a bad stamp's prefix is not kept
+					// (ADR 0027 §§4, 6).
+					if c, committed := r.Committed("evt-1"); committed || r.Len() != 0 {
+						t.Fatalf("commit=%+v, %t, records=%d", c, committed, r.Len())
 					}
-					if keep {
-						assertEntries(t, recoverLog(t, d.durable).Entries, r.Entries())
-					} else {
-						assertEntries(t, recoverLog(t, d.durable).Entries, nil)
-					}
+					assertEntries(t, recoverLog(t, d.durable).Entries, nil)
 				})
 				t.Run(name+"/resume", func(t *testing.T) {
 					d := &disk{}
