@@ -53,6 +53,7 @@ account can go into the log and change nothing.
 examples, paste this function into your shell on the server first. It reads
 the file afresh as the engine's user, with the Python 3 the server installs.
 
+<!-- rehearsed: engine-account -->
 ```sh
 engine_account() {
   sudo -u ti-trader python3 -I -c '

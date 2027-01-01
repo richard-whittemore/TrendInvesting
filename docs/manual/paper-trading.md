@@ -296,6 +296,13 @@ it, do not install `ibapi` by hand.
 
 ### The rehearsal: run it before the first real order
 
+Two rehearsals use a fake Gateway. The [Docker rehearsal](../runbooks/lightsail-deployment.md#what-was-rehearsed-and-what-was-not)
+runs [the switch from dry-run to paper](../runbooks/first-paper-order.md#b4-start-the-engine-and-the-adapter-in-paper-mode-after-second-half)
+under systemd. It keeps both dry-run logs, approves the latest with the
+checked book and verifies that the new paper run reconciles and receives
+its own warm-up. The command below covers an account starting in paper
+with no previous log and follows its orders through the paper days.
+
 ```sh
 deploy/rehearse-paper.sh --account
 ```
