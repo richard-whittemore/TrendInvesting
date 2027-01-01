@@ -50,14 +50,18 @@ func operatorRefusal(t *testing.T, args ...string) string {
 // Flag errors quote user input in the usage and again on stderr
 // (docs/manual/operator.md, "Checking the switch").
 func TestOperatorMasksFlagDiagnostics(t *testing.T) {
-	for _, tc := range []struct{ command, arg, want string }{
-		{"acknowledge", `-logs\u1234567.log`, `-logs\<account …67>.log`},
-		{"acknowledge", `-logs\U0000001copy.log`, `-logs\<account …01>copy.log`},
-		{"acknowledge", `-logs\\u1234567.log`, `-logs\\<account …67>.log`},
-		{"acknowledge", "-runDU0000001.log", "-run<account …01>.log"},
-		{"kill-switch", "-runAB00001", "-run<account …01>"},
-		{"rebalance-cleared", "-du0000001", "-<account …01>"},
-		{"approve", "-first-run=DU0000001", "<account …01>"},
+	for _, tc := range []struct{ command, arg, forbidden, want string }{
+		{"acknowledge", `-logs\u1234567.log`, "1234567", `-logs\<account …67>.log`},
+		{"acknowledge", `-logs\U0000001copy.log`, "00001", `-logs\<account …01>copy.log`},
+		{"acknowledge", `-logs\\u1234567.log`, "1234567", `-logs\\<account …67>.log`},
+		{"acknowledge", `-logs\xDF1234567.log`, "1234567", `-logs\x<account …67>.log`},
+		{"acknowledge", `-logs\uAB12345.log`, "12345", `-logs\u<account …45>.log`},
+		{"acknowledge", "-dirty-df1234567890", "1234567890", "-dirty-<account …90>"},
+		{"acknowledge", "-logs:delivery:df12345678901234.log", "12345678901234", "-logs:delivery:<account …34>.log"},
+		{"acknowledge", "-runDU0000001.log", "00001", "-run<account …01>.log"},
+		{"kill-switch", "-runAB00001", "00001", "-run<account …01>"},
+		{"rebalance-cleared", "-du0000001", "00001", "-<account …01>"},
+		{"approve", "-first-run=DU0000001", "00001", "<account …01>"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			stdout, stderr := operatorFailure(t, tc.command, tc.arg)
@@ -65,9 +69,8 @@ func TestOperatorMasksFlagDiagnostics(t *testing.T) {
 				t.Errorf("missing usage on stdout: %q", stdout)
 			}
 			for stream, got := range map[string]string{"stdout": stdout, "stderr": stderr} {
-				if strings.Contains(got, "00001") || !strings.Contains(got, tc.want) {
-					line, _, _ := strings.Cut(got, "\n")
-					t.Errorf("%s: got %q, want masked diagnostic containing %q", stream, line, tc.want)
+				if strings.Contains(got, tc.forbidden) || !strings.Contains(got, tc.want) {
+					t.Errorf("%s: want %q without %q, got %q", stream, tc.want, tc.forbidden, got)
 				}
 			}
 		})
@@ -89,20 +92,29 @@ func TestOperatorPreservesHelpAndWriteError(t *testing.T) {
 func TestOperatorMasksStderr(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
-		name string
-		args []string
-		want string
+		name      string
+		args      []string
+		forbidden []string
+		want      string
 	}{
 		{"mismatched account", []string{"acknowledge", "-account", "DU0000001", "-alert", "recon@DU0000002", "-inbox", dir, "-by", "owner"},
+			[]string{"0000001", "0000002"},
 			`-account "<account …01>" is not the account the alert key ends with "<account …02>"`},
 		{"long DF accounts", []string{"acknowledge", "-account", "df12345678901234", "-alert", "recon@df12345678901235", "-inbox", dir, "-by", "owner"},
+			[]string{"12345678901234", "12345678901235"},
 			`-account "<account …34>" is not the account the alert key ends with "<account …35>"`},
 		{"missing log", []string{"approve", "-account", "DU0000001", "-log", filepath.Join(dir, "runDU0000002.log"), "-out", filepath.Join(dir, "approval.json"), "-by", "owner"},
+			[]string{"0000001", "0000002"},
 			"run<account …02>.log"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := operatorRefusal(t, tc.args...)
-			if strings.Contains(got, "0000001") || strings.Contains(got, "0000002") || !strings.Contains(got, tc.want) {
+			for _, digits := range tc.forbidden {
+				if strings.Contains(got, digits) {
+					t.Errorf("unmasked digits %q in refusal %q", digits, got)
+				}
+			}
+			if !strings.Contains(got, tc.want) {
 				t.Errorf("want a masked refusal containing %q, got %q", tc.want, got)
 			}
 			if files := inboxFiles(t, dir); len(files) != 0 {

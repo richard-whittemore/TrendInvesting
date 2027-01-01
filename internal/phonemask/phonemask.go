@@ -63,16 +63,19 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
-// A service word starts after punctuation or a parsed escape. Fold case
-// only at a numeric account prefix (docs/manual/operator.md, "Checking the switch").
 const foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
 
+// A service word starts after punctuation. Read a run of backslashes both
+// literally and as a possible escape before the next word. Fold case only
+// at numeric account prefixes (docs/manual/operator.md, "Checking the switch").
 var (
-	serviceWord  = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
-	foldedPrefix = regexp.MustCompile("^" + foldedAccount)
-	foldedTail   = regexp.MustCompile(foldedAccount + "$")
-	inboxTime    = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
-	lowerHex     = regexp.MustCompile(`^[0-9a-f]+$`)
+	serviceWord       = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
+	foldedPrefix      = regexp.MustCompile("^" + foldedAccount)
+	foldedAfterEscape = regexp.MustCompile(foldedAccount + `$|u\d{7,}`)
+	inboxTime         = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
+	lowerHex          = regexp.MustCompile(`^[0-9a-f]+$`)
+	dirtyBuild        = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build [0-9a-f]{7,40}-dirty-$`)
+	deliveryKey       = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z:delivery:$`)
 )
 
 // serviceLiteral recognises the inbox timestamp and the service's labelled
@@ -87,18 +90,23 @@ func serviceLiteral(before, word string) bool {
 		if !ok || prefix == "" || !isWordByte(prefix[len(prefix)-1]) {
 			return ok
 		}
-		// A quoted newline or Unicode escape can also end at the label.
+		// Accept only a single escape before a label. A pair of
+		// backslashes can leave the label inside a longer word.
 		i := len(prefix) - 1
 		for i >= 0 && isWordByte(prefix[i]) {
 			i--
 		}
-		return i >= 0 && prefix[i] == '\\' && parsedEscapeEnd(prefix[i:]) == len(prefix)-i
+		return i >= 0 && prefix[i] == '\\' && (i == 0 || prefix[i-1] != '\\') &&
+			parsedEscapeEnd(prefix[i:]) == len(prefix)-i
 	}
+	// Both complete prefixes fit in 128 bytes. Bound the search so repeated
+	// hex words never rescan the whole line.
+	context := before[max(0, len(before)-128):]
 	switch len(word) {
 	case 12:
-		return strings.HasSuffix(before, "-dirty-")
+		return dirtyBuild.MatchString(context)
 	case 16:
-		return strings.HasSuffix(before, ":delivery:")
+		return deliveryKey.MatchString(context)
 	case 24:
 		return afterLabel("tw-")
 	case 40:
@@ -127,21 +135,16 @@ func ReplaceInWords(text string, repl func(string) string) string {
 		}
 		word := strings.TrimLeft(token, `\`)
 		start := loc[1] - len(word)
-		if slashes := start - loc[0]; slashes > 0 {
+		if start > loc[0] {
 			if cut := parsedEscapeEnd(text[start-1 : loc[1]]); cut > 0 {
-				// A pair quotes a literal backslash. Even a single
-				// backslash and a live ID can parse as Unicode. Merge
-				// that reading with matches after the possible escape.
-				if slashes%2 == 0 {
-					serviceAccounts(word, start, record)
-				} else if id := foldedPrefix.FindString(word); id != "" {
-					record(start, start+len(id))
-				}
+				// An account on the literal reading can start inside the escape.
+				serviceAccounts(word, start, record)
 				start += cut - 1
 				word = text[start:loc[1]]
-			} else if tail := foldedTail.FindString(word[1:]); tail != "" && accountid.Is(asciiUpper(tail)) {
-				// A malformed escape has no reliable end. As in shadow.Mask,
-				// withhold the whole ambiguous run, including mixed case.
+			} else if id := foldedAfterEscape.FindString(word[1:]); id != "" && accountid.Is(asciiUpper(id)) {
+				// A malformed escape has no reliable end. Mask the run for
+				// an account tail or a lower-case live ID followed by prose.
+				// Embedded capitals already have boundaries in serviceAccounts.
 				record(start, loc[1])
 				continue
 			}

@@ -918,13 +918,14 @@ as `boost/run<account …01>.log`. Lower- and mixed-case matches must start
 a word with `du` or `df` immediately followed by a digit, or `u` followed by
 at least seven digits. An escape ends before the next word, so `\ndu0000001`
 prints as `\n<account …01>`. A literal backslash, even when doubled in
-quoted text, can also precede an account. If an escape cannot be parsed
-and the run ends in an account, the mask takes the whole run after the
-backslash.
+quoted text, can also precede an account. The mask checks for numbers
+starting inside a possible escape too. After a malformed escape it can
+hide the whole run, even when letters follow a lower-case live number.
 
-The inbox timestamp and the [labelled hexadecimal values](operator.md#checking-the-switch)
-stay whole. These include `sha256:` digests and the 12 hex digits after
-`-dirty-` that distinguish two local builds at the same commit. A long
+The mask preserves inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
+in recognised contexts. These include `sha256:` digests and the 12 hex
+digits after `-dirty-` in a `build <commit>-dirty-<fingerprint>` heading.
+Ambiguous backslashes can cause masking even in these formats. A long
 `df` account still gets masked even if it has the same length as a hash.
 
 The replay compares the original values and masks each complete display

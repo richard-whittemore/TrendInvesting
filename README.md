@@ -979,10 +979,11 @@ Upper-case account shapes match both whole words and IDs inside longer
 words. Lower- and mixed-case matches start with `du` or `df` followed by a
 digit, or `u` followed by at least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
-escape with an account-shaped tail can hide the whole run. Check file
-names before sharing output. Inbox timestamps, labelled `sha256:` digests
-and dirty-build fingerprints print whole. The inbox files, private
-refusal notes and durable log retain full identifiers.
+escape can hide the whole run even when text follows a lower-case live
+number. Check file names before sharing output. The mask preserves inbox
+timestamps, labelled `sha256:` digests and dirty-build fingerprints in
+recognised contexts. Ambiguous backslashes can still cause masking.
+The inbox files, private refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.
 The fixtures are synthetic. The server's secret files are encrypted on disk

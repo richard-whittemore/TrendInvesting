@@ -48,7 +48,7 @@ func TestMaskServiceEscapedAccounts(t *testing.T) {
 		{`\\u1234567.log`, `\\<account …67>.log`},
 		{`\\du0000001`, `\\<account …01>`},
 		{`\\U0001F600`, `\\<account …01>F600`},
-		{`\\\U0001F600`, `\\\U0001F600`},
+		{`\\\U0001F600`, `\\\<account …01>F600`},
 		{`\DU0000001end`, `\<account …01>end`},
 		{`\\ndu0000001`, `\\n<account …01>`},
 		{`\\qdu0000001`, `\\<account …01>`},
@@ -60,7 +60,11 @@ func TestMaskServiceEscapedAccounts(t *testing.T) {
 		{`\u2028DU1234567`, `\u2028<account …67>`},
 		{`\ndU12345`, `\n<account …45>`},
 		{`\u2028du1234567`, `\u2028<account …67>`},
-		{`\x1DF0000001end`, `\x1D<account …01>end`},
+		{`\x1DF0000001end`, `\x1<account …01>end`},
+		{`\xDF1234567.log`, `\x<account …67>.log`},
+		{`\uAB12345.log`, `\u<account …45>.log`},
+		{`\ude00u1234567copy.log`, `\<account …py>.log`},
+		{`\qu1234567copy.log`, `\<account …py>.log`},
 	} {
 		if got := MaskService(tc.text); got != tc.want {
 			t.Errorf("MaskService(%q) = %q, want %q", tc.text, got, tc.want)
@@ -75,7 +79,7 @@ func TestMaskServiceKeepsHexStartingWithDF(t *testing.T) {
 		prefix string
 		size   int
 	}{
-		{"incomplete:delivery:", 16},
+		{"incomplete-read:boost:2026-03-07T15:00:00Z:delivery:", 16},
 		{"tw-", 24},
 		{"build ", 40},
 		{"sha256:", 64},
@@ -91,6 +95,16 @@ func TestMaskServiceKeepsHexStartingWithDF(t *testing.T) {
 }
 
 func TestMaskServiceLongDFAccounts(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"-dirty-df1234567890", "-dirty-<account …90>"},
+		{"logs:delivery:df12345678901234.log", "logs:delivery:<account …34>.log"},
+		{`\\ntw-df1234567890123456789012`, `\\ntw-<account …12>`},
+	} {
+		if got := MaskService(tc.text); got != tc.want {
+			t.Errorf("MaskService(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
 	for _, size := range []int{16, 17, 24, 40, 64, 65} {
 		id := "df" + strings.Repeat("1", size-4) + "34"
 		for _, prefix := range []string{"", "account ", `-account "`, "recon@", "operator.alert.acknowledged:"} {

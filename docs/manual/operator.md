@@ -444,21 +444,26 @@ account's sale back to 98%.
    A literal backslash can look like the start of an escape. The mask
    checks both readings, even when quoting doubles the backslash.
    For example, `\u1234567.log` prints as `\<account …67>.log` and
-   `\u2028du1234567` prints as `\u2028<account …67>`. If an escape cannot
-   be parsed and the run ends in an account, the mask takes the whole
-   run after the backslash. For example, `\qdu0000001` prints as
-   `\<account …01>`.
+   `\u2028du1234567` prints as `\u2028<account …67>`. A number can also
+   start inside a possible escape, so `\xDF1234567` prints as
+   `\x<account …67>`. If an escape cannot be parsed, the mask takes the
+   whole run after the backslash when it ends in an account or contains
+   a lower-case live number. For example, `\qu1234567copy` prints as
+   `\<account …py>`. Those last two characters belong to the whole run.
 
    A long `df` account can look like a hash. The mask keeps the inbox
    timestamp and these lower-case hexadecimal values whole in context.
+   An ambiguous backslash can still cause masking. For example, in
+   `\\ntw-` the `n` can be part of `ntw`, so the mask treats a following
+   `df` number as an account.
 
    | Where the value appears | Hex digits |
    | --- | ---: |
    | After `sha256:`, for comparison with `sha256sum` | 64 |
    | After `tw-` in a client order ID | 24 |
-   | After `:delivery:` in an alert key | 16 |
+   | After `:delivery:` in an `incomplete-read` key with an instance and UTC start time | 16 |
    | After `build ` in a full commit ID | 40 |
-   | After `-dirty-` in a build stamp | 12 |
+   | After `-dirty-` in `build <commit>-dirty-<fingerprint>` with a 7–40 digit hex commit | 12 |
 
    The inbox file and durable log keep the full ID.
    The engine reads the file only before its next input from the adapter.
