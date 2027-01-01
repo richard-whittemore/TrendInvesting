@@ -434,15 +434,26 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 			// failures, fails the hook, and the unit's held records are
 			// kept for a later firing. The failure is still recorded, so a
 			// recovery before that firing pages it then
-			// (alerts-and-dashboard.md, "Paging invariant").
-			if episodeOpen(u, unit) || owedRecovery(u, unit, run) {
-				return nil
-			}
+			// (alerts-and-dashboard.md, "Paging invariant"). A later run
+			// of an open episode is recorded as one, so a sample read before
+			// it cannot end the episode (alerts-and-dashboard.md,
+			// "Maintenance windows"); a reused invocation whose old
+			// recovery is owed is kept under its own time key, as pageRun
+			// keeps it.
 			key := report.UnitFailedKey(unit, run)
-			if episodeOver(u, unit, run) {
-				reopenRun(u, key, setAside)
+			switch episode := openingRun(u, unit); {
+			case episode != "":
+				if run != episode {
+					noteLaterRun(u, unit, episode, run, routedAt)
+				}
+			case owedRecovery(u, unit, run):
+				timeKeyRun(u, unit, run, routedAt)
+			default:
+				if episodeOver(u, unit, run) {
+					reopenRun(u, key, setAside)
+				}
+				u.sent[channelKey("observed", key)] = at
 			}
-			u.sent[channelKey("observed", key)] = at
 			return u.record()
 		}
 		// Released for delivery: every held record of the unit is dropped and
@@ -562,13 +573,22 @@ func owedRecovery(u *unitState, unit, run string) bool {
 }
 
 // episodeOpen reports whether unit has an episode that is not over.
-func episodeOpen(u *unitState, unit string) bool {
-	for invocation := range unitRecords(u, unit) {
-		if !episodeOver(u, unit, invocation) {
-			return true
+func episodeOpen(u *unitState, unit string) bool { return openingRun(u, unit) != "" }
+
+// openingRun is the run that began unit's open episode, the oldest recorded
+// that is not over, ties broken by invocation as failedRun breaks them; empty
+// when none is open (ADR 0019, "Alerting").
+func openingRun(u *unitState, unit string) string {
+	episode, opened := "", time.Time{}
+	for invocation, recorded := range unitRecords(u, unit) {
+		if episodeOver(u, unit, invocation) {
+			continue
+		}
+		if episode == "" || recorded.Before(opened) || (recorded.Equal(opened) && invocation < episode) {
+			episode, opened = invocation, recorded
 		}
 	}
-	return false
+	return episode
 }
 
 // reopenRun makes the run keyed key, whose episode was over, open again, so
@@ -854,16 +874,23 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		// The invocation cannot distinguish these episodes. Use the
 		// usual time key for the new one, retaining the invocation for
 		// the journal read and the original key for closeOver.
-		episode = unnamedRun + "-" + readAt.UTC().Format("20060102T150405.000000000Z")
-		key := report.UnitFailedKey(unit, episode)
-		u.sent[channelKey("observed", key)] = readAt
-		// Keep the real invocation for holds and delayed hooks. It is
-		// the first run, so it adds nothing to the later-run count.
-		u.sent[failedRunKey(invocation, key)] = readAt
+		episode = timeKeyRun(u, unit, invocation, readAt)
 	}
 	return pageAlert(u, unit, invocation, journalctl, secrets, senders, readAt, every, policy, func(reason string, _ time.Time) report.Alert {
 		return report.UnitFailedAlert(hostName(), unit, episode, reason, readAt)
 	})
+}
+
+// timeKeyRun records invocation, a reused run whose old episode's recovery
+// is still owed, as a new episode named by readAt, and returns that name
+// (ADR 0019, "Alerting"). The real invocation is kept for holds and delayed
+// hooks; it is the first run, so it adds nothing to the later-run count.
+func timeKeyRun(u *unitState, unit, invocation string, readAt time.Time) string {
+	episode := unnamedRun + "-" + readAt.UTC().Format("20060102T150405.000000000Z")
+	key := report.UnitFailedKey(unit, episode)
+	u.sent[channelKey("observed", key)] = readAt
+	u.sent[failedRunKey(invocation, key)] = readAt
+	return episode
 }
 
 // pageAlert routes a failure or its owed recovery page under the same key
@@ -1538,9 +1565,10 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 						if run == unnamedRun && !episodeOpen(u, unit) && len(runs) == 0 {
 							run = unnamedRun + "-" + h.at.UTC().Format("20060102T150405.000000000Z")
 						}
-						if handledRun(u, unit, run) {
+						if suppressedRun(u, unit, run) {
 							// Seen recovered inside the window: over, as at
-							// any close (alerts-and-dashboard.md,
+							// any close, unless an episode of the run still
+							// owes its page (alerts-and-dashboard.md,
 							// "Maintenance windows").
 							if note != nil {
 								note(recoveredLine(unit, h.until))

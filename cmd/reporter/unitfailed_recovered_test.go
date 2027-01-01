@@ -577,3 +577,58 @@ func TestAHookWithNoChannelKeepsTheFailureForItsRecovery(t *testing.T) {
 		t.Fatalf("want the recovery paged once: %v, %v", err, n.alerts)
 	}
 }
+
+// A hook with no working channel, given a reused invocation whose old
+// recovery is still owed, records the new failure under its own time key, so
+// a recovery before the next firing pages both (alerts-and-dashboard.md,
+// "Paging invariant").
+func TestAHookWithNoChannelKeepsAReusedFailureOfAnOwedEpisode(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(report.Alert) error { return errors.New("unavailable") }}}
+	if err := b.well(b.at.Add(time.Minute)); err == nil {
+		t.Fatal("want the undelivered recovery's error")
+	}
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
+	if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), b.at.Add(time.Hour), b.unit, "-channel", "nosuch"); err == nil {
+		t.Fatal("want the channel error")
+	}
+	n := &policyRecorder{channel: "ntfy"}
+	b.senders = []sender{n}
+	if err := b.well(b.at.Add(2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	recovered := map[string]bool{}
+	for _, a := range n.alerts {
+		if report.IsUnitFailedRecovered(a) {
+			recovered[a.Key] = true
+		}
+	}
+	if len(recovered) != 2 {
+		t.Fatalf("want the old and the new failure's recoveries paged, got %v", n.alerts)
+	}
+}
+
+// A hook with no working channel, given a later run of an open episode,
+// records that run, so a healthy sample read before the hook cannot end the
+// episode (alerts-and-dashboard.md, "Maintenance windows": a run failed at or
+// after the sample keeps its episode open).
+func TestAHookWithNoChannelRecordsALaterRunOfAnOpenEpisode(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
+	if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, secondRun), b.at.Add(2*time.Minute), b.unit, "-channel", "nosuch"); err == nil {
+		t.Fatal("want the channel error")
+	}
+	sampled, at := b.at.Add(time.Minute), b.at.Add(3*time.Minute)
+	n := &policyRecorder{channel: "ntfy"}
+	well := unitSample{state: "active"}
+	soft, hard := unitStep(b.path, []string{b.unit}, nil, map[string]unitSample{b.unit: well}, sampled, b.systemd.journalctl(), nil,
+		[]sender{n}, nil, at, nil, sessionNear(at), time.Hour, nil, nil, nil, b.policy)
+	if err := errors.Join(soft, hard); err != nil {
+		t.Fatal(err)
+	}
+	if u := b.load(t); !episodeOpen(u, b.unit) || len(n.alerts) != 0 {
+		t.Fatalf("a sample older than the hook's run ended the episode: %v %v %v", u.sent, u.repeats, n.alerts)
+	}
+}

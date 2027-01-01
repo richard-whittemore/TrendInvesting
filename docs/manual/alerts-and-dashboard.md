@@ -79,6 +79,11 @@ whose recovery page is still owed, the new episode uses a time-based key
 and keeps the real invocation ID for maintenance holds and delayed hooks.
 A later failure naming any run of an episode that is still open or still
 owes its page pages again rather than being taken for a stale repeat.
+A failure hook with no working channel still records what it was given
+before it fails: a new episode, a later run of the episode already open (so
+a healthy sample read before it cannot end that episode), or, for a reused
+invocation whose recovery page is still owed, a new time-keyed episode. A
+recovery before the next check then pages it.
 
 For a failed unit, the reporter skips the Pushover delay on each firing
 when it cannot save the escalation start and cannot reconstruct it from
@@ -1213,10 +1218,12 @@ holder lets go, ahead of a waiting hook for a unit sampled healthy, it pings
 on a record that does not yet hold that hook's failure (the hook then
 records and pages once, and the next firing sees the unit failed); a write
 after the lock is let go, a hold the hook wrote inside a valid window,
-a hook that paged unrecorded after its 10-second lock wait, and a hook with
-no working channel all leave nothing for this look to see, as before; and a
-hook failure dated before the sample that another reporter's clock step let
-the unit step resolve is not seen.
+and a hook that paged unrecorded after its 10-second lock wait all leave
+nothing for this look to see, as before; and a hook failure dated before the
+sample that another reporter's clock step let the unit step resolve is not
+seen. A hook with no working channel is seen: it still records the failure
+as an open episode (or as a later run of the one already open) before it
+fails, so the look withholds the ping as for any hook that recorded.
 
 **What the window holds.** The dashboard's header says "Maintenance until ..."
 with the end time in UTC. The reporter still runs every 5 minutes and sends

@@ -170,3 +170,45 @@ func TestReleasedGuardRunsKeepTheNewestHeldWhenTheGuardIsSampled(t *testing.T) {
 		t.Errorf("the later run kept is not the newest held: %s", text)
 	}
 }
+
+// A held guard run, handled by an earlier episode whose recovery page no
+// channel took, is released as a failure and paged when the window closes,
+// not taken for a recovery: a repeated page, never one silently dropped
+// (alerts-and-dashboard.md, "Maintenance windows").
+func TestAReleasedGuardRunOfAnOwedEpisodePages(t *testing.T) {
+	const unit = gatewayGuardUnit
+	r := &relay{sent: map[string][]string{}}
+	systemd := newStandInSystemd(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	key := report.UnitFailedKey(unit, firstRun)
+	until := tuesday(17, 20)
+	err := withUnitStateWait(path, until, 0, func(u *unitState) error {
+		u.sent[channelKey("observed", key)] = tuesday(16, 0)
+		u.repeats[recoveredKey(key)] = 1
+		u.sent[handledKey(unit, firstRun)] = tuesday(16, 30)
+		holdAlert(u.sent, until, tuesday(17, 0), key)
+		return u.record()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, sent, repeats, baselines, err := loadUnitRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := (&unitState{seen: seen, sent: sent, repeats: repeats, baselines: baselines}); !handledRun(u, unit, firstRun) || !owedRecovery(u, unit, firstRun) {
+		t.Fatalf("want a handled run whose recovery is owed: %v %v", u.sent, u.repeats)
+	}
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := tuesday(17, 30)
+	stopped := map[string]unitSample{unit: {state: "inactive", subState: "dead"}}
+	_, _ = unitStep(path, nil, []string{unit}, stopped, at, systemd.journalctl(), nil, senders, setAside, at, nil, false, time.Hour, nil, func(string) (unitSample, error) { return stopped[unit], nil }, nil, nil)
+	pages := r.to(ntfyHost)
+	if n := count(pages, unit+" failed") - count(pages, "failed and recovered"); n != 1 {
+		t.Fatalf("want the released failure paged once, got %d: %v", n, pages)
+	}
+}
