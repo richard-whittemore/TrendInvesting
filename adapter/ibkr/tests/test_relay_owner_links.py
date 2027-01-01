@@ -24,6 +24,14 @@ import test_relay
 from test_relay_nan_refusal import assert_refused_with_no_write, snapshot
 
 
+def assert_run_refusal(test, error, path, kind):
+    message = str(error)
+    test.assertIn(path, message)
+    diagnostic = message.replace(path, "")
+    test.assertNotIn("(a link or a folder?)", diagnostic)
+    test.assertIn("is not a regular file (a {})".format(kind), diagnostic)
+
+
 class RelayLockTests(unittest.TestCase):
     """Both callers must lock the file at the pending lock path (docs/manual/ibkr-adapter.md)."""
 
@@ -521,17 +529,17 @@ class OwnerLinkTests(unittest.TestCase):
                 found[p.name] = (stat.S_IFMT(mode), None)
         return found
 
-    def check_run_record_refused(self, name, replace):
+    def check_run_record_refused(self, name, replace, kind):
         """resolve --run-ended refuses, by name, a .run record replace(path) left not a regular file, changing nothing."""
         self.pending = relay.PendingInput(str(self.folder / name))
         _, journal = self.earlier_input_and_fresh_log()
         Path(self.pending.lock_path).touch()
         replace(Path(self.pending.run_path))
         before = self.entries()
-        with self.assertRaisesRegex(relay.ResolveRefused, r"is not a regular file \(a link or a folder\?\)") as caught:
+        with self.assertRaises(relay.ResolveRefused) as caught:
             relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today)
         signal.alarm(0)
-        self.assertIn(self.pending.run_path, str(caught.exception))
+        assert_run_refusal(self, caught.exception, self.pending.run_path, kind)
         self.assertEqual(self.entries(), before)
         self.assertFalse(os.path.lexists(self.pending.run_ended_path))
 
@@ -547,10 +555,9 @@ class OwnerLinkTests(unittest.TestCase):
             path.unlink()
             path.mkdir()
 
-        for variant, replace in (("link to a valid record", link_to_a_valid_record), ("FIFO", self.replace_with_fifo),
-                                 ("folder", folder)):
-            with self.subTest(variant):
-                self.check_run_record_refused(variant.replace(" ", "-"), replace)
+        for kind, replace in (("link", link_to_a_valid_record), ("FIFO", self.replace_with_fifo), ("folder", folder)):
+            with self.subTest(kind=kind):
+                self.check_run_record_refused(kind, replace, kind)
 
     def test_run_ended_names_a_dangling_run_record_link_as_not_a_regular_file(self):
         # A dangling link was refused as a missing record; it is named as
@@ -559,7 +566,7 @@ class OwnerLinkTests(unittest.TestCase):
             path.unlink()
             path.symlink_to(path.with_name("nowhere"))
 
-        self.check_run_record_refused("dangling", dangling)
+        self.check_run_record_refused("dangling", dangling, "link")
 
     def test_run_ended_refuses_a_run_record_opened_as_a_non_regular_file_with_the_inspected_identity(self):
         # A .run removed after the lstat and its inode reused by a FIFO keeps
@@ -1055,3 +1062,270 @@ class RunEndedPendingReadTests(unittest.TestCase):
         line = assert_refused_with_no_write(self, args, path, "cannot be read as JSON: ")
         self.assertNotIn("nothing is settled", line)
         self.assertIn("this command changed nothing", line)
+
+
+@unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
+class OwnerRunTests(unittest.TestCase):
+    """Every owner decision uses the inspected run under lock (docs/manual/redelivery.md, "Who runs the commands")."""
+
+    entries = OwnerLinkTests.entries
+    commands = ("sent", "resend", "never-sent", "not-handed-over", "sent from never-sent",
+                "retire", "settle-ended-run", "settle after clear")
+
+    def prepare(self, command, *, lock=True):
+        site = test_loop.LoopTests("setUp")
+        site.setUp()
+        self.addCleanup(site.doCleanups)
+        site.committed_by_the_first_run("session:1")
+        self.folder = Path(site.dir.name)
+        self.journal = site.engine_log
+        pending = relay.PendingInput(site.pending)
+        self.run_id = relay.run_identity(self.journal)
+        cid = "tw-paper-1"
+        if command in ("never-sent", "settle after clear"):
+            pending.record_refusal("session:1", cid, "no contract ID")
+            if command == "settle after clear":
+                relay.resolve(pending, cid, "never-sent", "IBKR shows nothing", today=test_loop.SESSION)
+                pending.clear()
+                self.assertFalse(os.path.lexists(pending.run_path))
+                if not lock:
+                    # Start with just the decisions beside a fresh pending path. Never remove a lock.
+                    cleared = relay.PendingInput(str(self.folder / "cleared"))
+                    shutil.copyfile(pending.decisions_path, cleared.decisions_path)
+                    pending = cleared
+        elif command == "retire":
+            pending.record_refusal("session:1", cid, "no contract ID", order=test_loop.released_order()["payload"])
+        elif command == "sent from never-sent":
+            pending.mark(cid, relay.NEVER_SENT)
+        elif command != "settle-ended-run":
+            pending.mark(cid, relay.HANDING_OVER)
+            if command == "not-handed-over":
+                pending.record_not_handed_over("session:1", cid, "socket closed")
+        self.pending = pending
+        self.path = Path(pending.run_path)
+        self.lock = Path(pending.lock_path)
+        if lock:
+            self.lock.touch()
+        else:
+            self.assertFalse(self.lock.exists())
+        if command.startswith("settle"):
+            return lambda: relay.settle_ended_run(pending, self.journal, "owner", "run ended")
+        if command == "retire":
+            return lambda: relay.retire(pending, cid, "owner", "no contract ID", today=test_loop.SESSION)
+        decision = "sent" if command == "sent from never-sent" else command
+        return lambda: relay.resolve(pending, cid, decision, "checked IBKR", today=test_loop.SESSION)
+
+    def ensure_run(self):
+        if not self.path.exists():
+            self.pending.record_run("session:1", self.run_id, "engine.log")
+
+    def refused(self, invoke, kind, expected):
+        def timed_out(signum, frame):
+            self.fail("blocked on the .run FIFO")
+
+        pending = self.pending
+        previous = signal.signal(signal.SIGALRM, timed_out)
+        try:
+            signal.alarm(5)
+            with mock.patch.object(relay.Outbox, "append_once", autospec=True,
+                                   side_effect=relay.Outbox.append_once) as append, \
+                    mock.patch.object(pending, "run_of", wraps=pending.run_of) as plain, \
+                    mock.patch.object(pending, "run_of_for_owner", wraps=pending.run_of_for_owner) as owner, \
+                    mock.patch.object(pending, "_read_run", wraps=pending._read_run) as read, \
+                    mock.patch("builtins.open", wraps=open) as opened, \
+                    mock.patch.object(os, "open", wraps=os.open) as descriptors:
+                with self.assertRaises(relay.ResolveRefused) as caught:
+                    invoke()
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        if kind == "changed":
+            message = str(caught.exception)
+            self.assertIn(pending.run_path, message)
+            self.assertIn("the run record <path> changed", message.replace(pending.run_path, "<path>"))
+        else:
+            assert_run_refusal(self, caught.exception, pending.run_path, kind)
+        if kind in ("link", "folder", "FIFO"):
+            for call in opened.call_args_list + descriptors.call_args_list:
+                self.assertNotIn(call.args[0], (pending.run_path, self.path))
+        read.assert_not_called()
+        plain.assert_not_called()
+        owner.assert_called_once_with()
+        append.assert_not_called()
+        self.assertEqual(self.entries(), expected)
+
+    def test_refuse_nonregular_run_without_opening_it(self):
+        for command in self.commands:
+            for kind in ("link", "dangling", "FIFO", "folder"):
+                with self.subTest(command=command, kind=kind):
+                    invoke = self.prepare(command)
+                    if kind == "link":
+                        self.ensure_run()
+                        self.path.symlink_to(self.path.rename(self.folder / "target"))
+                    else:
+                        self.path.unlink(missing_ok=True)
+                        if kind == "dangling":
+                            self.path.symlink_to("missing")
+                        elif kind == "FIFO":
+                            os.mkfifo(self.path)
+                        else:
+                            self.path.mkdir()
+                    self.refused(invoke, "link" if kind == "dangling" else kind, self.entries())
+
+    def test_dangling_run_keeps_the_new_lock_across_retry(self):
+        real_open = os.open
+        for command in self.commands:
+            with self.subTest(command=command):
+                invoke = self.prepare(command, lock=False)
+                self.path.unlink(missing_ok=True)
+                self.path.symlink_to("missing")
+                expected = self.entries()
+                expected[self.lock.name] = ("file", b"")
+                locks = []
+
+                def capture(path, flags, *args, **kwargs):
+                    fd = real_open(path, flags, *args, **kwargs)
+                    if path == self.pending.lock_path:
+                        locks.append(os.fstat(fd))
+                    return fd
+
+                with mock.patch.object(os, "open", capture), mock.patch.object(os, "unlink", wraps=os.unlink) as unlink, \
+                        mock.patch.object(os, "remove", wraps=os.remove) as remove:
+                    for attempt in (1, 2):
+                        self.refused(invoke, "link", expected)
+                        self.assertEqual(len(locks), attempt)
+                        self.assertTrue(os.path.samestat(locks[0], self.lock.lstat()))
+                        self.assertTrue(os.path.samestat(locks[0], locks[-1]))
+                        unlink.assert_not_called()
+                        remove.assert_not_called()
+
+    def test_refuse_run_replaced_after_inspection(self):
+        real_lstat = os.lstat
+        for command in self.commands:
+            for replacement in ("file", "FIFO"):
+                with self.subTest(command=command, replacement=replacement):
+                    invoke = self.prepare(command)
+                    self.ensure_run()
+                    expected = self.entries()
+                    original = self.folder / "original"
+                    expected[original.name] = expected[self.path.name]
+                    if replacement == "FIFO":
+                        expected[self.path.name] = (stat.S_IFIFO, None)
+                    swapped = []
+
+                    def swap(path):
+                        inspected = real_lstat(path)
+                        if path == self.pending.run_path and not swapped:
+                            swapped.append(inspected)
+                            self.path.rename(original)
+                            if replacement == "FIFO":
+                                os.mkfifo(self.path)
+                            else:
+                                self.path.write_bytes(original.read_bytes())
+                        return inspected
+
+                    with mock.patch.object(os, "lstat", swap):
+                        self.refused(invoke, "changed", expected)
+                    self.assertEqual(len(swapped), 1)
+                    self.assertFalse(os.path.samestat(swapped[0], self.path.lstat()))
+
+    def test_refuse_fifo_mode_with_inspected_run_identity(self):
+        real_fstat = os.fstat
+        for command in self.commands:
+            with self.subTest(command=command):
+                invoke = self.prepare(command)
+                self.ensure_run()
+                inspected = self.path.lstat()
+
+                def reused(fd):
+                    opened = real_fstat(fd)
+                    if os.path.samestat(opened, inspected):
+                        return os.stat_result((stat.S_IFIFO | 0o600,) + tuple(opened)[1:])
+                    return opened
+
+                with mock.patch.object(os, "fstat", reused):
+                    self.refused(invoke, "FIFO or a device?", self.entries())
+
+    def test_owner_reads_run_once_under_lock_before_writing(self):
+        for command in self.commands:
+            for absent in (True, False):
+                with self.subTest(command=command, absent=absent):
+                    invoke = self.prepare(command)
+                    if absent:
+                        self.path.unlink(missing_ok=True)
+                    else:
+                        self.ensure_run()
+                    pending = self.pending
+                    before = self.entries()
+                    decisions = pending.decisions()
+                    read = pending.run_of_for_owner
+
+                    def under_lock():
+                        with self.lock.open() as other:
+                            with self.assertRaises(BlockingIOError):
+                                relay.fcntl.flock(other, relay.fcntl.LOCK_EX | relay.fcntl.LOCK_NB)
+                        self.assertEqual(self.entries(), before)
+                        result = read()
+                        if absent:
+                            self.assertIsNone(result)
+                        return result
+
+                    with mock.patch.object(pending, "run_of_for_owner", side_effect=under_lock) as owner, \
+                            mock.patch.object(pending, "run_of", wraps=pending.run_of) as plain:
+                        if absent and command == "settle-ended-run":
+                            with self.assertRaisesRegex(relay.ResolveRefused, "was not sent to the run"):
+                                invoke()
+                            self.assertEqual(self.entries(), before)
+                        else:
+                            invoke()
+                            after = pending.decisions()
+                            self.assertEqual(len(after), len(decisions) + 1)
+                            self.assertEqual(after[:-1], decisions)
+                            decision = after[-1]
+                            self.assertEqual(decision["client_order_id"], "tw-paper-1")
+                            if command.startswith("settle"):
+                                self.assertEqual(decision["decision"], "never-sent")
+                                self.assertEqual(decision["log"], "engine.log")
+                            if absent and not command.startswith("settle"):
+                                self.assertNotIn("run", decision)
+                            else:
+                                self.assertEqual(decision["run"], self.run_id)
+                        plain.assert_not_called()
+                        owner.assert_called_once_with()
+
+
+class LoopRunTests(unittest.TestCase):
+    """Relay expiry, recovery and broker findings still read the relay's own run (ADR 0026, "The adapter")."""
+
+    def test_loop_decisions_use_only_run_of(self):
+        for case in ("expiry", "inputless retirement", "queued retirement", "at broker"):
+            with self.subTest(case=case):
+                site = test_relay.RetireTests("setUp")
+                site.setUp()
+                self.addCleanup(site.doCleanups)
+                pending = site.pending
+                if case == "inputless retirement":
+                    site.record_inputless_retirement()
+                if case == "queued retirement":
+                    first = site.relay(test_relay.Restarts({}, {"session:0": [test_relay.released("tw-1")]}),
+                                       check=test_relay.session_over)
+                    with mock.patch.object(pending, "record_decision", side_effect=OSError("stopped after queue")):
+                        with self.assertRaises(OSError):
+                            first.exchange(test_relay.envelope(0))
+                    first.close()
+                if case == "at broker":
+                    pending.mark("tw-1", relay.NEVER_SENT)
+                pending.record_run("session:0", "first", "engine.log")
+                broker = test_relay.holding(executions=["tw-1"] if case == "at broker" else [])
+                loop = site.relay(test_relay.Restarts({}, {"session:0": [test_relay.released("tw-1")]}),
+                                  broker=broker, check=test_relay.session_over if case == "expiry" else None)
+                with mock.patch.object(pending, "run_of", wraps=pending.run_of) as plain, \
+                        mock.patch.object(pending, "run_of_for_owner", wraps=pending.run_of_for_owner) as owner:
+                    if case == "at broker":
+                        with self.assertRaises(relay.NeverSentAtBroker):
+                            loop.exchange(test_relay.envelope(0))
+                    else:
+                        loop.exchange(test_relay.envelope(0))
+                    plain.assert_called_once_with()
+                    owner.assert_not_called()
+                self.assertEqual(pending.decisions()[-1]["run"], "first")
