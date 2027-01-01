@@ -568,8 +568,16 @@ def declaration_references(files):
             for item in value:
                 walk(item)
 
+    def unique(pairs):
+        # encoding/json keeps an earlier string when a repeated key is null, so a repeated key
+        # could hide a reference the replay reads (docs/development.md, "What CI runs").
+        keys = [key for key, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"repeated key in a shadow-replay declaration: {keys}")
+        return dict(pairs)
+
     for path in files:
-        walk(json.loads(Path(path).read_text()))
+        walk(json.loads(Path(path).read_text(), object_pairs_hook=unique))
     return found
 
 
@@ -692,6 +700,10 @@ exit "$STATUS"
             adr = Path(folder, "9.9.9.json")
             adr.write_text(json.dumps({"declarations": [{"reference": "docs/adr/0026-x.md#a-rule"}]}))
             self.assertEqual(uncovered_declaration_references([adr]), {"docs/adr/0026-x.md"})
+            repeated = Path(folder, "9.9.8.json")
+            repeated.write_text('{"declarations": [{"reference": "docs/adr/0026-x.md#a-rule", "reference": null}]}')
+            with self.assertRaises(ValueError):
+                uncovered_declaration_references([repeated])
         files = sorted((ROOT / "cmd/engine/testdata/shadow-replay-declared").glob("*.json"))
         expected = ROOT / "cmd/engine/testdata/shadow-replay/expected.json"
         files += [expected] if expected.exists() else []
