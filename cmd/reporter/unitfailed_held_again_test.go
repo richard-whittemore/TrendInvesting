@@ -352,13 +352,15 @@ func TestAReopenedRunStartsAFreshEscalationClock(t *testing.T) {
 }
 
 // A resolve-only job can reopen the same run without a pre-lock sample.
-// Its new observation starts the full delay across firings
-// (alerts-and-dashboard.md, "Paging invariant").
+// Its full delay starts from when systemd reports the failure under the lock,
+// later than the firing's start, across firings (alerts-and-dashboard.md,
+// "Paging invariant").
 func TestReopenedResolveOnlyJobWaitsTheFullEscalationDelay(t *testing.T) {
 	const delay = 30 * time.Minute
 	b := newUnsavedBench(t, false)
 	journal := newStandInSystemd(t).journalctl()
 	at := tuesday(20, 0)
+	reported := at.Add(5 * time.Minute)
 	key := report.UnitFailedKey(dataJob, firstRun)
 	old := at.Add(-2 * time.Hour)
 	b.u.sent[channelKey("observed", key)] = old
@@ -368,18 +370,21 @@ func TestReopenedResolveOnlyJobWaitsTheFullEscalationDelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := currentIs(unitSample{state: "failed", failed: true, invocation: firstRun})
-	step := func(now time.Time, want int) {
+	// start is the firing's start; locked is what the clock reads under the
+	// lock.
+	step := func(start, locked time.Time, want int) {
 		t.Helper()
-		soft, hard := unitStep(b.u.path, nil, []string{dataJob}, nil, now, journal, nil, b.senders, nil,
-			now, nil, sessionNear(now), time.Hour, nil, current, nil, &pagingPolicy{after: delay})
+		clock := func() time.Time { return locked }
+		soft, hard := unitStep(b.u.path, nil, []string{dataJob}, nil, start, journal, nil, b.senders, nil,
+			start, clock, sessionNear(start), time.Hour, nil, current, nil, &pagingPolicy{after: delay})
 		if err := errors.Join(soft, hard); err != nil {
 			t.Fatal(err)
 		}
 		if n := len(pushoverForms(t, b.r)); n != want {
-			t.Errorf("after %v: got %d Pushover pages, want %d", now.Sub(at), n, want)
+			t.Errorf("%v after the report: got %d Pushover pages, want %d", locked.Sub(reported), n, want)
 		}
 	}
-	step(at, 0)
+	step(at, reported, 0)
 	if n := pagesFor(b.r, ntfyHost, dataJob); n != 1 {
 		t.Fatalf("got %d immediate ntfy pages, want 1", n)
 	}
@@ -391,12 +396,15 @@ func TestReopenedResolveOnlyJobWaitsTheFullEscalationDelay(t *testing.T) {
 		t.Error("the reopened job still has its recovery marker")
 	}
 	for _, ch := range []string{"observed", "escalation"} {
-		if got := sent[channelKey(ch, key)]; !got.Equal(at) {
-			t.Errorf("saved %s = %v, want %v", ch, got, at)
+		if got := sent[channelKey(ch, key)]; !got.Equal(reported) {
+			t.Errorf("saved %s = %v, want %v", ch, got, reported)
 		}
 	}
-	step(at.Add(delay-time.Second), 0)
-	step(at.Add(delay), 1)
+	early, due := reported.Add(delay-time.Second), reported.Add(delay)
+	step(early, early, 0)
+	step(due, due, 1)
+	again := due.Add(time.Second)
+	step(again, again, 1)
 }
 
 // latestHeld takes the newest hold of the one alert key, from any window,

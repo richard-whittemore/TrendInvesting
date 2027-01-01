@@ -564,8 +564,9 @@ func TestPeriodicUnitPageDeadlineDuringEarlierChannelPagesNextFiring(t *testing.
 }
 
 // When the page's first route cannot save a cancellation, the reporter
-// skips that attempt and delivers the due page with a warning. A later
-// successful save preserves the request (alerts-and-dashboard.md,
+// tries no cancellation, neither that one nor one an earlier firing left
+// pending, and delivers the due page with a warning. A later successful save
+// preserves both requests (alerts-and-dashboard.md, "Paging invariant" and
 // "Maintenance windows").
 func TestPeriodicUnitQuietWindowFailedSaveTriesNoCancellation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unit-failures.json")
@@ -575,13 +576,7 @@ func TestPeriodicUnitQuietWindowFailedSaveTriesNoCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := report.UnitFailedKey(lockUnit, firstRun)
-	ck := channelKey("pushover", key)
-	took := at.Add(-time.Minute)
-	fresh := channelKey(receiptChannel("pushover", "fresh", took)+":"+string(report.Operational), key)
-	if err := saveState(path, map[string]bool{ck: true, fresh: true}, map[string]time.Time{ck: took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	old, fresh := seedUnitEmergencies(t, path, lockUnit, at.Add(-time.Minute))
 	fault := errors.New("first route save failed")
 	flushes := failingFlushes{dir: filepath.Dir(path), files: true, only: 1}
 	flushes.install(t, fault)
@@ -606,7 +601,9 @@ func TestPeriodicUnitQuietWindowFailedSaveTriesNoCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !seen["cancel:"+fresh] {
-		t.Error("a later save did not preserve the pending cancellation")
+	for name, receipt := range map[string]string{"earlier": old, "new": fresh} {
+		if !seen[receipt] || !seen["cancel:"+receipt] {
+			t.Errorf("the %s request: receipt kept = %t, cancellation pending = %t, want both", name, seen[receipt], seen["cancel:"+receipt])
+		}
 	}
 }
