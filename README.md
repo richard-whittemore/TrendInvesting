@@ -165,6 +165,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no account snapshot. A carried rebalance, a restored incident or a
   comparison that needs an earlier log stops the recorder before commit.
   The approval alone cannot identify the earlier group.
+  Only after a dry calendar opening, Momentum tests link later states
+  across bars, quiet session closes and price marks. A second bar for
+  the same instrument and session or a stale mark keeps its original
+  error and gets a state without a refusal mark. The next input links
+  to that state. Other later inputs stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a

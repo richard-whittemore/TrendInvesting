@@ -16,8 +16,16 @@ var (
 // MomentumState builds the complete opening after Apply (ADR 0030 §§1–2).
 // Bind it to the same fresh Momentum handler as WithAccountState on every run and replay.
 func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, error) {
+	var later momentumLater
 	return func(r StateResult) (event.AccountStatePayload, error) {
 		in := r.Input
+		if in.Sequence > 2 && (in.Type == event.CompletedBarEventType || in.Type == event.SessionClosedEventType || in.Type == event.MarkRecordedEventType) {
+			p, err := h.momentumLaterState(r, &later)
+			if err == nil {
+				later.previous = fmt.Sprintf("account-state:%d", in.Sequence)
+			}
+			return p, err
+		}
 		approval, err := h.momentumOpeningApproval(r)
 		if err != nil {
 			return event.AccountStatePayload{}, err
@@ -38,6 +46,10 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 			}
 		}
 		momentumStateBook(in, approval, &p)
+		// Only the completed dry calendar can seed later states (ADR 0030 §§1–2).
+		if r.ApprovalDisposition == "dry" {
+			later = momentumLater{previous: "account-state:2", markIDs: make(map[string]string)}
+		}
 		return p, nil
 	}
 }
