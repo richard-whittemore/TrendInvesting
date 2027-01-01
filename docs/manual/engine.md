@@ -1192,11 +1192,74 @@ checks that the mark comes from `target-weight` and matches the input's
 event time, recording time, configuration hash and full strategy version.
 A mismatch stops the recorder before commit.
 
+**The book section.** After an accepted starting book, a later Boost
+account snapshot at version 4 that Boost accepts commits a state whose
+`book` replaces two entries, `daily` and `gate`, both stated from that
+snapshot's own input: its ID as source and snapshot, its input number,
+its `as_of` as the cutoff, its currency, and its whole-share holdings
+with their quantity scale. The `gate` entry states the snapshot's total
+cash exactly as the input wrote it, so 8530.004 stays 8530.004, and
+leaves settled cash null. Before stating it, the builder reads back the
+risk gate's book and checks it against the input: the anchor ID, cutoff,
+currency, holdings, quantity scale and the cents the figure rounds to.
+Any difference stops the recorder before commit, and so does IBKR's
+unset marker, which leaves the gate's cash unreadable. The builder also
+stops before commit, recording nothing, for an accepted snapshot whose
+evidence it could not state exactly: a source other than this run's
+adapter (recorded inputs skip the socket's check, so the builder repeats
+it), text the decoder would rewrite (invalid UTF-8 or a lone surrogate
+escape), a missing or null `positions` member (an explicit empty list
+is a valid cash-only book), an `as_of` or `total_cash` member missing
+under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
+an `as_of` with a nonzero fraction of a second, written with `.` or `,`
+(the decoder truncates a fraction finer than a nanosecond, so
+`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
+the figure written (an underflow such as `1e-400`, a subnormal, or a
+decimal a 64-bit float rounds). Explicit zero and fractional cents stay
+valid. The `daily` entry
+has the same source with its reconciliation input ID null and its cash
+unread, because the snapshot's paired reconciliation is not yet stated.
+The cumulative entry is not restated. A newer accepted snapshot replaces
+both entries and never carries an older reading over. Every other later
+input leaves `book` empty.
+
+A snapshot Boost refuses, for another account, an unread version, an
+invalid or undecodable payload, a cutoff no later than the last, or a
+change between cash and no cash, commits a state with an empty `book`,
+in a dry run, right after the owner's starting book, or after an
+accepted snapshot whose daily cash is unread. The builder never decodes
+it. After the starting book the owner's books stay in force, and restart
+still finds the refused snapshot's pair missing from that input itself.
+Only a stated `daily` entry that reads an accepted snapshot's paired
+cash would hide that missing pair, so a refused snapshot then stops the
+recorder before commit instead. It
+remembers only that this is now the latest snapshot, as restart does
+when it looks for the paired cash reading (see
+[restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
+last accepted snapshot stay in force, and a later accepted snapshot is
+stated as above. An input of another type under the latest snapshot's
+paired `account.reconciliation` ID stops the recorder before commit.
+This memory lives only in the run. Replay and resume rebuild it from the
+committed inputs, and a resumed run commits the next snapshot byte for
+byte as the uninterrupted one does.
+
+Until the reconciliation boundary is built, the builder stops before
+commit with "cannot state the Boost cumulative basis for snapshot …: its
+reconciliation boundary is not built" for any accepted snapshot it cannot
+yet state: one after a dry opening, or one at version 3. A snapshot whose
+holdings check degrades or halts the account stops earlier, as any
+incident does, after the result and engine state are stamped; replay
+ends at the previous snapshot. One gap remains: the gate keeps only
+cents, so a wrongly composed writer that handed the strategy a different
+figure rounding to the same cent would still publish the writer's figure.
+Tests pin that behaviour. The planned check that the writer's handler is
+the one its builder is bound to closes it (ADR 0030 §1).
+
 The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, a clearance or any order history.
 Other examples include a session that emits a target, a recovered
 decision, a session calendar, a cost, a Flex status update and a corporate
-action. An engaged switch, a snapshot, a margin reading or an incident
+action. An engaged switch, a snapshot it cannot state, a margin reading or an incident
 still in force also stops the builder. It refuses later inputs with the
 wrong configuration hash or full strategy version, and unmarked inputs
 with repeated or non-ASCII keys at any depth. Only the previously committed

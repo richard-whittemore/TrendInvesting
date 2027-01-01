@@ -1,16 +1,305 @@
 package targetweight
 
-import "github.com/richard-whittemore/TrendInvesting/internal/event"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
 
-// boostStateBook writes the opening books and leaves them unchanged
-// on later inputs, with no pending cash replacements (ADR 0030 §2).
-func (h *Handler) boostStateBook(r StateResult, f boostStateFrame, p *event.AccountStatePayload) error {
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
+)
+
+// boostBasis is an accepted snapshot as its own input states it: the
+// figures a book entry publishes, never the gate's rounded cents
+// (ADR 0030 §2, the daily and gate bases).
+type boostBasis struct {
+	in   event.Envelope
+	p    event.AccountCashSnapshotPayload
+	cash bool // version 4: the input states total cash
+}
+
+// boostBook is the book writer's run-local memory (ADR 0030 §2). It is
+// fresh on every run and replay, like the builder's link, and rebuilt
+// from the committed inputs alone (ADR 0030 §4). It holds no durable field.
+type boostBook struct {
+	h *Handler
+	// seen maps every input ID this builder has seen, seeded with the
+	// configuration and the opening, to its type.
+	seen map[string]string
+	// latestSnapshotID is the latest account.snapshot input, refused or
+	// accepted: the one restart pairs with its reconciliation
+	// (docs/manual/restart.md, "Resuming after a crash").
+	latestSnapshotID string
+	// basis is the last accepted snapshot. A refusal never changes it.
+	basis *boostBasis
+	// reading is the paired reconciliation's total cash, when the basis's
+	// pair is complete, and readings each reconciliation's by input ID.
+	reading  *float64
+	readings map[string]float64
+	// startingBook is whether the opening was an accepted owner's book.
+	startingBook bool
+	// cash reads a reconciliation's total cash. It is nil in this build:
+	// no reconciliation reaches the book writer until the reconciliation
+	// boundary is built (ADR 0030 §2, the daily basis).
+	cash func(event.Envelope) (float64, error)
+}
+
+func newBoostBook(h *Handler) *boostBook {
+	return &boostBook{h: h, seen: map[string]string{}, readings: map[string]float64{}}
+}
+
+// boostPairOf is the reconciliation input ID that pairs with snapshot id:
+// only a final :account.snapshot suffix is replaced (docs/manual/restart.md,
+// "Resuming after a crash").
+func boostPairOf(id string) (string, bool) {
+	suffix := ":" + event.AccountSnapshotEventType
+	if !strings.HasSuffix(id, suffix) {
+		return "", false
+	}
+	return strings.TrimSuffix(id, event.AccountSnapshotEventType) + event.ReconciliationEventType, true
+}
+
+// observe is the memory transition for one later input. A refused snapshot
+// moves only latestSnapshotID; it is never decoded (ADR 0015, fail
+// closed). An input
+// of another type under the latest snapshot's paired ID is a log whose IDs
+// and types disagree, so it is an error, as restart treats it.
+func (b *boostBook) observe(r StateResult) error {
+	in := r.Input
+	b.seen[in.ID] = in.Type
+	switch in.Type {
+	case event.AccountSnapshotEventType:
+		b.latestSnapshotID = in.ID
+		if r.Err == nil {
+			// Recorded inputs bypass the socket's source check, so the
+			// writer repeats it before trusting the evidence (ADR 0025,
+			// point 3).
+			if in.Source != b.h.cfg.Adapter {
+				return fmt.Errorf("snapshot %s names source %q, not this run's adapter %q", in.ID, in.Source, b.h.cfg.Adapter)
+			}
+			basis, err := readBoostBasis(in)
+			if err != nil {
+				return err
+			}
+			b.basis, b.reading = &basis, nil
+			if mate, ok := boostPairOf(in.ID); ok {
+				if cash, ok := b.readings[mate]; ok {
+					b.reading = new(cash)
+				}
+			}
+		}
+	case event.ReconciliationEventType:
+		if b.cash == nil {
+			return errors.New("cannot read Boost reconciliation cash in this build")
+		}
+		cash, err := b.cash(in)
+		if err != nil {
+			return err
+		}
+		b.readings[in.ID] = cash
+		if b.basis != nil {
+			if mate, ok := boostPairOf(b.basis.in.ID); ok && mate == in.ID {
+				b.reading = new(cash)
+			}
+		}
+	}
+	if mate, ok := boostPairOf(b.latestSnapshotID); ok {
+		if typ, ok := b.seen[mate]; ok && typ != event.ReconciliationEventType {
+			return fmt.Errorf("input %s is a %s, but the latest snapshot %s pairs with it as its %s", mate, typ, b.latestSnapshotID, event.ReconciliationEventType)
+		}
+	}
+	return nil
+}
+
+// readBoostBasis decodes an accepted snapshot at the version it arrived at
+// (ADR 0015). It first refuses evidence it could only state altered: text
+// the decoder would rewrite, a missing or null positions member (which
+// would read as no holdings), a cutoff or cash member absent under its
+// exact name, a fractional-second cutoff and a total cash token whose
+// float is not the figure stated (ADR 0030 §2; ADR 0015, fail closed).
+func readBoostBasis(in event.Envelope) (boostBasis, error) {
+	if err := event.RefuseRewrittenText(in.Payload); err != nil {
+		return boostBasis{}, fmt.Errorf("snapshot %s: %w", in.ID, err)
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(in.Payload, &members) != nil || !bytes.HasPrefix(bytes.TrimSpace(members["positions"]), []byte("[")) {
+		return boostBasis{}, fmt.Errorf("snapshot %s states no positions array", in.ID)
+	}
+	// The cutoff and the cash are published as the input wrote them, so
+	// each must be its exact member: the decoder folds a key's ASCII case
+	// and drops a fraction beyond nanoseconds, which would publish a value
+	// the input never stated.
+	if err := boostWholeSecondCutoff(members["as_of"]); err != nil {
+		return boostBasis{}, fmt.Errorf("snapshot %s as_of: %w", in.ID, err)
+	}
+	if in.SchemaVersion == event.AccountSnapshotCashVersion {
+		token, ok := members["total_cash"]
+		if !ok {
+			return boostBasis{}, fmt.Errorf("snapshot %s states no total cash", in.ID)
+		}
+		if err := boostExactCash(token); err != nil {
+			return boostBasis{}, fmt.Errorf("snapshot %s total cash %s: %w", in.ID, token, err)
+		}
+		p, err := decodeInput[event.AccountCashSnapshotPayload](in, event.AccountSnapshotCashVersion)
+		return boostBasis{in: in, p: p, cash: true}, err
+	}
+	p, err := decodeVersions[event.AccountPositionsSnapshotPayload](in, boostSnapshotVersions)
+	return boostBasis{in: in, p: event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: p}}, err
+}
+
+// boostWholeSecondCutoff refuses an as_of member that is absent, not a
+// string, or carries a nonzero fraction of a second: the gate orders by the
+// whole second IBKR stamps, and the decoder would truncate a fraction
+// finer than a nanosecond to a whole second the input never stated
+// (ADR 0015, fail closed; ADR 0030 §2).
+func boostWholeSecondCutoff(token json.RawMessage) error {
+	var text string
+	if token == nil || json.Unmarshal(token, &text) != nil {
+		return errors.New("is not stated as a string")
+	}
+	if i := strings.IndexAny(text, ".,"); i >= 0 {
+		if rest := strings.TrimLeft(text[i+1:], "0"); rest != "" && rest[0] >= '1' && rest[0] <= '9' {
+			return fmt.Errorf("%q is not a whole second", text)
+		}
+	}
+	return nil
+}
+
+// boostExactCash refuses a total cash token the writer could not publish as
+// stated: one whose float64 is not the token's value (an underflow to zero
+// or a rounded decimal) or a subnormal. IBKR's unset marker reads back
+// exactly and is left to the gate's own fault. Explicit zero and
+// fractional cents stay (ADR 0019; docs/manual/ibkr-adapter.md, "The book
+// basis", adapter/ibkr/values.py, is_unset_figure).
+func boostExactCash(token json.RawMessage) error {
+	text := string(bytes.TrimSpace(token))
+	// An underflow to zero and a subnormal both parse without error: the
+	// exact big.Rat comparison below catches the underflow.
+	v, err := strconv.ParseFloat(text, 64)
+	if cash := math.Abs(v); err != nil || cash != 0 && cash < 0x1p-1022 {
+		return errors.New("is unreadable")
+	}
+	stated, ok := new(big.Rat).SetString(text)
+	read, ok2 := new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
+	if !ok || !ok2 || stated.Cmp(read) != 0 {
+		return errors.New("does not read back as the figure stated")
+	}
+	return nil
+}
+
+// boostSnapshotBook is the entry basis states for its holdings, cutoff and
+// currency, with no cash (ADR 0030 §2, the book section's fields).
+func boostSnapshotBook(name string, basis *boostBasis) event.StateBook {
+	in, p := basis.in, basis.p
+	b := event.StateBook{Basis: name, SourceID: new(in.ID), SourceSequence: new(in.Sequence), Cutoff: new(p.AsOf), Currency: new(p.Currency),
+		SnapshotID: new(in.ID), Positions: []event.StatePosition{}, InterveningCashlessSnapshotIDs: []string{},
+		FillsThroughBasis: []event.StateFillReference{}, WindowFills: []event.StateFillReference{}}
+	for _, q := range p.Positions {
+		b.Positions = append(b.Positions, event.StatePosition{InstrumentID: q.InstrumentID, Quantity: q.Quantity, QuantityScale: p.QuantityScale})
+	}
+	return b
+}
+
+// boostDailyBook states the daily basis: the accepted snapshot, with its
+// cash unread until its reconciliation pairs with it (ADR 0030 §2).
+func boostDailyBook(basis *boostBasis, reading *float64) event.StateBook {
+	b := boostSnapshotBook("daily", basis)
+	if mate, ok := boostPairOf(basis.in.ID); ok && reading != nil {
+		b.ReconciliationInputID, b.TotalCashRead, b.TotalCash = new(mate), true, new(*reading)
+	}
+	return b
+}
+
+// boostGateBook states the gate's current book, checked against the
+// accepted input by its anchor and every figure. Its total cash is the input's dollar
+// figure, which rounds to the gate's cents; settled cash is not stated
+// (ADR 0030 §2, the gate basis; ADR 0019, "Quantities and unexplained cash
+// residuals both have zero tolerance").
+func boostGateBook(h *Handler, basis *boostBasis) (event.StateBook, error) {
+	g, ok := h.gate.BookSnapshot()
+	if !ok {
+		return event.StateBook{}, errors.New("the Boost gate holds no book for the accepted snapshot")
+	}
+	p := basis.p
+	if g.CashSet && g.Fault != "" {
+		return event.StateBook{}, fmt.Errorf("unreadable gate cash for snapshot %s: %s", basis.in.ID, g.Fault)
+	}
+	positions := make(map[string]int64, len(p.Positions))
+	for _, q := range p.Positions {
+		positions[q.InstrumentID] = q.Quantity
+	}
+	cents := int64(0)
+	if basis.cash {
+		var err error
+		if cents, err = reconcile.Cents(p.TotalCash); err != nil {
+			return event.StateBook{}, fmt.Errorf("unreadable gate cash for snapshot %s: %w", basis.in.ID, err)
+		}
+	}
+	if g.AnchorID != basis.in.ID || !g.AsOf.Equal(p.AsOf) || g.Currency != p.Currency || g.QuantityScale != p.QuantityScale ||
+		!maps.Equal(g.Positions, positions) || g.CashSet != basis.cash || g.Cash != cents {
+		return event.StateBook{}, fmt.Errorf("gate book disagrees with the accepted snapshot %s", basis.in.ID)
+	}
+	b := boostSnapshotBook("gate", basis)
+	if basis.cash {
+		b.TotalCashRead, b.TotalCash = true, new(p.TotalCash)
+	}
+	return b, nil
+}
+
+// write states the book section. The opening states the owner's books.
+// A later accepted snapshot states the daily and gate bases from its own
+// input; a refused one, and every other input, restates nothing
+// (ADR 0030 §2). Only a version 4 snapshot after an owner's starting book
+// is stated: any other leaves the cumulative basis unknown, which needs the
+// reconciliation boundary, so it is an error, not a guess.
+func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStatePayload) error {
+	p.PendingCash = []event.StatePendingCash{}
+	p.Book = []event.StateBook{}
 	if f.opening {
 		p.Book = boostOpeningBooks(r.Input, f.approval)
-	} else {
-		p.Book = []event.StateBook{}
+		b.seen[r.Opening.ID], b.seen[r.Input.ID] = r.Opening.Type, r.Input.Type
+		b.startingBook = f.approval.StartingBook != nil
+		return nil
 	}
-	p.PendingCash = []event.StatePendingCash{}
+	if err := b.observe(r); err != nil {
+		return err
+	}
+	in := r.Input
+	if in.Type != event.AccountSnapshotEventType {
+		return nil
+	}
+	if r.Err != nil {
+		// A refused snapshot leaves the gate's book, the last stated
+		// basis, in force.
+		g, _ := b.h.gate.BookSnapshot()
+		if b.basis == nil && g.AnchorID != "" || b.basis != nil && g.AnchorID != b.basis.in.ID {
+			return fmt.Errorf("refused snapshot %s moved the Boost gate's book", in.ID)
+		}
+		// Restart pairs the refused snapshot, whose pair is missing. A
+		// stated daily basis read from an accepted snapshot's pair would
+		// hide that, and "a missing pair must remain visible" (ADR 0030 §2),
+		// so stop rather than restate nothing. The owner's starting book is
+		// no such pair: a refused first snapshot commits and leaves it in
+		// force, and restart reads the missing pair from the refused input.
+		if b.basis != nil && b.reading != nil {
+			return fmt.Errorf("refused snapshot %s is the latest, with a missing pair, but the stated daily basis reads cash", in.ID)
+		}
+		return nil
+	}
+	if !b.startingBook || !b.basis.cash {
+		return fmt.Errorf("cannot state the Boost cumulative basis for snapshot %s: its reconciliation boundary is not built", in.ID)
+	}
+	gate, err := boostGateBook(b.h, b.basis)
+	if err != nil {
+		return err
+	}
+	p.Book = []event.StateBook{boostDailyBook(b.basis, b.reading), gate}
 	return nil
 }
 

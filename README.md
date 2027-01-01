@@ -125,8 +125,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   handler already tracks a watched, undecided or rejected order. Even
   a margin reading that left the alarm clear rules out a fresh gate.
   After a usable start, Boost tests link each later state to the last
-  one in that run. Quiet session closes, bars, marks and Flex transfers
-  leave the replacement lists empty. A switch set to off replaces the
+  one in that run. After an accepted starting book, an accepted version 4
+  account snapshot states the daily and gate books from its own input,
+  checked against the gate's book, and stops before commit on evidence
+  it cannot state exactly (a foreign source, rewritten text, missing
+  positions, a cutoff or cash member under another key spelling, a
+  fractional-second cutoff or a cash figure that does not read back). A
+  refused snapshot commits no book and leaves the previous books in force.
+  Quiet session closes, bars, marks and Flex transfers leave the
+  replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
   before the first release, the builder records a refused order status in
   paper mode or a refused retirement in dry-run, paper or live mode. It

@@ -21,6 +21,12 @@ type boostStateFrame struct {
 // BoostState builds this handler's linked states after Apply (ADR 0030 §§1–2).
 // Bind it to the same fresh Boost handler as WithAccountState on each replay.
 func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error) {
+	return boostStateWith(h, newBoostBook(h))
+}
+
+// boostStateWith is BoostState with its run-local book memory b, which a
+// test can read back (ADR 0030 §2).
+func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountStatePayload, error) {
 	var previous string
 	var last event.StateStanding
 	writers := [...]func(StateResult, boostStateFrame, *event.AccountStatePayload) error{
@@ -28,7 +34,7 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 		h.boostStateOrders,
 		h.boostStateFills,
 		h.boostStateSale,
-		h.boostStateBook,
+		b.write,
 	}
 	writeSections := func(r StateResult, f boostStateFrame) (event.AccountStatePayload, error) {
 		in := r.Input
@@ -67,9 +73,10 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 					return event.AccountStatePayload{}, err
 				}
 			case in.Type == event.CompletedBarEventType, in.Type == event.SessionClosedEventType, in.Type == event.MarkRecordedEventType,
-				in.Type == event.KillSwitchEventType, in.Type == event.CashMovementEventType:
+				in.Type == event.KillSwitchEventType, in.Type == event.CashMovementEventType, in.Type == event.AccountSnapshotEventType:
 				// A Flex transfer remains evidence for reconciliation. It replaces
 				// no comparison book or pending cash entry (ADRs 0019 and 0030 §2).
+				// The book writer states or refuses a snapshot (boostBook.write).
 			default:
 				return event.AccountStatePayload{}, fmt.Errorf("unsupported later Boost input %s", in.Type)
 			}
