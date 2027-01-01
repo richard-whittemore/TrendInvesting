@@ -126,6 +126,20 @@ type Recorder struct {
 	// panic can force resume to discard (ADR 0027 §6, ADR 0030 §3,
 	// docs/manual/engine.md, "Apply error inspection").
 	report resumeReport
+	// staged is the reproduced group Resume commits only after the outer
+	// handler's error passes inspection, with the refusal text captured
+	// when it was inspected (ADR 0027 §6, docs/manual/engine.md, "Apply
+	// error inspection").
+	// stagedFailures are the processing failures the inner error carried,
+	// in order, stagedFacts copies of their fields and stagedTexts their
+	// and their causes' messages as the inner walk formatted them: a
+	// failure changed after that, even by a cause changed in place, stops
+	// resume (ADR 0030 §3).
+	staged         []Entry
+	stagedRefusal  string
+	stagedFailures []*event.ProcessingFailedError
+	stagedFacts    []event.ProcessingFailedError
+	stagedTexts    []failureText
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
@@ -354,6 +368,12 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		return nil, &DurabilityError{Input: input.ID, Err: r.failed}
 	}
+	// One recovered input reproduces one group. Any later Apply before
+	// Resume commits it stops replay for a person (ADR 0027 §6).
+	if r.staged != nil {
+		r.failed = &ResumeDivergenceError{Input: r.staged[0].Envelope.ID, Reason: fmt.Sprintf("Apply was called again, for event %s, before the group was committed", input.ID)}
+		return nil, r.failed
+	}
 	if r.handler == nil {
 		return nil, errNoHandler
 	}
@@ -371,9 +391,17 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// to a copy of exactly those bytes, so neither a handler changing its
 	// argument nor a caller reusing its buffer alters what is recorded.
 	input = cloneEnvelope(input)
+	resuming := r.expected != nil
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
+	if resuming && (r.expected == nil || r.staged != nil || r.failed != nil) {
+		return nil, r.refuseReentry(input)
+	}
 	var walk errorWalk
 	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
+	// Inspecting the handler's error can apply an input too.
+	if resuming && (r.expected == nil || r.staged != nil || r.failed != nil) {
+		return nil, r.refuseReentry(input)
+	}
 	if r.expected != nil && invalid != nil {
 		r.report.panicked = walk.met
 		if d := r.report.diagnostics.include(&walk); d != nil {
@@ -409,7 +437,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// A recorder without account-state checks keeps a stamp failure's
 	// valid prefix below even when the Apply error is also invalid (ADR 0027).
 	if invalid == nil {
-		invalid = r.missingAccountState(group, applyErr, stampErr, failures)
+		invalid = r.missingAccountState(group, applyErr, stampErr, failures, &walk)
 	}
 	if stampErr != nil || invalid != nil {
 		// On resume an indexed stamp failure and the missing-state
@@ -448,7 +476,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		// A candidate or resume must never match that prefix as a
 		// complete group. Leaving expected set makes Resume diverge.
 		if r.log != nil && r.expected == nil {
-			if err := r.record(input, group, stampErr); err != nil {
+			if err := r.record(input, group, stampErr.Error()); err != nil {
 				// The append failure goes first, so a bounded
 				// reinspection on resume reaches it (ADR 0027 §6).
 				r.failed = errors.Join(err, r.failed)
@@ -456,7 +484,21 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		}
 		return nil, r.failed
 	}
-	if err := r.record(input, group, applyErr); err != nil {
+	if r.expected != nil {
+		return r.stage(input, group, applyErr, &walk, failures)
+	}
+	var refusal string
+	if applyErr != nil {
+		refusal = walk.text
+		if refusal == "" {
+			// A refusal with no text would be indexed and answered as a
+			// success, and resume would refuse its group. Release and
+			// write nothing (ADR 0027 §6).
+			r.failed = errors.Join(applyErr, fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID))
+			return nil, r.failed
+		}
+	}
+	if err := r.record(input, group, refusal); err != nil {
 		// The divergence or append failure goes first, so a bounded
 		// reinspection on resume reaches it (ADR 0027 §6).
 		r.failed = errors.Join(err, applyErr)
@@ -465,29 +507,132 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	return decisions, applyErr
 }
 
-// record checks the group against the recovered run while resuming, holds
-// it for the end-of-run journal and appends it to the live log (ADR 0027).
+// refuseReentry stops replay for a person when the handler, or inspecting
+// its error, applied an input from inside this Apply (ADR 0027 §6).
+func (r *Recorder) refuseReentry(input event.Envelope) error {
+	r.failed = errors.Join(&ResumeDivergenceError{Input: input.ID, Reason: "Apply was called again while the input was being applied"}, r.failed)
+	r.expected = nil
+	return r.failed
+}
+
+// stage holds a group that reproduces the recovered one until Resume has
+// inspected the outer handler's error, so nothing of it is written,
+// flushed or committed before then. It returns none of the group's
+// decisions: they are not yet durable in the new log (ADR 0027 §4).
+// walk.text is the refusal as inspection formatted it: no method of the
+// handler's error is called again. A refusal with no text would be indexed
+// as a success, and a durability failure or divergence the handler reports
+// leaves the match unclear, so either stops resume for a person. failures
+// are the processing failures the inner error carries: the outer error
+// must carry exactly these, in the same order and unchanged, so it neither
+// hides, replaces, reorders nor alters one (ADR 0027 §6, ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection").
+func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, walk *errorWalk, failures []*event.ProcessingFailedError) ([]event.Envelope, error) {
+	if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
+		r.report.divergence = divergence
+		r.failed = errors.Join(divergence, applyErr)
+		return nil, r.failed
+	}
+	r.expected = nil
+	if applyErr != nil && walk.text == "" {
+		r.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the handler refused it without a reason, so the refusal cannot be recorded"}
+		return nil, r.failed
+	}
+	if walk.stop {
+		r.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the handler reported a durability failure or divergence the recorder did not"}
+		return nil, r.failed
+	}
+	r.staged = group
+	r.stagedRefusal, r.stagedFailures, r.stagedFacts = "", failures, failureFacts(failures)
+	r.stagedTexts = failureTexts(failures, walk)
+	if applyErr != nil {
+		r.stagedRefusal = walk.text
+	}
+	return nil, applyErr
+}
+
+// commitStaged appends the staged group to the new log once the outer
+// error has passed inspection. A failed append reports only the log's own
+// diagnostic: no handler error is inspected or formatted after the write
+// (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+// The group stays staged until the append returns, so an Apply the writer
+// makes while it writes or flushes is refused and stops resume.
+func (r *Recorder) commitStaged() error {
+	group, refusal := r.staged, r.stagedRefusal
+	err := r.record(group[0].Envelope, group, refusal)
+	r.unstage()
+	if err != nil {
+		durability := &DurabilityError{Input: group[0].Envelope.ID, Err: appendDiagnostic(err.Err)}
+		if r.failed == nil {
+			r.failed = durability
+		} else {
+			r.failed = errors.Join(r.failed, durability)
+		}
+		return r.failed
+	}
+	return r.failed
+}
+
+// unstage drops the staged group and everything validated with it.
+func (r *Recorder) unstage() {
+	r.staged, r.stagedRefusal, r.stagedFailures, r.stagedFacts, r.stagedTexts = nil, "", nil, nil, nil
+}
+
+// failureFacts copies each failure's fields as they were validated.
+// Inspection reports a nil failure as a problem, so none reaches here.
+func failureFacts(failures []*event.ProcessingFailedError) []event.ProcessingFailedError {
+	facts := make([]event.ProcessingFailedError, 0, len(failures))
+	for _, f := range failures {
+		facts = append(facts, *f)
+	}
+	return facts
+}
+
+// failureText is a failure's message and its cause's, as one walk
+// formatted them; ok is false when the walk did not format both once
+// consistently.
+type failureText struct {
+	failure, cause string
+	ok             bool
+}
+
+// unprovenText reports whether a failure with a cause has texts its walk
+// did not format once consistently: such a text proves nothing, so two of
+// them never match (ADR 0030 §3).
+func unprovenText(failures []*event.ProcessingFailedError, texts []failureText) bool {
+	for i, f := range failures {
+		if f != nil && f.Err != nil && (i >= len(texts) || !texts[i].ok) {
+			return true
+		}
+	}
+	return false
+}
+
+// failureTexts reads each failure's texts from walk, so no method of the
+// handler's error is called (ADR 0027 §6, ADR 0030 §3).
+func failureTexts(failures []*event.ProcessingFailedError, walk *errorWalk) []failureText {
+	texts := make([]failureText, 0, len(failures))
+	for _, f := range failures {
+		failure, failureOK := walk.formattedText(f)
+		cause, causeOK := walk.formattedText(f.Err)
+		texts = append(texts, failureText{failure, cause, failureOK && causeOK})
+	}
+	return texts
+}
+
+// record holds the group for the end-of-run journal and appends it to the
+// live log (ADR 0027). refusal is the handler's refusal text, already
+// captured, or empty.
 //
 // A group whose log append failed is still held: the journal written at the
 // end of the run keeps it as evidence of what was decided, even if the log a
 // restart reads lacks it. Nothing of it was released.
-func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) error {
-	resuming := r.expected != nil
-	if resuming {
-		if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
-			r.report.divergence = divergence
-			return divergence
-		}
-		r.expected = nil
-	}
+func (r *Recorder) record(input event.Envelope, group []Entry, refusal string) *DurabilityError {
 	start := len(r.entries)
 	r.outputSequence += uint64(len(group[1:]))
 	r.entries = append(r.entries, group...)
 	if r.log != nil {
 		if err := r.log.Append(group); err != nil {
-			if resuming {
-				r.report.recording = &DurabilityError{Input: input.ID, Err: appendDiagnostic(err)}
-			}
 			return &DurabilityError{Input: input.ID, Err: err}
 		}
 	}
@@ -501,11 +646,7 @@ func (r *Recorder) record(input event.Envelope, group []Entry, refusal error) er
 		if r.committed == nil {
 			r.committed = map[string]committedGroup{}
 		}
-		g := committedGroup{start: start, end: len(r.entries), accountStatesBefore: before}
-		if refusal != nil {
-			g.refusal = refusal.Error()
-		}
-		r.committed[input.ID] = g
+		r.committed[input.ID] = committedGroup{start: start, end: len(r.entries), accountStatesBefore: before, refusal: refusal}
 	}
 	return nil
 }
