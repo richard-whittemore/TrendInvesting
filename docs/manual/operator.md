@@ -425,10 +425,16 @@ Even an engaged switch cannot recall a released order or block the margin
 account's sale back to 98%.
 
 1. **Received in the inbox.** Keep the ID and file name from the tool's
-   `recorded` line. Both the tool's receipt and the engine's output replace
-   a JSON `account_id` value with `<account>`, hiding the entire number.
-   Elsewhere they show only the last two characters of an IBKR account
-   number, as in `<account …01>`, even inside a file name. The inbox file
+   `recorded` line. The tool's receipt and errors and the engine's output
+   replace a JSON `account_id` value with `<account>`, hiding the entire
+   number. Elsewhere they show only the last two characters of an IBKR
+   account number, as in `<account …01>`. They mask every account number
+   written as a whole word. Inside a longer word, such as a file name, they
+   mask only two shapes: a `DU` or `DF` account run (`DU` and four or more
+   digits, or `DU` or `DF` and five or more letters and digits, at least
+   one a digit), and a `U` followed by seven or more digits. Any other
+   account shape inside a longer word stays visible. Letters are read in
+   either case, so `du0000001` is masked like `DU0000001`. The inbox file
    and durable log keep the full ID. The engine reads the file only before
    its next input from the adapter.
 2. **Journalled.** Look for the same masked ID and the input sequence in
@@ -1076,8 +1082,9 @@ reports ([journal-query](journal-query.md)).
 
 Look for these messages in the tool's output, the engine's private
 `.refused` notes or the service journal (`journalctl -u ti-engine@<instance>`).
-The service journal masks account numbers even when the note shows them
-in full. When the tool refuses, it writes nothing. Run it again once fixed.
+The service journal and the tool's errors mask account numbers as
+[the receipt does](#checking-the-switch), even when the note shows them in
+full. When the tool refuses, it writes nothing. Run it again once fixed.
 
 ### When you run the tool
 

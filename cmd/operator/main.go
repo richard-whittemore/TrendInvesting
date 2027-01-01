@@ -58,9 +58,11 @@ const usage = "usage: operator <kill-switch|rebalance-cleared|acknowledge|approv
 // 2026-10-18). Multi-currency accounts are out of scope.
 const accountCurrency = "USD"
 
+// main prints a refusal masked like the receipts, since an error can quote
+// the account in full (docs/manual/operator.md, "Checking the switch").
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, shadow.MaskService(err.Error()))
 		os.Exit(1)
 	}
 }

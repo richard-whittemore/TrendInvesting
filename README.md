@@ -959,11 +959,17 @@ CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutatio
 This software is under active development. It must not be used to place
 live orders until the paper-trading and limited-live readiness gates in the
 plan are explicitly satisfied. The engine and adapter refuse live trading.
-In this build the engine's service output and the operator tool's
-[inbox receipts](docs/manual/operator.md#checking-the-switch) replace JSON
-`account_id` values with `<account>`. Elsewhere they show only the last
-two characters of each IBKR account number, as in `<account …01>`. The
-inbox files, private refusal notes and durable log retain full identifiers.
+In this build the engine's service output, the
+[shadow replay](docs/manual/shadow-replay.md#what-it-never-prints)'s report
+and errors, and the operator tool's
+[inbox receipts and errors](docs/manual/operator.md#checking-the-switch)
+replace JSON `account_id` values with `<account>`. Elsewhere they show only
+the last two characters of an IBKR account number, as in `<account …01>`:
+every number written as a whole word, and, inside a longer word such as a
+file name, only a `DU` or `DF` account run or a `U` followed by seven or more
+digits. Letters are read in either case, so `du0000001` is masked too. Other
+account shapes inside a longer word stay visible. The inbox files, private
+refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.
 The fixtures are synthetic. The server's secret files are encrypted on disk

@@ -159,7 +159,7 @@ type tally struct {
 	refusals int
 }
 
-// WriteReport writes the replay's result, every line masked (Mask), and
+// WriteReport writes the replay's result, every line masked (MaskService), and
 // reports whether it passes: every log under the current rules replayed,
 // every account named by a log under the current or older rules with at
 // least one session compared under the current rules of that log's strategy,
@@ -180,7 +180,7 @@ type tally struct {
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
 	line := func(format string, args ...any) {
-		b.WriteString(Mask(fmt.Sprintf(format, args...)))
+		b.WriteString(MaskService(fmt.Sprintf(format, args...)))
 		b.WriteByte('\n')
 	}
 	line("shadow replay of build %s against %d durable log(s)", build, len(logs))

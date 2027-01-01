@@ -63,16 +63,20 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
-// ReplaceInWords applies the phone's in-word rule to service text after
-// whole tokens and escape tails have been masked. The caller chooses how
-// to display each number (docs/manual/operator.md, "Checking the switch").
-func ReplaceInWords(text string, repl func(string) string) string {
-	return inWordAccount.ReplaceAllStringFunc(text, func(id string) string {
-		if !accountid.Is(id) {
-			return id
+// IndexInWords returns the start and end offsets, in order, of every
+// account the phone's in-word rule finds in text (inWordAccount), for
+// service text whose whole tokens and escape tails are already blanked. It
+// reads text as given: a caller wanting lower case read passes an
+// upper-cased copy with the same offsets (docs/manual/operator.md, "Checking
+// the switch").
+func IndexInWords(text string) [][]int {
+	var found [][]int
+	for _, loc := range inWordAccount.FindAllStringIndex(text, -1) {
+		if accountid.Is(text[loc[0]:loc[1]]) {
+			found = append(found, loc)
 		}
-		return repl(id)
-	})
+	}
+	return found
 }
 
 // matchAccountLiteral reports every occurrence of a nonempty account ID or

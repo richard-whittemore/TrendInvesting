@@ -53,7 +53,7 @@ var shadowCandidate = func(c composition) replay.Handler { return c.handler }
 func shadowReplay(ctx context.Context, args []string, out io.Writer, build string) error {
 	err := runShadowReplay(ctx, args, out, build)
 	if err != nil {
-		return errors.New(shadow.Mask(err.Error()))
+		return errors.New(shadow.MaskService(err.Error()))
 	}
 	return nil
 }
@@ -67,7 +67,7 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 	expected := flags.String("expected", "", "path of the change's declarations of expected differences, each tied to an ADR or manual section (docs/manual/shadow-replay.md)")
 	repo := flags.String("repo", ".", "root of the candidate tree, where each declaration's ADR or manual section must exist")
 	parseErr := flags.Parse(args)
-	if _, err := io.WriteString(out, shadow.Mask(usage.String())); err != nil {
+	if _, err := io.WriteString(out, shadow.MaskService(usage.String())); err != nil {
 		return fmt.Errorf("engine shadow-replay: %w", err)
 	}
 	if parseErr != nil {
