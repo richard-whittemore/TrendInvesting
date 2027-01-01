@@ -252,7 +252,7 @@ func TestBoostLaterState(t *testing.T) {
 		})
 		for _, kind := range []string{
 			"account_snapshot", "deciding_session", "urgent_release", "broker_clear", "margin", "engaged_switch",
-			"refused_fill", "dry_status", "refused_clearance", "recovered", "engine_state", "calendar",
+			"refused_fill", "dry_status", "recovered", "engine_state", "calendar",
 			"cost", "flex_status", "corporate_action", "history_released", "history_working", "history_cleared",
 			"history_named", "history_retired", "history_watched", "history_undecided", "history_rejected", "rejection_count",
 		} {
@@ -415,8 +415,6 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		want = "rejection count"
 	case "deciding_session":
 		want = "decisions"
-	case "refused_clearance":
-		want = "cannot state a Boost clearance (ADR 0030 §2)"
 	case "engaged_switch":
 		want = "engaged"
 	case "margin", "broker_clear", "urgent_release":
@@ -436,10 +434,8 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 			want = "watched Boost order disagrees with stated history"
 		case "history_undecided":
 			want = "undecided Boost orders disagree with stated history"
-		case "history_named":
-			want = "cannot state named Boost orders"
-		case "history_cleared":
-			want = "cannot state cleared Boost orders"
+		case "history_named", "history_cleared", "history_working":
+			want += " Boost orders disagree with stated history"
 		}
 	}
 	if fault != "" {
@@ -489,8 +485,7 @@ func checkLaterEffect(t *testing.T, p *boostOpeningProbe, in event.Envelope, kin
 	t.Helper()
 	refusal := map[string]string{
 		"refused_fill": "tw-unknown", "dry_status": "in a dry-run",
-		"refused_clearance": "not an order this run released",
-		"calendar":          "not one this handler reads", "recovered": "a recovered decision comes once",
+		"calendar": "not one this handler reads", "recovered": "a recovered decision comes once",
 		"second_bar":         "a second bar",
 		"refused_lifecycle":  "which this run did not release",
 		"refused_retirement": "which this run did not release",

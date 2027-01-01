@@ -47,11 +47,13 @@ import (
 // An approval this call accepts, h.approved going from false to true with a
 // nil error, is noted in the account-state writer's evidence slot if ctx
 // carries one, so a builder can tell which handler accepted it in this call
-// (ADR 0030 §§1–2). The note emits nothing and changes no output.
+// (ADR 0030 §§1–2). Applied and refused lifecycle reports and clearances
+// leave their ID, type, schema and payload hash. The notes change no output.
 func (h *Handler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	h.counted = false
 	if event.RecordsRefusal(in.Type) {
 		if cause := event.RefuseAmbiguousPayload(in.Type, in.Payload); cause != nil {
+			noteReport(ctx, h, in, true)
 			h.nameAmbiguous(in)
 			failed := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: cause, Refused: true}
 			return h.recorded(nil, failed, "input-refused:", event.InputRefusedSchemaVersion, in,
@@ -63,6 +65,7 @@ func (h *Handler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelop
 	if err == nil && !wasApproved && h.approved {
 		noteAcceptance(ctx, h)
 	}
+	noteReport(ctx, h, in, err != nil)
 	if err == nil || !event.RecordsRefusal(in.Type) {
 		return out, err
 	}

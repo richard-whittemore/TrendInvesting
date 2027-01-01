@@ -496,12 +496,17 @@ summary is no longer used.
   **While running**, at the top of every turn and before it drops any
   unsent margin reading or urgent snapshot, retries the pending input or
   sends anything, the adapter checks the pending input and every outbox
-  entry again. The checks for changes between reads and repeated fields
-  in pending financial inputs run only at startup. A zero is allowed
-  while running. The pending input's ID, event type and payload shape, and a
-  broker snapshot's unreadable list and placeholders, are checked exactly
-  as at start. A genuine fresh zero Excess Liquidity must still reach
-  the engine and count as urgent ([the margin-cushion
+  entry again. Some checks of the pending file run only at startup: for a
+  change between reads; the engine's field-name check (names it would
+  match regardless of case, or could read differently) on the input's
+  top-level names, and in a financial input at every depth; and, in
+  pending financial inputs, for repeated fields and numbers that cannot be
+  held exactly. A field the check reads (`unreadable`, `as_of_close`, a balance or a cash figure) stated in another case is refused
+  while running too. A zero is allowed while running. The pending input's ID,
+  event type and payload shape, and a broker snapshot's unreadable list
+  and placeholders, are checked exactly as at start. A genuine fresh zero
+  Excess Liquidity must still reach the engine and count as urgent ([the
+  margin-cushion
   alarm](states-and-kill-switch.md#the-margin-cushion-alarm)). A pending
   file that holds JSON `null` or anything but an input object is refused
   here too. It does not check staged files while running. At start and

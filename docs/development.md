@@ -264,6 +264,9 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 ### What CI runs
 
 CI splits `make check` across parallel amd64 runners.
+Each coverage profile upload in those runners is retried once if it fails. A
+second failure fails the job, so the coverage merge never runs without every
+profile.
 
 A draft starts four jobs. A ready docs-only pull request starts 14 jobs,
 including all nine deploy shards and their summary. Other ready pull
