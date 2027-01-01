@@ -2051,6 +2051,51 @@ class DeliveryTests(unittest.TestCase):
                     path.write_text(text.replace(stated, extra + stated))
                     self.assert_running_refused(loop, page="source once")
 
+    def pending_close_restating_source(self, stated_as, outbox):
+        """A pending adapter close whose one lowercase source field is replaced by stated_as."""
+        loop = self.loop()
+        self.pending_adapter_close(loop)
+        if outbox == "empty":
+            Path(loop.outbox.path).write_text("[]")
+        stated, = re.findall(r'"source"\s*:\s*"ibkr"', Path(loop.pending.path).read_text())
+        self.rewrite_pending(loop, lambda text: text.replace(stated, stated_as))
+        return loop
+
+    def test_a_pending_input_with_only_a_miscased_source_stops_whatever_its_outbox_holds(self):
+        for outbox in ("copy", "empty"):
+            with self.subTest(outbox=outbox):
+                self.setUp()
+                loop = self.pending_close_restating_source('"Source": "ibkr"', outbox)
+                self.assert_running_refused(loop, page="source once")
+
+    def test_a_pending_input_with_only_a_miscased_source_stops_on_restart(self):
+        for outbox in ("copy", "empty"):
+            with self.subTest(outbox=outbox):
+                self.setUp()
+                self.pending_close_restating_source('"Source": "ibkr"', outbox).close()
+                self.assert_drop_refused(self.loop(), page="source once")
+
+    def test_a_pending_input_with_a_repeated_source_stops_on_restart(self):
+        # The start check reads the pending file first and refuses a repeated
+        # field itself (docs/manual/market-data.md, "What happens to the file").
+        for stated_as in ('"source": "ibkr", "source": "ibkr"', '"source": "marketdata", "source": "ibkr"',
+                          '"Source": "ibkr", "source": "ibkr"'):
+            for outbox in ("copy", "empty"):
+                with self.subTest(stated_as=stated_as, outbox=outbox):
+                    self.setUp()
+                    self.pending_close_restating_source(stated_as, outbox).close()
+                    before = self.evidence()
+                    calls = len(self.fake.calls)
+                    with contextlib.closing(self.loop()) as resumed, \
+                            mock.patch.object(resumed, "_exchange") as exchange:
+                        with self.assertRaisesRegex(relay.OutboxInvalid, 'states "source" more than once'):
+                            resumed.start()
+                        exchange.assert_not_called()
+                        self.assertEqual(len(self.fake.calls), calls)
+                    self.assertEqual(self.engine.received, [])
+                    self.assertEqual(self.types(), [])
+                    self.assertEqual(self.evidence(), before)
+
     def test_a_tagged_pending_close_stating_source_twice_stops_even_when_its_run_tags_agree(self):
         self.queue_unsent()
         loop = self.loop()

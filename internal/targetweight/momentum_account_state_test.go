@@ -2,6 +2,7 @@ package targetweight
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -245,11 +246,12 @@ func acceptedBase(t *testing.T, a event.OperatorRunApprovedPayload) (*Handler, S
 	t.Helper()
 	h, w := momentumOpening(t, momentumOpeningConfig(), true)
 	in := momentumApprovalInput(t, h, a)
-	out, err := h.Apply(t.Context(), in)
+	ev := &acceptance{}
+	out, err := h.Apply(context.WithValue(t.Context(), acceptanceKey{}, ev), in)
 	if err != nil || !h.approved || len(out) != 1 || out[0].Type != event.RunApprovalAcceptedEventType {
 		t.Fatalf("approval not accepted: %d decisions, %v", len(out), err)
 	}
-	return h, StateResult{Opening: w.opening, Input: in, Decisions: out, ApprovalDisposition: "accepted"}
+	return h, StateResult{Opening: w.opening, Input: in, Decisions: out, ApprovalDisposition: "accepted", evidence: ev}
 }
 
 func checkConsistent(t *testing.T, h *Handler, r StateResult) {
@@ -289,6 +291,12 @@ func TestMomentumAcceptedOpeningRefusesSubstitutedApproval(t *testing.T) {
 			checkMomentumMismatch(t, h, r)
 		})
 	}
+	t.Run("whitespace_original_hash", func(t *testing.T) {
+		h, r := acceptedBase(t, openingIRAApproval())
+		checkConsistent(t, h, r)
+		r.Input.Payload = append(r.Input.Payload, ' ')
+		checkMomentumMismatch(t, h, r)
+	})
 	t.Run("original_payload_hash", func(t *testing.T) {
 		h, r := acceptedBase(t, openingIRAApproval())
 		a := openingIRAApproval()
@@ -329,6 +337,12 @@ func TestMomentumAcceptedOpeningRefusesSubstitutedApproval(t *testing.T) {
 
 func TestMomentumAcceptedOpeningIsBoundToItsHandler(t *testing.T) {
 	_, r := acceptedBase(t, openingIRAApproval())
+	t.Run("nil_evidence", func(t *testing.T) {
+		h, r := acceptedBase(t, openingIRAApproval())
+		checkConsistent(t, h, r)
+		r.evidence = nil
+		checkMomentumMismatch(t, h, r)
+	})
 	t.Run("other_handler", func(t *testing.T) {
 		a := openingIRAApproval()
 		a.StartingBook.TotalCash++

@@ -216,6 +216,32 @@ def artifact_step(step, action, inputs, condition=None):
             and step.get("if") == condition and step.get("with") == inputs)
 
 
+def retried_upload(steps, inputs, condition=None):
+    """Check that the last two steps upload one profile and retry a failed upload once, the retry's failure
+    failing the job (docs/development.md, "What CI runs")."""
+    first, retry = steps[-2:]
+    ident = first.get("id", "")
+    failed = f"steps.{ident}.outcome == 'failure'"
+    if condition is not None:
+        failed = "({}) && {}".format(condition.removeprefix("${{ ").removesuffix(" }}"), failed)
+    plain = {key: value for key, value in first.items() if key not in ("id", "continue-on-error")}
+    return (re.fullmatch(r"[a-z][a-z-]*", ident) is not None and first.get("continue-on-error") == "true"
+            and artifact_step(plain, "upload", inputs, condition)
+            and artifact_step(retry, "upload", {**inputs, "overwrite": "true"}, "${{ " + failed + " }}")
+            and retry["uses"] == first["uses"])
+
+
+PROFILE_PREFIX = "go-profile-${{ github.run_attempt }}-"
+PROFILE_SETTINGS = {"if-no-files-found": "error", "retention-days": "1"}
+# The profiles the coverage merge needs: each job's upload inputs and condition
+# (docs/development.md, "What CI runs").
+PROFILE_UPLOADS = {
+    "go-amd64": ({**PROFILE_SETTINGS, "name": PROFILE_PREFIX + "rest", "path": "rest.out"}, REST_UPLOAD),
+    "go-amd64-engine-shard": ({**PROFILE_SETTINGS, "name": PROFILE_PREFIX + "engine-${{ matrix.shard }}",
+                               "path": "engine-${{ matrix.shard }}.out\nengine-${{ matrix.shard }}.json\n"}, None),
+}
+
+
 def engine_coverage(found):
     """Count the split tests only with five runners and the current attempt's gate and floor."""
     shard = found["go-amd64-engine-shard"]
@@ -228,14 +254,7 @@ def engine_coverage(found):
     test = "./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}"
     if [step.get("run") for step in make_steps(shard)] != ["./scripts/go-mod-download.sh", test]:
         return False
-    prefix = "go-profile-${{ github.run_attempt }}-"
-    engine = "engine-${{ matrix.shard }}"
-    upload = {"if-no-files-found": "error", "retention-days": "1"}
-    if not artifact_step(found["go-amd64"]["steps"][-1], "upload",
-                         {**upload, "name": prefix + "rest", "path": "rest.out"}, REST_UPLOAD):
-        return False
-    if not artifact_step(shard["steps"][-1], "upload",
-                         {**upload, "name": prefix + engine, "path": f"{engine}.out\n{engine}.json\n"}):
+    if not all(retried_upload(found[job]["steps"], *upload) for job, upload in PROFILE_UPLOADS.items()):
         return False
     fetch = {"name": "Download Go modules", "run": "./scripts/go-mod-download.sh"}
     listing = expected_deploy_gate()["steps"][-2].copy()
@@ -251,7 +270,7 @@ def engine_coverage(found):
         return False
     steps = gate["steps"]
     download = steps[steps.index(merge) - 1]
-    return artifact_step(download, "download", {"pattern": prefix + "*", "path": PROFILE_PATH})
+    return artifact_step(download, "download", {"pattern": PROFILE_PREFIX + "*", "path": PROFILE_PATH})
 
 
 # Make's flag and makefile variables, and the file a step writes to set any variable for later steps, under
@@ -848,6 +867,44 @@ class CIJobsTest(unittest.TestCase):
                     "        run: ./scripts/isolated-tmp/run.sh make coverage-merge"):
             with self.subTest(old=old):
                 self.assertIn("coverage", unrun(self.makefile, self.changed(self.workflow, old, "")))
+
+    def test_a_failed_profile_upload_is_retried_once_and_fails_closed(self):
+        uploads = 0
+        for job, body in jobs(self.workflow).items():
+            steps = body["steps"]
+            for index, first in enumerate(steps):
+                if (not first.get("uses", "").startswith("actions/upload-artifact@")
+                        or not first["with"]["name"].startswith("go-profile-")
+                        or "overwrite" in first["with"]):
+                    continue
+                uploads += 1
+                with self.subTest(job=job):
+                    self.assertIn("id", first)
+                    self.assertEqual(first.get("continue-on-error"), "true")
+                    retry = steps[index + 1]
+                    self.assertEqual(retry.get("uses"), first["uses"])
+                    self.assertEqual(retry.get("with"), {**first["with"], "overwrite": "true"})
+                    failed = f"steps.{first['id']}.outcome == 'failure'"
+                    condition = first.get("if")
+                    if condition is not None:
+                        failed = "({}) && {}".format(condition.removeprefix("${{ ").removesuffix(" }}"), failed)
+                    self.assertEqual(retry.get("if"), "${{ " + failed + " }}")
+                    self.assertNotIn("continue-on-error", retry)
+        self.assertEqual(uploads, 2)
+
+    def test_amd64_coverage_requires_each_profile_upload_retry(self):
+        for job in ("go-amd64", "go-amd64-engine-shard"):
+            for change in (lambda steps: steps.pop(),
+                           lambda steps: steps.pop(-2),
+                           lambda steps: steps[-1].update({"continue-on-error": "true"}),
+                           lambda steps: steps[-1].pop("if"),
+                           lambda steps: steps[-1]["with"].pop("overwrite"),
+                           lambda steps: steps[-2].pop("id")):
+                with self.subTest(job=job, change=change):
+                    found = jobs(self.workflow)
+                    self.assertTrue(engine_coverage(found))
+                    change(found[job]["steps"])
+                    self.assertFalse(engine_coverage(found))
 
     def test_coverage_requires_attempt_scoped_artifacts(self):
         for job, action, fields in (
@@ -2155,6 +2212,21 @@ def shell_spelled_downloads(command):
     return problems
 
 
+def retried_upload_lines(workflow):
+    """The lines of ci.yml that may go on after an error: the first upload of each profile whose retry
+    retried_upload accepts (docs/development.md, "What CI runs")."""
+    try:
+        found = jobs(workflow)
+    except ruamel.yaml.YAMLError:
+        return set()
+    lines = set()
+    for job, upload in PROFILE_UPLOADS.items():
+        steps = found.get(job, {}).get("steps", [])
+        if len(steps) >= 2 and retried_upload(steps, *upload):
+            lines.add(steps[-2]["continue-on-error"].line)
+    return lines
+
+
 class DownloadRetryTest(unittest.TestCase):
     """Every fetch of a pinned linter or tool is tried again after a failure, and a checksum mismatch still fails
     (docs/development.md, "Retried downloads")."""
@@ -2165,11 +2237,13 @@ class DownloadRetryTest(unittest.TestCase):
         return [line.strip() for line in text.splitlines()
                 if re.search(pattern, line) and not line.lstrip().startswith("#")]
 
-    def downloads(self, workflow):
+    def downloads(self, workflow, name="ci.yml"):
         """Count fetches and flag missing retries or verification (docs/development.md, "Retried downloads")."""
         raw = workflow.splitlines()
         unsafe = re.compile(r"continue-on-error|\bshell\s*:|\bset\b.*\+[A-Za-z]*e|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
-        bad = [line.strip() for line in raw if unsafe.search(line)]
+        retried = retried_upload_lines(workflow) if name == "ci.yml" else set()
+        bad = [line.strip() for number, line in enumerate(raw) if unsafe.search(line)
+               and not (number in retried and line == "        continue-on-error: true")]
         bad.extend(refused(workflow))
         count = len(DOWNLOAD.findall(workflow))
         if bad:
@@ -2231,10 +2305,32 @@ class DownloadRetryTest(unittest.TestCase):
                 (directory / name).touch()
             self.assertEqual(workflow_paths(directory), [directory / "ci.yml", directory / "tools.yaml"])
 
+    def test_only_a_retried_profile_upload_may_go_on_after_an_error(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        ignored = "        id: report\n        continue-on-error: true\n"
+        report = "      - name: Upload coverage report\n"
+        self.assertEqual(workflow.count(report), 1)
+        for ident in ("upload-rest", "upload-engine"):
+            with self.subTest(retry_never_runs=ident):
+                failed = f"steps.{ident}.outcome == 'failure'"
+                self.assertEqual(workflow.count(failed), 1)
+                changed = workflow.replace(failed, f"steps.{ident}.outcome == 'skipped'")
+                self.assertNotEqual(self.downloads(changed)[1], [])
+        self.assertNotEqual(self.downloads(workflow.replace(report, report + ignored))[1], [])
+
+    def test_no_other_workflow_may_go_on_after_an_upload_error(self):
+        upload = ("jobs:\n  go-amd64:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Upload a report\n"
+                  "        id: report\n        continue-on-error: true\n"
+                  "        uses: actions/upload-artifact@" + "a" * 40 + "\n")
+        self.assertNotEqual(self.downloads(upload)[1], [])
+        self.assertNotEqual(self.downloads(upload, name="other.yml")[1], [])
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        self.assertNotEqual(self.downloads(workflow, name="other.yml")[1], [])
+
     def test_every_workflow_download_retries_and_is_checksummed(self):
         found = 0
         for path in workflow_paths():
-            count, bad = self.downloads(read_workflow(path))
+            count, bad = self.downloads(read_workflow(path), name=path.name)
             found += count
             with self.subTest(file=path.name):
                 self.assertEqual(bad, [])

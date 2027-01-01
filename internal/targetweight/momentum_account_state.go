@@ -13,8 +13,9 @@ var (
 	errAcceptedApprovalMismatch = errors.New("the Momentum opening does not match the approval the handler accepted")
 )
 
-// MomentumState builds the complete opening after Apply (ADR 0030 §§1–2).
-// Bind it to the same fresh Momentum handler as WithAccountState on every run and replay.
+// MomentumState builds the opening and later Momentum states after Apply
+// (ADR 0030 §§1–3). Use one fresh builder per run or replay, bound to the
+// same fresh Momentum handler as WithAccountState.
 func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, error) {
 	var later momentumLater
 	return func(r StateResult) (event.AccountStatePayload, error) {
@@ -49,7 +50,11 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 		momentumStateBook(in, approval, &p)
 		// Only the completed dry calendar can seed later states (ADR 0030 §§1–2).
 		if r.ApprovalDisposition == "dry" {
-			later = momentumLater{previous: "account-state:2", markIDs: make(map[string]string)}
+			later = momentumLater{
+				previous: "account-state:2",
+				bars:     make(map[string]event.CompletedBarAdjustedPayload),
+				marks:    make(map[string]momentumBuiltMark),
+			}
 		}
 		return p, nil
 	}
@@ -118,11 +123,11 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 		if errs := startingBookRefusals(approval.StartingBook, "Momentum"); len(errs) != 0 {
 			return empty, errors.Join(errs...)
 		}
-		// Two runs can accept identical bytes. When the writer supplies
-		// evidence, only this handler may have accepted in its call (ADR 0030 §1).
+		// Two runs can accept identical bytes. The writer must prove
+		// this handler alone accepted in this call (ADR 0030 §1).
 		accepted, ok := h.momentum.acceptedApproval()
 		if !h.approved || !ok || accepted.id != in.ID || accepted.schemaVersion != in.SchemaVersion ||
-			accepted.payloadHash != event.HashPayload(in.Payload) || (r.evidence != nil && !r.evidence.only(h)) {
+			accepted.payloadHash != event.HashPayload(in.Payload) || !r.evidence.only(h) {
 			return empty, fmt.Errorf("%s: %w", in.Type, errAcceptedApprovalMismatch)
 		}
 		return approval, nil

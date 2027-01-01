@@ -1390,13 +1390,13 @@ its separate run, and to its resumed log, byte for byte.
 
 The test-only Momentum opening builder checks the input ID, schema
 version and payload hash against the handler's record. It hashes the
-entire payload again, including who approved it. Copying the original
-hash onto a different book cannot make it pass. Even if two runs accepted
-identical bytes, the writer identifies which handler accepted the approval
-in this call. If the record is missing, the identity differs or the writer
-names a different handler, the builder returns no state. The live journal
-keeps the approval and acceptance, but only the configuration reaches
-the log. The recorder delivers nothing and the writer blocks later inputs.
+exact payload bytes again, including who approved it. Copying the original
+hash fails even if only the whitespace changed. Two runs can accept
+identical bytes, so the writer must also show that this handler alone
+accepted the approval in this call. If either proof is missing or
+disagrees, the builder returns no state. The live journal keeps the
+approval and acceptance, but only the configuration reaches the log.
+The recorder delivers nothing and the writer blocks later inputs.
 
 On a match, the acceptance precedes `account-state:2`. The owner's book
 starts both the cumulative and daily comparisons. Each names the approval
@@ -1404,10 +1404,10 @@ input and its sequence, uses the owner's approval time as the cutoff and
 records the USD cash and positions in their original units, including
 whole shares under D7-F. The gate book stays empty until the gate takes
 a snapshot. A dry calendar or refused start leaves all three books empty
-(ADR 0030 §§1–2). Tests with the Momentum builder replay an accepted
-opening byte for byte, including two interleaved accepted runs, and a
-start cut short after the configuration resumes, records the approval and
-opens with the same bytes. After a mismatch stop, resuming the
+(ADR 0030 §§1–2). Tests with the Momentum builder compare two interleaved
+accepted runs with their separate logs byte for byte. Separate crash tests
+replay an accepted opening and resume a run cut short after configuration.
+Both reproduce the same opening bytes. After a mismatch stop, resuming the
 configuration-only log with a builder that is again given a different book
 stops at the same check.
 
@@ -1446,29 +1446,39 @@ record later states. The run must stay in dry-run mode with no evidence
 of an accepted approval, including after resume. A bar, a quiet session
 close or a price mark gets one state linked to the last state built.
 A quiet close is a non-decision session with no pending or missed
-decision and no emissions. Even a decision session that emits nothing
-during warm-up stops the builder.
+decision and no emissions. The close must name exactly the instruments
+whose bars the writer recorded for the open session. Every bar must
+have the same period end as the close. Even a decision session that
+emits nothing during warm-up stops the builder.
 
-A second bar for the same instrument and session keeps its original
-error. So does a new mark whose `as_of` is equal to or earlier than
-the last committed mark for that instrument. Neither replaces the
-price. The group contains just the input and its state, with no refusal
-mark. The next state links to it. Asking again for that input after
-resume returns the same refusal without another group (ADR 0030 §§1–4).
+The builder stops before commit if the handler reports success for a
+second bar for the same instrument in the open session or for a mark
+whose `as_of` is equal to or earlier than the last mark the writer
+accepted for that instrument. If the handler refuses the stale mark,
+the writer keeps the original error. A second bar for the same
+instrument and session keeps its original error only if its adjusted
+base matches both the recorded bar and the handler's current base.
+For either refusal, the builder stops if the handler's retained observation
+does not match one the builder recorded for that instrument or if it
+cannot verify the error text. Neither refusal replaces the price. The
+group contains just the input and its state, with no refusal mark.
+The next state links to it. Asking again for that input after resume
+returns the same refusal without another group (ADR 0030 §§1–4).
 
 With that same empty history, a refused order status or a refused
 dry-run retirement keeps its version 1 refusal mark immediately before
 its state. The state's report is `refused`, names that mark and credits
 nothing: no order, execution or original input. A refused order status
 names every earlier release (there are none) and a retirement names
-none. The builder first checks that the mark is the handler's own: its
-ID, type, version, `target-weight` source, times, configuration hash,
-full strategy version and reason. It reads the handler error's text
-the way the recorder's guarded inspection does, before any other
-check: an error that is a typed nil, whose `Error` panics, or whose
-text is empty gives no reason. Any mismatch or unreadable reason stops
-before commit, without a panic (ADR 0030 §§2–3; "Apply error
-inspection").
+none. After checking the history and gate, the builder requires a handler
+error and exactly one decision. It reads the error's own text and checks
+the mark's ID, type, version, `target-weight` source, times, configuration
+hash, full strategy version and reason. A typed nil can supply a reason
+if its `Error` method handles a nil receiver and returns nonempty text.
+The builder treats empty text or a panic from `Error` as an unreadable
+reason. Any mismatch or unreadable reason stops the build
+before commit. The recorder separately inspects the error tree
+(ADR 0030 §§2–3, "Apply error inspection").
 
 In the other later states, `start` and `report` are null, the replacement
 lists are empty and Momentum has no rebalance, outcome or buy budget.
