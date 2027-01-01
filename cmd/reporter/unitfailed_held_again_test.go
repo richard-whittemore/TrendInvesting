@@ -334,6 +334,10 @@ func TestAReopenedRunStartsAFreshEscalationClock(t *testing.T) {
 	at := tuesday(20, 0)
 	key := report.UnitFailedKey(dataJob, firstRun)
 	old := at.Add(-2 * time.Hour)
+	// Only the close is pending. An undelivered episode would also
+	// owe a recovery page under its original clock (ADR 0019, "Alerting").
+	ck := channelKey("ntfy", key)
+	b.u.seen[ck], b.u.sent[ck] = true, old
 	b.u.sent[channelKey("observed", key)] = old
 	b.u.sent[channelKey("escalation", key)] = old
 	b.u.repeats[recoveredKey(key)] = 1
@@ -363,6 +367,10 @@ func TestReopenedResolveOnlyJobWaitsTheFullEscalationDelay(t *testing.T) {
 	reported := at.Add(5 * time.Minute)
 	key := report.UnitFailedKey(dataJob, firstRun)
 	old := at.Add(-2 * time.Hour)
+	// Only the close is pending. An undelivered episode would also
+	// owe a recovery page under its original clock (ADR 0019, "Alerting").
+	ck := channelKey("ntfy", key)
+	b.u.seen[ck], b.u.sent[ck] = true, old
 	b.u.sent[channelKey("observed", key)] = old
 	b.u.sent[channelKey("escalation", key)] = old
 	b.u.repeats[recoveredKey(key)] = 1

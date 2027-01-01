@@ -5,16 +5,19 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 	"github.com/richard-whittemore/TrendInvesting/transport"
@@ -82,6 +85,9 @@ func (q *momentumLaterProbe) check(t *testing.T, inputs []event.Envelope) []byte
 type momentumLaterPlan struct {
 	*replyPlan
 	reason string
+	second operator.Record
+	// refusal, when set, is the build error expected to stop the recorder.
+	refusal string
 }
 
 // Exercise the opt-in writer through the decider and the adapter socket.
@@ -143,13 +149,92 @@ func TestMomentumStateLast(t *testing.T) {
 			})
 		}
 	}
+	// A disengaging switch and a Flex transfer on disk precede the mark.
+	// A second disengage follows it; the resumed run finds the delivery
+	// marker and redelivers the mark (ADR 0030 §§2, 4, ADR 0027 §4).
+	for _, path := range []string{"", "second_disengage/", "resume_marker/"} {
+		t.Run("prelude/"+path+"dry", func(t *testing.T) {
+			f := dryMomentumOpening(t, false)
+			c := fsOpen(t, f)
+			p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
+			at := boostSession(0)
+			p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
+				event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
+			p.bar(t, false)
+			p.closeSession(t)
+			p.clearance = laterSwitch(t, p.cfg.AccountID, 0)
+			p.mark(t, true)
+			if path == "second_disengage/" {
+				p.second = laterSwitch(t, p.cfg.AccountID, 1)
+				p.inputs = append(p.inputs, p.second.Envelope(uint64(len(p.inputs)+1), p.comp.strategyVersion, p.comp.configurationHash))
+			}
+			next := at.Add(time.Hour)
+			p.send(t, "mark:fresh", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, next,
+				event.MarkRecordedPayload{InstrumentID: "SPY", Price: 101, Source: event.AdapterIBKR, AsOf: next}, false)
+			if p.second.ID != "" {
+				// The waiting wire request still carries the next unshifted sequence.
+				q := &p.requests[len(p.requests)-1]
+				q.sent.Sequence--
+				q.raw = append(startJSON(t, q.sent), '\n')
+			}
+			for _, socket := range []bool{false, true} {
+				transportName := "direct"
+				if socket {
+					transportName = "socket"
+				}
+				t.Run(transportName, func(t *testing.T) { p.continueLater(t, path == "resume_marker/", socket) })
+			}
+		})
+	}
+	// An engaging switch needs sale evidence, so its state is refused and
+	// the recorder stops before commit (ADR 0030 §§2–3, ADR 0019).
+	t.Run("prelude/engaging/dry/direct", func(t *testing.T) {
+		f := dryMomentumOpening(t, false)
+		c := fsOpen(t, f)
+		p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
+		at := boostSession(0)
+		p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
+			event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
+		p.bar(t, false)
+		p.closeSession(t)
+		var err error
+		p.clearance, err = operator.KillSwitch(event.KillSwitchPayload{AccountID: p.cfg.AccountID, Engaged: true, Operator: "owner", Detail: "engage", AsOf: time.Date(2026, 10, 18, 13, 0, 0, 0, time.UTC)})
+		startCheck(t, err)
+		p.mark(t, true)
+		p.refusal = "cannot state an engaged Momentum switch or its decisions"
+		o := p.isolated(t)
+		o.logPath, o.cashLedger = instanceDirs(t, "momentum")
+		o.operatorDir = filepath.Join(filepath.Dir(o.logPath), "operator")
+		makeOperatorInbox(t, o.operatorDir)
+		p.serveLater(t, o, false, func(q *momentumLaterProbe, send func(replyRequest, string) []byte) {
+			for _, req := range p.requests {
+				p.queue(t, o, req)
+				send(req, "")
+			}
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			if id := p.clearance.Envelope(0, "", "").ID; q.applied[id] != 1 || q.built[id] != 1 || q.applied["mark:0"] != 0 {
+				t.Fatalf("engaging switch: Apply %v builds %v", q.applied, q.built)
+			}
+		})
+	})
 }
 
 func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 	target := p.requests[len(p.requests)-2]
-	var prefix, first, whole []byte
+	var prefix, first, whole, marker []byte
 	for _, resume := range []bool{false, true} {
 		o := p.isolated(t)
+		if p.clearance.ID != "" {
+			o.logPath, o.cashLedger = instanceDirs(t, "momentum")
+			o.operatorDir = filepath.Join(filepath.Dir(o.logPath), "operator")
+			makeOperatorInbox(t, o.operatorDir)
+			if resume {
+				startCheck(t, os.Mkdir(operatorNotesDir(o.operatorDir), 0o700))
+				p.queue(t, o, target)
+				startCheck(t, os.WriteFile(noteFor(o.operatorDir, p.clearance.FileName(), deliveredSuffix), marker, 0o600))
+			}
+		}
 		if resume {
 			o.resumePath = filepath.Join(filepath.Dir(o.logPath), "crash.log")
 			startCheck(t, os.WriteFile(o.resumePath, prefix, 0o600))
@@ -157,6 +242,9 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 		p.serveLater(t, o, socket, func(q *momentumLaterProbe, send func(replyRequest, string) []byte) {
 			if !resume {
 				for _, req := range p.requests[:len(p.requests)-1] {
+					if p.clearance.ID != "" {
+						p.queue(t, o, req)
+					}
 					reason := ""
 					if req.at == target.at {
 						reason = p.reason
@@ -164,11 +252,20 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 					first = send(req, reason)
 				}
 				prefix = q.check(t, p.inputs[:target.at])
+				if p.clearance.ID != "" {
+					marker = readFile(t, noteFor(o.operatorDir, p.clearance.FileName(), deliveredSuffix))
+					if want := fmt.Sprintf("delivered: it is journalled at sequence %d\n", target.at-2); string(marker) != want {
+						t.Fatalf("delivery marker %q, want %q", marker, want)
+					}
+				}
 			} else if !bytes.Equal(q.check(t, p.inputs[:target.at]), prefix) {
 				t.Fatal("resume changed prefix")
 			}
 			if repeat && (!bytes.Equal(first, send(target, p.reason)) || !bytes.Equal(q.check(t, p.inputs[:target.at]), prefix)) {
 				t.Fatal("redelivery changed reply or log")
+			}
+			if p.second.ID != "" {
+				startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.second.FileName()), p.second.Encode(), 0o600))
 			}
 			send(p.requests[len(p.requests)-1], "")
 			got := q.check(t, p.inputs)
@@ -228,7 +325,13 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 			want := p.initialState(in)
 			want.PreviousStateID = &previous
 			want.Book = []event.StateBook{}
-			want.Standing = []event.StateStanding{}
+			// A disengaging switch replaces the standing with its own input
+			// ID; any other later input leaves it unchanged (ADR 0030 §2).
+			if in.Type == event.KillSwitchEventType {
+				want.Standing[0].KillSwitchInputID = &in.ID
+			} else {
+				want.Standing = []event.StateStanding{}
+			}
 			want.Releases = []event.StateRelease{}
 			want.CashAccount = []event.StateCashAccount{}
 			want.Strategy.Momentum = &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}
@@ -311,10 +414,25 @@ func (p *momentumLaterPlan) directLater(t *testing.T, o options, q *momentumLate
 	}
 	guard := &wireGuard{identity: servingIdentity(c)}
 	defer guard.close()
-	decide := newDecider(guard, engine, rec, c.strategyVersion, c.configurationHash, nil)
+	var inbox *operatorInbox
+	if o.operatorDir != "" {
+		inbox, err = openOperatorInbox(o, c, io.Discard)
+		startCheck(t, err)
+		inbox.recorder = rec
+		guard.ledger, err = openFlexLedger(o, c, &recovery, io.Discard)
+		startCheck(t, err)
+		guard.ledger.recorder = rec
+	}
+	decide := newDecider(guard, engine, rec, c.strategyVersion, c.configurationHash, inbox)
 	drive(q, func(req replyRequest, reason string) []byte {
 		before, _ := engine.Next()
 		reply, cause := decide(t.Context(), req.sent)
+		if p.refusal != "" && req.at != req.sent.Sequence {
+			if cause == nil || !strings.Contains(cause.Error(), p.refusal) || !rec.Failed() {
+				t.Fatalf("%s: want the recorder stopped by %q, got %v", req.sent.ID, p.refusal, cause)
+			}
+			return nil
+		}
 		if next, ok := engine.Next(); !ok || next != max(before, req.at+1) || rec.Failed() || guard.failure() != nil {
 			t.Fatalf("%s next=%d failed=%t: %v", req.sent.ID, next, rec.Failed(), cause)
 		}

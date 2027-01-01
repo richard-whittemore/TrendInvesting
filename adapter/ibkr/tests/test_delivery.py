@@ -59,6 +59,10 @@ import relay
 from wire import kinds
 
 RUN = "engine"
+MASKED_RUNS = (
+    ("prior-U1234567\nrun", '"prior-<account>\\nrun"'),
+    ("tw-12345678abcdefabcdefabca", '"tw-<account>abcdefabcdefabca"'),
+)
 BAR = "market.bar.completed"
 CLOSED = "market.session.closed"
 ACCOUNT_SNAPSHOT = "account.snapshot"
@@ -143,14 +147,14 @@ def approve(engine, previous_log):
 
 
 class DeliveryTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, run=RUN):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         root = Path(self.dir.name)
         self.pending = str(root / "pending.json")
-        self.engine_log = str(root / (RUN + ".log"))
+        self.engine_log = str(root / (run + ".log"))
         self.streams = root / "streams"
-        self.folder = self.streams / RUN
+        self.folder = self.streams / run
         self.folder.mkdir(parents=True)
         self.engine = LoggedEngine(self.engine_log, approval=FIRST_RUN)
         self.fake = FakeTWS()
@@ -1043,7 +1047,7 @@ class DeliveryTests(unittest.TestCase):
     # -- an earlier run's batch ---------------------------------------------
     def queue_unsent(self, count=6):
         """This run's batch recorded in the outbox, and the adapter stopped before sending any of it."""
-        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY], run=self.folder.name))
         loop = self.loop()
         loop.start()
         with mock.patch.object(AdapterLoop, "_drain"):
@@ -1058,6 +1062,72 @@ class DeliveryTests(unittest.TestCase):
         approve(engine, self.engine_log)
         write_stream(self.streams / name, FRIDAY, session_envelopes([FRIDAY], run=name))
         return log, engine
+
+    def test_drop_message_reports_only_the_delivery_record(self):
+        self.queue_unsent()
+        loop = self.loop()
+        before = loop.outbox.load()
+        with self.assertLogs("ibkr", level="INFO") as journal:
+            loop.delivery.dropped(RUN)
+        self.assertEqual(self.records(), [(RUN, "dropped")])
+        self.assertEqual(loop.outbox.load(), before)
+        message = "\n".join(journal.output)
+        self.assertNotIn("struck off unsent", message)
+        self.assertIn(f"stream batch of run {json.dumps(RUN)} marked dropped", message)
+
+    def test_tracked_drop_masks_and_quotes_the_run_on_each_line(self):
+        for run, shown in MASKED_RUNS:
+            with self.subTest(run=run):
+                self.setUp(run)
+                self.queue_unsent()
+                deliverer = self.loop().delivery
+                deliverer.resume()
+                with self.assertLogs("ibkr", level="INFO") as journal:
+                    deliverer.dropped(run)
+                outcome, marked = [record.getMessage() for record in journal.records]
+                with self.subTest(line="outcome"):
+                    self.assertIn(f"outcome=dropped reason=the engine now runs another run, so run {shown} "
+                                  "gets it again if resumed", outcome)
+                    self.assertEqual(outcome.splitlines(), [outcome])
+                with self.subTest(line="marked"):
+                    self.assertEqual(marked, f"ibkr stream batch of run {shown} marked dropped, so a resumed run "
+                                     f"{shown} gets its files again")
+
+    def test_prior_batch_strike_masks_and_quotes_both_runs(self):
+        for (prior, shown), (running, current) in zip(MASKED_RUNS, reversed(MASKED_RUNS)):
+            with self.subTest(prior=prior):
+                self.setUp(prior)
+                self.queue_unsent()
+                log, engine = self.fresh_run(running)
+                fresh = self.loop(engine=engine, engine_log=log)
+                with self.assertLogs("ibkr", level="INFO") as journal:
+                    fresh.start()
+                    self.settle(fresh)
+                self.assertEqual([r.getMessage() for r in journal.records if "struck off unsent" in r.getMessage()],
+                                 [f"ibkr stream batch of run {shown} (6 inputs) struck off unsent: "
+                                  f"the engine now runs {current}"])
+
+    def test_prior_batch_completion_logged_only_after_strike(self):
+        self.queue_unsent()
+        log, engine = self.fresh_run()
+        fresh = self.loop(engine=engine, engine_log=log)
+        earlier = [e["id"] for e in fresh.outbox.load()]
+        strike_all = fresh.outbox.strike_all
+        completion = f"stream batch of run {json.dumps(RUN)} ({len(earlier)} inputs) struck off unsent"
+        strikes = []
+
+        def strike(ids):
+            strike_all(ids)
+            if ids == earlier:
+                self.assertEqual(self.records(), [(RUN, "dropped")])
+                self.assertNotIn(completion, "\n".join(journal.output))
+                strikes.append(ids)
+
+        with self.assertLogs("ibkr", level="INFO") as journal, mock.patch.object(fresh.outbox, "strike_all", strike):
+            fresh.start()
+            self.settle(fresh)
+        self.assertEqual(strikes, [earlier])
+        self.assertEqual("\n".join(journal.output).count(completion), 1)
 
     def test_an_earlier_runs_whole_batch_left_in_the_outbox_never_reaches_a_fresh_run(self):
         self.queue_unsent()
@@ -2338,6 +2408,11 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual(self.evidence(), before)
             self.assert_drop_refused(self.loop())
             self.assertEqual(self.records(), [(RUN, "dropped"), ("run-b", "queued")])
+            with self.assertLogs("ibkr", level="INFO") as journal:
+                self.assert_fresh_restart_finishes_drop(log, engine)
+            outcomes = [line for line in journal.output if f"ibkr stream batch files=boost-{FRIDAY}.jsonl " in line]
+            self.assertEqual(len(outcomes), 1, outcomes)
+            self.assertIn("inputs=6 answered=6 struck=0 resumed=1 outcome=delivered", outcomes[0])
 
     def test_a_delivery_record_stating_a_field_twice_stops_the_start(self):
         self.interrupt_drop()
