@@ -151,6 +151,36 @@ func TestAFreshIRARunStartsOnlyFromTheRebalanceItsPreviousLogEndsWith(t *testing
 	}
 }
 
+func TestAMomentumFirstRunWithoutApprovalNamesTheStrategy(t *testing.T) {
+	opts := momentumOptions(t, t.TempDir())
+	opts.mode = modePaper
+	opts.configPath, _ = paperIRA(t)
+	refuse(t, "no approval", opts, "`operator approve -first-run -strategy momentum` writes (docs/runbooks/first-dry-run-day.md, step I-2)")
+}
+
+// TestABoostFirstRunWithoutApprovalNamesThePlainCommand: Boost is the
+// operator's default strategy, so its refusal names the command without
+// -strategy (docs/manual/operator.md, "An account's first run").
+func TestABoostFirstRunWithoutApprovalNamesThePlainCommand(t *testing.T) {
+	opts, _ := paperBoostOptions(t, t.TempDir())
+	opts.approvalPath = ""
+	refuse(t, "no approval", opts, "`operator approve -first-run` writes (docs/runbooks/first-paper-order.md)")
+}
+
+// TestTheFirstRunCommandIsTheConfiguredStrategys pins the command each
+// strategy's first-run refusals name: -strategy momentum for an IRA only.
+func TestTheFirstRunCommandIsTheConfiguredStrategys(t *testing.T) {
+	for strategy, want := range map[string]string{
+		event.TargetWeightStrategyBoost:    "operator approve -first-run",
+		event.TargetWeightStrategyMomentum: "operator approve -first-run -strategy momentum",
+		"":                                 "operator approve -first-run",
+	} {
+		if got := firstRunApprovalCommand(strategy); got != want {
+			t.Errorf("firstRunApprovalCommand(%q) = %q, want %q", strategy, got, want)
+		}
+	}
+}
+
 // TestAMomentumFirstRunRefusesABoostShapedApproval: a first run's approval
 // states its strategy's state too, so a Boost-shaped one is refused for a
 // momentum configuration, and the reverse.
@@ -263,22 +293,23 @@ func TestAPaperFirstStartCutShortIsResumedNotApprovedWithoutABook(t *testing.T) 
 		AccountID: "DUIRA", PreviousLog: "cut.log", PreviousLogFinalHash: recovery.FinalRecordHash,
 		ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 3, 13, 0, 0, 0, time.UTC), Momentum: &event.MomentumStateInForce{},
 	}
-	fresh := func(name string, a event.OperatorRunApprovedPayload) options {
+	fresh := func(t *testing.T, name string, a event.OperatorRunApprovedPayload) options {
+		t.Helper()
 		opts := momentumOptions(t, dir)
 		opts.mode, opts.configPath, opts.asOf = modePaper, path, "2025-01-03T21:00:00Z"
 		opts.logPath, opts.outPath = filepath.Join(dir, name+".log"), filepath.Join(dir, name+".journal")
 		opts.approvalPath = writeJSON(t, name+".json", a)
 		return opts
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err = run(ctx, fresh("no-book", approval), io.Discard)
-	cancel()
-	if err == nil || !strings.Contains(err.Error(), "-resume") || !strings.Contains(err.Error(), "starting book") {
-		t.Fatalf("a hand-written approval with no book after a paper first start cut short: %v, want a refusal naming -resume", err)
-	}
-	withBook := approval
-	withBook.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
-	if err := startEngine(t, fresh("with-book", withBook))(); err != nil {
-		t.Fatalf("an approval stating the starting book: %v", err)
-	}
+	t.Run("no-book", func(t *testing.T) {
+		refuse(t, "no starting book", fresh(t, "no-book", approval),
+			"-resume and the first run's approval (`operator approve -first-run -strategy momentum`), or state the starting book")
+	})
+	t.Run("with-book", func(t *testing.T) {
+		withBook := approval
+		withBook.StartingBook = &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"}
+		if err := startEngine(t, fresh(t, "with-book", withBook))(); err != nil {
+			t.Fatalf("an approval stating the starting book: %v", err)
+		}
+	})
 }
