@@ -928,26 +928,27 @@ the affected ledger's coverage, including a transaction ID containing
 `:restated:` or a dividend missing its symbol. Each affected ledger moves
 `covered_to` back, if necessary, to the day before its earliest discarded
 posting by New York date. That includes valid new or changed rows lost
-from the same reading. The last accepted amount of a refused correction
-keeps counting.
-
-If the reader cannot tell that day, or cannot save the reduced coverage,
-it removes that ledger's coverage file and refuses the reading. The next
-reading is then treated as a first reading: it has to reach back to the
-first run's approval day. That may need a custom Flex period, which you
-set (the first-reading `coverage-gap` row in the table below).
+from the same reading, whichever check refused it: a statement that is
+too old or leaves a gap, a costs or dividends file that cannot be read,
+or a status file that cannot be written. If the ledger itself cannot be
+read, every row of that ledger in the statement counts as discarded. A
+withholding row with no symbol is only passed over as unattributed when
+its transaction ID is one the reader can write. The last accepted amount
+of a refused correction keeps counting.
 
 A statement starting too late then stops with a **coverage gap**. Widen
 the period to reach the day named in the status. The reader will refuse
 the row again if it is still invalid. Once corrected, it can be recorded
 and coverage can advance. No command clears a refused row.
 
-If the posting day is unknown, has no preceding date the reader can store
-or the earlier coverage cannot be saved, the reader refuses the reading
-and removes the stale coverage file. With no coverage file, the next
-reading must reach the day you approved the first run. If the status
-says the reader could not remove stale coverage, stop and tell the
-developer before relying on another reading.
+If the reader cannot tell the posting day, the day has no earlier day it
+can store, or it cannot save the reduced coverage, it removes that
+ledger's coverage file and refuses the reading. The next reading is then
+treated as a first reading: it has to reach back to the first run's
+approval day. That may need a custom Flex period, which you set (the
+first-reading `coverage-gap` row in the table below). If the status says
+the reader could not remove stale coverage, stop and tell the developer
+before relying on another reading.
 
 Report any refusal to the developer. Leave the ledger unchanged and
 treat unexplained cash as in the row "A dividend, interest charge, fee

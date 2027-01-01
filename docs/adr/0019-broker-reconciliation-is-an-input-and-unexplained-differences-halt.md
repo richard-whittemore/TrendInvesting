@@ -2028,12 +2028,19 @@ Any row refusal holds back coverage for the affected costs or dividends
 ledger, including withholding tax. This applies to malformed or inexact
 amounts, reserved transaction IDs and missing required symbols. A new
 withholding without a symbol remains unattributed only if its amount
-is exact. A malformed amount still refuses the whole statement.
+is exact and its transaction ID is one the reader can write. A malformed
+amount still refuses the whole statement.
 
 Each affected ledger keeps the earlier of its previous `covered_to` and
 the day before its earliest discarded posting, by New York date. This
-includes valid new or changed rows discarded with the refusal. A later
-statement that starts too late trips the existing coverage gap check.
+includes valid new or changed rows discarded with the refusal, whichever
+check refused the ledger's step once its coverage was read: a stale or
+gapped statement, an unreadable ledger (every row of it then counts as
+discarded) or a status that cannot be written. The refusal keeps its
+kind, so a coverage gap still reports as one. The reduced coverage is
+written through a temporary file created new, never through a link. A
+later statement that starts too late trips the existing coverage gap
+check.
 
 If the day is unknown, has no representable predecessor or the reader
 cannot save the reduced coverage, it removes stale coverage and refuses

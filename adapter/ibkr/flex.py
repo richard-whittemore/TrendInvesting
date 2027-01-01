@@ -91,8 +91,9 @@ docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One 
    file and its own period (COVERAGE_SUFFIX beside it), checked
    as the costs ledger's is: a refusal sets aside the dividends alone. A new
    dividend row with no symbol is refused (the dividends are set aside); a
-   new exact withholding row with no symbol is not written and is named in the
-   status (unattributed); the reading goes on. The installed
+   new exact withholding row with no symbol and a transaction ID the reader
+   can write is not written and is named in the status (unattributed); the
+   reading goes on. The installed
    engine never reads the file, so the switch stays off until an engine that
    does is installed; off, nothing of the file is read or written.
 5. writes the executions proof (EXECUTIONS_NAME, in the cash ledger's
@@ -616,9 +617,14 @@ def _account_capabilities(statement, account_id):
 
 
 def _write_account_capabilities(path, observation):
-    """Replace only the observation under the ledger lock (docs/manual/reconciliation.md, "Account Capabilities").
-    Remove a stale temporary entry, then require a new file so a link cannot redirect the write.
-    A directory sync failure leaves the replacement visible but durability uncertain.
+    """Replace only the observation under the ledger lock (docs/manual/reconciliation.md, "Account Capabilities")."""
+    _write_whole_new(path, json.dumps(observation, sort_keys=True) + "\n")
+
+
+def _write_whole_new(path, text):
+    """text at path as _write_whole writes it, through a temporary file created new: a stale temporary entry is
+    removed first and the new one required (O_EXCL, O_NOFOLLOW), so a link left there cannot redirect the write
+    into another file. A directory sync failure leaves the replacement visible but durability uncertain.
     """
     def create_tmp(tmp, _flags):
         return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
@@ -629,7 +635,7 @@ def _write_account_capabilities(path, observation):
     except FileNotFoundError:
         pass
     try:
-        _write_whole(path, json.dumps(observation, sort_keys=True) + "\n", opener=create_tmp)
+        _write_whole(path, text, opener=create_tmp)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -1514,7 +1520,8 @@ def _pending_postings(postings, ledger, approved_at, kinds, skipped):
             continue
         elif posting.amount == 0:
             continue
-        elif posting.kind == WITHHOLDING_TAX and not posting.symbol.strip() and _exactly_written(posting.amount):
+        elif (posting.kind == WITHHOLDING_TAX and not posting.symbol.strip() and _exactly_written(posting.amount)
+              and _own_transaction_id(posting.transaction_id)):
             skipped.append(posting.transaction_id)
             continue
         yield posting, recorded
@@ -2024,12 +2031,16 @@ def _covered_to(statement, coverage):
 
 
 @contextmanager
-def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
-    """A row refusal discards the whole batch, even valid earlier changes (ADR 0019, 2027-01-01).
+def _hold_coverage_on_refusal(path, rows, approved_at, kinds):
+    """A refusal of the step discards the statement's whole batch, even valid earlier changes, whichever check
+    refused it (ADR 0019, 2027-01-01). Yields known, which the step fills as it reads: "coverage" (nothing is
+    held back until it is read) and "ledger" (until it is read, every row of kinds counts as discarded).
     Check malformed rows separately: they have no Posting, and XML order need not be posting order."""
+    known = {"coverage": None, "ledger": {}}
     try:
-        yield
-    except StatementRefused as refused:
+        yield known
+    except (StatementRefused, OSError) as refused:
+        coverage, ledger = known["coverage"], known["ledger"]
         if coverage is None:
             raise
         postings, failures = rows
@@ -2061,16 +2072,18 @@ def _reduce_coverage(path, coverage, day, refused):
     else:
         try:
             earlier = dict(coverage, covered_to=_day_text(day - timedelta(days=1)))
-            _write_whole(path, json.dumps(earlier, sort_keys=True) + "\n")
+            # Never through a link at the temporary path: it could point at the ledger beside it.
+            _write_whole_new(path, json.dumps(earlier, sort_keys=True) + "\n")
             return
         except (OSError, OverflowError) as err:
             reason = "{} (could not save coverage before {}: {})".format(refused, _day_text(day), err)
+    kind = CoverageGap if isinstance(refused, CoverageGap) else StatementRefused
     try:
         os.unlink(path)
         _sync_directory(os.path.dirname(os.path.abspath(path)))
     except OSError as stuck:
-        raise StatementRefused("{} (could not durably remove stale coverage: {})".format(reason, stuck)) from stuck
-    raise StatementRefused(reason)
+        raise kind("{} (could not durably remove stale coverage: {})".format(reason, stuck)) from stuck
+    raise kind(reason)
 
 
 def _set_aside(refused, token, account_id, credentials="secrets file", query_setting="TI_IBKR_FLEX_QUERY_ID"):
@@ -2100,14 +2113,17 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
     costs_status = {"state": "read", "checked_at": status["checked_at"]}
     coverage_path = costs_file + COVERAGE_SUFFIX
     try:
-        _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
         if rows is None:
+            _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
-        costs = read_costs(costs_file)
+        # Coverage first, so a refusal by any later step holds it back before a discarded row.
         coverage = read_coverage(coverage_path)
-        if statement is not None:
-            _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
-        with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
+        with _hold_coverage_on_refusal(coverage_path, rows, approved_at, COST_KINDS) as known:
+            known["coverage"] = coverage
+            _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
+            costs = known["ledger"] = read_costs(costs_file)
+            if statement is not None:
+                _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             if statement is None:
                 raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
             cost_records, costs_before, restatements = new_costs(statement, costs, approved_at)
@@ -2255,14 +2271,17 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
     dividends_status = {"state": "read", "checked_at": status["checked_at"]}
     coverage_path = dividends_file + COVERAGE_SUFFIX
     try:
-        _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
         if rows is None:
+            _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
-        dividends = read_dividends(dividends_file)
+        # Coverage first, so a refusal by any later step holds it back before a discarded row.
         coverage = read_coverage(coverage_path)
-        if statement is not None:
-            _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
-        with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
+        with _hold_coverage_on_refusal(coverage_path, rows, approved_at, DIVIDEND_POSTINGS) as known:
+            known["coverage"] = coverage
+            _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
+            dividends = known["ledger"] = read_dividends(dividends_file)
+            if statement is not None:
+                _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             if statement is None:
                 raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
             records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
