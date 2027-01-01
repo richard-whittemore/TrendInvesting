@@ -1200,10 +1200,14 @@ unfilled, watched and awaiting a verdict. An exit sell also replaces
 and snapshot ID. The writer checks the contributor against the handler's
 release history and checks both its remaining quantity and the total
 reservation against the gate. The gate must still hold the sell as open,
-unlisted and without a venue order ID. An applied sell status stops
-construction with "cannot state a venue report on a Boost sell until its
-reservation is stated (ADR 0030 §2)". An empty later list leaves the
+unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
+
+If an applied sell status starts a rejection count, the writer's
+rejection-history check stops construction first with "cannot state
+rejected Boost orders". Otherwise, an applied sell status stops
+construction with "cannot state how an applied venue status changes a
+Boost sell reservation (ADR 0030 §2)".
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.

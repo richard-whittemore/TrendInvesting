@@ -148,7 +148,11 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	// The inner handler gets bytes of its own, as the recorder gives the
 	// writer, so no decorator editing its argument in place can change what
 	// the builder states (ADR 0030 §1; journal's cloneEnvelope rule, ADR 0017).
-	// A nil ctx carries no slot, so an accepted opening is refused.
+	// A nil ctx carries no evidence slot, so construction fails for an
+	// accepted opening and for an applied or refused Boost lifecycle report
+	// or clearance. An ambiguous refusal, or a report that fails after it
+	// was counted, returns event.ProcessingFailedError and the writer
+	// returns before building anything (ADR 0030 §§1–3).
 	handed := in
 	handed.Payload = bytes.Clone(in.Payload)
 	ev := &acceptance{}
