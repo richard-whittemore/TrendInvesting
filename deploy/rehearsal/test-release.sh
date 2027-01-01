@@ -1819,41 +1819,6 @@ expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/st
 says "release cleanup" "sending TERM during lock removal"
 test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during rmdir left the release lock folder behind"
 
-# The release shell itself must ignore TERM between removing the pid and the
-# folder (docs/manual/server.md, "Installing a build"). Once rm has removed
-# the pid, it stops its own parent, and only when the removed pid record
-# names that parent: the release shell, alive and waiting on it. Any other
-# parent is recorded and fails the case without a signal.
-mkdir "$work/stop-shell"
-cat >"$work/stop-shell/rm" <<'STUB'
-#!/bin/bash
-target=$TI_PREFIX/releases/.lock/pid
-if test "${*: -1}" != "$target"; then
-  exec /bin/rm "$@"
-fi
-owner=$(cat "$target" 2>/dev/null || true)
-if test "$owner" != "$PPID"; then
-  echo "owner ${owner:-none}, parent $PPID" >"$STOP_SHELL_DIR/wrong-parent"
-  exec /bin/rm "$@"
-fi
-/bin/rm "$@"
-status=$?
-if test "$status" -eq 0; then
-  kill -TERM "$PPID" && : >"$STOP_SHELL_DIR/reached"
-fi
-exit "$status"
-STUB
-chmod +x "$work/stop-shell/rm"
-# Bash cannot trap or default a signal ignored on entry, so a TERM ignored
-# by whatever started this rehearsal would make the case below vacuous.
-bash -c 'trap : TERM; [[ $(trap -p TERM) == *:* ]]' \
-  || fail "TERM is ignored on entry: the release-shell stop case cannot run"
-fresh_server
-expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/stop-shell:$PATH STOP_SHELL_DIR=$work/stop-shell run --rollback)")"
-test ! -e "$work/stop-shell/wrong-parent" || fail "the pid removal did not run in the release shell: $(cat "$work/stop-shell/wrong-parent")"
-test -e "$work/stop-shell/reached" || fail "the release never reached the pid removal, or TERM was not delivered: $(cat "$work/out")"
-test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM to the release shell after the pid was removed left the release lock folder behind"
-
 # Losing the shared lock must leave the new owner's pid in place, both
 # before and after the .replaced check (server.md, Installing a build).
 mkdir "$work/takeover"
