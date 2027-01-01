@@ -582,8 +582,30 @@ clock_at "2026-10-27 08:15"
 # running log's existing bytes. A clean stop appends a mark and writes the
 # end-of-run journal (ADR 0027, "The marker", and docs/runbooks/durable-log.md).
 halted=run-2026-10-25
-sha256sum "$engines/$halted".{log,journal} "$engines"/*approval*.json "$engines/incident-look-$dry.json" \
-  "$streams/$halted"/*.jsonl "$streams/$dry"/*.jsonl >"$probe/dry.sha256"
+# Each file the two dry runs must keep, named one by one: a glob that still
+# matches one file (the first run's approval, Friday's warm-up) would hide
+# the loss of another. The globs add any further evidence beside them.
+dry_evidence() {
+  local path
+  for path in "$engines/$halted".{log,journal} "$engines/first-run-approval-$halted.json" \
+    "$engines/approval-$dry.json" "$engines/incident-look-$dry.json" "$streams/$halted/boost-2026-10-23.jsonl" \
+    "$streams/$dry/boost-2026-10-23.jsonl" "$streams/$dry/boost-2026-10-26.jsonl"; do
+    test -s "$path" || { echo "missing dry-run evidence: $path"; return 1; }
+    printf '%s\n' "$path"
+  done
+}
+for path in "$engines/approval-$dry.json" "$streams/$dry/boost-2026-10-26.jsonl"; do
+  mv "$path" "$probe/set-aside"
+  if missing=$(dry_evidence); then
+    mv "$probe/set-aside" "$path"
+    fail "the dry-run manifest accepted a missing $path"
+  fi
+  mv "$probe/set-aside" "$path"
+  grep -qF "missing dry-run evidence: $path" <<<"$missing" || fail "the dry-run manifest did not name $path: $missing"
+done
+required=$(dry_evidence) || fail "$required"
+mapfile -t required <<<"$required"
+sha256sum "${required[@]}" "$engines"/*approval*.json "$streams/$halted"/*.jsonl "$streams/$dry"/*.jsonl >"$probe/dry.sha256"
 dry_bytes=$(wc -c <"$engines/$dry.log")
 dry_prefix() { head -c "$dry_bytes" "$engines/$dry.log" | sha256sum; }
 dry_prefix >"$probe/dry-prefix.sha256"
@@ -623,13 +645,27 @@ remap_expr='s/^$//'
 step paper-stream
 # The login shell reads the host date, unlike the units on clock_at's
 # Tuesday. Check the same B4 block without proof, then with Tuesday's proof.
+# Each proof that does not cover Monday through Tuesday's New York midnight
+# is refused before the adapter starts: none, Monday morning's (ending at
+# Monday's midnight), and one whose period begins after Monday.
 remap_expr='s/^today=.*/today=2026-10-27/'
 mv "$flexdir/executions.json" "$probe/tuesday-proof.json"
-if badout=$(run_block "$(block rehearsed paper-vars)"$'\n'"$(block rehearsed paper-adapter | remap)" 2>&1); then
-  fail "B4 accepted a missing executions proof"
-fi
-grep -qF 'STOP: check ti-flex@boost' <<<"$badout" || fail "B4 did not explain the missing proof: $badout"
-test "$(systemctl show -p ActiveState --value ti-adapter-boost)" = inactive || fail "B4 started the adapter without proof"
+monday='{"account_id":"DUX1234567","checked_at":"2026-10-26T09:30:00Z","covered_until":"2026-10-26T04:00:00Z","executions":[],"fetched_at":"2026-10-26T09:30:00Z","from_date":"20261020","query":"trades","section":"TradeConfirms","state":"read","to_date":"20261026"}'
+late='{"account_id":"DUX1234567","checked_at":"2026-10-27T09:30:00Z","covered_until":"2026-10-27T04:00:00Z","executions":[],"fetched_at":"2026-10-27T09:30:00Z","from_date":"20261027","query":"trades","section":"TradeConfirms","state":"read","to_date":"20261027"}'
+for proof in none "$monday" "$late"; do
+  rm -f "$flexdir/executions.json"
+  if test "$proof" != none; then
+    printf '%s\n' "$proof" >"$flexdir/executions.json"
+    chown ti-trader:ti-trader "$flexdir/executions.json"
+    chmod 0640 "$flexdir/executions.json"
+  fi
+  if badout=$(run_block "$(block rehearsed paper-vars)"$'\n'"$(block rehearsed paper-adapter | remap)" 2>&1); then
+    fail "B4 accepted an executions proof that does not cover Monday through Tuesday's midnight: $proof"
+  fi
+  grep -qF 'STOP: check ti-flex@boost' <<<"$badout" || fail "B4 did not explain the proof $proof: $badout"
+  test "$(systemctl show -p ActiveState --value ti-adapter-boost)" = inactive || fail "B4 started the adapter with the proof $proof"
+done
+rm -f "$flexdir/executions.json"
 mv "$probe/tuesday-proof.json" "$flexdir/executions.json"
 step paper-adapter
 remap_expr='s/^$//'

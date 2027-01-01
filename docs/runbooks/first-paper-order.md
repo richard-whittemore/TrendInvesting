@@ -392,10 +392,38 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
      sudo ls -1A "$dir/" >&2
      logs=$(sudo find "$dir" -maxdepth 1 -name '*.log' -print -quit)
      if test -z "$logs"; then
+       evidence=$(sudo find "$dir" -maxdepth 1 \( -name run.env -o -name engine.lock -o -name '*.journal' \
+         -o -name '*.json' -o -name quarantine \) -print -quit)
+       if test -n "$evidence"; then
+         echo "STOP: the folder has run evidence but no log ($evidence). Keep every file and bring it to a person." >&2
+         exit 1
+       fi
        echo "No earlier log. Confirm this account has never run before using -first-run." >&2
      else
        run=$(sudo sed -n 's/^TI_RUN=//p' "$dir/run.env")
        sudo test -s "$dir/${run:?missing TI_RUN}.log" || { echo "STOP: check TI_RUN against the logs" >&2; exit 1; }
+       sudo -u ti-trader python3 -I - "$dir/$run.log" <<'PY' >&2
+   import json
+   import sys
+   sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
+   import engine_log
+
+   path = sys.argv[1]
+   name = path.rsplit("/", 1)[-1]
+   stop = "Keep every file and bring it to a person."
+   try:
+       log = engine_log.read(path)
+       with open(path, "rb") as source:
+           raw = source.read()
+   except (OSError, engine_log.LogUnreadable) as err:
+       sys.exit(f"STOP: {err}. {stop}")
+   last = {"sequence": len(log.record_hashes), "record_hash": log.final_hash}
+   mark = json.dumps({"stopped": last}, separators=(",", ":")).encode()
+   if (log.chain_break is not None or not log.groups or raw.count(b"\n") != log.groups[-1][-1][0] + 1
+           or not raw.endswith(b"\n" + mark)):
+       sys.exit(f"STOP: {name} does not end in a clean stop's mark after its last commit. {stop}")
+   print(f"{name} stopped cleanly at sequence {last['sequence']}")
+   PY
        echo "TI_RUN=$run" >&2
        printf '%s\n' "$run"
      fi
@@ -406,14 +434,23 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
    ```text
    run-2026-10-25b.journal
    run-2026-10-25b.log
+   ~ run-2026-10-25b\.log stopped cleanly at sequence [0-9]+
    TI_RUN=run-2026-10-25b
    ```
 
    Check that `TI_RUN` names the last dry run you stopped and that its log
    and journal are listed. The block saves that name in `latest` for step 5,
-   even after step 6 replaces `run.env`. If there is no log, proceed only
-   if you know this account has never run. Otherwise stop and locate the
-   missing evidence. The reporter's outside heartbeat stops
+   even after step 6 replaces `run.env`. It saves it only when the log ends
+   in a clean stop's mark naming its last commit (ADR 0027, "The marker").
+   A journal does not show this, because the engine also writes one when it
+   stops itself with an error, and that run gets no mark. A crash, a kill or
+   a stop that overran systemd's timeout leaves no mark either. If the block
+   prints `does not end in a clean stop's mark`, do not go on: keep every
+   file and bring it to a person. If the folder has a `run.env`, a journal,
+   an approval, an `engine.lock` or a `quarantine` folder but no log, the
+   block stops the same way. Only a folder with none of them gives the
+   never-run message, and then proceed only if you know this account has
+   never run. The reporter's outside heartbeat stops
    with its timer, and Healthchecks pages you after about 20 minutes, so
    keep going to step 11. The paper settings of A5 (`boost.config`,
    `boost.env` and `boost.json`) are read only when the engine or the
@@ -492,8 +529,8 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
    2026-10-18). If you move shares or cash in or out between two later
    runs, approve each fresh run with the book you then check in IBKR the
    same way.
-   **Only when the folder holds no earlier run** (step 4's `ls` shows no
-   `.log`: the account has never run, not even in dry-run) is this a first
+   **Only when the folder holds no earlier run** (step 4's block printed
+   "No earlier log": the account has never run, not even in dry-run) is this a first
    run: approve it with [Boost's first-run approval
    command](../manual/operator.md#an-accounts-first-run) instead, with an
    unused `-out` path matching step 6, `/var/lib/trend-investing/engines/boost/approval-$next.json`.
@@ -555,8 +592,13 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     leave the adapter stopped, correct the Flex setup above and repeat
     this step after a successful reading. If there was a trade after the
     close, stop and [reconcile](reconciliation.md). Check this start's
-    journal for your run name, position count and last close. Require the
-    engine's committed reconciliation to match before restarting the timers.
+    journal for your run name, position count and last close. Require
+    every reconciliation the engine has committed to match, and no
+    Degraded or Halted record, before restarting the timers: a reconnect
+    during the warm-up reconciles again (step 12). If any check after the
+    start fails, the block stops the adapter before it exits and prints
+    `STOP`. Leave the timers stopped and bring it to a person. If it says
+    the adapter is still running, stop it yourself first.
 
     <!-- rehearsed: paper-adapter -->
     ```sh
@@ -585,6 +627,19 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
         sys.exit("STOP: Flex lists a trade at or after the close. Reconcile before proceeding.")
     print("Flex proof covers", day, "through", midnight)
     PY
+    stop_adapter() {
+      status=$?
+      trap - EXIT
+      if test "$status" != 0; then
+        echo "STOP: the paper start is not ready, so the adapter is stopped. Keep every file and bring it to a person." >&2
+        sudo systemctl stop ti-adapter-boost || echo "STOP: sudo systemctl stop ti-adapter-boost failed." >&2
+        if systemctl is-active --quiet ti-adapter-boost; then
+          echo "STOP: ti-adapter-boost is still running. Stop it now with sudo systemctl stop ti-adapter-boost." >&2
+        fi
+      fi
+      exit "$status"
+    }
+    trap stop_adapter EXIT
     sudo systemctl start ti-adapter-boost
     invocation=$(systemctl show -p InvocationID --value ti-adapter-boost)
     close="input=marketdata:session-closed:$settled type=market.session.closed answered with"
@@ -607,15 +662,22 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
     import engine_log
 
-    log = engine_log.read(sys.argv[1])
+    try:
+        log = engine_log.read(sys.argv[1])
+    except engine_log.LogUnreadable as err:
+        sys.exit(f"STOP: {err}")
     readings = [g for g in log.groups if g[0][2]["type"] == "account.reconciliation"]
     if log.chain_break is not None or not readings:
         sys.exit("STOP: damaged log or missing committed reconciliation")
-    results = [d["payload"] for _, _, d in readings[0][1:] if d["type"] == "risk.reconciliation.result"]
-    if [(r["classification"], r["action"]) for r in results] != [("matched", "continue")]:
-        sys.exit("STOP: first reconciliation did not match. Check the approved book against IBKR.")
+    for reading in readings:
+        results = [d["payload"] for _, _, d in reading[1:] if d["type"] == "risk.reconciliation.result"]
+        if [(r["classification"], r["action"]) for r in results] != [("matched", "continue")]:
+            sys.exit("STOP: a committed reconciliation did not match. Check the approved book against IBKR.")
+    if any(d["type"] == "strategy.engine.state" for g in log.groups for _, _, d in g[1:]):
+        sys.exit("STOP: the engine recorded Degraded or Halted. Follow its incident before going on.")
     print("risk.reconciliation.result classification=matched action=continue")
     PY
+    trap - EXIT
     )
     ```
 

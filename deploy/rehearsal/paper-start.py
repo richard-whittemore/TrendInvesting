@@ -1,11 +1,17 @@
 """Check Boost's switch from dry-run to paper against the fake Gateway (first-paper-order.md B4, ADR 0027)."""
+import hashlib
 import json
 import sys
-from datetime import date
+from datetime import date, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "adapter"))
 from marketdata import engine_log, nyse_calendar
+
+
+def close(day):
+    """The UTC close of NYSE session day, as the data job stamps a bar and a session close."""
+    return nyse_calendar.session_close(day).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def require(ok, message):
@@ -49,25 +55,43 @@ def check(dry, approval, paper, stream):
     require(reading["account_id"] == approved["account_id"] and not reading["unreadable"]
             and all(reading[key] == value for key, value in approved["starting_book"].items()),
             "the first Gateway reading differs from the approved book")
-    results = [d["payload"] for _, _, d in batch[2][1:] if d["type"] == "risk.reconciliation.result"]
-    require([(r["classification"], r["action"]) for r in results] == [("matched", "continue")]
-            and broker["as_of_close"] is True and broker["as_of"] == "2026-10-26T20:00:00Z",
-            "the first reading did not reconcile as of the close")
+    require(broker["as_of_close"] is True and broker["as_of"] == "2026-10-26T20:00:00Z",
+            "the first reading was not as of the close")
+    # Every committed reconciliation must match, not only the first: a
+    # reconnect during the warm-up reconciles again (ADR 0025 point 5), and
+    # any engine-state record is Degraded or Halted (ADR 0019).
+    readings = [group for group in log.groups if group[0][2]["type"] == "account.reconciliation"]
+    require(readings and all([(d["payload"]["classification"], d["payload"]["action"]) for _, _, d in group[1:]
+                              if d["type"] == "risk.reconciliation.result"] == [("matched", "continue")]
+                             for group in readings), "a committed reconciliation did not match")
 
     warm = [json.loads(line) for line in stream.read_text().splitlines()]
     # The stand-in serves SPY for every NYSE session. Boost writes its bar
-    # then its close (docs/manual/market-data.md, "The one-time warm-up").
+    # then its close, both stamped at that session's close
+    # (docs/manual/market-data.md, "The one-time warm-up"). An ID alone does
+    # not say what an event holds, so each is checked for its type, its
+    # session and SPY, and its payload against its hash.
     sessions = nyse_calendar.sessions(date(2025, 1, 2), date(2026, 10, 26))
-    expected = [f"marketdata:{kind}:{day}" for day in sessions for kind in ("bar:SPY", "session-closed")]
-    require([i["id"] for i in warm] == expected, "the warm-up must have every SPY bar and session close in order")
+    expected = [(f"marketdata:{prefix}:{day}", kind, close(day))
+                for day in sessions for prefix, kind in (("bar:SPY", "market.bar.completed"),
+                                                         ("session-closed", "market.session.closed"))]
+    require([(i["id"], i["type"], i["event_time"]) for i in warm] == expected and all(
+        i["payload"]["period_end"] == i["event_time"] and hashlib.sha256(json.dumps(
+            i["payload"], separators=(",", ":"), allow_nan=False).encode()).hexdigest() == i["payload_hash"]
+        and (i["payload"]["instrument_id"] == "SPY" if i["type"] == "market.bar.completed"
+             else i["payload"]["instrument_ids"] == ["SPY"]) for i in warm),
+            "the warm-up must have every SPY bar and session close in order")
     require(all(i["correlation_id"] == paper.stem and i["configuration_hash"] == log.header["configuration_hash"]
                 and i["strategy_version"] == log.header["strategy_version"] for i in warm),
             "the warm-up must cover the last settled session under the paper run's identity")
     delivered = [i for i in inputs if i["source"] == "marketdata"]
-    require([(i["id"], i["payload_hash"]) for i in delivered] == [(i["id"], i["payload_hash"]) for i in warm],
+    fields = ("id", "type", "event_time", "payload_hash")
+    require([tuple(i[f] for f in fields) for i in delivered] == [tuple(i[f] for f in fields) for i in warm],
             "the engine did not commit the entire warm-up in order")
-    require(not any(d["type"] == "strategy.targets.decided" or d["payload"].get("state") == "halted"
-                    for group in log.groups for _, _, d in group[1:]), "the engine decided or halted during warm-up")
+    require(not any(d["type"] in ("strategy.targets.decided", "strategy.engine.state")
+                    or d["payload"].get("state") in ("degraded", "halted")
+                    for group in log.groups for _, _, d in group[1:]),
+            "the engine decided, degraded or halted during warm-up")
 
 
 if __name__ == "__main__":
