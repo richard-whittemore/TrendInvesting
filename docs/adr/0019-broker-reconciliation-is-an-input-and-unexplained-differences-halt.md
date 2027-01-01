@@ -2026,22 +2026,31 @@ holds coverage back for the affected costs or dividends ledger, including
 withholding tax. This includes a coverage gap, a malformed statement
 period and a refusal while validating a pending posting for an inexact
 amount, a reserved transaction ID or a missing required symbol. A new
-cost whose transaction ID contains `restated` is checked before a new row
-of amount 0 is skipped, and a new dividend with no symbol before both that
-skip and the skip of a row dated before the approval day. Each is refused
-whatever its amount. A new cost dated before the approval day is skipped
-before that check and never written, so the costs rule covers the new
-costs the reader would write and every correction of a recorded cost. The costs rule is wider than the engine's
-`FlexCostID` split so that no new cost record, first or corrected, can be
-one the engine refuses; recorded lines are read as before. A new
-withholding without a symbol remains unattributed only if its amount is
-exact. A malformed amount still refuses the whole statement.
+dividend without a symbol is refused whatever its amount or day, even
+before the approval day. For other new costs, dividends and withholdings
+dated before the approval day, the reader skips the row before checking
+for a reserved ID.
+
+From the approval day on, the reader refuses a new cost whose transaction
+ID contains `restated` or a new dividend or withholding whose ID contains
+`:restated:`, even at zero. The check comes before skipping a zero or
+listing a withholding as unattributed. For a new withholding without a
+symbol in this period, an ordinary ID and an exact amount (including
+zero) mean the reader lists the ID as unattributed on every successful
+dividends reading that includes it. The reader never writes a withholding
+without a symbol. A malformed amount still refuses the whole statement.
+
+The costs rule also covers every correction of a recorded cost. It is
+wider than the engine's `FlexCostID` split so that no new cost record,
+first or corrected, can be one the engine refuses. Recorded lines are
+read as before.
 
 Each affected ledger keeps the earlier of its previous `covered_to` and
 the day before its earliest discarded posting, by New York date. This
-includes valid new or changed rows discarded with the refusal. A later
-statement must start no later than the day after the reduced bound or
-the existing coverage gap check refuses it. The check tests the period.
+includes valid new or changed rows discarded with the refusal. A discarded
+correction counts on its newly reported day. A later statement must
+start no later than the day after the reduced bound or the existing
+coverage gap check refuses it. The check tests the period.
 It does not catch a later statement that omits the refused row.
 Catching that would need the reader to remember the refused
 transaction IDs, which is left to a later owner decision.

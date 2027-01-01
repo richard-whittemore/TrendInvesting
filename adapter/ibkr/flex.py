@@ -95,12 +95,14 @@ IBKR"). One reading:
    are, and an amount is held and compared exactly as costs' are. Its own
    step, after the costs and before the cash status, with its own status
    file and its own period (COVERAGE_SUFFIX beside it), checked
-   as the costs ledger's is: a refusal sets aside the dividends alone. A new
-   dividend row with no symbol is refused (the dividends are set aside); a
-   new exact withholding row with no symbol is not written and is named in the
-   status (unattributed); the reading goes on. The installed
-   engine never reads the file, so the switch stays off until an engine that
-   does is installed; off, nothing of the file is read or written.
+   as the costs ledger's is. A refusal sets aside the dividends alone.
+   A new dividend with no symbol is always refused. From the approval day
+   on, a reserved ID also refuses a new dividend or withholding even at
+   zero. An exact new withholding with no symbol and an ordinary ID is
+   then listed in the status (unattributed) even at zero, and the reading
+   goes on without writing it (ADR 0019, 2027-01-01). The installed engine
+   never reads the file, so the switch stays off until an engine that does
+   is installed. With it off, nothing of the file is read or written.
 5. writes the executions proof (EXECUTIONS_NAME, in the cash ledger's
    folder; ADR 0019, amended 2026-10-27, "Flex"): every execution the
    account's Trade Confirmation statement lists, by its execution ID (or
@@ -1541,10 +1543,14 @@ def _pending_postings(postings, ledger, approved_at, kinds, skipped):
             # Pending whatever its amount, so _checked_cost refuses it before the zero skip (ADR 0019, note of
             # 2027-01-01).
             pass
-        elif posting.amount == 0:
-            continue
+        elif posting.kind in DIVIDEND_POSTINGS and not _own_transaction_id(posting.transaction_id):
+            # Keep reserved IDs pending for both refusal and the coverage hold, even at zero or without
+            # a symbol (ADR 0019, note of 2027-01-01).
+            pass
         elif posting.kind == WITHHOLDING_TAX and not posting.symbol.strip() and _exactly_written(posting.amount):
             skipped.append(posting.transaction_id)
+            continue
+        elif posting.amount == 0:
             continue
         yield posting, recorded
 
@@ -2270,10 +2276,12 @@ def new_dividends(statement, dividends, approved_at):
     StatementRefused whatever its amount or day, checked before the zero and pre-approval skips (ADR 0019, note of
     2027-01-01): a dividend always names its security, so the statement is not as required (the query lacks
     Symbol, docs/manual/reconciliation.md, "What you set up once") and the dividends are set aside with coverage
-    held back. A new exact withholding row with no symbol (tax withheld on broker interest names no
-    security) is not written and its transaction ID is among unattributed: the reading goes on, and its cash stays
-    the unexplained difference it is (ADR 0019, amended 2026-12-12). That is safe only because a query without
-    Symbol is refused at its first dividend row, so unattributed cannot hide one."""
+    held back. From the approval day on, the reader checks new rows for reserved IDs before skipping a zero or
+    listing a withholding as unattributed (ADR 0019, note of 2027-01-01). It lists a new exact withholding with
+    an ordinary ID and no symbol even at zero (tax withheld on broker interest names no security). The reading
+    goes on without writing it, leaving any cash difference unexplained (ADR 0019, amended 2026-12-12). That
+    is safe only because a query without Symbol is refused at its first dividend row, so unattributed cannot
+    hide one."""
     written, restatements, unattributed = [], [], []
     pending = _pending_postings(statement.postings, dividends, approved_at, DIVIDEND_POSTINGS, unattributed)
     for posting, recorded in pending:
