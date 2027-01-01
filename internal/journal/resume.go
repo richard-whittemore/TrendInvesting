@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -142,6 +143,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // diagnostics from the untrusted Apply error. The diagnostic origins are
 // used only to count reports for this input (ADR 0027 §6, ADR 0030 §3).
 type resumeReport struct {
+	refusal     error // identity of the refusal whose text was staged
 	divergence  error
 	recording   error
 	panicked    bool
@@ -157,11 +159,22 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	r.report = resumeReport{}
 	staged := r.staged
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
+	if report.refusal != nil && sameError(applyErr, report.refusal) {
+		walk.rootText = r.stagedRefusal
+	}
 	if report.panicked {
 		walk.met = true
 		walk.diagnostics = slices.Clip(report.diagnostics)
 	}
 	handler, failures, problem := walk.inspectApplyError(in, applyErr)
+	// Even if another Apply has already stopped the recorder, joining
+	// the original refusal would call Error again when the person reads
+	// the report. Keep the captured message instead (ADR 0027 §6).
+	if problem == nil && walk.rootText != "" && !verifiedSharedRefusal(applyErr, &walk) {
+		reason := fmt.Sprintf("cannot verify the shared %T refusal without calling Error() again: %s", applyErr, walk.rootText)
+		r.failed = errors.Join(r.failed, &ResumeDivergenceError{Input: in.ID, Reason: reason})
+		return r.failed
+	}
 	if problem == nil && r.failed == nil && r.expected == nil {
 		// Inspecting the outer error must not apply anything: an Apply it
 		// makes would supply the group the handler never did. A durability
@@ -281,6 +294,44 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		return r.failed
 	}
 	return errors.Join(r.failed, applyErr)
+}
+
+// verifiedSharedRefusal checks a refusal returned unchanged by the outer
+// handler. errors.New and fmt.Errorf store their messages. A processing
+// failure's fields and cause are checked separately below the call site.
+// A join must still read as its inspected children in order. For any other
+// implementation only another call could confirm the message, so stop for
+// a person with the original text (ADR 0027 §6, ADR 0030 §3).
+func verifiedSharedRefusal(err error, walk *errorWalk) bool {
+	if _, ok := any(err).(*event.ProcessingFailedError); ok {
+		return true
+	}
+	leaf := errors.New("")
+	switch reflect.TypeOf(err) {
+	case reflect.TypeOf(leaf), reflect.TypeOf(fmt.Errorf("%w", leaf)), reflect.TypeOf(fmt.Errorf("%w%w", leaf, leaf)):
+		return true
+	case joinErrorType:
+		return walk.joinMatches(err)
+	}
+	return false
+}
+
+var joinErrorType = reflect.TypeOf(errors.Join(errors.New("")))
+
+// joinMatches checks only errors.Join's own concrete wrapper. Its text
+// must be the inspected child messages in order in both walks. Never
+// format the join again to check it (ADR 0027 §6).
+func (walk *errorWalk) joinMatches(err error) bool {
+	children := any(err).(interface{ Unwrap() []error }).Unwrap()
+	parts := make([]string, 0, len(children))
+	for _, child := range children {
+		text, ok := walk.formattedText(child)
+		if !ok {
+			return false
+		}
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "\n") == walk.text
 }
 
 type inspectionDiagnostics []inspectionDiagnostic

@@ -369,6 +369,10 @@ type errorWalk struct {
 	// walk, so a refusal is recorded without calling Error again (ADR
 	// 0027 §6, docs/manual/engine.md, "Apply error inspection").
 	text string
+	// rootText is the already inspected refusal when both handlers
+	// returned the same error. Still check every cause and matcher
+	// (ADR 0027 §6, ADR 0030 §3).
+	rootText string
 	// formatted holds each node's message as the walk formatted it, so a
 	// fatal mark is checked against that text and no method of the
 	// handler's error runs after inspection (ADR 0027 §6, ADR 0030 §3).
@@ -505,7 +509,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	// The depth bound also stops cycles through non-comparable errors.
 	// A cause shared by separate branches is valid (ADR 0030 §3).
 	if len(path) >= maxApplyErrorDepth+walk.allowance {
-		return nil, nil, walk.report(node, fmt.Sprintf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance))
+		// The limit belongs to the walk. This node has not yet failed
+		// inspection and may occur on a shorter path (ADR 0027 §6).
+		return nil, nil, walk.report(nil, fmt.Sprintf("journal: Apply error exceeds inspection depth %d", maxApplyErrorDepth+walk.allowance))
 	}
 	if slices.ContainsFunc(path, func(seen error) bool { return sameError(seen, node) }) {
 		return nil, nil, walk.report(node, fmt.Sprintf("journal: cycle through %T in Apply error", node))
@@ -610,7 +616,15 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			}
 		}
 	}
-	text := node.Error()
+	text := walk.rootText
+	if len(path) != 1 || text == "" {
+		var ok bool
+		text, ok = guardedErrorText(node)
+		if !ok {
+			walk.met = true
+			return nil, nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be inspected because Error() panicked", node))
+		}
+	}
 	walk.formatted = append(walk.formatted, formattedNode{node, text})
 	if len(path) == 1 {
 		walk.text = text
@@ -624,6 +638,19 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 		return errors.Join(causes...), failures, nil
 	}
 	return node, failures, nil
+}
+
+// guardedErrorText reads the reason used for both refusal marks. Recover
+// only a panic from Error itself and never format the panic value, which
+// could be the same error (ADR 0030 §3, docs/manual/engine.md, "Apply
+// error inspection").
+func guardedErrorText(node error) (text string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			text, ok = "", false
+		}
+	}()
+	return node.Error(), true
 }
 
 func (walk *errorWalk) unknownIdentity(node error) error {

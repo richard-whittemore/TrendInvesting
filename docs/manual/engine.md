@@ -1797,7 +1797,9 @@ recorder inspects a repeated error each time until one of its methods
 panics. It skips that error on later visits, including in the outer
 handler's error on resume. It reports a diagnostic in place of a
 typed nil, a cycle or a branch past a limit, and keeps other causes it
-can inspect safely.
+can inspect safely. A depth limit applies to the path. If a shorter path
+reaches the same error, the recorder still inspects it. Replay reports
+each depth limit once per input.
 
 An error can pass once and panic the next time. After a panic or a
 failed unwrap, the recorder discards the entire handler error, including
@@ -1818,8 +1820,13 @@ that panicked. To recognize shared errors, replay uses Go equality
 only. An error that equality cannot compare, such as a slice, has no
 known identity. Replay stops on it before calling any of its methods,
 in the recorder's Apply, the outer handler's error and the writer's
-cause alike. The recorder refuses such an input before committing its
-group.
+cause alike. A live durable recorder also refuses a tree with an unknown
+identity before it can commit an otherwise valid group.
+
+If a handler or its error calls `Apply` again on the same recorder, the
+nested input never reaches the handler. The recorder stops for a person
+and writes neither group. If the second call comes from the log writer,
+the first append is already under way. The flush rules below apply.
 
 On resume the recorder holds a group that matches the source until the
 outer handler's error has passed inspection, and only then writes it to
@@ -1833,8 +1840,19 @@ No method of the handler's error runs during that check, so an error whose
 text changes or that panics on a later call neither validates other text
 nor panics through Apply: the mark fails its check instead. Apply
 returns none of the group's decisions on resume. A live refusal with
-empty text is refused too, with nothing released or written. Resume
-stops for a person, with nothing of the group written, flushed or
+empty text is refused too, with nothing released or written, even if a
+decision also fails to stamp. An `Error()` panic while reading a mark's
+reason names the method in the diagnostic.
+
+If the outer handler returns the recorder's very same refusal, resume
+reuses the captured message without calling its `Error()` again. It
+still checks causes and matchers. Errors from `errors.New` and
+`fmt.Errorf` hold their text. A joined message must agree with its causes
+in order during both inspections. A processing failure must pass the
+checks below. For any other shared refusal, resume stops before writing and
+reports the captured message. A custom method could hang on a second call.
+
+Resume stops for a person, with nothing of the group written, flushed or
 committed, when the outer error cannot be inspected or reports a
 durability failure or divergence the recorder did not, including
 through a custom `As` method that matches a journal error but supplies
@@ -1860,20 +1878,19 @@ a success. An error whose method passes once and panics on a later call
 stops resume the same way. A failed write or flush after that keeps only
 the log's own message.
 
-An Apply made while the group is being written or flushed is refused,
-releases nothing and stops resume, but the group it interrupts is already
-being appended. If that flush succeeds, the group is durable and indexed
-as committed, and the restart that follows reads it. If the flush fails,
+An Apply made while a group is being written or flushed stops the live
+recorder or resume and releases nothing. If that flush succeeds, the
+original group is durable and indexed as committed. If the flush fails,
 the group is not indexed and its durability is unknown: the bytes
 appended before the flush may survive, so recovering that log may still
-find the complete group (ADR 0027 §4). That recovers the copied bytes
-only: the new log is still an abandoned resume attempt, not the run a
-restart resumes (ADR 0027, amendment of 2026-10-17 on abandoned resume
-attempts).
+find the complete group (ADR 0027 §4). During resume, even a successful
+flush leaves the new log as an abandoned attempt. A restart uses the
+original log (ADR 0027, amendment of 2026-10-17 on abandoned resume attempts).
 
 None of these failures releases decisions. Apart from that write or
 flush case, the group stays out of the durable log unless a decision also
-fails to stamp and the recorder runs without account-state checks. In that case the plain durable recorder
+fails to stamp and the recorder runs without account-state checks. Except
+for a live refusal with empty text, the plain durable recorder then
 commits the input and the valid decisions before the bad stamp as
 evidence only (ADR 0027). That commit does not permit a resume.
 
