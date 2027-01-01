@@ -152,7 +152,8 @@ func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string)
 
 // Input three must leave the committed group through input two byte-identical,
 // ending in account-state:2. Record and input sequences differ (ADR 0030 §1).
-// Boost states a later bar, but not a snapshot Apply accepts (ADR 0030 §2).
+// Boost cannot state the cumulative basis of an accepted snapshot without an
+// owner's starting book (ADR 0030 §2).
 func (s *openingStream) refuseThird(t *testing.T) {
 	t.Helper()
 	var in event.Envelope
@@ -161,7 +162,7 @@ func (s *openingStream) refuseThird(t *testing.T) {
 		at := s.last().EventTime
 		p := event.AccountPositionsSnapshotPayload{AccountID: s.cfg.AccountID, AsOf: at, Currency: "USD", NetLiquidation: 10000, Positions: []event.AccountPosition{}}
 		in = s.envelope(t, "snapshot", event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, at, startJSON(t, p))
-		reason = "unsupported later Boost input " + event.AccountSnapshotEventType
+		reason = "cannot state the Boost cumulative basis for snapshot " + in.ID + ": its reconciliation boundary is not built"
 	} else {
 		in = s.calendar(t, 3)
 		in.ID = "next-calendar"
