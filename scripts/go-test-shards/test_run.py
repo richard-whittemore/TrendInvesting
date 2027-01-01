@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,6 +27,40 @@ class RecordTimesTest(unittest.TestCase):
     def record(self, *args, events=""):
         return subprocess.run([sys.executable, str(RUN.with_name("record_times.py")), *args],
                               input=events, text=True, capture_output=True, timeout=10)
+
+    def manifests(self, *contents):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = []
+            for i, data in enumerate(contents):
+                path = Path(folder) / f"engine-{i + 1}.json"
+                path.write_text(data)
+                paths.append(path)
+            return self.record("--manifests", *paths)
+
+    def test_manifests_take_each_tests_largest_observation_across_runs(self):
+        result = self.manifests('{"times":{"TestB":3.12,"TestA":0.5}}', '{"times":{}}',
+                                '{"times":{"TestA":1.25,"TestB":2,"FuzzC":0}}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '{\n  "FuzzC": 0.00,\n  "TestA": 1.25,\n  "TestB": 3.12\n}\n')
+
+    def test_refit_requires_input_and_at_least_one_measurement(self):
+        for contents in ((), ('{"times":{}}',)):
+            with self.subTest(contents=contents):
+                result = self.manifests(*contents)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_invalid_manifest_refuses_the_whole_refit(self):
+        for data in ('', '[]', '{}', '{"times":[]}', '{"times":null}', '{"times":{},"times":{}}',
+                     '{"times":{"TestA":1,"TestA":2}}', '{"times":{"":1}}', '{"times":{"TestA/sub":1}}',
+                     *('{"times":{"TestA":' + value + '}}' for value in
+                       ('true', '"1"', 'null', '-1', 'NaN', 'Infinity', '1e999'))):
+            with self.subTest(data=data):
+                result = self.manifests('{"times":{"TestB":4}}', data)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("engine-2.json", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_no_completed_top_level_tests_is_an_error(self):
         result = self.record(events='{"Action":"pass","Test":"TestB/sub","Elapsed":1}\n')
@@ -72,6 +107,36 @@ class RecordTimesTest(unittest.TestCase):
 
 
 class EngineTimesTest(unittest.TestCase):
+    def test_engine_tests_do_not_depend_on_verbose_mode(self):
+        tests = list((RUN.parents[2] / "cmd/engine").glob("*_test.go"))
+        self.assertTrue(tests)
+        for path in tests:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(), r"\btesting\s*\.\s*Verbose\b")
+
+    @unittest.skipUnless(shutil.which("go"), "go is not on PATH")
+    def test_failed_shard_keeps_diagnostics_from_real_go_test_json(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "go.mod").write_text("module example.com/shard\n")
+            (root / "shard_test.go").write_text("""package shard
+
+import (
+    "fmt"
+    "testing"
+)
+
+func TestFailure(t *testing.T) { t.Error("assertion failed") }
+func TestPass(t *testing.T) { fmt.Println("direct stdout") }
+func TestPanic(t *testing.T) { panic("unexpected exit") }
+""")
+            result = subprocess.run(["go", "test", "-json"], cwd=root, text=True, capture_output=True,
+                                    env=dict(os.environ, GOWORK="off"), timeout=120)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        display, _ = run.shard_output(result.stdout, {}, failed=True)
+        for diagnostic in ("assertion failed", "direct stdout", "panic: unexpected exit"):
+            self.assertIn(diagnostic, display, result.stderr)
+
     def test_ci_recipes_keep_the_literal_test_flags_used_by_isolated_tmp(self):
         makefile = (RUN.parents[2] / "Makefile").read_text()
 
@@ -351,6 +416,18 @@ class MergeDirectoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.out.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\nengine.go:1.1,2.2 1 2\n")
 
+    def test_merge_uses_the_partition_even_with_partial_timings(self):
+        for k, times in ((1, {"TestA": 1.25}), (2, {})):
+            path = self.manifest(k)
+            manifest = json.loads(path.read_text())
+            path.write_text(json.dumps(dict(manifest, times=times)))
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("engine.go:1.1,2.2 1 2", self.out.read_text())
+        manifest["partition"][1] = ["TestC"]
+        path.write_text(json.dumps(dict(manifest, times={"TestB": 3})))
+        self.assertIn("partition differs", self.merge().stderr)
+
     def test_extra_artifact_cannot_overwrite_an_expected_profile(self):
         self.artifact("extra").mkdir()
         (self.artifact("extra") / "engine-2.out").write_text("mode: atomic\nx.go:1.1,2.2 1 9\n")
@@ -495,6 +572,18 @@ import json, os, signal, sys, time
 args = sys.argv[1:]
 with open(os.environ["STANDIN_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
+if args[0] == "env" and args[-1] == "GOFLAGS":
+    if os.environ.get("STANDIN_ENV_FAIL"):
+        sys.stderr.write("go: cannot read the go env file\\n")
+        sys.exit(1)
+    # STANDIN_GOENV stands for a GOFLAGS the go env file sets.
+    print(os.environ.get("GOFLAGS") or os.environ.get("STANDIN_GOENV", ""))
+    sys.exit(0)
+if "STANDIN_EXPECT_GOFLAGS" in os.environ:
+    expected = os.environ["STANDIN_EXPECT_GOFLAGS"]
+    actual = os.environ.get("GOFLAGS")
+    if actual != expected:
+        sys.exit("expected GOFLAGS %r, got %r" % (expected, actual))
 if args[0] == "list":
     if os.environ.get("STANDIN_LIST_FAIL"):
         sys.stderr.write("go: cannot list: exploded\\n")
@@ -522,7 +611,10 @@ if not wanted("STANDIN_NO_PROFILE"):
     profile = next(a.split("=", 1)[1] for a in args if a.startswith("-coverprofile="))
     with open(profile, "w") as out:
         out.write("mode: atomic\\n%s.go:1.1,2.2 1 1\\n" % ("rest" if target == "rest" else "engine"))
-print("ok  \\t" + target)
+if "-json" in args and "STANDIN_EVENTS" in os.environ:
+    sys.stdout.write(os.environ["STANDIN_EVENTS"])
+else:
+    print("ok  \\t" + target)
 sys.exit(1 if wanted("STANDIN_FAIL") else 0)
 """
 
@@ -534,7 +626,7 @@ class MainTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         (self.dir / "bin").mkdir()
         go = self.dir / "bin" / "go"
         go.write_text(STANDIN.format(python=sys.executable))
@@ -546,6 +638,7 @@ class MainTest(unittest.TestCase):
         env = os.environ.copy()
         env.pop("GITHUB_ACTIONS", None)
         env.pop("GITHUB_STEP_SUMMARY", None)
+        env.pop("GOFLAGS", None)
         return dict(env, PATH=str(self.dir / "bin") + os.pathsep + os.environ["PATH"],
                     STANDIN_LOG=str(self.log), STANDIN_DIR=str(self.dir), **extra)
 
@@ -586,7 +679,7 @@ class MainTest(unittest.TestCase):
     def assert_warned(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, before +
-                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
+                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 16m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertIn("engine.go:1.1,2.2 1 1", self.profile.read_text())
         self.assertTrue((self.dir / f"engine-{shard}.json").exists())
@@ -594,7 +687,7 @@ class MainTest(unittest.TestCase):
     def assert_failed_budget(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, before +
-                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
+                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 16m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertFalse(self.profile.exists())
         self.assertFalse((self.dir / f"engine-{shard}.json").exists())
@@ -605,7 +698,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertTrue((self.dir / "engine-1.json").exists())
 
-    def test_shard_between_twelve_and_fourteen_minutes_warns_and_keeps_its_artifacts(self):
+    def test_shard_between_twelve_and_sixteen_minutes_warns_and_keeps_its_artifacts(self):
         self.assert_warned(self.timed_run(2, 754), 2, "12.6")
 
     def test_actions_annotates_a_slow_shard_as_a_warning(self):
@@ -615,8 +708,8 @@ class MainTest(unittest.TestCase):
                          ["::warning::" + result.stderr.removeprefix("warning: ").rstrip()])
 
     def test_actions_annotates_a_budget_failure_as_an_error(self):
-        result = self.timed_run(2, 840.1, GITHUB_ACTIONS="true")
-        self.assert_failed_budget(result, 2, "14.1")
+        result = self.timed_run(2, 960.1, GITHUB_ACTIONS="true")
+        self.assert_failed_budget(result, 2, "16.1")
         self.assertEqual([line for line in result.stdout.splitlines() if line.startswith("::")],
                          ["::error::" + result.stderr.removeprefix("FAIL: ").rstrip()])
 
@@ -648,11 +741,11 @@ class MainTest(unittest.TestCase):
     def test_shard_warning_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
         self.assert_warned(self.timed_run(1, 720.1), 1, "12.1")
 
-    def test_shard_of_exactly_fourteen_minutes_only_warns(self):
-        self.assert_warned(self.timed_run(1, 840), 1, "14.0")
+    def test_shard_of_exactly_sixteen_minutes_only_warns(self):
+        self.assert_warned(self.timed_run(1, 960), 1, "16.0")
 
-    def test_shard_over_fourteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
-        self.assert_failed_budget(self.timed_run(2, 840.1), 2, "14.1")
+    def test_shard_over_sixteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
+        self.assert_failed_budget(self.timed_run(2, 960.1), 2, "16.1")
         self.assert_failed_budget(self.timed_run(2, 1000), 2, "16.7")
 
     def test_shard_budget_holds_with_empty_or_missing_timings(self):
@@ -660,8 +753,8 @@ class MainTest(unittest.TestCase):
         empty.write_text("{}")
         missing = "go-test-shards: warning: missing timings for TestA, TestB, TestC\n"
         self.assert_warned(self.timed_run(1, 800, times=empty), 1, "13.4", missing)
-        self.assert_failed_budget(self.timed_run(2, 900, times=empty), 2, "15.0", missing)
-        self.assert_failed_budget(self.timed_run(2, 900), 2, "15.0")
+        self.assert_failed_budget(self.timed_run(2, 1020, times=empty), 2, "17.0", missing)
+        self.assert_failed_budget(self.timed_run(2, 1020), 2, "17.0")
 
     def test_rest_has_no_shard_budget(self):
         result = self.timed_run("rest", 900)
@@ -675,20 +768,21 @@ class MainTest(unittest.TestCase):
         self.assertTrue((self.dir / "engine-2.json").exists())
 
     def test_unsafe_or_incomplete_flags_fail_before_any_go_command(self):
-        for flag in ("-args", "--args", "-c", "--c", "-c=true", "--c=1", "-skip", "--test.run", "-test.count",
+        for flag in ("-args", "--args", "-c", "--c", "-c=true", "--c=1", "-n", "--n", "-n=true", "--n=1",
+                     "-skip", "--test.run", "-test.count",
                      "--timeout", "-tags", "-covermode", "-p", "-exec", "-blockprofilerate"):
-            with self.subTest(flag=flag), mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal"):
+            with (self.subTest(flag=flag), mock.patch.object(run, "go", side_effect=self.fail),
+                  mock.patch.object(signal, "signal")):
                 args = self.command(select=1, flags=[*FLAGS, flag])[2:]
                 with self.assertRaises(run.ShardError) as error:
                     run.main(args)
-                go.assert_not_called()
                 self.assertIn(flag, str(error.exception))
 
     def test_flags_that_would_skip_the_shards_tests_fail_before_any_go_command(self):
         # Each would pass a shard without running its own tests, or name a bool
         # flag as value-taking (docs/development.md, "Sharded Go tests").
-        for extra, named in ((["-skip", "x", "--"], "--"), (["./other"], "./other"),
-                             (["-skip", "x", "./other"], "./other"), (["-run", "TestZ"], "-run"),
+        for extra, named in ((["-bench", "x", "--"], "--"), (["./other"], "./other"),
+                             (["-bench", "x", "./other"], "./other"), (["-run", "TestZ"], "-run"),
                              (["-test.run=TestZ"], "-test.run"), (["-list", "."], "-list"),
                              (["--test.list=."], "--test.list"), (["-count=0"], "-count"),
                              (["-count", "0"], "-count"), (["-test.count=-1"], "-test.count"),
@@ -704,7 +798,8 @@ class MainTest(unittest.TestCase):
                              (["--c="], "--c"), (["-c=bogus"], "-c"), (["-c=fALse"], "-c"),
                              (["-json=2"], "-json"), (["-test.v=no"], "-test.v"),
                              (["--race=TrUe"], "--race"), (["-short="], "-short"),
-                             (["-"], "-"), (["-=x"], "-=x"), (["--=x"], "--=x"), (["---x"], "---x")):
+                             (["-"], "-"), (["-=x"], "-=x"), (["--=x"], "--=x"), (["---x"], "---x"),
+                             (["-C", "../other"], "-C"), (["-C=../other"], "-C=../other"), (["--C=x"], "--C=x")):
             with self.subTest(extra=extra), mock.patch.object(run, "go") as go, \
                     mock.patch.object(signal, "signal"):
                 args = self.command(select=1, flags=[*FLAGS, *extra])[2:]
@@ -713,41 +808,134 @@ class MainTest(unittest.TestCase):
                 go.assert_not_called()
                 self.assertIn(named, str(error.exception))
 
+    def test_ci_refuses_skip_before_listing(self):
+        for select in ("rest", 1):
+            for flags, env in ((["-skip", "."], {}), (["--test.skip=TestA"], {}),
+                               ([], {"GOFLAGS": "--skip=."}), ([], {"STANDIN_GOENV": "-test.skip=."})):
+                with self.subTest(select=select, flags=flags, env=env):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select=select, flags=flags, **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("skip", result.stderr)
+                    if "STANDIN_GOENV" in env:
+                        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+                    else:
+                        self.assertFalse(self.log.exists())
+
+    def test_ci_refuses_enabled_short_and_overlay_before_listing(self):
+        # -short skips testing.Short() tests and -overlay can drop test files, neither
+        # changing what the shards agree on (docs/development.md, "Sharded Go tests").
+        for select in ("rest", 1):
+            for flags, env, named in ((["-short"], {}, "short"), (["--test.short=true"], {}, "short"),
+                                      (["-test.short=1"], {}, "short"), ([], {"GOFLAGS": "--short"}, "short"),
+                                      ([], {"STANDIN_GOENV": "-test.short=T"}, "short"),
+                                      (["-overlay", "o.json"], {}, "overlay"), (["--overlay=o.json"], {}, "overlay"),
+                                      ([], {"GOFLAGS": "-overlay=o.json"}, "overlay"),
+                                      ([], {"STANDIN_GOENV": "--overlay=o.json"}, "overlay")):
+                with self.subTest(select=select, flags=flags, env=env):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select=select, flags=flags, **env)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(named, result.stderr)
+                    if "STANDIN_GOENV" in env:
+                        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+                    else:
+                        self.assertFalse(self.log.exists())
+
+    def test_ci_accepts_short_when_explicitly_false(self):
+        for select in ("rest", 1):
+            with self.subTest(select=select):
+                result = self.run_main(select=select, flags=[*FLAGS, "-short=false", "--test.short=0"])
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unsafe_goflags_fail_before_any_go_command(self):
-        for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--args",
+        for flag in ("-count=0", "--test.count=-1", "-run=TestZ", "-test.list=.", "-c", "--n=true", "--args",
                      "-exec=true", "--toolexec=true", "-update", "-race=no", "-json", "--v=false",
-                     "-test.v", "-skip -count=0"):
+                     "-test.v", "-skip -count=0", "-C=../other", "-count=1\u00a0", "-c=false\v",
+                     "-count=1\x1c"):
             with (self.subTest(flag=flag), mock.patch.dict(os.environ, GOFLAGS="-p=2\t" + flag),
-                  mock.patch.object(run, "go") as go, mock.patch.object(signal, "signal")):
+                  mock.patch.object(run, "go", side_effect=self.fail), mock.patch.object(signal, "signal")):
                 with self.assertRaises(run.ShardError) as error:
                     run.main(self.command(select="rest")[2:])
-                go.assert_not_called()
                 self.assertIn("GOFLAGS", str(error.exception))
 
+    def test_goflags_from_the_go_env_file_fail_before_go_list(self):
+        # cmd/go reads GOFLAGS from the go env file too (docs/development.md, "Sharded Go tests").
+        for select in ("all", "rest", 1):
+            for value in ("-count=0", "-c=false\v", "-n"):
+                with self.subTest(select=select, value=value):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select=select, STANDIN_GOENV=value)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("GOFLAGS", result.stderr)
+                    self.assertEqual([args[0] for args in self.invocations()], ["env"])
+
+    def test_goflags_rejects_other_whitespace_and_controls_in_flag_values(self):
+        for source in ("GOFLAGS", "STANDIN_GOENV"):
+            for value in ("-bench=foo\u00a0bar", "-tags=foo\x01bar"):
+                with self.subTest(source=source, value=value):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_main(select="rest", **{source: value})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("does not split on", result.stderr)
+                    if source == "GOFLAGS":
+                        self.assertFalse(self.log.exists())
+                    else:
+                        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+
+    def test_each_go_separator_splits_goflags(self):
+        for separator in (" ", "\t", "\n", "\r"):
+            with self.subTest(separator=separator):
+                output_flags = {}
+                run.check_goflags("-tags=foo" + separator + "-bench=bar", output_flags)
+                self.assertEqual(output_flags, {"bench": "bar"})
+
+    def test_the_go_env_lookup_overrides_go_envs_own_flags(self):
+        # cmd/go applies GOFLAGS to go env itself, and command-line flags override it
+        # (docs/development.md, "Sharded Go tests"), so the lookup can only read.
+        result = self.run_main(select="rest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.invocations()[0],
+                         ["env", "-u=false", "-w=false", "-json=false", "-changed=false", "GOFLAGS"])
+
+    def test_a_failing_go_env_lookup_fails_before_go_list(self):
+        result = self.run_main(select="rest", STANDIN_ENV_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([args[0] for args in self.invocations()], ["env"])
+
+    def test_every_go_command_after_lookup_gets_the_validated_goflags(self):
+        for select in ("all", "rest", 1):
+            for saved in ("-p=2\t-trimpath", ""):
+                with self.subTest(select=select, saved=saved):
+                    result = self.run_main(select=select, STANDIN_GOENV=saved, STANDIN_EXPECT_GOFLAGS=saved or " ")
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_supported_goflags_pass(self):
-        result = self.run_main(select="rest", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
+        result = self.run_main(select="all", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_go_boolean_flags_and_explicit_values(self):
-        flags = ["-a", "-n", "-x", "-race", "-msan", "-asan", "-cover", "-trimpath", "-work",
+        flags = ["-a", "-x", "-race", "-msan", "-asan", "-cover", "-trimpath", "-work",
                  "-linkshared", "-buildvcs", "-modcacherw", "-short", "-failfast", "-benchmem",
                  "-fullpath", "-artifacts", "-test.short", "-test.failfast", "-test.benchmem",
                  "-test.fullpath", "-test.artifacts"]
         self.assertEqual(run.validate_flags(flags), flags)
         for value in ("0", "f", "F", "FALSE", "false", "False"):
-            self.assertEqual(run.validate_flags(["-c=" + value]), ["-c=" + value])
+            flags = ["-c=" + value, "--n=" + value]
+            self.assertEqual(run.validate_flags(flags), flags)
         for value in ("1", "t", "T", "TRUE", "true", "True"):
             self.assertEqual(run.validate_flags(["-race=" + value]), ["-race=" + value])
-            with self.assertRaises(run.ShardError):
-                run.validate_flags(["-c=" + value])
+            for flag in ("-c", "-n"):
+                with self.subTest(flag=flag, value=value), self.assertRaises(run.ShardError):
+                    run.validate_flags([flag + "=" + value])
 
     def test_listing_drops_every_spelling_of_json_and_v(self):
-        result = self.run_main(select=1, flags=["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
+        result = self.run_main(select=1, flags=["--json", "-json=true", "--v", "-v=true", "-test.v", "-bench", "x"])
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
-        self.assertEqual(listing[1:-4], ["-skip", "x"])
+        self.assertEqual(listing[1:-4], ["-bench", "x"])
         shard, = [args for args in self.invocations() if "-run" in args]
-        self.assertEqual(shard[2:9], ["--json", "-json=true", "--v", "-v=true", "-test.v", "-skip", "x"])
+        self.assertEqual(shard[2:9], ["--json", "-json=true", "--v", "-v=true", "-test.v", "-bench", "x"])
 
     def test_go_integer_counts_of_at_least_one_pass(self):
         for count in ("+2", "0x2", "1_0", "03", "0_7", "0b_1", "9223372036854775807"):
@@ -757,7 +945,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_listing_keeps_flag_values_that_look_like_output_flags(self):
-        result = self.run_main(select=1, flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
+        result = self.run_main(select="all", flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
         self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v"])
@@ -766,8 +954,8 @@ class MainTest(unittest.TestCase):
         # -count=1 comes first, where no caller flag can take it as a value; a
         # caller's own count comes later and wins.
         for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-tags", "count"],
-                      ["-skip", "-count=2"], ["-buildvcs", "-skip", "-count=2"], ["-skip", "--"],
-                      ["--skip", "-c"], ["-test.skip", "--args"], ["--test.skip", "-args"]):
+                      ["-bench", "-count=2"], ["-buildvcs", "-bench", "-count=2"], ["-bench", "--"],
+                      ["--bench", "-c"], ["-test.bench", "--args"], ["--test.bench", "-args"]):
             with self.subTest(extra=extra):
                 self.log.unlink(missing_ok=True)
                 result = self.run_main(select=1, flags=[*FLAGS, *extra])
@@ -775,7 +963,7 @@ class MainTest(unittest.TestCase):
                 shard = [args for args in self.invocations() if "-run" in args]
                 self.assertEqual(len(shard), 1)
                 profile, = [arg for arg in shard[0] if arg.startswith("-coverprofile=")]
-                self.assertEqual(shard[0], ["test", "-count=1", *FLAGS, *extra, profile,
+                self.assertEqual(shard[0], ["test", "-count=1", *FLAGS, *extra, "-json", profile,
                                             "-run", "^(TestA|TestC)$", "./cmd/engine"])
 
     def test_all_leaves_the_count_to_the_caller(self):
@@ -810,6 +998,8 @@ class MainTest(unittest.TestCase):
         tests = [args for args in self.invocations() if args[0] == "test"]
         self.assertEqual(len(tests), 1)
         self.assertEqual(tests[0][-1], "example.com/m/a")
+        # A restored test cache must not pass the rest job unrun (docs/development.md, "Sharded Go tests").
+        self.assertEqual(tests[0][1], "-count=1")
         self.assertFalse(any("engine" in arg for arg in tests[0]))
         self.assertEqual(self.profile.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\n")
 
@@ -830,7 +1020,97 @@ class MainTest(unittest.TestCase):
                 self.assertIn(f"shard {k}/2", result.stdout)
                 self.assertEqual(self.profile.read_text(), "mode: atomic\nengine.go:1.1,2.2 1 1\n")
                 self.assertEqual(json.loads((self.profile.parent / f"engine-{k}.json").read_text()),
-                                 {"shards": 2, "selected": k, "partition": [["TestC"], ["TestB", "TestA"]]})
+                                 {"shards": 2, "selected": k, "partition": [["TestC"], ["TestB", "TestA"]],
+                                  "times": {}})
+
+    def test_shard_records_only_its_own_top_level_events_and_keeps_the_summary(self):
+        summary = "ok  \texample.com/m/cmd/engine\t1.256s\tcoverage: 12.0% of statements\n"
+        events = ('ld: warning\n'
+                  '{"Action":"build-output","Output":"linker warning\\n"}\n'
+                  '{"Action":"output","Test":"TestA","Output":"=== RUN   TestA\\n"}\n'
+                  '{"Action":"pass","Test":"TestA/sub","Elapsed":1}\n'
+                  '{"Action":"pass","Test":"TestA","Elapsed":1.25}\n'
+                  '{"Action":"skip","Test":"TestC","Elapsed":0}\n'
+                  '{"Action":"pass","Test":"TestB","Elapsed":3}\n'
+                  '{"Action":"output","Output":"PASS\\n"}\n'
+                  + json.dumps({"Action": "output", "Output": summary}) + '\n'
+                  '{"Action":"pass","Elapsed":1.256}\n')
+        result = self.run_main(select=1, STANDIN_EVENTS=events)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/2 (2 tests)\nld: warning\nlinker warning\n" + summary)
+        data = json.loads((self.dir / "engine-1.json").read_text())
+        self.assertEqual(data["times"], {"TestA": 1.25, "TestC": 0})
+
+    def test_shard_omits_repeated_invalid_and_missing_measurements(self):
+        for value in (None, True, "1", -1, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                events = ('{"Action":"pass","Test":"TestA","Elapsed":1}\n'
+                          '{"Action":"pass","Test":"TestA","Elapsed":2}\n'
+                          '{"Action":"pass","Test":"TestA","Elapsed":3}\n'
+                          '{"Action":"fail","Test":"TestB","Elapsed":0.45}\n'
+                          + json.dumps({"Action": "pass", "Test": "TestC", "Elapsed": value}) + '\n')
+                result = self.run_main(shards=1, select=1, STANDIN_EVENTS=events)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = json.loads((self.dir / "engine-1.json").read_text())
+                self.assertEqual(data["times"], {"TestB": 0.45})
+
+    def test_selected_shard_keeps_explicit_json_verbose_or_benchmark_output(self):
+        events = ('{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n"}\n'
+                  '{"Action":"output","Test":"BenchmarkD","Output":"BenchmarkD-2  42  10 ns/op\\n"}\n'
+                  '{"Action":"pass","Test":"TestB","Elapsed":2}\n')
+        full = "=== RUN   TestB\nBenchmarkD-2  42  10 ns/op\n"
+        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-tags", "-json"], full),
+                            (["-v=false", "--test.v=T"], full), (["-bench", "."], full),
+                            (["--test.bench=BenchmarkD"], full), (["-test.bench", "-v"], full),
+                            (["-bench=.", "--test.bench=", "-v", "-test.v=0"], "")):
+            with self.subTest(flags=flags):
+                result = self.run_main(select=2, flags=flags, STANDIN_EVENTS=events)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
+                self.assertEqual(json.loads((self.dir / "engine-2.json").read_text())["times"], {"TestB": 2})
+
+    def test_command_line_bench_overrides_goflags(self):
+        events = '{"Action":"output","Output":"benchmark output\\n"}\n'
+        for source in ("GOFLAGS", "STANDIN_GOENV"):
+            for flags, want in (([], "benchmark output\n"), (["-bench="], "")):
+                with self.subTest(source=source, flags=flags):
+                    result = self.run_main(select=2, flags=flags, STANDIN_EVENTS=events,
+                                           **{source: "--test.bench=."})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
+
+    def test_shard_failure_keeps_diagnostics_and_writes_no_manifest(self):
+        events = ('{"Action":"build-output","Output":"linker warning\\n"}\n'
+                  '{"Action":"output","Test":"TestA","Output":"WARNING: DATA RACE\\n"}\n'
+                  '{"Action":"pass","Test":"TestA","Elapsed":1}\n'
+                  '{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n","OutputType":"frame"}\n'
+                  'plain stderr\n'
+                  '{"Action":"output","Test":"TestB","Output":"    x_test.go:5: mismatch\\n"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"    --- PASS: detail\\n","OutputType":"error-continue"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"--- FAIL: TestB (0.50s)\\n"}\n'
+                  '{"Action":"fail","Test":"TestB","Elapsed":0.5}\n'
+                  '{"Action":"output","Test":"TestC","Output":"    later\\n"}\n'
+                  '{"Action":"skip","Test":"TestC","Elapsed":0}\n'
+                  '{"Action":"output","Output":"FAIL\\n"}\n'
+                  '{"Action":"output","Output":"FAIL\\texample.com/m/cmd/engine\\t0.51s\\n"}\n'
+                  '{"Action":"fail","Elapsed":0.51}\n')
+        result = self.run_main(shards=1, select=1, STANDIN_FAIL="TestB", STANDIN_EVENTS=events)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/1 (3 tests)\nlinker warning\n"
+                         "WARNING: DATA RACE\n=== RUN   TestB\nplain stderr\n"
+                         "    x_test.go:5: mismatch\n    --- PASS: detail\n--- FAIL: TestB (0.50s)\n"
+                         "    later\nFAIL\nFAIL\texample.com/m/cmd/engine\t0.51s\n"
+                         "--- ./cmd/engine shard 1/1 (3 tests): exit status 1\n")
+        self.assertFalse((self.dir / "engine-1.json").exists())
+
+    def test_incomplete_failure_output_survives_without_a_completion_event(self):
+        events = ('{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"panic: test timed out\\n"}\n'
+                  '{"Action":"output","Output":"FAIL\\texample.com/m/cmd/engine\\n"}\n'
+                  '{"Action":"fail"}\n')
+        result = self.run_main(select=2, STANDIN_FAIL="TestB", STANDIN_EVENTS=events)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("=== RUN   TestB\npanic: test timed out\nFAIL\texample.com/m/cmd/engine\n", result.stdout)
 
     def test_invalid_selection_fails_before_starting_go(self):
         for k in (0, -1, 3, "bad"):

@@ -21,6 +21,9 @@ type laterRun struct {
 	writer *stateWriter
 	rec    *journal.Recorder
 	log    durableLog
+	// book is the run-local book memory bound to the final handler's
+	// builder, read back by the book tests (ADR 0030 §2).
+	book *boostBook
 }
 
 type laterStart struct {
@@ -67,8 +70,8 @@ func (s laterStart) start(t *testing.T, resume []byte) *laterRun {
 	if !config.EventTime.Equal(h.decideFrom) || !config.RecordedAt.Equal(h.decideFrom) {
 		t.Fatalf("configuration at %v/%v, handler decides from %v", config.EventTime, config.RecordedAt, h.decideFrom)
 	}
-	r := &laterRun{boostOpeningProbe: &boostOpeningProbe{Handler: h}, writer: w}
-	w.inner = r.boostOpeningProbe
+	r := &laterRun{boostOpeningProbe: &boostOpeningProbe{Handler: h}, writer: w, book: newBoostBook(h)}
+	w.inner, w.build = r.boostOpeningProbe, boostStateWith(h, r.book)
 	if approved {
 		w.AwaitApproval()
 	}
@@ -252,10 +255,13 @@ func TestBoostLaterState(t *testing.T) {
 		}
 	})
 	t.Run("untrusted", func(t *testing.T) {
-		for _, fault := range []string{"repeated", "nested", "non_ascii", "foreign_config", "other_build"} {
-			inputs := "bar mark session switch cash_movement second_bar"
+		for _, fault := range []string{"repeated", "nested", "non_ascii", "case", "depth", "positions_dup", "foreign_config", "other_build"} {
+			inputs := "bar mark session switch cash_movement second_bar account_snapshot"
 			if fault == "foreign_config" || fault == "other_build" {
 				inputs += " refused_lifecycle refused_retirement"
+			}
+			if fault == "case" || fault == "depth" || fault == "positions_dup" {
+				inputs = "account_snapshot"
 			}
 			for _, kind := range strings.Fields(inputs) {
 				t.Run(fault+"/"+kind, func(t *testing.T) { checkLaterBoundary(t, kind, fault) })
@@ -354,8 +360,21 @@ func laterFault(t *testing.T, in *event.Envelope, fault string) string {
 		in.ConfigurationHash = event.HashPayload([]byte("foreign"))
 	case "other_build":
 		in.StrategyVersion = "boost/" + BoostRulesVersion + "+other"
+	case "positions_dup":
+		in.Payload = bytes.Replace(in.Payload, []byte(`{"instrument_id"`), []byte(`{"quantity":9,"instrument_id"`), 1)
+		in.PayloadHash = event.HashPayload(in.Payload)
+		err := event.RefuseAmbiguousPayload(in.Type, in.Payload)
+		if err == nil {
+			t.Fatal("unambiguous fixture")
+		}
+		return err.Error()
 	default:
-		extra := map[string]string{"repeated": `"x":1,"X":2,`, "nested": `"x":{"y":1,"y":2},`, "non_ascii": `"é":1,`}[fault]
+		// Account_ID folds to account_id, a genuine collision; AccountID does
+		// not (TestBoostBookState/ambiguous/accountid_control). The depth
+		// fixture nests one key past what recovery walks (event.LivePayloadKeyDepth).
+		extra := map[string]string{"repeated": `"x":1,"X":2,`, "nested": `"x":{"y":1,"y":2},`, "non_ascii": `"é":1,`,
+			"case":  `"Account_ID":"other",`,
+			"depth": `"x":` + strings.Repeat(`{"x":`, event.LivePayloadKeyDepth) + "1" + strings.Repeat("}", event.LivePayloadKeyDepth) + ","}[fault]
 		in.Payload = append([]byte("{"+extra), in.Payload[1:]...)
 		in.PayloadHash = event.HashPayload(in.Payload)
 		err := event.RefuseAmbiguousPayload(in.Type, in.Payload)
@@ -399,6 +418,9 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		want = "cannot state Boost switch or reading evidence on a later input"
 	case "engine_state":
 		want = "incident"
+	case "account_snapshot":
+		// A dry v3 snapshot leaves the cumulative basis unknown (ADR 0030 §2).
+		want = "cannot state the Boost cumulative basis for snapshot " + in.ID + ": its reconciliation boundary is not built"
 	}
 	if strings.HasPrefix(kind, "history_") {
 		want = strings.TrimPrefix(kind, "history_")

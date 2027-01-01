@@ -593,12 +593,25 @@ class EarlierRunInput(Exception):
     decides afresh from the reconciled account. A fresh run's engine refuses
     an earlier run's input as out of sequence, so it is never carried into
     one, and an order the earlier run released but the adapter never sent is
-    never sent by it. The adapter stops for a person, who settles the input
-    with `relay.py resolve --run-ended` (resolve_run_ended). ended is the
-    EarlierRun that names it.
+    never sent by it. An interrupted report settlement stops for a person
+    before reconciliation (docs/manual/redelivery.md, "An interrupted
+    report settlement"). Otherwise the owner can settle the input with
+    resolve_run_ended. ended is the EarlierRun that names it.
     """
 
-    def __init__(self, ended, pending_path, engine_log_path):
+    def __init__(self, ended, pending_path, engine_log_path, *, settlement=None):
+        self.ended = ended
+        if settlement is not None:
+            number = settlement
+            # Show generated IDs whole. Other saved text could expose an
+            # account number or split the stop across lines (ADR 0028).
+            generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", ended.input_id)
+            shown = ended.input_id if generated else _shown_name(ended.input_id, preserve_order_id=False)
+            super().__init__(
+                f"line {number} of .run-ended already settles input {shown}. The settlement stopped part way. "
+                "Stop for a person. See docs/manual/redelivery.md. "
+                "On this start nothing was recorded, struck or sent. IBKR was not contacted.")
+            return
         if ended.committed and ended.unsent:
             orders = ", ".join("{} ({})".format(cid, "it may have reached IBKR: it was being handed over"
                                                 if mark == HANDING_OVER else "never sent")
@@ -619,7 +632,6 @@ class EarlierRunInput(Exception):
             "--reason \"a fresh run after ...\" (docs/manual/paper-trading.md)".format(
                 ended.input_id, ended.log or "a log the adapter has no record of", engine_log_path, what,
                 pending_path))
-        self.ended = ended
 
 
 class OutboxInvalid(ValueError):
@@ -738,7 +750,7 @@ def _mask_name_token(match):
     return token
 
 
-def _shown_name(name):
+def _shown_name(name, *, preserve_order_id=True):
     """name as a stop message shows it: account numbers masked first, then quoted and escaped, then cut to 64.
 
     Only a name of the engine's own client order ID shape (_ENGINE_ORDER_ID:
@@ -746,11 +758,20 @@ def _shown_name(name):
     SHA-256; ADR 0026, point 2, "Order identity") is shown whole, since the
     owner checks the order at IBKR by it (docs/manual/redelivery.md). Every
     other name is masked, a tw- one included: digits have no case, so a
-    lowercase name can still hold an account number.
+    lowercase name can still hold an account number. A report ID is
+    never an order ID, so its settlement stop disables the exemption.
     """
-    masked = name if _ENGINE_ORDER_ID.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
+    masked = name if preserve_order_id and _ENGINE_ORDER_ID.fullmatch(name) else _NAME_TOKEN.sub(_mask_name_token, name)
     shown = json.dumps(masked)
     return shown if len(shown) <= 64 else shown[:63] + "\u2026"
+
+
+def _engine_safe_id(ident):
+    """A nonempty ID the engine reads unchanged on cleanup, replay or drain (docs/manual/redelivery.md, "What can go wrong").
+
+    Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
+    """
+    return _is_text(ident) and not any(0xD800 <= ord(c) <= 0xDFFF for c in ident)
 
 
 def _shown_id(ident):
@@ -1405,20 +1426,24 @@ class PendingInput:
     def _read_run(self, f):
         """The record f holds, exactly as record_run writes it, else HandoverRecordInvalid (fail closed, AGENTS.md)."""
         try:
-            entry = json.load(f)
+            text = f.read()
         except ValueError as err:
             raise HandoverRecordInvalid("{} is not JSON: {}".format(self.run_path, err)) from None
+        # A field stated twice would let the early settlement stop trust a
+        # run the record does not name unambiguously (docs/manual/redelivery.md).
+        entry = _handover_json(text, self.run_path)
         if (not isinstance(entry, dict) or tuple(sorted(entry)) != RUN_FIELDS
                 or not all(isinstance(entry[k], str) for k in RUN_FIELDS) or not entry["input_id"]):
             raise HandoverRecordInvalid("{} is not a record of the run an input was sent to".format(self.run_path))
         return entry
 
-    def run_ended(self):
+    def run_ended(self, *, numbered=False):
         """The inputs settled as left by an earlier run (resolve_run_ended), oldest first.
 
         Each holds the input, and under "outbox" the outbox entries struck
         off with it (IBKR's reports on orders an earlier run released),
-        recorded before the settlement.
+        recorded before the settlement. With numbered, pair each entry
+        with its physical line number, counting blank lines too.
 
         Read strictly (fail closed, AGENTS.md): a line that is not exactly
         what record_run_ended writes raises HandoverRecordInvalid, and so
@@ -1459,7 +1484,50 @@ class PendingInput:
                     "(docs/manual/redelivery.md)".format(self.run_ended_path, n, entry["input"]["id"]))
             entries.append((n, entry))
         _check_settlement_ownership(self.run_ended_path, entries)
-        return [entry for _, entry in entries]
+        return entries if numbered else [entry for _, entry in entries]
+
+    def report_settlement(self, waiting):
+        """Return the number of the line settling waiting as a report, preferring one naming set-aside entries, or None.
+
+        Either copy can identify a report, but only the input ID counts
+        (docs/manual/redelivery.md, "An interrupted report settlement").
+        An input with no text ID can match no settlement, so it is left to
+        the replay refusal. An ID the engine would read changed
+        (_engine_safe_id) could alias another, so it raises
+        HandoverRecordInvalid before the start writes anything (fail
+        closed, AGENTS.md rule 5): the input's own ID when it is a report,
+        whatever .run-ended holds, and otherwise the input's and every
+        line's that could settle it as a report, all lines read before any
+        match is returned. Any other unsafe ID is left to the replay
+        refusal.
+        """
+        if not isinstance(waiting, dict) or not _is_text(waiting.get("id")):
+            return None
+        reports = (LIFECYCLE_TYPE, FILL_TYPE)
+
+        def unsafe(where):
+            raise HandoverRecordInvalid(
+                "{} has an ID the engine would read changed, so which report it settles cannot be known. Stop "
+                "for a person. See docs/manual/redelivery.md. On this start nothing was recorded, struck or sent. "
+                "IBKR was not contacted.".format(where))
+
+        shown = _shown_name(waiting["id"], preserve_order_id=False)
+        if waiting.get("type") in reports and not _engine_safe_id(waiting["id"]):
+            unsafe("the input awaiting its reply ({})".format(shown))
+        first = set_aside = None
+        for number, entry in self.run_ended(numbered=True):
+            saved = entry["input"]
+            if not (waiting.get("type") in reports or saved.get("type") in reports):
+                continue
+            if not (_engine_safe_id(waiting["id"]) and _engine_safe_id(saved["id"])):
+                unsafe("line {} of .run-ended or the input awaiting its reply ({})".format(number, shown))
+            if saved["id"] == waiting["id"]:
+                # An older file can name set-aside entries on a later line.
+                if "set_aside" in entry and set_aside is None:
+                    set_aside = number
+                if first is None:
+                    first = number
+        return first if set_aside is None else set_aside
 
     def record_run_ended(self, entry, text=None):
         """Append one settled input durably; never removed, so it is never sent or journalled again.
@@ -3014,22 +3082,31 @@ def earlier_run(pending, engine_log_path):
     return _earlier_run(pending, engine_log_path, pending.load())
 
 
-def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
-    """earlier_run for waiting: an input the running log has not committed, sent to an earlier run (ADR 0027, the restart model).
+def _classify_run(pending, engine_log_path, waiting, *, owner=False):
+    """Return whether waiting belongs to an earlier run and its matching .run record if read (ADR 0027).
 
+    Only the running log and .run decide this. An interrupted report
+    settlement must stop before reading earlier reports (docs/manual/redelivery.md).
     owner reads the .run record only as the regular file inspected
     (PendingInput.run_of_for_owner; fail closed, AGENTS.md rule 5).
     """
-    if waiting is None:
-        return None
     input_id = waiting.get("id")
     if input_id in {i.id for i in read_engine_log(engine_log_path).inputs}:
-        return None
+        return False, None
     sent_to = pending.run_of_for_owner() if owner else pending.run_of()
     if sent_to is not None and sent_to["input_id"] != input_id:
         sent_to = None
-    if sent_to is not None and sent_to["run"] == run_identity(engine_log_path):
+    return sent_to is None or sent_to["run"] != run_identity(engine_log_path), sent_to
+
+
+def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
+    """earlier_run for waiting: find what the earlier run committed and released (ADR 0027, the restart model)."""
+    if waiting is None:
         return None
+    earlier, sent_to = _classify_run(pending, engine_log_path, waiting, owner=owner)
+    if not earlier:
+        return None
+    input_id = waiting.get("id")
     run = sent_to["run"] if sent_to is not None else None
     for path in _earlier_logs(pending, engine_log_path, waiting):
         for group in _committed_groups(path).groups:

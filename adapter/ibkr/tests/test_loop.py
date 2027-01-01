@@ -3455,8 +3455,10 @@ class LoopTests(unittest.TestCase):
         self.assertEqual([s["input"]["id"] for s in pending.run_ended()], ["session:1"])
         self.assertEqual(pending.load()["id"], "session:1")
         loop = self.loop(engine=second, engine_log=second.path)
-        with self.assertRaisesRegex(EarlierRunInput, "resolve --run-ended"):
+        with self.assertRaisesRegex(EarlierRunInput, "awaits its reply from an earlier engine run") as stop:
             loop.start()
+        self.assertTrue(loop.ready())
+        self.assertIn("resolve --run-ended", str(stop.exception))
         loop.close()
         settle()
         self.assertIsNone(pending.load())

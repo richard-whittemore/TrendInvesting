@@ -293,3 +293,13 @@ func TestAReasonOfOnlySeparatorsIsBlank(t *testing.T) {
 		t.Errorf("a reason with text between separators: %v", err)
 	}
 }
+
+// RefuseRewrittenText is the same check for a strategy's own payloads
+// (ADR 0015, fail closed).
+func TestRefuseRewrittenTextExported(t *testing.T) {
+	for raw, want := range map[string]bool{`{"a":"ok"}`: true, `{"a":"\ud800"}`: false, "{\"a\":\"\xff\"}": false} {
+		if got := event.RefuseRewrittenText([]byte(raw)) == nil; got != want {
+			t.Errorf("%q: accepted %v, want %v", raw, got, want)
+		}
+	}
+}
