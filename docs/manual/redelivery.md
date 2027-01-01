@@ -420,17 +420,27 @@ inode on the same device does the message say "is not a regular file
 (a FIFO or a device?)".
 
 The commands also refuse an empty run ID, one made up entirely of
-whitespace or one with leading or trailing whitespace. They never trim
-the ID or treat a damaged record as missing. A regular record for a
-different input cannot supply the run for a decision. With an input
-waiting, `settle-ended-run` needs a matching record. Once the input
-is cleared, it checks the ended run against the recorded decisions.
+whitespace or one with leading or trailing whitespace. The `log` field
+must be a bare file name. The commands refuse an empty name, `.`, `..`
+or any name containing `/` or a NUL byte. A crash resume can copy the
+run to a new file, so the original name need not appear in the chain.
+The commands never trim either field or treat a damaged record as missing.
+A regular record for a different input cannot supply the run for a
+decision. With an input waiting, `settle-ended-run` needs a matching
+record. Once the input is cleared, it checks the ended run against the
+recorded decisions.
 
 A run-record refusal leaves the pending input and all records intact.
 The command makes no mark, records no decision or settlement and neither
 queues nor strikes an outbox entry. It may have created an empty
 `PENDING_FILE.lock` before checking the run record. Leave that file in
 place too.
+
+When the adapter retires an order itself, it reads the run record before
+queuing the retirement. If it cannot decode the record or the fields have
+the wrong shape, it stops before queuing, recording a decision or marking
+the order never sent. Only the owner commands apply the run ID and file
+name checks above.
 
 Each owner command that reads the pending input refuses it if any
 object repeats a field, even inside the payload or with identical

@@ -1510,8 +1510,10 @@ class PendingInput:
         _read_for_owner opens without waiting and checks the identity and
         regular-file mode before reading, even if a FIFO took the file's
         place (docs/manual/redelivery.md, "Who runs the commands"). As in
-        run_of, an absent record is None. A present record must name a
-        valid run before the owner can compare it or record a decision.
+        run_of, an absent record is None. A present record must give a
+        valid run ID and a bare log file name. A crash resume can copy
+        the run to another file, so the named log need not appear in
+        the chain (ADR 0027 section 6).
         """
         inspected = _owner_stat(self.run_path)
         if inspected is None:
@@ -1525,6 +1527,11 @@ class PendingInput:
                     _shown_id(record["input_id"]), self.run_path)
             raise ResolveRefused(
                 f"{reason}: this command changed nothing. Check the engine's logs and IBKR before starting")
+        if not _is_log_name(record["log"]):
+            raise ResolveRefused(
+                f"{self.run_path} names log {_shown_name(record['log'], preserve_order_id=False)}, "
+                "not a log file name in its directory: this command changed nothing. "
+                "Check the engine's logs and IBKR before starting")
         return record
 
     def _read_run(self, f):
@@ -2511,8 +2518,9 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     an order already allowed one, and a resend of an order not committed in
     today's session. Before any mark or decision, PendingInput.run_of_for_owner
     refuses a .run record that is not a regular file (a link, dangling or
-    not, a FIFO or a folder), has changed since inspection or names an
-    empty or whitespace-padded run. A resend permission can only be withdrawn, by marking
+    not, a FIFO or a folder), has changed since inspection, names an
+    empty or whitespace-padded run or lacks a bare log file name.
+    A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's
     session is _order_session(input), exactly as on exchange: the recorded
     New York date if no later than the next NYSE session after the event's
@@ -2672,10 +2680,13 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
     today the session it was judged in; input_id the input awaiting its
     reply that released it, recorded with the retirement so that only that
     input's settlement reads it as begun (_finish_retirement); entry_id the
-    outbox entry's ID, named after the order unless given. The owner
-    checks the run before queuing and passes it through as sent_to
-    (docs/manual/redelivery.md, "Who runs the commands").
+    outbox entry's ID, named after the order unless given. Before queuing,
+    use the owner's checked run record (including None for an absent
+    record) or read it once for the adapter. A failed read must leave
+    no new retirement queued (docs/manual/redelivery.md, "Who runs the commands").
     """
+    if sent_to is _NOT_INSPECTED:
+        sent_to = pending.run_of()
     order = _plain(order)
     cid = order["client_order_id"]
     stamp = _stamp(at)
@@ -3122,7 +3133,8 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
     Before queuing the retirement,
     PendingInput.run_of_for_owner refuses a .run record that is not a
     regular file (a link, dangling or not, a FIFO or a folder), has changed
-    since inspection or names an empty or whitespace-padded run.
+    since inspection, names an empty or whitespace-padded run or lacks
+    a bare log file name.
     now defaults to the time now, today to today in New York.
     """
     if not reason or not reason.strip():
@@ -3346,9 +3358,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     an input with no record of the run it was sent to (the settlement
     would name no run, which run_ended refuses), and a .run record that is
     not a regular file (a link, dangling or not, a FIFO or a folder), has
-    changed since inspection or names an empty or whitespace-padded run
-    (PendingInput.run_of_for_owner). If a line already settles the
-    waiting input as a report, the command refuses
+    changed since inspection, names an empty or whitespace-padded run
+    or lacks a bare log file name (PendingInput.run_of_for_owner).
+    If a line already settles the waiting input as a report, the command refuses
     before checking the run or touching the outbox, stricter than rule 3:
     every retry of a report already settled refuses (ADR 0025, note of
     2026-12-31; AGENTS.md rule 5; docs/manual/redelivery.md, "An interrupted
@@ -3798,10 +3810,11 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     that ended (fail closed, AGENTS.md). Before any settlement write,
     even with no input waiting, PendingInput.run_of_for_owner refuses a
     .run record that is not a regular file (a link, dangling or not, a
-    FIFO or a folder), has changed since inspection or names an empty
-    or whitespace-padded run. The two lock checks cannot detect
-    a replacement before open or after the last check. now, the clock the
-    settlement is stamped from, defaults to the time now.
+    FIFO or a folder), has changed since inspection, names an empty
+    or whitespace-padded run or lacks a bare log file name.
+    The two lock checks cannot detect a replacement before open or
+    after the last check. now, the clock the settlement is stamped
+    from, defaults to the time now.
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is kept with each settlement and carried into the approval")
@@ -4402,9 +4415,7 @@ def run_chain(path):
         if name == "" and isinstance(payload.get("starting_book"), dict) and not payload.get(
                 "previous_log_final_hash"):
             return  # a first run's approval: no run before it
-        # A NUL byte names no file: refuse it here, named, before any path
-        # call meets it (AGENTS.md: fail closed).
-        if not _is_text(name) or os.path.basename(name) != name or name in (".", "..") or "\x00" in name:
+        if not _is_log_name(name):
             raise ResolveRefused("the Run approval in {} names previous_log {!r}, not a log file name in its "
                                  "directory".format(current, name))
         approved_hash = payload.get("previous_log_final_hash")
@@ -4840,6 +4851,11 @@ _is_text = engine_log.is_text
 def _is_run(value):
     """Whether value can be a run's identity (run_identity): a non-empty string with no surrounding space."""
     return _is_text(value) and value == value.strip()
+
+
+def _is_log_name(name):
+    """A log name must be a bare file name (docs/manual/redelivery.md, "Who runs the commands")."""
+    return _is_text(name) and os.path.basename(name) == name and name not in (".", "..") and "\x00" not in name
 
 
 def _is_outbox_entry(entry):
