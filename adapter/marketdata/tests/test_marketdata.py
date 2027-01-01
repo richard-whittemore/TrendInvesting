@@ -249,6 +249,11 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(massive.MarketDataError):
             client.grouped(DAY)
 
+    def test_strip_key_removes_plain_and_encoded_names_without_rewriting_other_components(self):
+        prefix = massive.BASE + massive.TICKERS + "?"
+        url = prefix + "apiKey=one&cursor=a/b==&empty=&api%4Bey=two&flag&tag=%2f%20+&tag=apiKey"
+        self.assertEqual(massive._strip_key(url), prefix + "cursor=a/b==&empty=&flag&tag=%2f%20+&tag=apiKey")
+
     def test_pagination_follows_next_url_and_strips_an_echoed_key(self):
         page1 = {"status": "OK", "results": [ticker("AAA")],
                  "next_url": "https://api.massive.com/v3/reference/tickers?cursor=abc&apiKey=" + KEY}
@@ -259,6 +264,30 @@ class ClientTest(unittest.TestCase):
         self.assertIn("cursor=abc", opener.requests[1].full_url)
         self.assertNotIn(KEY, opener.requests[1].full_url)
         self.assertNotIn(KEY, json.dumps(pages))
+
+    def test_pagination_follows_and_replays_a_next_url_at_the_limit(self):
+        prefix = massive.BASE + massive.TICKERS + "?cursor="
+        url = prefix.ljust(massive.MAX_NEXT_URL_CHARS - 2, "x") + "/="
+        page1 = dict(status="OK", results=[ticker("AAA")], next_url=url)
+        page2 = dict(status="OK", results=[ticker("BBB")])
+        client, opener, _ = make_client(page1, page2)
+        pages = client.pages(massive.TICKERS, {})
+        self.assertEqual(pages, [page1, page2])
+        self.assertEqual(opener.requests[1].full_url, url)
+        self.assertEqual(list(massive.iter_page_rows(massive.TICKERS, pages)), [ticker("AAA"), ticker("BBB")])
+
+    def test_pagination_refuses_an_overlong_next_url_before_parsing_it(self):
+        prefix = massive.BASE + massive.TICKERS + "?cursor="
+        url = prefix.ljust(massive.MAX_NEXT_URL_CHARS + 1, "x")
+        page1 = dict(status="OK", results=[ticker("AAA")], next_url=url)
+        page2 = dict(status="OK", results=[ticker("BBB")])
+        client, opener, _ = make_client(page1, page2)
+        with mock.patch.object(urllib.parse, "urlsplit", wraps=urllib.parse.urlsplit) as split:
+            with self.assertRaisesRegex(massive.MarketDataError, "^invalid next_url from tickers$"):
+                client.pages(massive.TICKERS, {})
+        self.assertEqual(len(opener.requests), 1)
+        for call in split.call_args_list:
+            self.assertLessEqual(len(call.args[0]), massive.MAX_NEXT_URL_CHARS)
 
     def test_next_url_on_another_host_is_refused(self):
         page1 = {"status": "OK", "results": [ticker("AAA")], "next_url": "https://evil.example/x?cursor=1"}

@@ -242,9 +242,12 @@ OPENER = urllib.request.build_opener(HostOnlyRedirect(_is_massive, "redirect off
 
 
 def _strip_key(url):
+    """Remove apiKey without re-encoding other query components, so a
+    validated next_url cannot grow (manual, Market data, Recording)."""
     parts = urllib.parse.urlsplit(url)
-    query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k != "apiKey"]
-    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+    query = "&".join(component for component in parts.query.split("&")
+                     if urllib.parse.unquote_plus(component.partition("=")[0]) != "apiKey")
+    return urllib.parse.urlunsplit(parts._replace(query=query))
 
 
 def daily_path(ticker, first, last):
