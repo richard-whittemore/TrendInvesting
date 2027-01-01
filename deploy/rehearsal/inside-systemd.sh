@@ -47,6 +47,12 @@ install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing "$reports"
 install -D -m 0755 /dist/ti-reporter /opt/trend-investing/bin/ti-reporter
 install -D -m 0755 /dist/ti-data /opt/trend-investing/bin/ti-data
 install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/data /var/lib/trend-investing/engines/boost /var/lib/trend-investing/engines/trad-ira
+# Each account's adapter folder, as provision.sh services makes it on the
+# server. The reporter's incomplete-read check treats a missing folder as a
+# record it cannot read and pages it (docs/manual/alerts-and-dashboard.md,
+# the incomplete-read record's row; ADR 0025, amended 2026-12-14), so a
+# server without it would page on every firing.
+install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/adapters/boost /var/lib/trend-investing/adapters/trad-ira /var/lib/trend-investing/adapters/roth-ira
 install -d -m 0755 /etc/trend-investing
 install -d -m 0700 /etc/trend-investing/accounts
 
