@@ -700,8 +700,8 @@ the field, the statement must still reach the uncovered day (see
 
 **A new withholding row with no symbol** (IBKR's tax withheld on broker
 interest, for example, names no stock) cannot be credited to any stock.
-The amount must still pass the exactness check. If it does, the reader
-skips the row, continues with the others and lists its transaction ID
+The amount must pass the exactness check and its transaction ID must be
+one the reader can write. If both hold, the reader skips the row, continues with the others and lists its transaction ID
 under `unattributed` and the unit's log names it, on every reading while it
 is in the statement. Its cash stays a difference the engine cannot explain,
 which is what it is: look it up in IBKR's statement by that ID. It leaves
@@ -929,9 +929,11 @@ the affected ledger's coverage, including a transaction ID containing
 `covered_to` back, if necessary, to the day before its earliest discarded
 posting by New York date. That includes valid new or changed rows lost
 from the same reading, whichever check refused it: a statement that is
-too old or leaves a gap, a costs or dividends file that cannot be read,
-or a status file that cannot be written. If the ledger itself cannot be
-read, every row of that ledger in the statement counts as discarded. A
+too old or leaves a gap, a costs or dividends file that cannot be
+appended to, or a status file that cannot be written. If the costs or
+dividends file itself cannot be read, the reader removes that ledger's
+coverage file: the next reading must reach back to the first run's
+approval day. A
 withholding row with no symbol is only passed over as unattributed when
 its transaction ID is one the reader can write. The last accepted amount
 of a refused correction keeps counting.

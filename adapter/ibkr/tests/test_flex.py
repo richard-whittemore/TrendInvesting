@@ -2014,6 +2014,42 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
         self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
 
+    def test_a_recorded_statement_keeps_cost_coverage_when_the_running_status_cannot_be_written(self):
+        self.assertTrue(self.read(FakeFlex()))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        tmp = Path(str(self.costs_ledger) + flex.STATUS_SUFFIX + ".tmp")
+        tmp.mkdir()
+        self.assertFalse(self.read(FakeFlex()))
+        tmp.rmdir()
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+
+    def test_an_unreadable_costs_ledger_removes_cost_coverage_on_a_refusal(self):
+        self.assertTrue(self.read(FakeFlex()))
+        with open(self.costs_ledger, "a", encoding="utf-8") as f:
+            f.write("not a record\n")
+        self.assertFalse(self.read(FakeFlex()))
+        self.assertEqual(self.costs_status()["state"], "set-aside")
+        self.assertIsNone(self.coverage(self.costs_ledger))
+
+    def test_a_failed_costs_append_holds_cost_coverage_before_the_discarded_cost(self):
+        self.assertTrue(self.read(FakeFlex()))
+        late = fixture("statement.xml").replace(
+            b'<CashTransaction accountId="DU0000001" currency="USD" type="Other Fees"',
+            b'<CashTransaction accountId="DU0000001" currency="USD" type="Other Fees" dateTime="20270114" '
+            b'amount="-2.50" transactionID="900000120" levelOfDetail="DETAIL"/>\n'
+            b'<CashTransaction accountId="DU0000001" currency="USD" type="Other Fees"')
+        append = flex._append
+
+        def failing(path, records, new):
+            if path == str(self.costs_ledger):
+                raise OSError(errno.ENOSPC, "no space left")
+            return append(path, records, new)
+
+        with unittest.mock.patch.object(flex, "_append", failing):
+            self.assertFalse(self.read(FakeFlex(statements=(late,))))
+        self.assertEqual(self.costs_status()["state"], "set-aside")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270113")
+
     def test_a_stale_statement_holding_an_inexact_late_cost_is_a_gap_that_holds_coverage_back(self):
         self.assertTrue(self.read(FakeFlex()))
         stale = self.statement(("900000101", "20270114", "2500"), period=("20270112", "20270114")).replace(
@@ -2141,14 +2177,14 @@ class ReadOnceTests(ReadOnceHarness):
         # 2026-12-04).
         self.read(FakeFlex())
         seen = []
-        read_costs = flex.read_costs
+        check_coverage = flex._check_coverage
 
-        def spy(path):
+        def spy(*args):
             seen.append((self.costs_status(), self.status()))
-            return read_costs(path)
-        with unittest.mock.patch.object(flex, "read_costs", spy):
+            return check_coverage(*args)
+        with unittest.mock.patch.object(flex, "_check_coverage", spy):
             self.read(FakeFlex(), now=datetime(2027, 1, 17, 2, 30, tzinfo=timezone.utc))
-        costs, cash = seen[0]
+        costs, cash = seen[1]  # the cash check first, then the costs check
         self.assertEqual((costs["state"], costs["checked_at"]), ("running", "2027-01-17T02:30:00Z"))
         self.assertEqual((cash["state"], cash["checked_at"]), ("running", "2027-01-17T02:30:00Z"))
         self.assertEqual((self.costs_status()["state"], self.status()["state"]), ("read", "read"))
@@ -3360,6 +3396,39 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
         self.assertFalse(self.read_dividends(self.empty_statement("20270114", "20270116")))
         self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+
+    def test_a_recorded_statement_keeps_dividend_coverage_when_the_running_status_cannot_be_written(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
+        tmp = Path(str(self.dividends_file) + flex.STATUS_SUFFIX + ".tmp")
+        tmp.mkdir()
+        self.assertFalse(self.read_dividends(fixture("statement.xml")))
+        tmp.rmdir()
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
+
+    def test_an_unreadable_dividends_file_removes_dividend_coverage_on_a_refusal(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        with open(self.dividends_file, "a", encoding="utf-8") as f:
+            f.write("not a record\n")
+        self.assertFalse(self.read_dividends(fixture("statement.xml")))
+        self.assertEqual(self.dividends_status()["state"], "set-aside")
+        self.assertIsNone(self.coverage(self.dividends_file))
+
+    def test_a_failed_dividends_append_holds_dividend_coverage_before_the_discarded_dividend(self):
+        self.assertTrue(self.read_dividends(fixture("statement.xml")))
+        late = self.with_dividends(("900000103", "Dividends", "20270113", "12.34", "SPY"),
+                                   ("900000108", "Dividends", "20270114", "5", "SPY"))
+        append = flex._append
+
+        def failing(path, records, new):
+            if path == str(self.dividends_file):
+                raise OSError(errno.ENOSPC, "no space left")
+            return append(path, records, new)
+
+        with unittest.mock.patch.object(flex, "_append", failing):
+            self.assertFalse(self.read_dividends(late))
+        self.assertEqual(self.dividends_status()["state"], "set-aside")
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113")
 
     def test_a_stale_statement_holding_an_inexact_late_dividend_is_a_gap_that_holds_coverage_back(self):
         self.assertTrue(self.read_dividends(fixture("statement.xml")))

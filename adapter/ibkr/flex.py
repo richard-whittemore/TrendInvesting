@@ -624,7 +624,8 @@ def _write_account_capabilities(path, observation):
 def _write_whole_new(path, text):
     """text at path as _write_whole writes it, through a temporary file created new: a stale temporary entry is
     removed first and the new one required (O_EXCL, O_NOFOLLOW), so a link left there cannot redirect the write
-    into another file. A directory sync failure leaves the replacement visible but durability uncertain.
+    into another file (ADR 0019, 2027-01-01). A directory sync failure leaves the replacement visible but
+    durability uncertain.
     """
     def create_tmp(tmp, _flags):
         return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
@@ -2034,15 +2035,18 @@ def _covered_to(statement, coverage):
 def _hold_coverage_on_refusal(path, rows, approved_at, kinds):
     """A refusal of the step discards the statement's whole batch, even valid earlier changes, whichever check
     refused it (ADR 0019, 2027-01-01). Yields known, which the step fills as it reads: "coverage" (nothing is
-    held back until it is read) and "ledger" (until it is read, every row of kinds counts as discarded).
-    Check malformed rows separately: they have no Posting, and XML order need not be posting order."""
-    known = {"coverage": None, "ledger": {}}
+    held back until it is read) and "ledger" (until it is read, the earliest discarded day cannot be established,
+    so coverage is removed and the next reading must reach back to the approval day). Check malformed rows
+    separately: they have no Posting, and XML order need not be posting order."""
+    known = {"coverage": None, "ledger": None}
     try:
         yield known
     except (StatementRefused, OSError) as refused:
         coverage, ledger = known["coverage"], known["ledger"]
         if coverage is None:
             raise
+        if ledger is None:
+            _reduce_coverage(path, coverage, None, refused)
         postings, failures = rows
         days = []
         for row, _ in failures:
@@ -2120,20 +2124,21 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         coverage = read_coverage(coverage_path)
         with _hold_coverage_on_refusal(coverage_path, rows, approved_at, COST_KINDS) as known:
             known["coverage"] = coverage
-            _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
+            # The ledger before the running status, so a status-write refusal holds back only unrecorded rows.
             costs = known["ledger"] = read_costs(costs_file)
+            _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
             if statement is not None:
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             if statement is None:
                 raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
             cost_records, costs_before, restatements = new_costs(statement, costs, approved_at)
+            if restatements or cost_records:
+                _append(costs_file, costs, restatements + cost_records)
         # A restatement is written with the reading's other costs and the reading goes on: one restated every
         # reading still advances the period.
         for transaction_id in costs_before:
             say("flex: cost {} is dated before the first run's approval day, so it is not written".format(
                 transaction_id))
-        if restatements or cost_records:
-            _append(costs_file, costs, restatements + cost_records)
         covered_to = _covered_to(statement, coverage)
         _write_whole(coverage_path, json.dumps({"from_date": statement.from_date, "covered_to": covered_to},
                                                sort_keys=True) + "\n")
@@ -2247,10 +2252,11 @@ def new_dividends(statement, dividends, approved_at):
     not written: it belongs to the account before the book was stated. A new dividend row with no symbol is
     StatementRefused: a dividend always names its security, so the statement is not as required (the query lacks
     Symbol, docs/manual/reconciliation.md, "What you set up once") and the dividends are set aside with coverage
-    held back. A new exact withholding row with no symbol (tax withheld on broker interest names no
-    security) is not written and its transaction ID is among unattributed: the reading goes on, and its cash stays
-    the unexplained difference it is (ADR 0019, amended 2026-12-12). That is safe only because a query without
-    Symbol is refused at its first dividend row, so unattributed cannot hide one."""
+    held back. A new withholding row with no symbol (tax withheld on broker interest names no security), with an
+    exact amount and a transaction ID this reader can write, is not written and its transaction ID is among
+    unattributed: the reading goes on, and its cash stays the unexplained difference it is (ADR 0019, amended
+    2026-12-12). That is safe only because a query without Symbol is refused at its first dividend row, so
+    unattributed cannot hide one."""
     written, restatements, unattributed = [], [], []
     pending = _pending_postings(statement.postings, dividends, approved_at, DIVIDEND_POSTINGS, unattributed)
     for posting, recorded in pending:
@@ -2278,15 +2284,16 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         coverage = read_coverage(coverage_path)
         with _hold_coverage_on_refusal(coverage_path, rows, approved_at, DIVIDEND_POSTINGS) as known:
             known["coverage"] = coverage
-            _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
+            # The ledger before the running status, so a status-write refusal holds back only unrecorded rows.
             dividends = known["ledger"] = read_dividends(dividends_file)
+            _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
             if statement is not None:
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             if statement is None:
                 raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
             records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
-        if records or restatements:
-            _append(dividends_file, dividends, restatements + records)
+            if records or restatements:
+                _append(dividends_file, dividends, restatements + records)
         covered_to = _covered_to(statement, coverage)
         _write_whole(coverage_path, json.dumps({"from_date": statement.from_date, "covered_to": covered_to},
                                                sort_keys=True) + "\n")
