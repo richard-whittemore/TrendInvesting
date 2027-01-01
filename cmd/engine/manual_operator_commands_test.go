@@ -56,7 +56,7 @@ type manualInstance struct {
 func (m manualInstance) checkSwitches(t *testing.T) {
 	for _, chapter := range []string{"states-and-kill-switch", "operator"} {
 		engage := m.engageCommand(t, chapter)
-		release := strings.NewReplacer("-state engaged", "-state released", "emergency stop", "checks complete").Replace(engage)
+		release := releaseCommand(t, chapter, engage)
 		wrong := func(script string) string {
 			return strings.Replace(script, `-account "$account"`, `-account "$instance"`, 1)
 		}
@@ -116,8 +116,9 @@ func (m manualInstance) checkSwitches(t *testing.T) {
 				// switch: an engaged one refuses an otherwise eligible order
 				// (states-and-kill-switch.md, "The kill switch").
 				refused, released := m.decide(t, engine, comp, sequence+1)
-				if killed := slices.Contains(refused, event.RefusedKillSwitch); killed != action.engaged || !action.engaged && released == 0 {
-					t.Fatalf("after the switch the running gate refused %v and released %d orders, want kill-switch refusal %t", refused, released, action.engaged)
+				killed := slices.Contains(refused, event.RefusedKillSwitch)
+				if killed != action.engaged || action.engaged && released != 0 || !action.engaged && released == 0 {
+					t.Fatalf("after the switch the running gate refused %v and released %d orders, want kill-switch refusal %t and orders released %t", refused, released, action.engaged, !action.engaged)
 				}
 
 				recovered, err := journal.RecoverLog(bytes.NewReader(buffer.Bytes()))
@@ -198,16 +199,34 @@ func (m manualInstance) decide(t *testing.T, engine *replay.Engine, comp composi
 func (m manualInstance) engageCommand(t *testing.T, chapter string) string {
 	t.Helper()
 	if chapter != "operator" {
-		return manualCommand(t, chapter, "instance="+m.name+"\n")
+		return manualCommand(t, chapter, "## The kill switch", "instance="+m.name+"\n")
 	}
-	boost := manualCommand(t, chapter, "instance=boost\n")
+	boost := manualCommand(t, chapter, "## The kill switch", "instance=boost\n")
 	if m.name == "boost" {
 		return boost
 	}
 	section := manualSection(t, chapter, "## The kill switch")
-	line := manualProse(t, section, "For the Traditional IRA, change the first line to `{}`")
+	line := manualProse(t, section, "For the Traditional IRA, change the first line to `{}` or copy "+
+		"[the IRA command](states-and-kill-switch.md#the-kill-switch).")
 	_, rest, _ := strings.Cut(boost, "\n")
 	return line[1] + "\n" + rest
+}
+
+// releaseCommand is the chapter's release of the switch engage sets, made
+// as the chapter's "The kill switch" prose says, with the reason it asks
+// for in place of the engagement's.
+func releaseCommand(t *testing.T, chapter, engage string) string {
+	t.Helper()
+	section := manualSection(t, chapter, "## The kill switch")
+	var release string
+	if chapter == "operator" {
+		change := manualProse(t, section, "To turn the switch off, change `{}` to `{}` and give the reason.")
+		release = replaceOnce(t, engage, change[1], change[2])
+	} else {
+		state := manualProse(t, section, "To release the switch, run that account's block with `{}` and give the reason.")
+		release = replaceOnce(t, engage, regexp.MustCompile(`-state \S+`).FindString(engage), state[1])
+	}
+	return replaceOnce(t, release, regexp.MustCompile(`-detail "[^"]*"`).FindString(release), `-detail "checks complete"`)
 }
 
 // Each example has its own inbox and gate since two switch records in
@@ -306,9 +325,9 @@ func (m manualInstance) checkApprovals(t *testing.T) {
 // a wrong IRA instruction there fails the rehearsal.
 func (m manualInstance) approvalCommands(t *testing.T) (lookup, first, fresh string) {
 	t.Helper()
-	lookup = manualCommand(t, "operator", "engine_account()")
-	first = manualCommand(t, "operator", "sudo -u ti-trader operator approve -first-run")
-	fresh = manualCommand(t, "operator", "sudo -u ti-trader operator approve -log")
+	lookup = manualCommand(t, "operator", "## Reading the account", "engine_account()")
+	first = manualCommand(t, "operator", "### An account's first run", "sudo -u ti-trader operator approve -first-run")
+	fresh = manualCommand(t, "operator", "## An approval", "sudo -u ti-trader operator approve -log")
 	if m.name == "boost" {
 		return lookup, first, fresh
 	}
@@ -372,8 +391,12 @@ func (m manualInstance) checkFailedLookups(t *testing.T) {
 				if readErr != nil {
 					t.Fatalf("%s: read the inbox: %v", chapter, readErr)
 				}
-				if err == nil || len(files) != 0 || len(calls) != 0 {
-					t.Fatalf("%s: switch with a failed lookup wrote %v, ran operator %q (%v)", chapter, files, calls, err)
+				if err == nil || len(files) != 0 {
+					t.Fatalf("%s: switch with a failed lookup wrote %v (%v)", chapter, files, err)
+				}
+				// The && after the read stops the block: no operator call.
+				if len(calls) != 0 {
+					t.Fatalf("%s: switch with a failed lookup ran operator %d times, want 0: %q", chapter, len(calls), calls)
 				}
 			}
 
@@ -404,15 +427,28 @@ func (m manualInstance) checkFailedLookups(t *testing.T) {
 					t.Fatalf("approval with a failed lookup: %v, %s: %v", err, c.out, statErr)
 				}
 				// "Reading the account": the failed read passes an empty
-				// -account, which operator refuses, never a fallback.
-				for _, call := range calls {
-					if i := slices.Index(call, "-account"); i < 0 || i+1 >= len(call) || call[i+1] != "" {
-						t.Fatalf("approval with a failed lookup ran operator %q, want an empty -account", call)
-					}
+				// -account to this instance's one approval, which operator
+				// refuses, never a fallback account or instance.
+				if len(calls) != 1 {
+					t.Fatalf("approval with a failed lookup ran operator %d times, want 1: %q", len(calls), calls)
+				}
+				if account, out := flagValue(t, calls[0], "-account"), flagValue(t, calls[0], "-out"); account != "" || out != c.out {
+					t.Fatalf("approval with a failed lookup ran operator %q, want -account \"\" and -out %s", calls[0], c.out)
 				}
 			}
 		})
 	}
+}
+
+// flagValue is the value of flag in one operator call, which must name it
+// exactly once with a value.
+func flagValue(t *testing.T, call []string, flag string) string {
+	t.Helper()
+	i := slices.Index(call, flag)
+	if i < 0 || i+1 >= len(call) || slices.Index(call[i+1:], flag) >= 0 {
+		t.Fatalf("operator call %q does not name %s exactly once with a value", call, flag)
+	}
+	return call[i+1]
 }
 
 // manualProse returns the submatches of the one instruction in text that
@@ -435,35 +471,53 @@ func manualProse(t *testing.T, text, sentence string) []string {
 	return matches[0]
 }
 
-// manualSection is the chapter's section under heading, up to the
-// next heading of the same or a higher level.
+// manualSection is the chapter's one section under heading, up to the
+// next heading of the same or a higher level. Lines inside code blocks are
+// never headings. A missing or repeated heading fails.
 func manualSection(t *testing.T, chapter, heading string) string {
 	t.Helper()
-	text := string(readFile(t, "../../docs/manual/"+chapter+".md"))
-	if strings.Count(text, "\n"+heading+"\n") != 1 {
-		t.Fatalf("%s.md has no one section %q", chapter, heading)
-	}
-	_, section, _ := strings.Cut(text, "\n"+heading+"\n")
-	level := heading[:strings.Index(heading, " ")+1]
-	for _, h := range regexp.MustCompile(`\n#+ `).FindAllStringIndex(section, -1) {
-		if h[1]-h[0]-1 <= len(level) {
-			return section[:h[0]]
+	lines := strings.SplitAfter(string(readFile(t, "../../docs/manual/"+chapter+".md")), "\n")
+	level := strings.Index(heading, " ")
+	start, end, found, fenced := 0, len(lines), 0, false
+	for i, line := range lines {
+		if strings.HasPrefix(line, "```") {
+			fenced = !fenced
+		}
+		hashes := len(line) - len(strings.TrimLeft(line, "#"))
+		if fenced || hashes == 0 || !strings.HasPrefix(line[hashes:], " ") {
+			continue
+		}
+		if strings.TrimSuffix(line, "\n") == heading {
+			found++
+			start, end = i+1, len(lines)
+		} else if found > 0 && end == len(lines) && i > start && hashes <= level {
+			end = i
 		}
 	}
-	return section
+	if found != 1 {
+		t.Fatalf("%s.md has %d sections %q, want exactly one", chapter, found, heading)
+	}
+	return strings.Join(lines[start:end], "")
 }
 
-func manualCommand(t *testing.T, chapter, start string) string {
+// manualCommand is the one code block in the chapter's section under
+// heading whose body starts with start. None, or more than one, fails:
+// the rehearsal never runs a block from another section or a guess
+// between two.
+func manualCommand(t *testing.T, chapter, heading, start string) string {
 	t.Helper()
-	blocks := strings.Split(string(readFile(t, "../../docs/manual/"+chapter+".md")), "```")
+	blocks := strings.Split(manualSection(t, chapter, heading), "```")
+	var found []string
 	for i := 1; i < len(blocks)-1; i += 2 {
 		_, body, _ := strings.Cut(blocks[i], "\n")
 		if strings.HasPrefix(body, start) {
-			return body
+			found = append(found, body)
 		}
 	}
-	t.Fatalf("%s.md has no command starting with %q", chapter, start)
-	return ""
+	if len(found) != 1 {
+		t.Fatalf("%s.md %q has %d commands starting with %q, want exactly one", chapter, heading, len(found), start)
+	}
+	return found[0]
 }
 
 func manualStateDir(t *testing.T, instance string) string {
