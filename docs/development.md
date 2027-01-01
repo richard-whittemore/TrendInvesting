@@ -845,9 +845,10 @@ Over 14 minutes, the annotation is an error and the check fails. The runner
 keeps the plain message on stderr and appends it to the step summary when
 `GITHUB_STEP_SUMMARY` is set. A summary write error is logged without
 changing the result.
-The 20-minute `go test` timeout is unchanged. The fail
-line is to come down to 12 minutes once the rebalance holds for three runs
-on `main`. The budget applies only to a single shard (`--select K`), as run
+The 20-minute `go test` timeout is unchanged. A later change may lower
+the fail line to 12 minutes, once the times refitted from CI hold on three
+runs on `main`. That change also has to set a new warn line below 12, or
+the warning band disappears. Until it lands, the budget is warn 12 / fail 14. The budget applies only to a single shard (`--select K`), as run
 on both CI architectures for full runs.
 Local `make test` and `make check` use `--select all`, where the shards
 share processors and the budget does not apply.
