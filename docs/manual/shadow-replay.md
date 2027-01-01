@@ -922,10 +922,11 @@ quoted text, can also precede an account. The mask checks for numbers
 starting inside a possible escape too. After a malformed escape it can
 hide the whole run, even when letters follow a lower-case live number.
 
-The mask preserves inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
+The mask preserves valid inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
 in recognised contexts. These include `sha256:` digests, first-run approval
 hashes, short or full commits after `build ` and full commits in Boost and
-Momentum strategy versions. The mask also keeps the 12 hex digits
+Momentum strategy versions. A short commit that looks like an account
+when upper-cased stays masked. The mask also keeps the 12 hex digits
 after `-dirty-` in the heading's dirty build stamp when the stamp
 before `-dirty-` is a hex commit, a `vMAJOR.MINOR.PATCH` release tag, or
 such a tag followed by `-<count>-g<commit>` (as in

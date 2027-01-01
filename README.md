@@ -1017,9 +1017,10 @@ words. Lower- and mixed-case matches start with `du` or `df` followed by a
 digit, or `u` followed by at least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
-number. Check file names before sharing output. The mask preserves inbox
-timestamps even after a backslash. In recognised contexts it keeps labelled
-`sha256:` digests, 7–11 or 40 hex digits after `build `, full commits in
+number. Check file names before sharing output. The mask preserves valid
+inbox timestamps even after a backslash. After `build ` it keeps 40 hex
+digits, or 7–11 only if the upper-case value has no account shape.
+In recognised contexts it keeps labelled `sha256:` digests, full commits in
 Boost and Momentum strategy versions, and the fingerprint of a dirty build
 stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag. A first-run
 approval hash or delivery key needs a real UTC start time. Ambiguous
