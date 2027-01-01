@@ -377,7 +377,6 @@ RECORD_HASH = engine_log.RECORD_HASH
 ENVELOPE_VERSION = engine_log.ENVELOPE_VERSION
 ENVELOPE_FIELDS = engine_log.ENVELOPE_FIELDS
 ENVELOPE_OPTIONAL = engine_log.ENVELOPE_OPTIONAL
-PAYLOAD_HASH = engine_log.PAYLOAD_HASH
 TIME = engine_log.TIME
 TIME_PARTS = engine_log.TIME_PARTS
 WHOLE_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
@@ -3260,7 +3259,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     Its numbers must be finite and it can never be set aside as a
     malformed retirement. Neither copy may round a decimal on reading.
     Even without a queued copy, a pending marketdata input must name a
-    supported kind (ADR 0015, docs/manual/redelivery.md, "Who runs the commands").
+    supported kind and pass the stream envelope checks (ADRs 0015 and 0017,
+    docs/manual/redelivery.md, "Who runs the commands").
     If the pending file has changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
@@ -3404,7 +3404,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 check_decimals(checked_text, pending.path)
             return checked
 
-        ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path), owner=True)
+        try:
+            ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path), owner=True)
+        except OverflowError as err:
+            # Go's zero instant falls before year one in New York (internal/event.Envelope).
+            raise ResolveRefused(
+                f"cannot determine the earlier run for input {shown(input_id)} in {pending.path}. "
+                "This command changed nothing. Check recorded_at and the engine's logs before starting.") from err
         if ended is None:
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
@@ -3487,11 +3493,18 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                     f"outbox entry {shown(input_id)} in {outbox.path} does not match the input awaiting its reply "
                     f"in {pending.path}. This command changed nothing. Keep the adapter stopped and the files "
                     "intact. Check both against the engine's logs (docs/manual/redelivery.md).")
-        elif waiting.get("source") == kinds.SOURCE and not _is_market_data_kind(waiting):
-            raise ResolveRefused(
-                f"input {shown(input_id)} in {pending.path} names an unsupported market-data kind. "
-                "This command changed nothing. Keep the adapter stopped and check the pending input "
-                "against the engine's logs (docs/manual/redelivery.md).")
+        elif waiting.get("source") == kinds.SOURCE:
+            if not _is_market_data_kind(waiting):
+                fault = "names an unsupported market-data kind"
+            elif not _owner_read(lambda: _valid_owner_stream(waiting), pending.path):
+                fault = "has an invalid market-data envelope"
+            else:
+                fault = None
+            if fault:
+                raise ResolveRefused(
+                    f"input {shown(input_id)} in {pending.path} {fault}. "
+                    "This command changed nothing. Keep the adapter stopped and check the pending input "
+                    "against the engine's logs (docs/manual/redelivery.md).")
         retiring = {e["id"] for e in retirements}
         aside = {e["id"] for e in malformed}
         own = released_client_order_ids(engine_log_path) - at_broker
@@ -4731,32 +4744,42 @@ def _same_market_data_kind(queued, other):
             and _same_json([queued["type"], queued["schema_version"]], [other["type"], other["schema_version"]]))
 
 
+_STREAM_TEXT = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
+
+
+def _valid_owner_stream(envelope):
+    """Validate a supported market-data envelope before settlement (internal/event.Envelope, ADRs 0015 and 0017)."""
+    if tuple(sorted(envelope)) != engine_log.STREAM_FIELDS:
+        return False
+    zero = (datetime.min.replace(tzinfo=timezone.utc), 0)
+    return (all(_is_text(envelope[k]) for k in _STREAM_TEXT)
+            and _is_count(envelope["sequence"]) and envelope["sequence"] < 2 ** 64
+            and _is_count(envelope["envelope_version"]) and envelope["envelope_version"] == ENVELOPE_VERSION
+            and all(_is_time(envelope[k], TIME) and engine_log._exact(envelope[k]) != zero
+                    for k in ("event_time", "recorded_at"))
+            and isinstance(envelope["payload"], dict) and engine_log.stream_payload_hash_matches(envelope))
+
+
 def _matches_stream_copy(queued, other, *, warm_up):
     """Compare stream envelopes of the same supported kind (ADR 0015, docs/manual/redelivery.md).
 
-    Only the drain uses warm_up=True to match a settled input across runs
-    (ADR 0027). The waiting input and its copy must have valid stream
-    metadata and agree on every field except sequence and recorded_at.
+    The owner (warm_up=False) validates both envelopes' metadata and payload
+    hashes and compares every field except sequence and recorded_at.
+    The drain (warm_up=True, ADR 0027) checks only that sequence is an
+    integer and the four run and send fields are nonempty text, exempting
+    all five from comparison across runs.
     """
     if not _same_market_data_kind(queued, other):
         return False
-    text = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
-    for envelope in (queued, other):
-        sequence = envelope.get("sequence")
-        if not all(_is_text(envelope.get(k)) for k in text):
-            return False
-        if warm_up:
-            if type(sequence) is not int:
+    if warm_up:
+        for envelope in (queued, other):
+            if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in _STREAM_TEXT):
                 return False
-            continue
-        # Both the file and the send must have a positive uint64 (internal/event.Envelope).
-        if (not _is_count(sequence) or sequence >= 2 ** 64
-                or tuple(sorted(envelope)) != engine_log.STREAM_FIELDS
-                or envelope["envelope_version"] != ENVELOPE_VERSION or not _is_count(envelope["envelope_version"])
-                or not all(_is_time(envelope[k], TIME) for k in ("event_time", "recorded_at"))
-                or not isinstance(envelope["payload_hash"], str) or not PAYLOAD_HASH.fullmatch(envelope["payload_hash"])):
+        exempt = (*_STREAM_TEXT, "sequence")
+    else:
+        if not _valid_owner_stream(queued) or not _valid_owner_stream(other):
             return False
-    exempt = (*text, "sequence") if warm_up else ("sequence", "recorded_at")
+        exempt = ("sequence", "recorded_at")
     return _same_json({k: v for k, v in queued.items() if k not in exempt},
                       {k: v for k, v in other.items() if k not in exempt})
 

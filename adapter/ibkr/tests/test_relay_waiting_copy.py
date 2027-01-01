@@ -124,6 +124,14 @@ class WaitingCopyTests(unittest.TestCase):
         self.assertFalse(Path(self.outbox.set_aside_path).exists())
         return str(caught.exception)
 
+    @contextlib.contextmanager
+    def historical(self, envelope, copy, retry):
+        with self.waiting(envelope, copy, False):
+            if retry:
+                # An earlier build could settle a malformed input before clearing the pending file.
+                self.pending.record_run_ended(self.settlement(input=envelope, run="earlier"))
+            yield
+
     def test_run_ended_settles_with_a_matching_outbox_copy_of_the_input(self):
         entries = [ordinary(), retirement(), stream()] + [dict(ordinary(kind), run="stream-folder") for kind in BATCH]
         for entry in entries:
@@ -137,7 +145,8 @@ class WaitingCopyTests(unittest.TestCase):
             reordered = dict(reversed(entry.items()))
             reordered["payload"] = dict(reversed(entry["payload"].items()))
             if "envelope" in entry:
-                reordered["envelope"] = dict(reversed(entry["envelope"].items()), payload=reordered["payload"])
+                # The envelope's hash attests the payload's original key order (ADR 0017).
+                reordered["envelope"] = dict(reversed(entry["envelope"].items()))
             self.check_success(waiting, reordered, True)
 
     def test_run_ended_settles_with_no_outbox_copy_of_the_input(self):
@@ -162,8 +171,9 @@ class WaitingCopyTests(unittest.TestCase):
                 self.assertIn("Stop for a person", message)
 
     def check_mismatch(self, envelope, initial, copy):
+        setup = self.historical if initial is None and envelope.get("source") == kinds.SOURCE else self.waiting
         for retry in (False, True):
-            with self.subTest(retry=retry), self.waiting(envelope, initial, retry):
+            with self.subTest(retry=retry), setup(envelope, initial, retry):
                 message = self.refusal(copy)
                 self.assertIn("outbox entry", message)
                 self.assertIn(self.ident, message)
@@ -264,10 +274,7 @@ class WaitingCopyTests(unittest.TestCase):
             for retry in (False, True):
                 for copy in (None, entry):
                     with self.subTest(kind=kind, retry=retry, queued=copy is not None), \
-                            self.waiting(waiting, copy, False):
-                        if retry:
-                            # An earlier build could record this input before the pending file was cleared.
-                            self.pending.record_run_ended(self.settlement(input=waiting, run="earlier"))
+                            self.historical(waiting, copy, retry):
                         message = self.check_refused()
                         self.assertIn(self.ident, message)
                         self.assertIn(self.pending.path, message)
@@ -280,6 +287,54 @@ class WaitingCopyTests(unittest.TestCase):
         entry = stream()
         waiting = dict(sent(entry), recorded_at="2026-10-16 20:00:00Z")
         self.check_mismatch(waiting, None, entry)
+
+    def test_run_ended_checks_stream_metadata_without_a_queued_copy(self):
+        waiting = sent(stream())
+        for field, value in (("extra", None), ("correlation_id", ""), ("envelope_version", True),
+                             ("envelope_version", 99), ("sequence", 0), ("sequence", -1), ("sequence", 2 ** 64),
+                             ("event_time", None), ("recorded_at", "2026-10-16 20:00:00Z"), ("payload_hash", "bad")):
+            for retry in (False, True):
+                with self.subTest(field=field, value=value, retry=retry), \
+                        self.historical(dict(waiting, **{field: value}), None, retry):
+                    message = self.check_refused()
+                    self.assertIn(self.ident, message)
+                    self.assertIn(self.pending.path, message)
+
+    def test_run_ended_requires_a_stream_payload_object_even_with_its_own_hash(self):
+        for retry in (False, True):
+            with self.subTest(retry=retry), self.historical(sent(stream(payload=[])), None, retry):
+                self.check_refused()
+
+    def test_run_ended_refuses_matching_wrong_stream_hashes_before_setting_aside(self):
+        entry = stream()
+        entry["envelope"]["payload_hash"] = "0" * 64
+        for retry in (False, True):
+            for queued in (False, True):
+                with self.subTest(retry=retry, queued=queued), self.historical(sent(entry), None, retry):
+                    entries = [dict(retirement(), run="stream-folder")]
+                    if queued:
+                        entries.append(entry)
+                    self.outbox._write_text(json.dumps(entries), self.outbox.path)
+                    self.check_refused(flag=True)
+
+    def test_run_ended_checks_each_stream_hash_in_payload_key_order(self):
+        entry = stream()
+        reordered = dict(entry["envelope"], payload=dict(reversed(entry["payload"].items())))
+        self.check_mismatch(sent(entry), entry, dict(entry, envelope=reordered))
+        self.check_mismatch(sent(dict(entry, envelope=reordered)), None, entry)
+
+    def test_run_ended_refuses_the_zero_instant_in_stream_times(self):
+        for zero in ("0001-01-01T00:00:00Z", "0001-01-01T01:00:00.000000000+01:00"):
+            with self.subTest(event_time=zero):
+                entry = stream(event_time=zero)
+                self.check_mismatch(sent(entry), None, entry)
+            with self.subTest(queued_recorded_at=zero):
+                entry = stream()
+                self.check_mismatch(sent(entry), entry, dict(entry, envelope=dict(entry["envelope"], recorded_at=zero)))
+            for retry in (False, True):
+                with self.subTest(pending_recorded_at=zero, retry=retry), \
+                        self.historical(dict(sent(stream()), recorded_at=zero), None, retry):
+                    self.check_refused()
 
     def test_run_ended_refuses_a_fill_or_cancellation_disguised_as_market_data(self):
         for kind, payload in ((kinds.TARGET_WEIGHT_FILL, test_relay.fill_payload("e.1.01", "synthetic")),
