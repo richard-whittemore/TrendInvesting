@@ -419,6 +419,37 @@ itself an IBKR report already settled on a line, the command refuses
 even an unchanged retry. Older files can still hold more than one line
 for a report (see rule 4 below).
 
+**The waiting input's own outbox copy.** On the first settlement and
+every retry that reaches the outbox, `resolve --run-ended` checks the
+entry under the waiting input's ID before it writes anything about the
+settlement. The copy can already be gone if the adapter or the command
+stopped after removing it but before clearing the pending file.
+If the copy is there, the pending input's `source` determines what
+the command must find.
+
+- For `ibkr`, an ordinary or batch entry must state the same ID, event
+  type, schema version, event time and payload as the pending input.
+  Only account snapshots, broker snapshots, reconciliations and recorded
+  or unavailable marks can carry a batch's `run`. It names the stream
+  folder and need not equal the engine identity in `PENDING_FILE.run`.
+- For `marketdata`, the entry must still carry the stream envelope.
+  The whole envelope must match, including `correlation_id`, strategy
+  version, configuration hash and payload hash. Only the top-level
+  `sequence` and `recorded_at` can differ because the adapter replaces
+  them when it sends the input. The fresh warm-up exception applies
+  only when draining the outbox.
+- A missing or unrecognised source cannot identify a queued copy.
+
+Field order can differ. Each compared field must be present on both
+sides and match as JSON, type for type. A missing field differs from
+`null`, and `true`, `1` and `1.0` are distinct. Every number in the copy
+must be finite and within floating-point range, even in a field replaced
+at send time. A malformed retirement under the waiting ID always stops
+the command, even with `--set-aside-malformed`. The retirement type or
+an ID starting with `order-retired:` triggers that check for either source.
+On any conflict, keep the adapter stopped and preserve the files for
+comparison with the engine's logs.
+
 If the final check just before removal finds a change or cannot read the
 file, the command reports **“input … is settled”** even though it exits
 with a refusal. The settlement stands in `PENDING_FILE.run-ended` and its
@@ -431,7 +462,7 @@ the queued copies and pending file intact. Stop for a person and follow
 [An interrupted report settlement](#an-interrupted-report-settlement).
 For other inputs, a retry records nothing new for those entries and
 strikes any listed in the settlement that are still queued. It strikes
-the waiting input and any malformed retirement as the first run does,
+the waiting input and any eligible malformed retirement as the first run does,
 so the fresh run starts from the same outbox as after an uninterrupted
 settlement. The waiting input and each listed entry must match the
 settlement as JSON, including each value's type. Field order can differ.
@@ -528,9 +559,10 @@ it can create the lock file and end an open incomplete-read episode.
 
 ### A retry for a report: what a settlement may write
 
-Only the refusal in rule 3 is built, and it currently covers every
-retry of a recorded report settlement while the input still waits.
-The rest of the design below is pending (ADR 0025, note of 2026-12-31).
+The refusal in rule 3 covers every retry of a recorded report settlement
+while the input still waits. The command also checks the waiting input's
+own copy as described in [Who runs the commands](#who-runs-the-commands).
+The full design below is pending (ADR 0025, note of 2026-12-31).
 These rules leave orders, sizes, amounts and settings unchanged.
 A *report* here is IBKR's word on
 an order as the adapter records it: a status report
@@ -560,10 +592,10 @@ an order as the adapter records it: a status report
    event time and payload equal as JSON, each value's type included, and a
    market-data copy by the warm-up rule. Under a listed ID it is the whole
    entry. Any difference refuses, with nothing set aside, recorded, struck
-   or cleared. Today a first settlement or a retry for a non-report
-   can strike the outbox's copy of the waiting input unseen.
-   An entry under another settlement's ID is left
-   for the drain to stop on.
+   or cleared. Today the command checks the waiting input's own copy
+   more strictly for streams, allowing only the two send-time differences.
+   A retry of an already settled report stops before this check.
+   An entry under another settlement's ID is left for the drain to stop on.
 3. **A retry for a report adds nothing.** Once `.run-ended` holds a line for
    the waiting input and that input is a report, a retry writes no new line.
    A retry that would list a new entry or name a new set-aside text
@@ -774,6 +806,10 @@ and after a crash.
     and `test_an_outbox_entry_recorded_at_a_settlement_is_never_sent_even_if_the_strike_was_cut_short`:
     every input waiting behind the settled one is settled with it and never
     sent to the fresh run.
+    `adapter/ibkr/tests/test_relay_waiting_copy.py` checks the owner's
+    command on first settlement and after an interrupted strike. A matching
+    or absent copy permits settlement. A conflict leaves the files and
+    their inodes unchanged, including with the set-aside flag.
     `test_a_changed_copy_under_a_settled_input_id_stops_the_adapter_and_is_neither_struck_nor_sent`
     and `test_an_exact_copy_under_a_settled_input_id_is_struck_unsent`:
     the next ordinary or batch entry chosen under a settled input's ID is
@@ -932,7 +968,9 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 | The adapter stops at start naming the `.run-ended` file with "with no recorded run", or `resolve --run-ended` refuses with "has no record of the run it was sent to" | A settlement of an input left by an earlier run must name that run, so the adapter knows where its reports fall among the runs and which status of each order is the latest. The adapter records the run an input is sent to (the `.run` file) before it saves the input, so a settlement with no run, or a waiting input with no `.run` record of its own, is not something the adapter wrote: the file was edited, or written by another tool. The adapter will not guess where it belongs; it sends nothing. | Do not edit the file to make it start. Restore the `.run-ended` or `.run` file named (and the pending file beside it) from your backup, check the orders the input names against IBKR, and start the adapter again. If no backup holds the record, leave the adapter stopped and investigate before anything is sent. |
 | `resolve --run-ended` refuses naming the pending file with "not an input object" or "cannot be read as JSON", or "has a type that is not a string", or refuses with "this command changed nothing" and "too deeply nested to encode or read" | The pending file is there but does not hold one input object (it holds `null`, an array, a string, a number, `true` or `false`), or the command cannot read it as JSON (cut short, not JSON, a number with more digits than Python reads, or arrays nested too deeply), at its first read or at either check before it writes anything; or the pending input's `type` is not a string; or the settlement it built holds a value too deeply nested to write or read back. A file holding `null` is never read as an input already settled: only a missing pending file is. The command sets nothing aside, records nothing, strikes nothing and leaves the pending file in place. | Leave the adapter stopped and keep the files as they are: never edit, empty or delete the pending file to get past the refusal. Check IBKR's open orders, executions and order history for the orders the input may have released, and give the developer the message. |
 | The adapter stops at start, or a `relay.py` command refuses, naming the `.run-ended` file and a line with "states the field ... twice in one object" or "is not a settled input" | The line is not as `resolve --run-ended` writes one. "States the field ... twice in one object" identifies a repeated field, such as an outbox entry’s `id`. "Is not a settled input" covers any invalid settlement structure, including a repeated field inside a set-aside text. The adapter checks settlements before resuming delivery, so it leaves a half-made move unfinished and the evidence intact. | Do not edit the file to make it start. Leave the adapter stopped, check IBKR's open orders and today's trades for the orders the line names, and tell the developer, with the stop message. |
-| `resolve --run-ended` refuses naming the outbox file and an entry with "not a retirement as the relay queues one" | Before it settles the waiting input, the command reads every retirement still queued in the adapter's outbox (the file ending `.outbox` beside the pending file) as the adapter writes one: version 1, or version 2 for an account that trades D7-F (the Traditional IRA), the fields the adapter writes and no others, the order as the engine released it (its account, instrument, `buy` or `sell`, a quantity above zero, in whole shares or, in version 2, in ten-thousandths of a share, and a limit price above zero), a client order ID of the engine's form (`tw-` then letters, digits and hyphens), one of the two reasons with who retired it fitting the reason (`session over` by `adapter`, or `owner retired` by the owner named), its detail, a real time to the second, an entry time no earlier than the retirement's session, and an entry ID of `order-retired:` and that client order ID, or that and an input ID. The entry named is not that, so it is not something the adapter wrote: a hand edit, another tool, an older adapter build, or a disk fault. The command will not guess whose retirement it is, so it refuses the whole settlement: nothing is struck off the outbox, nothing is recorded as settled, and the input still waits. | There is no backup of the outbox: it is a live queue the adapter rewrites on every change, so never restore an old copy (it would lose inputs recorded since), and never edit or delete the entry by hand. With the adapter stopped, check the order the entry names at IBKR, then run the same command again with `--set-aside-malformed` added: `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve --run-ended PENDING_FILE INPUT_ID --journal ENGINE_LOG --reason "..." --set-aside-malformed`. It moves each such entry, byte for byte as the outbox holds it, into the file ending `.outbox.set-aside` beside the outbox (kept for good, never sent, never deleted), records it with the settlement in `PENDING_FILE.run-ended`, prints each one (account numbers masked as `<account>`; the `.outbox.set-aside` file keeps the entry whole), and then settles the input as usual. It sets aside only an entry naming no order the fresh run released: the fresh run's engine refuses a retirement of any order it did not release, so nothing the fresh run reads is set aside. An entry naming an order the fresh run did release is refused instead (the next row). A retirement set aside does not settle its order, so that order's sale stays attempted: if the printout names an order whose sale should go ahead, sell it by hand at IBKR. If the command stops part way while settling a status report or fill, **stop for a person**. Once the settlement is recorded and the report still waits, the command refuses a repeat, changing nothing, even with `--set-aside-malformed`. Follow [An interrupted report settlement](#an-interrupted-report-settlement). For other inputs, run the command again after an interruption. It prints each entry it set aside without copying or recording it twice. Once the pending file is cleared, another run prints those entries and changes nothing. Without `--set-aside-malformed` the refusal stands. |
+| `resolve --run-ended` reports an outbox entry that “does not match the input awaiting its reply” or “holds a non-finite number or an integer outside a float's range” | The copy under the waiting ID has the wrong shape for the source, differs from the pending input, or contains a number the adapter cannot use. The command leaves the queue, pending file and settlement evidence unchanged. | Keep the adapter stopped and the files intact. Have the developer compare the copy with the pending input and the engine's logs. Never remove the copy to get past this check. |
+| `resolve --run-ended` says the waiting input's own copy is “not a retirement as the relay queues one” | The same ID would be both settled and set aside. The command refuses both actions, even with `--set-aside-malformed`. | Keep the adapter stopped and the files intact. Have the developer check the entry against the pending input and the engine's logs. Check any order it names at IBKR. |
+| `resolve --run-ended` refuses naming the outbox file and an entry with "not a retirement as the relay queues one" | Before it settles the waiting input, the command reads every retirement still queued in the adapter's outbox (the file ending `.outbox` beside the pending file) as the adapter writes one: version 1, or version 2 for an account that trades D7-F (the Traditional IRA), the fields the adapter writes and no others, the order as the engine released it (its account, instrument, `buy` or `sell`, a quantity above zero, in whole shares or, in version 2, in ten-thousandths of a share, and a limit price above zero), a client order ID of the engine's form (`tw-` then letters, digits and hyphens), one of the two reasons with who retired it fitting the reason (`session over` by `adapter`, or `owner retired` by the owner named), its detail, a real time to the second, an entry time no earlier than the retirement's session, and an entry ID of `order-retired:` and that client order ID, or that and an input ID. The entry named is not that, so it is not something the adapter wrote: a hand edit, another tool, an older adapter build, or a disk fault. The command will not guess whose retirement it is, so it refuses the whole settlement: nothing is struck off the outbox, nothing is recorded as settled, and the input still waits. | There is no backup of the outbox: it is a live queue the adapter rewrites on every change, so never restore an old copy (it would lose inputs recorded since), and never edit or delete the entry by hand. If the ID is the waiting input's own, stop as above. The flag never sets that copy aside. For another ID, with the adapter stopped, check the order the entry names at IBKR, then run the same command again with `--set-aside-malformed` added: `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve --run-ended PENDING_FILE INPUT_ID --journal ENGINE_LOG --reason "..." --set-aside-malformed`. It moves each such entry, byte for byte as the outbox holds it, into the file ending `.outbox.set-aside` beside the outbox (kept for good, never sent, never deleted), records it with the settlement in `PENDING_FILE.run-ended`, prints each one (account numbers masked as `<account>`; the `.outbox.set-aside` file keeps the entry whole), and then settles the input as usual. It sets aside only an entry naming no order the fresh run released: the fresh run's engine refuses a retirement of any order it did not release, so nothing the fresh run reads is set aside. An entry naming an order the fresh run did release is refused instead (the next row). A retirement set aside does not settle its order, so that order's sale stays attempted: if the printout names an order whose sale should go ahead, sell it by hand at IBKR. If the command stops part way while settling a status report or fill, **stop for a person**. Once the settlement is recorded and the report still waits, the command refuses a repeat, changing nothing, even with `--set-aside-malformed`. Follow [An interrupted report settlement](#an-interrupted-report-settlement). For other inputs, run the command again after an interruption. It prints each entry it set aside without copying or recording it twice. Once the pending file is cleared, another run prints those entries and changes nothing. Without `--set-aside-malformed` the refusal stands. |
 | `resolve --run-ended` refuses naming the outbox file, an entry and the fresh run's log with "which the fresh run's log" and "released" | The entry is a queued retirement the adapter could not have written (the row above), and the order it names, in its own fields or in its entry ID, is one the engine run now running released. It may be that run's own retirement, which its engine reads, so it is never set aside, not even with `--set-aside-malformed`: nothing is struck off the outbox, nothing is recorded as settled, and the input still waits. | Keep the adapter stopped and the outbox as it is: never edit, delete or restore it by hand. Check the order the entry names at IBKR, and have the entry repaired by someone who knows the adapter's files before you start the adapter again. |
 | The adapter, or the resolve command, refuses with "is held by another adapter or by relay.py resolve" or "stop it first" | Another process still has the pending file open: an adapter that is still running (perhaps hung) or a resolve command still at work. Only one may edit the hand-over record at a time. | Find that process and stop it, then try again. Never delete the file ending `.lock` beside the pending file: it stays on disk after every stop by design and is not a stale lock. Deleting it while a process still holds it lets a second one lock a new file, and two of them then edit the record at once. |
 | The adapter stops on IBKR's correction of a trade it recorded (two execution IDs that differ only at the end) | It records no second fill and stops at every start until you acknowledge the correction. | Check IBKR's trades, then, with the adapter stopped: `sudo -u ti-trader python3 adapter/ibkr/relay.py acknowledge-correction PENDING_FILE --journal ENGINE_LOG EXEC_ID --corrects ORIGINAL_EXEC_ID --reason "what IBKR shows"`. `ENGINE_LOG` is the engine's `-log` file. The full row is in [paper trading](paper-trading.md), "What can go wrong". |

@@ -340,6 +340,9 @@ OUTBOX_FIELDS = ("event_time", "event_type", "id", "payload", "schema_version")
 # run it was read for, so neither is ever sent to another run.
 OUTBOX_STREAM_FIELDS = tuple(sorted(OUTBOX_FIELDS + ("envelope",)))
 OUTBOX_RUN_FIELDS = tuple(sorted(OUTBOX_FIELDS + ("run",)))
+# Only delivery._entries adds the stream folder to adapter inputs (ADR 0025).
+OUTBOX_BATCH_TYPES = (kinds.ACCOUNT_SNAPSHOT[0], kinds.BROKER_SNAPSHOT[0], kinds.RECONCILIATION[0],
+                      kinds.MARK[0], kinds.MARK_UNAVAILABLE[0])
 # An input that awaits its reply from an earlier run (earlier_run): its ID,
 # the earlier run's log file name (None when no log of the chain holds it
 # and the adapter recorded none), whether that run committed it, the orders
@@ -3243,8 +3246,12 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     2026-12-31; AGENTS.md rule 5; docs/manual/redelivery.md, "An interrupted
     report settlement"). A retry for any other input must match the recorded
     input and any of its recorded outbox entries still queued,
-    type for type as JSON (AGENTS.md rule 5). If the pending file has
-    changed at the check before recording, the command also refuses
+    type for type as JSON (AGENTS.md rule 5). Before any settlement write,
+    even on the first attempt, the waiting input's own copy, if still
+    queued, must match its source and contents (_matches_waiting_copy).
+    Its numbers must be finite and it can never be set aside as a
+    malformed retirement (docs/manual/redelivery.md, "Who runs the commands").
+    If the pending file has changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
     recorded, its outbox entries struck and the pending file in place.
@@ -3257,11 +3264,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     HandoverRecordInvalid naming its outbox entry, with nothing struck or
     recorded, so no retirement is struck on a record the relay did not write
     (fail closed, AGENTS.md), unless set_aside_malformed, the owner's
-    remedy: each such entry is then copied, byte for byte, into the
+    remedy: each eligible entry is then copied, byte for byte, into the
     outbox's set-aside file (Outbox.set_aside, never deleted), named in the
     settlement by that same text (its set_aside), and struck off the outbox
-    with the settlement's other entries. Only an entry no order of the
-    fresh run's log is named by is set aside: one naming an order that log
+    with the settlement's other entries. Only entries under other IDs
+    are eligible. One naming an order the fresh run's log
     released, by its payload or by its entry ID (_orders_retired), may be
     the fresh run's own, which its engine reads, so it refuses the
     settlement even so, with nothing struck or recorded. Every other is an
@@ -3433,8 +3440,29 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 refuse_unsafe("{} element {}".format(outbox.path, number))
         queued = [e for e, _ in texts]
         retirements, malformed = _queued_retirements(queued)
+        # Classification also goes by ID, even for a stream. The same input
+        # cannot be both settled and set aside (docs/manual/redelivery.md).
+        if any(e["id"] == input_id for e in malformed):
+            raise HandoverRecordInvalid(
+                f"outbox entry {shown(input_id)} in {outbox.path} is the waiting input's own copy and is "
+                "not a retirement as the relay queues one. It is never set aside, even with --set-aside-malformed. "
+                "This command changed nothing. Keep the adapter stopped and the files intact. Check the copy "
+                f"against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
         if malformed and not set_aside_malformed:
             raise _not_a_queued_retirement(outbox.path, malformed[0])
+        by_id = {e["id"]: e for e in queued}
+        if input_id in by_id:
+            copy = by_id[input_id]
+            if not _finite_copy_numbers(copy):
+                raise ResolveRefused(
+                    f"outbox entry {shown(input_id)} in {outbox.path} holds a non-finite number or an integer "
+                    "outside a float's range. This command changed nothing. Keep the adapter stopped and check "
+                    f"the copy against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
+            if not _owner_read(lambda: _matches_waiting_copy(copy, waiting), outbox.path):
+                raise ResolveRefused(
+                    f"outbox entry {shown(input_id)} in {outbox.path} does not match the input awaiting its reply "
+                    f"in {pending.path}. This command changed nothing. Keep the adapter stopped and the files "
+                    "intact. Check both against the engine's logs (docs/manual/redelivery.md).")
         retiring = {e["id"] for e in retirements}
         aside = {e["id"] for e in malformed}
         own = released_client_order_ids(engine_log_path) - at_broker
@@ -3452,7 +3480,6 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         prior_entries = [entry for e in previous for entry in e["outbox"]]
         unstruck = []
         if prior_entries:
-            by_id = {e["id"]: e for e in queued}
             for entry in prior_entries:
                 ident = entry["id"]
                 if ident not in by_id:
@@ -4647,11 +4674,61 @@ def _is_outbox_entry(entry):
         return _is_text(entry["run"])
     if "envelope" not in entry:
         return True
-    envelope = entry["envelope"]
-    return isinstance(envelope, dict) and all(
-        k in envelope and _same_json(envelope[k], entry[f]) for k, f in (
+    return _matches_entry_fields(entry, entry["envelope"])
+
+
+def _matches_entry_fields(entry, envelope):
+    """Match all five fields AdapterLoop._envelope takes from an entry (docs/manual/redelivery.md)."""
+    if not isinstance(envelope, dict):
+        return False
+    for key, field in (
             ("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
-            ("event_time", "event_time"), ("payload", "payload")))
+            ("event_time", "event_time"), ("payload", "payload")):
+        if key not in envelope or not _same_json(envelope[key], entry[field]):
+            return False
+    return True
+
+
+def _matches_waiting_copy(entry, waiting):
+    """Match a loaded outbox entry to the input awaiting a reply (docs/manual/redelivery.md, "Who runs the commands").
+
+    AdapterLoop._envelope stamps ordinary and batch inputs with loop.SOURCE
+    ("ibkr") and replaces only sequence and recorded_at on a stream.
+    A batch's run names the stream folder, never the engine identity in .run.
+    """
+    source = waiting.get("source")
+    if source == kinds.SOURCE:
+        if "envelope" not in entry:
+            return False
+
+        def before_send(envelope):
+            return {k: v for k, v in envelope.items() if k not in ("sequence", "recorded_at")}
+
+        return _same_json(before_send(entry["envelope"]), before_send(waiting))
+    if source != "ibkr" or "envelope" in entry:
+        return False
+    if "run" in entry and entry["event_type"] not in OUTBOX_BATCH_TYPES:
+        return False
+    return _matches_entry_fields(entry, waiting)
+
+
+def _finite_copy_numbers(entry):
+    """Check every number, including send-time fields omitted from comparison (docs/manual/redelivery.md).
+
+    The waiting copy is excluded from the settlement's outbox list, so
+    encoding the settlement cannot check it. JSON encoding alone also
+    accepts integers past a float's range (_is_number).
+    """
+    remaining = [entry]
+    while remaining:
+        value = remaining.pop()
+        if isinstance(value, dict):
+            remaining.extend(value.values())
+        elif isinstance(value, list):
+            remaining.extend(value)
+        elif type(value) in (int, float) and not _is_number(value):
+            return False
+    return True
 
 
 def _refuse_folded_envelopes(path, entries):
@@ -5014,8 +5091,9 @@ def main(argv=None, today=None):
                      help="with --run-ended or --resend: the durable log of the engine run now running (its -log "
                           "file); --resend needs it for an order an order report released")
     cmd.add_argument("--set-aside-malformed", action="store_true",
-                     help="with --run-ended: move each queued retirement the adapter could not have written into "
-                          "the outbox's .set-aside file (kept, never sent), print it, and settle the input")
+                     help="with --run-ended: move malformed retirements to the outbox's .set-aside file "
+                          "(kept, never sent), print them and settle the input. Set aside only eligible entries, "
+                          "never the waiting input's own copy or a retirement naming an order of the fresh run")
     cmd.add_argument("--reason", required=True, help="what IBKR showed, or why it was refused; kept with the decision")
     ack = commands.add_parser("acknowledge-correction",
                               help="acknowledge IBKR's correction of an execution, so the adapter can start again")
