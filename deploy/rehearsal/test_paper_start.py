@@ -578,6 +578,19 @@ class AdapterBlockTest(PastedBlocks):
                 self.assertEqual(self.calls(), "")
                 self.assertEqual(self.state(), "inactive")
 
+    def test_any_inherited_handler_name_refuses_before_start(self):
+        # An inherited integer attribute (or a plain value) on a handler name could corrupt the
+        # report or the status: any prior declaration refuses the block before start.
+        self.paper()
+        for declaration in ("declare -i b4_state", "b4_status=7", "declare -i b4_status=0"):
+            with self.subTest(declaration=declaration):
+                self.fresh(journal=self.READY)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=declaration + "\n")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls(), "")
+                self.assertIn("STOP: a shell variable named b4_", result.stderr)
+
     def test_inherited_nocasematch_does_not_accept_a_state_in_another_case(self):
         self.paper()
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
