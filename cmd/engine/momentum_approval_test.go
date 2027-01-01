@@ -155,7 +155,30 @@ func TestAMomentumFirstRunWithoutApprovalNamesTheStrategy(t *testing.T) {
 	opts := momentumOptions(t, t.TempDir())
 	opts.mode = modePaper
 	opts.configPath, _ = paperIRA(t)
-	refuse(t, "no approval", opts, "`operator approve -first-run -strategy momentum`")
+	refuse(t, "no approval", opts, "`operator approve -first-run -strategy momentum` writes (docs/runbooks/first-dry-run-day.md, step I-2)")
+}
+
+// TestABoostFirstRunWithoutApprovalNamesThePlainCommand: Boost is the
+// operator's default strategy, so its refusal names the command without
+// -strategy (docs/manual/operator.md, "An account's first run").
+func TestABoostFirstRunWithoutApprovalNamesThePlainCommand(t *testing.T) {
+	opts, _ := paperBoostOptions(t, t.TempDir())
+	opts.approvalPath = ""
+	refuse(t, "no approval", opts, "`operator approve -first-run` writes (docs/runbooks/first-paper-order.md)")
+}
+
+// TestTheFirstRunCommandIsTheConfiguredStrategys pins the command each
+// strategy's first-run refusals name: -strategy momentum for an IRA only.
+func TestTheFirstRunCommandIsTheConfiguredStrategys(t *testing.T) {
+	for strategy, want := range map[string]string{
+		event.TargetWeightStrategyBoost:    "operator approve -first-run",
+		event.TargetWeightStrategyMomentum: "operator approve -first-run -strategy momentum",
+		"":                                 "operator approve -first-run",
+	} {
+		if got := firstRunApprovalCommand(strategy); got != want {
+			t.Errorf("firstRunApprovalCommand(%q) = %q, want %q", strategy, got, want)
+		}
+	}
 }
 
 // TestAMomentumFirstRunRefusesABoostShapedApproval: a first run's approval

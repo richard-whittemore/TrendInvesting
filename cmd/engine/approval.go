@@ -156,6 +156,17 @@ func firstRunApprovalCommand(strategyID string) string {
 	return command
 }
 
+// firstRunRunbook names the runbook that writes that approval: Boost's
+// first paper order, or the IRA's first dry-run day, step I-2
+// (docs/runbooks/first-dry-run-day.md, "I-2. Approve the IRA's first run
+// with its starting book").
+func firstRunRunbook(strategyID string) string {
+	if strategyID == event.TargetWeightStrategyMomentum {
+		return "docs/runbooks/first-dry-run-day.md, step I-2"
+	}
+	return "docs/runbooks/first-paper-order.md"
+}
+
 // firstRunApproval returns the approval a first run in dir records: a first
 // run's approval stating the starting book, the owner-confirmed holdings and
 // cash the IBKR adapter compares the run's first reading after a close with,
@@ -165,8 +176,8 @@ func firstRunApprovalCommand(strategyID string) string {
 func firstRunApproval(opts options, comp composition, dir string) (*event.OperatorRunApprovedPayload, error) {
 	if opts.approvalPath == "" {
 		if reachesAccount(opts.mode) {
-			return nil, fmt.Errorf("engine: %s holds no earlier run, so this is the account's first run, and a first %s run decides nothing until the owner's approval states the starting book, the holdings and cash checked in IBKR that the adapter compares its first reading with: pass -approval with the file `%s` writes (docs/runbooks/first-paper-order.md)",
-				dir, opts.mode, firstRunApprovalCommand(comp.strategyID))
+			return nil, fmt.Errorf("engine: %s holds no earlier run, so this is the account's first run, and a first %s run decides nothing until the owner's approval states the starting book, the holdings and cash checked in IBKR that the adapter compares its first reading with: pass -approval with the file `%s` writes (%s)",
+				dir, opts.mode, firstRunApprovalCommand(comp.strategyID), firstRunRunbook(comp.strategyID))
 		}
 		return nil, nil
 	}
