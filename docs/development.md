@@ -278,11 +278,37 @@ default setup.
 | Full suite additions | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine` and `marketdata-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
 On docs-only pull requests, CI skips `go-arm64` even when its tests read
-the changed documents. The same documentation audits run in `go-amd64`
+the changed documents. Documentation audits run in `go-amd64`
 through `make check-main-ci` and `rest-test`. They include the manual and
 reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
 (`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
 deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
+The CI tests scan string literals in tracked Go files, including helpers,
+for README names, Markdown suffixes and `docs` path components. They also
+look for `ReadDir`, `Readdir`, `Readdirnames`, `Walk`, `WalkDir` and `Glob`.
+In `cmd/engine` the separate inventory below checks documentation paths.
+For engine files the reader check refuses new uses of these operations and of
+`listing`, `listFolder`, `inboxFiles`, `listShadowFolder` and
+`committedLogsMatchSums`. It compares lines by file and function, including
+selected directory assignments such as `dir := filepath.Dir(opts.logPath)`
+in `refusedResume`. It also rejects string literals ending in a path
+component that is a nonempty proper prefix of `README`.
+
+Like `rest-test`, the check lists packages without `-race`, removes the
+sharded package, then enables `-race` for the remaining packages. Each
+candidate reader file and every tracked `_test.go` file in its directory
+must appear in that Linux amd64 build. This catches an arm64-only test
+file even if it calls a shared helper in the same package. The check also requires the
+`TestMarginAlarmSilence` test declaration and its `fs.WalkDir` call in
+`internal/manualaudit/margin_alarm_test.go`. It checks that a ready
+docs-only run reaches `rest-test` through `go-amd64`, rejects additional
+`GO_TEST_SHARDS` assignments (including target-specific overrides) and
+restricts test selection flags.
+
+These checks use source patterns and Go's file lists. Review changes to
+computed names, directory arguments and callers, especially across
+packages. The patterns cannot trace arbitrary values or establish which
+code a test executes at run time.
 
 The changed-paths step in `rule-surface-append-only` uses that job's full
 checkout. It checks that both event SHAs are 40 lowercase hexadecimal
@@ -328,14 +354,31 @@ only when both diffs are nonempty and every path in both qualifies.
   `cmd/engine/testdata/shadow-replay/expected.json` when present. In
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
-  with a `"docs"` component. It ignores paths embedded in longer messages
-  and the temporary ADR fixtures in `shadow_test.go`. The test fails
-  closed: an unresolved repository path fails it. A standalone docs path
-  must be assigned or returned whole, a composite-literal element or a
-  `strings.Contains` argument. A join must be assigned or returned whole
-  from `root` or `"..", ".."`. Anything else fails the test: a `"docs"`
-  literal outside such a join, a prefix before a `docs` component, a
-  wrapping call such as `filepath.Dir`, or concatenation, `+=` or slicing.
+  with a `"docs"` component after `"..", ".."`. It refuses standalone
+  Markdown paths outside `docs/` such as `../../CONTEXT.md`, variable
+  join roots, `#` in recognized filesystem paths, ambiguous byte escapes
+  and escaped join components. It treats prose mentioning a docs path
+  separately from a standalone path. Inline references may name a heading.
+  The scanner rejects JSON escapes and unfinished quoted `docs` references,
+  even in a bound prefix. It pins the existing declaration assembly,
+  including the `bound` helper and its uses, and temporary ADR fixtures
+  to their specific call sites.
+
+  The scanner accepts direct `os.ReadFile` and `os.Open` arguments. For a
+  simple assignment it refuses earlier occurrences of the name in code,
+  requires at least one later use and checks that every use is such an
+  argument. For bindings that could be package variables or constants,
+  the name must also be absent from code in other engine files. The
+  scanner does not distinguish Go scopes.
+  A string slice or array must be ranged over directly with a single
+  direct read in the loop. Message checks may use the second argument of
+  `strings.Contains` (including two basename comparisons in
+  `processing_failed_test.go`), the refusal loops in `cli_help_approval_test.go` and
+  `durable_test.go`, or the runbook returned by `firstRunRunbook` for the
+  approval refusal. For `os`, `filepath` and `strings` receivers the scanner
+  checks the usual import spelling and rejects signs of shadowing or a
+  qualified receiver. Other returns and calls such as `filepath.Dir(path)`
+  after a recognized binding fail the inventory test.
 
 On a ready pull request, missing or invalid SHAs, an unverified merge or
 parent list, an unavailable base script, a blob read error, an ambiguous
