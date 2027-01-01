@@ -186,7 +186,7 @@ func TestFlexReadingBegunDuringTheFiringIsNotAheadOfTheClock(t *testing.T) {
 			writeFileT(t, ledger+".status.json", `{"state":"running","checked_at":"`+tc.begun.UTC().Format(time.RFC3339)+`"}`+"\n")
 			r := &policyRecorder{channel: "ntfy"}
 			p := &pagingPolicy{bypass: true}
-			errs := p.flexReadingStep("boost", ledger, []sender{r}, nil, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, read, func() error { return nil })
+			errs := p.flexReadingStep("boost", ledger, []sender{r}, nil, &issueCloses{}, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, read, func() error { return nil })
 			if len(errs) != 0 || len(r.alerts) != tc.pages {
 				t.Errorf("want %d alert(s), got %v %v", tc.pages, r.alerts, errs)
 			}

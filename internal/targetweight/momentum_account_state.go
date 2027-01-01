@@ -119,7 +119,7 @@ func (h *Handler) momentumOpeningApproval(r StateResult) error {
 // own decision naming this approval, its account and its carried
 // rebalance (ADR 0030 §§1, 3).
 func (h *Handler) momentumAcceptanceMatches(d, in event.Envelope) error {
-	// Replay compares the ID and both instants the handler stamps (ADR 0030 §3).
+	// Replay compares the ID and both instants the handler stamps (ADR 0030 §4).
 	if d.ID != "run-approval-accepted:"+in.ID || !d.EventTime.Equal(in.EventTime) || !d.RecordedAt.Equal(in.RecordedAt) ||
 		d.Source != source || d.ConfigurationHash != h.hash || d.StrategyVersion != h.strategyVersion {
 		return errors.New("the run approval acceptance is not this handler's")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -19,16 +20,18 @@ import (
 // fault cannot hide capital-safety alerts). at is the firing's clock, for
 // the due morning and delivery; now is read again after the status file, as
 // the clock its checked_at must not be ahead of.
-func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, now func() time.Time, record func() error) []error {
+func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender, setAside []channelFault, closes *issueCloses, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, now func() time.Time, record func() error) []error {
 	if !slices.Contains(flexReaders, instance) || ledger == "" {
 		return nil
 	}
 	if a, missing := report.FlexReadingMissing(instance, ledger, os.ReadFile, at, now); missing {
+		markKeptFlexClose(a.Key, seen, sent)
+		channels, held := skipHeldClose(senders, a.Key, heldClose(a.Key, seen))
 		// Observed when first sent, so the clock marks it open until resolved.
 		if observed := channelKey("observed", a.Key); sent[observed].IsZero() {
 			sent[observed] = at
 		}
-		if err := deliver(senders, a, seen, sent, repeats, at, 7*24*time.Hour, record, p); err != nil {
+		if err := errors.Join(deliver(channels, a, seen, sent, repeats, at, 7*24*time.Hour, record, p), held); err != nil {
 			return []error{err}
 		}
 		return nil
@@ -44,7 +47,7 @@ func (p *pagingPolicy) flexReadingStep(instance, ledger string, senders []sender
 	if !recorded {
 		return nil
 	}
-	if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
+	if err := closes.forget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 		return []error{err}
 	}
 	return nil
