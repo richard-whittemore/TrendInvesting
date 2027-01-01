@@ -668,7 +668,8 @@ func TestMomentumMarketDataWithAndWithoutWriter(t *testing.T) {
 			t.Fatalf("plain opening %s: %d decisions, %v", in.ID, len(out), err)
 		}
 	}
-	for i, kind := range []string{"bar", "second_bar", "mark", "ief_mark", "stale_mark", "earlier_mark", "ief_stale", "session", "successor", "next_bar"} {
+	for i, kind := range []string{"bar", "second_bar", "mark", "ief_mark", "stale_mark", "earlier_mark", "ief_stale", "session", "successor", "next_bar",
+		"switch_off", "stale_switch", "cash_movement", "foreign_switch", "switch_off_again"} {
 		r.applyLater(t, kind, uint64(i+3))
 		out, err := plain.Apply(t.Context(), r.result.Input)
 		if !reflect.DeepEqual(out, r.result.Decisions) || !reflect.DeepEqual(err, r.result.Err) {
@@ -677,6 +678,47 @@ func TestMomentumMarketDataWithAndWithoutWriter(t *testing.T) {
 		if !SameState(plain, r.Handler) {
 			t.Fatalf("%s: writer changed handler state", kind)
 		}
+	}
+}
+
+// The writer leaves the handler's gate holding the Flex deposit at
+// Momentum's own quantity scale, fresh or resumed (ADR 0019, amended
+// 2026-10-21; ADR 0026 D7-F; ADR 0030 §2).
+func TestMomentumLaterCash(t *testing.T) {
+	for _, kinds := range [][]string{{"switch_off", "cash_movement", "mark"}, {"cash_movement", "bar", "session"}} {
+		t.Run(kinds[0], func(t *testing.T) {
+			live := startMomentumLater(t, nil, false)
+			for i, kind := range kinds {
+				live.applyLater(t, kind, uint64(i+3))
+			}
+			checkMomentumLaterCash(t, live.Handler)
+			checkMomentumLaterCash(t, startMomentumLater(t, live.log.Bytes(), false).Handler)
+		})
+	}
+}
+
+// Reconcile once, straddling the deposit, from a book read before the
+// close (a book stamped at the close holds the rest of its day), with the
+// book and the reconciliation both at Momentum's quantity scale (ADR 0019).
+func checkMomentumLaterCash(t *testing.T, h *Handler) {
+	t.Helper()
+	scale := h.momentum.exec.QuantityScale()
+	book := reconcile.CashBook("before", event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID,
+		AsOf: refusalAt.Add(-time.Hour), Positions: []event.AccountPosition{}, Currency: "USD", QuantityScale: scale,
+		NetLiquidation: 20000}, TotalCash: 20000, SettledCash: new(20000.0)})
+	if err := h.gate.SetBook(book); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.gate.Reconcile("after", event.ReconciliationPayload{AccountID: h.cfg.AccountID, AsOf: refusalAt.Add(time.Hour),
+		Trigger: event.ReconciliationTriggerMorning, ReconciliationID: "morning", QuantityScale: scale,
+		Positions: []event.AccountPosition{}, Unreadable: []string{}, Currency: "USD", TotalCash: 21000})
+	if err != nil || got.State != nil || got.Result.Classification != event.ReconciliationExplained || !got.Result.CashCompared || len(got.Result.Components) != 1 {
+		t.Fatalf("reconciliation: %+v, %v", got, err)
+	}
+	cash := got.Result.Components[0]
+	if cash.Component != event.ReconciliationComponentCash || cash.Book != 2_000_000 || cash.Expected != 2_100_000 ||
+		cash.Observed != cash.Expected || cash.Residual != 0 || !cash.Explained || !reflect.DeepEqual(cash.Explanations, []string{"cash_movement"}) {
+		t.Fatalf("wrong deposit evidence: %+v", cash)
 	}
 }
 

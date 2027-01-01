@@ -190,8 +190,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   off or a Flex transfer is stated only if the handler's gate equals a
   fresh one with the stated switches and transfers replayed. A switch set
   to off replaces standing with its input ID. A stale or foreign switch
-  keeps the gate's own error with no replacement. An engaging switch and
-  other later inputs stop the builder before commit.
+  keeps the gate's own error with no replacement. A later reconciliation
+  at Momentum's quantity scale is explained by the transfer, fresh or
+  resumed. An engaging switch and other later inputs stop the builder
+  before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a

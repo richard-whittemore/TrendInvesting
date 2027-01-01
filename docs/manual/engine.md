@@ -1552,8 +1552,12 @@ replayed gate gives for the same input, and the state has no standing
 replacement. A switch that engages needs sale evidence, so it stops the
 build. A Flex cash movement must apply without error; its state has
 empty replacements, and the transfer remains evidence for
-reconciliation (ADR 0019). A resumed run rebuilds the builder's list
-from the log. Any other input reaching the builder stops before commit. For example,
+reconciliation (ADR 0019). A test reconciles the handler's gate
+afterwards, with the book and the broker reading both at Momentum's own
+quantity scale, and the transfer explains the cash change, fresh or
+resumed. Switches and transfers, like market data, leave the handler's
+decisions, refusals and state as they are without the writer. A resumed
+run rebuilds the builder's list from the log. Any other input reaching the builder stops before commit. For example,
 a second calendar at input 3 leaves the log at `account-state:2`.
 
 The startup tests below use a synthetic writer for inherited sales,
