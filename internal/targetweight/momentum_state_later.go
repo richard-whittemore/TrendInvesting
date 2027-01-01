@@ -1,22 +1,56 @@
 package targetweight
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight/momentum"
 )
 
-// momentumLater remembers the last state built, the open session's bars
-// and the latest accepted mark per instrument for one dry run. Only
+// momentumLater remembers the last state built and its standing, the open
+// session's bars, the latest accepted mark per instrument, and, in order,
+// each switch and Flex transfer it stated, for one dry run. Only
 // successful builds can support a later refusal (ADR 0030 §§1–2, 4).
+// A resumed builder rebuilds all of it from the log (ADR 0030 §4).
 type momentumLater struct {
 	previous string
+	standing event.StateStanding
 	bars     map[string]event.CompletedBarAdjustedPayload
 	marks    map[string]momentumBuiltMark
+	gateIn   []momentumGateInput
+}
+
+// momentumGateInput is a switch or Flex transfer the builder verified.
+// Exactly one payload is set (ADR 0030 §2).
+type momentumGateInput struct {
+	id   string
+	kill *event.KillSwitchPayload
+	cash *event.CashMovementPayload
+}
+
+// replay applies the stated inputs to a fresh gate through the handler's
+// own mutators, then this candidate if it is set (ADR 0030 §2).
+func (l *momentumLater) replay(cfg event.TargetWeightConfigurationPayload, next *momentumGateInput) (*risklimit.Gate, error) {
+	g, err := NewGate(cfg)
+	inputs := l.gateIn
+	if next != nil {
+		inputs = append(slices.Clip(inputs), *next)
+	}
+	// Stop at the first error, which only a candidate can give.
+	for i := 0; err == nil && i < len(inputs); i++ {
+		if in := inputs[i]; in.kill != nil {
+			err = g.SetKillSwitch(in.id, *in.kill)
+		} else {
+			err = g.ObserveCashMovement(in.id, *in.cash)
+		}
+	}
+	return g, err
 }
 
 // momentumBuiltMark keeps the input ID the handler discards alongside
@@ -27,8 +61,11 @@ type momentumBuiltMark struct {
 	mark    event.MarkRecordedPayload
 }
 
-// These inputs change no keyed account facts. Refuse any history that
-// would make empty replacements misleading (ADR 0030 §§1–4).
+// momentumLaterState builds a later state for a dry Momentum run. Every
+// replacement is empty except the standing after an applied disengaging
+// switch, and the handler's gate must equal a fresh gate with the stated
+// switches and Flex transfers replayed. Refuse any history that would make
+// those replacements misleading (ADR 0030 §§1–4).
 func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event.AccountStatePayload, error) {
 	in, m := r.Input, h.momentum
 	var empty event.AccountStatePayload
@@ -47,15 +84,26 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 		m.universe != nil || len(m.histories) != 0 || len(m.retracted) != 0 || len(m.unavailable) != 0 || len(m.sellFills) != 0 {
 		return empty, errors.New("cannot state Momentum order, rebalance or observation history")
 	}
-	// No allowed input touches the gate. PendingSells reads only one instrument,
-	// so require the entire Normal gate, including its independent sell ledger,
-	// book, readings and switch evidence, to match a fresh one (ADR 0030 §2).
-	clean, err := NewGate(h.cfg)
-	if err != nil || !reflect.DeepEqual(h.gate, clean) {
+	// Only a stated switch or Flex transfer may touch the gate. PendingSells
+	// reads only one instrument, so require the entire gate, including its
+	// independent sell ledger, book, readings and switch evidence, to match
+	// a fresh one with just those inputs replayed in order (ADR 0030 §2).
+	next, err := h.momentumGateCandidate(r, later)
+	if err != nil {
+		return empty, err
+	}
+	replayed, err := later.replay(h.cfg, next)
+	var standing event.StateStanding
+	if err == nil {
+		standing, err = momentumLaterStanding(replayed.StandingSnapshot(), replayed.HasMarginReading())
+	}
+	if err != nil || !reflect.DeepEqual(h.gate, replayed) {
 		return empty, errors.New("cannot state Momentum gate history")
 	}
 	var report *event.StateReport
 	switch {
+	case in.Type == event.KillSwitchEventType || in.Type == event.CashMovementEventType:
+		// Checked by momentumGateCandidate and the replay above.
 	case in.Type == event.OrderLifecycleEventType || in.Type == event.OrderRetiredEventType:
 		if report, err = momentumPlainReport(r); err != nil {
 			return empty, err
@@ -65,15 +113,100 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	case !m.quietResult(r, later):
 		return empty, fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
 	}
+	replacement := boostChanged(later.standing, standing)
+	// Every check passed: keep the applied input and this standing (ADR 0030 §2).
+	if next != nil {
+		later.gateIn = append(later.gateIn, *next)
+	}
+	later.standing = standing
 	return event.AccountStatePayload{
 		Report:    report,
 		AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
 		PreviousStateID: new(later.previous),
 		Orders:          []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
-		Standing: []event.StateStanding{}, Sales: []event.StateSale{}, Releases: []event.StateRelease{},
+		Standing: replacement, Sales: []event.StateSale{}, Releases: []event.StateRelease{},
 		CashAccount: []event.StateCashAccount{}, Book: []event.StateBook{}, PendingCash: []event.StatePendingCash{},
 		Strategy: event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}},
 	}, nil
+}
+
+// momentumGateCandidate checks a switch or Flex transfer and returns it
+// when the handler applied it. A stale or foreign switch keeps its
+// unmarked handler error, which must be the one the replayed gate gives
+// for the same input, and changes nothing. An engaging switch needs sale
+// evidence, so it is refused, even one the handler refused as stale or
+// foreign. A Flex transfer must be written exactly and name a transaction
+// no other stated transfer named (ADR 0030 §§2–3, ADR 0019).
+func (h *Handler) momentumGateCandidate(r StateResult, later *momentumLater) (*momentumGateInput, error) {
+	in := r.Input
+	switch in.Type {
+	case event.KillSwitchEventType:
+		p, err := decodeInput[event.KillSwitchPayload](in, event.KillSwitchSchemaVersion)
+		if err != nil {
+			return nil, err
+		}
+		// A switch records no decisions, so any would be unexplained.
+		if p.Engaged || len(r.Decisions) != 0 {
+			return nil, errors.New("cannot state an engaged Momentum switch or its decisions")
+		}
+		// The replay's exact gate match also proves the account (risklimit.Gate.SetKillSwitch).
+		next := &momentumGateInput{id: in.ID, kill: &p}
+		if r.Err == nil {
+			return next, nil
+		}
+		// The same input on the replayed gate must fail with the same reason.
+		_, replayErr := later.replay(h.cfg, next)
+		text, readable := refusalText(r.Err)
+		if replayErr == nil || !readable || text != fmt.Sprintf("targetweight: %s %s: %v", in.Type, in.ID, replayErr) {
+			return nil, errors.New("the Momentum switch refusal does not match the replayed gate")
+		}
+		return nil, nil
+	case event.CashMovementEventType:
+		p, err := decodeInput[event.CashMovementPayload](in, event.CashMovementTransferVersion)
+		if err != nil {
+			return nil, err
+		}
+		if r.Err != nil || len(r.Decisions) != 0 {
+			return nil, errors.New("cannot state a refused Momentum cash movement")
+		}
+		// Replay skips the Flex decoder, which checks each figure as written.
+		// The payload was checked free of duplicate keys above.
+		var stated map[string]json.RawMessage
+		if err := json.Unmarshal(in.Payload, &stated); err != nil {
+			return nil, err
+		}
+		for _, field := range []struct {
+			name  string
+			value float64
+		}{{"amount", p.Amount}, {"equity_before", p.EquityBefore}} {
+			if err := event.CheckStatedDecimal(stated[field.name], field.value); err != nil {
+				return nil, fmt.Errorf("cannot state a Momentum cash movement: its %s %w", field.name, err)
+			}
+		}
+		// The gate knows a transfer by its envelope ID alone, so one Flex
+		// transaction under two IDs would be counted twice (ADR 0019).
+		for _, seen := range later.gateIn {
+			if seen.cash != nil && seen.id != in.ID && seen.cash.TransactionID == p.TransactionID {
+				return nil, fmt.Errorf("cannot state a Momentum cash movement: %s names transaction %s, already stated by %s", in.ID, p.TransactionID, seen.id)
+			}
+		}
+		return &momentumGateInput{id: in.ID, cash: &p}, nil
+	}
+	return nil, nil
+}
+
+// momentumLaterStanding permits evidence of a disengaged switch on an
+// otherwise fresh gate and names it by its input ID. The opening
+// projection still refuses an engaged switch (ADR 0030 §2).
+func momentumLaterStanding(g risklimit.StandingSnapshot, hasMarginReading bool) (event.StateStanding, error) {
+	var switchID *string
+	if g.LastKillSet && g.LastKill != "" && !g.LastKillAt.IsZero() {
+		switchID = new(g.LastKill)
+		g.LastKillSet, g.LastKill, g.LastKillAt = false, "", time.Time{}
+	}
+	standing, err := projectMomentumOpeningStanding(g, hasMarginReading, false, nil)
+	standing.KillSwitchInputID = switchID
+	return standing, err
 }
 
 // quietResult checks the handler's retained prices and close after Apply

@@ -25,6 +25,25 @@ type momentumLaterRun struct {
 	result StateResult
 }
 
+// momentumSwitchAt is when the first synthetic switch states it was set.
+var momentumSwitchAt = refusalAt.Add(10 * time.Minute)
+
+// momentumStatedSwitch is the standing a later state names after an
+// applied switch: a fresh Normal gate plus the switch's input ID (ADR 0030 §2).
+func momentumStatedSwitch(t *testing.T, cfg event.TargetWeightConfigurationPayload, id string) event.StateStanding {
+	t.Helper()
+	fresh, err := NewGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := projectMomentumOpeningStanding(fresh.StandingSnapshot(), false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.KillSwitchInputID = &id
+	return s
+}
+
 // Replay uses the configuration's recorded decision boundary (ADR 0027 §6).
 func startMomentumLater(t *testing.T, resume []byte, approved bool) *momentumLaterRun {
 	t.Helper()
@@ -157,6 +176,24 @@ func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in e
 			}
 			reason = err.Error()
 		}
+	case "switch_off", "switch_off_again", "stale_switch", "foreign_switch", "engaging_switch":
+		p := event.KillSwitchPayload{AccountID: h.cfg.AccountID, AsOf: momentumSwitchAt, Operator: "owner", Detail: kind, Engaged: kind == "engaging_switch"}
+		switch kind {
+		case "switch_off_again":
+			p.AsOf = momentumSwitchAt.Add(10 * time.Minute)
+		case "stale_switch":
+			// Follows switch_off, so the gate refuses it by its stated time (ADR 0019).
+			p.AsOf = momentumSwitchAt.Add(-time.Minute)
+			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch %s states %s, earlier than %s, already applied for account %s at %s; the owner's instructions are ordered by the time they state, so this one would undo a later one: record it again with the current time if it is still meant",
+				event.KillSwitchEventType, kind, kind, p.AsOf.UTC().Format(time.RFC3339), "switch_off", h.cfg.AccountID, momentumSwitchAt.UTC().Format(time.RFC3339))
+		case "foreign_switch":
+			p.AccountID = "other"
+			reason = fmt.Sprintf("targetweight: %s %s: risklimit: kill switch for account %q; this gate is %q", event.KillSwitchEventType, kind, "other", h.cfg.AccountID)
+		}
+		in = reportOf(t, h, kind, event.KillSwitchEventType, event.KillSwitchSchemaVersion, p)
+	case "cash_movement":
+		in = reportOf(t, h, kind, event.CashMovementEventType, event.CashMovementTransferVersion,
+			event.CashMovementPayload{AsOf: refusalAt.Add(5 * time.Minute), Amount: 1000, Currency: "USD", EquityBefore: 20000, TransactionID: "T1"})
 	default:
 		t.Fatalf("unknown input %s", kind)
 	}
@@ -549,6 +586,12 @@ func TestMomentumLaterState(t *testing.T) {
 		{"unmarked/second_bar", []string{"bar", "second_bar"}},
 		{"unmarked/stale_mark", []string{"mark", "stale_mark"}},
 		{"unmarked/earlier_mark", []string{"mark", "earlier_mark"}},
+		// Dry prelude: an applied switch and a Flex transfer on an otherwise fresh gate (ADR 0030 §2).
+		{"switch/prelude", []string{"switch_off", "cash_movement", "mark"}},
+		{"switch/second_disengage", []string{"switch_off", "mark", "switch_off_again", "bar"}},
+		{"switch/stale", []string{"switch_off", "stale_switch", "mark"}},
+		{"switch/foreign", []string{"foreign_switch", "mark", "switch_off"}},
+		{"cash/alone", []string{"cash_movement", "bar", "session"}},
 	} {
 		for _, path := range []string{"replay", "resume_then_next"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -590,6 +633,16 @@ func TestMomentumLaterState(t *testing.T) {
 			}
 		})
 	}
+	// A replayed gate must equal the handler's exactly (ADR 0030 §2).
+	t.Run("boundary/unstated_gate_change", func(t *testing.T) {
+		r := startMomentumLater(t, nil, false)
+		off, _ := momentumLaterInput(t, r.Handler, "switch_off", 3)
+		if err := r.applyKillSwitch(off); err != nil {
+			t.Fatal(err)
+		}
+		in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+		r.refuse(t, in, "gate history")
+	})
 	t.Run("remembered_link", func(t *testing.T) {
 		r := startMomentumLater(t, nil, false)
 		r.applyLater(t, "bar", 3)
@@ -615,7 +668,8 @@ func TestMomentumMarketDataWithAndWithoutWriter(t *testing.T) {
 			t.Fatalf("plain opening %s: %d decisions, %v", in.ID, len(out), err)
 		}
 	}
-	for i, kind := range []string{"bar", "second_bar", "mark", "ief_mark", "stale_mark", "earlier_mark", "ief_stale", "session", "successor", "next_bar"} {
+	for i, kind := range []string{"bar", "second_bar", "mark", "ief_mark", "stale_mark", "earlier_mark", "ief_stale", "session", "successor", "next_bar",
+		"switch_off", "stale_switch", "cash_movement", "foreign_switch", "switch_off_again"} {
 		r.applyLater(t, kind, uint64(i+3))
 		out, err := plain.Apply(t.Context(), r.result.Input)
 		if !reflect.DeepEqual(out, r.result.Decisions) || !reflect.DeepEqual(err, r.result.Err) {
@@ -624,6 +678,47 @@ func TestMomentumMarketDataWithAndWithoutWriter(t *testing.T) {
 		if !SameState(plain, r.Handler) {
 			t.Fatalf("%s: writer changed handler state", kind)
 		}
+	}
+}
+
+// The writer leaves the handler's gate holding the Flex deposit at
+// Momentum's own quantity scale, fresh or resumed (ADR 0019, amended
+// 2026-10-21; ADR 0026 D7-F; ADR 0030 §2).
+func TestMomentumLaterCash(t *testing.T) {
+	for _, kinds := range [][]string{{"switch_off", "cash_movement", "mark"}, {"cash_movement", "bar", "session"}} {
+		t.Run(kinds[0], func(t *testing.T) {
+			live := startMomentumLater(t, nil, false)
+			for i, kind := range kinds {
+				live.applyLater(t, kind, uint64(i+3))
+			}
+			checkMomentumLaterCash(t, live.Handler)
+			checkMomentumLaterCash(t, startMomentumLater(t, live.log.Bytes(), false).Handler)
+		})
+	}
+}
+
+// Reconcile once, straddling the deposit, from a book read before the
+// close (a book stamped at the close holds the rest of its day), with the
+// book and the reconciliation both at Momentum's quantity scale (ADR 0019).
+func checkMomentumLaterCash(t *testing.T, h *Handler) {
+	t.Helper()
+	scale := h.momentum.exec.QuantityScale()
+	book := reconcile.CashBook("before", event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID,
+		AsOf: refusalAt.Add(-time.Hour), Positions: []event.AccountPosition{}, Currency: "USD", QuantityScale: scale,
+		NetLiquidation: 20000}, TotalCash: 20000, SettledCash: new(20000.0)})
+	if err := h.gate.SetBook(book); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.gate.Reconcile("after", event.ReconciliationPayload{AccountID: h.cfg.AccountID, AsOf: refusalAt.Add(time.Hour),
+		Trigger: event.ReconciliationTriggerMorning, ReconciliationID: "morning", QuantityScale: scale,
+		Positions: []event.AccountPosition{}, Unreadable: []string{}, Currency: "USD", TotalCash: 21000})
+	if err != nil || got.State != nil || got.Result.Classification != event.ReconciliationExplained || !got.Result.CashCompared || len(got.Result.Components) != 1 {
+		t.Fatalf("reconciliation: %+v, %v", got, err)
+	}
+	cash := got.Result.Components[0]
+	if cash.Component != event.ReconciliationComponentCash || cash.Book != 2_000_000 || cash.Expected != 2_100_000 ||
+		cash.Observed != cash.Expected || cash.Residual != 0 || !cash.Explained || !reflect.DeepEqual(cash.Explanations, []string{"cash_movement"}) {
+		t.Fatalf("wrong deposit evidence: %+v", cash)
 	}
 }
 
@@ -676,6 +771,10 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 		want.Report = &event.StateReport{Outcome: "refused", ClientOrderIDs: []string{}, RefusalDecisionID: &mark,
 			PossibleVenueOrderIDs: []string{}, AllEarlierReleases: in.Type == event.OrderLifecycleEventType}
 	}
+	// Only a changed switch ID replaces the standing (ADR 0030 §2).
+	if reason == "" && in.Type == event.KillSwitchEventType {
+		want.Standing = []event.StateStanding{momentumStatedSwitch(t, r.cfg, in.ID)}
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: state %+v, want %+v", kind, got, want)
 	}
@@ -720,7 +819,7 @@ func momentumLaterBoundary(t *testing.T) {
 		})
 	}
 	for _, kind := range []string{"foreign_config", "other_build", "nested", "decisions", "missing_mark_version", "missing_bar", "changed_bar", "bad_mark", "bad_bar", "failed_session",
-		"warmup_decision", "different_session", "different_base", "calendar", "switch_input"} {
+		"warmup_decision", "different_session", "different_base", "calendar", "engaging_switch", "mismatched_switch_refusal", "switch_decisions", "bad_switch", "bad_cash", "refused_cash"} {
 		t.Run(kind, func(t *testing.T) {
 			r := startMomentumLater(t, nil, false)
 			in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
@@ -787,10 +886,41 @@ func momentumLaterBoundary(t *testing.T) {
 			case "calendar":
 				in = openingCalendar(t, r.Handler)
 				in.ID, in.Sequence = "later", 3
-			case "switch_input":
-				in = reportOf(t, r.Handler, "switch", event.KillSwitchEventType, event.KillSwitchSchemaVersion,
-					event.KillSwitchPayload{AccountID: r.cfg.AccountID, Operator: "owner", Detail: "off", AsOf: refusalAt})
-				in.Sequence = 3
+			case "engaging_switch":
+				// An engagement needs sale evidence (ADR 0030 §2).
+				in, _ = momentumLaterInput(t, r.Handler, kind, 3)
+				want = "engaged"
+			case "mismatched_switch_refusal":
+				// A switch error the replayed gate would not give is not stated.
+				in, _ = momentumLaterInput(t, r.Handler, "foreign_switch", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Err = errors.New("targetweight: some other reason")
+					return build(s)
+				}
+				want = "does not match the replayed gate"
+			case "switch_decisions":
+				in, _ = momentumLaterInput(t, r.Handler, "switch_off", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Decisions = []event.Envelope{{Type: event.InputRefusedEventType}}
+					return build(s)
+				}
+				want = "its decisions"
+			case "bad_switch", "bad_cash":
+				in, _ = momentumLaterInput(t, r.Handler, map[string]string{"bad_switch": "switch_off", "bad_cash": "cash_movement"}[kind], 3)
+				in.SchemaVersion = 999
+				want = "version"
+			case "refused_cash":
+				// A refused transfer (only an ID reused for another movement,
+				// which delivery refuses first) is not stated (ADR 0019).
+				in, _ = momentumLaterInput(t, r.Handler, "cash_movement", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Err = errors.New("targetweight: refused")
+					return build(s)
+				}
+				want = "refused Momentum cash movement"
 			}
 			r.refuse(t, in, want)
 			if kind == "warmup_decision" && (r.result.Err != nil || len(r.result.Decisions) != 0 || !r.momentum.lastEnd.Equal(refusalAt)) {
@@ -868,5 +998,66 @@ func injectMomentumHistory(t *testing.T, r *momentumLaterRun, kind string) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each builder keeps its own stated switches, transfers and predecessor,
+// so interleaved dry runs write exactly what each writes alone (ADR 0030 §§1–2).
+func TestMomentumStatePerRunLater(t *testing.T) {
+	plans := [][]string{{"switch_off", "cash_movement", "mark", "bar"}, {"cash_movement", "bar", "switch_off", "session"}}
+	var solo [][]byte
+	for _, kinds := range plans {
+		r := startMomentumLater(t, nil, false)
+		for i, kind := range kinds {
+			r.applyLater(t, kind, uint64(i+3))
+		}
+		solo = append(solo, r.log.Bytes())
+	}
+	if bytes.Equal(solo[0], solo[1]) {
+		t.Fatal("need different runs")
+	}
+	runs := []*momentumLaterRun{startMomentumLater(t, nil, false), startMomentumLater(t, nil, false)}
+	for j := range plans[0] {
+		for i, kinds := range plans {
+			runs[i].applyLater(t, kinds[j], uint64(j+3))
+		}
+	}
+	for i, r := range runs {
+		if !bytes.Equal(r.log.Bytes(), solo[i]) {
+			t.Fatalf("run %d: interleaving changed its log", i)
+		}
+	}
+}
+
+// One Flex transaction is one movement, whatever envelope carries it, and
+// a recorded amount must be the decimal the float64 holds: either would
+// otherwise let the builder certify cash IBKR never moved (ADR 0019,
+// "Quantities and unexplained cash residuals both have zero tolerance").
+func TestMomentumLaterCashRefusals(t *testing.T) {
+	for _, path := range []string{"fresh", "resume"} {
+		t.Run("alias/"+path, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			r.applyLater(t, "cash_movement", 3)
+			if path == "resume" {
+				r = startMomentumLater(t, r.log.Bytes(), false)
+			}
+			in, _ := momentumLaterInput(t, r.Handler, "cash_movement", 4)
+			in.ID = "cash_movement:alias"
+			r.refuse(t, in, "transaction T1")
+		})
+	}
+	for _, field := range []string{"amount", "equity_before"} {
+		t.Run("lossy/"+field, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			in, _ := momentumLaterInput(t, r.Handler, "cash_movement", 3)
+			old := map[string]string{"amount": `"amount":1000,`, "equity_before": `"equity_before":20000,`}[field]
+			lossy := strings.Replace(old, ",", ".00499999999999999,", 1)
+			if !bytes.Contains(in.Payload, []byte(old)) {
+				t.Fatalf("payload %s lacks %s", in.Payload, old)
+			}
+			in.Payload = bytes.Replace(in.Payload, []byte(old), []byte(lossy), 1)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			r.refuse(t, in, "its "+field)
+		})
 	}
 }

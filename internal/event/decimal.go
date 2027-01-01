@@ -68,3 +68,10 @@ func checkJSONDecimal(raw []byte, value float64) error {
 	}
 	return nil
 }
+
+// CheckStatedDecimal is checkJSONDecimal for a payload read outside the
+// Flex decoders, such as a transfer recovered from the journal (ADR 0019,
+// "Quantities and unexplained cash residuals both have zero tolerance").
+func CheckStatedDecimal(raw []byte, value float64) error {
+	return checkJSONDecimal(raw, value)
+}
