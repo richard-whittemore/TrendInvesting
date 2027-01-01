@@ -753,10 +753,10 @@ class OutboxLockTests(unittest.TestCase):
                     self.assertIsNone(p.load())
                     self.assertEqual(self.box.load(), [])
 
-    def site(self, cls):
+    def site(self, cls, **kwargs):
         site = cls()
         self.addCleanup(site.doCleanups)
-        site.setUp()
+        site.setUp(**kwargs)
         return site
 
     def test_reading_lock_failure_stops_even_after_urgent_claim(self):
@@ -831,9 +831,9 @@ class OutboxLockTests(unittest.TestCase):
                 self.assertEqual(list(map(json.loads, staged)), entries[1:] if method == "_stage_rest" else entries)
                 self.assertEqual(self.box.load(), entries if moving else [])
 
-    def stop_prior_batch(self):
+    def stop_prior_batch(self, **kwargs):
         import test_delivery as stream
-        site = self.site(stream.DeliveryTests)
+        site = self.site(stream.DeliveryTests, **kwargs)
         site.queue_unsent()
         log, engine = site.fresh_run()
         loop = site.loop(engine=engine, engine_log=log)
@@ -845,16 +845,24 @@ class OutboxLockTests(unittest.TestCase):
         self.assertEqual(loop.delivery.record.load()[-1]["state"], "dropped")
         self.assertEqual(self.box.load(), before)
         self.assertEqual(len(engine.inputs()), 1)
-        return "\n".join(journal.output)
+        return [record.getMessage() for record in journal.records]
 
     def test_prior_batch_drop_is_durable_on_failed_strike(self):
         self.stop_prior_batch()
 
     def test_prior_batch_never_claims_success_before_strike(self):
-        journal = self.stop_prior_batch()
+        journal = "\n".join(self.stop_prior_batch())
         self.assertNotIn("struck off unsent", journal)
         # The run name is shown as a stop message shows a name: quoted, masked.
         self.assertIn('stream batch of run "engine" (6 inputs) still queued', journal)
+
+    def test_prior_batch_lock_refusal_masks_and_quotes_the_run(self):
+        import test_delivery as stream
+        for run, shown in stream.MASKED_RUNS:
+            with self.subTest(run=run):
+                messages = self.stop_prior_batch(run=run)
+                self.assertEqual([line for line in messages if "still queued" in line],
+                                 [f"ibkr stream batch of run {shown} (6 inputs) still queued: outbox lock refused"])
 
     def test_record_reconciliation_and_reply_cleanup_stop(self):
         for case in ("report", "reconciliation", "reply", "committed", "settled"):

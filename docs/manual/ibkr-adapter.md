@@ -1084,7 +1084,9 @@ included. A fresh run that drops an earlier run's batch reports
 line confirms the change to `.delivered`. Any inputs in the outbox
 remain queued until the adapter removes them in one write. Only then
 does it log `struck off unsent`. If the outbox lock refuses the write,
-the adapter logs `still queued` and stops for a person.
+the adapter logs `still queued` and stops for a person. These four
+messages quote run names, escape line breaks and mask account numbers
+as `<account>` even when a run name looks like a client order ID.
 
 A batch a stop left queued, its inputs still unsent, is taken up
 by the next start before anything is asked again, the input that awaited

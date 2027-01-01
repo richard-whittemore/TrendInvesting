@@ -1319,15 +1319,16 @@ class Deliverer:
         so a stop between the two leaves the batch dropped and still queued
         (docs/manual/ibkr-adapter.md, "The same-day probe").
         """
+        shown = _shown_name(run, preserve_order_id=False)
         t = self._tracking
         if t is not None:
             self._tracking = None
             log.info("ibkr stream batch files=%s inputs=%d answered=%d struck=%d%s outcome=dropped reason=the "
                      "engine now runs another run, so run %s gets it again if resumed", t["files"], t["inputs"],
-                     t["answered"], t["struck"], t["resumed"], run)
+                     t["answered"], t["struck"], t["resumed"], shown)
         if self.record.drop_queued(run):
             log.info("ibkr stream batch of run %s marked dropped, so a resumed run %s gets its files again",
-                     _shown_name(run), _shown_name(run))
+                     shown, shown)
 
     def _read_batch(self, names, latest):
         """The files names of this run, in order, each read strictly and checked against the others (see the module)."""
