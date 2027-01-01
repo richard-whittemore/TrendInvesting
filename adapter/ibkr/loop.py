@@ -3387,10 +3387,10 @@ class AdapterLoop:
                         self.outbox.strike_all(batch)
                     except OutboxLockError:
                         log.error("ibkr stream batch of run %s (%d inputs) still queued: outbox lock refused",
-                                  batch_run, len(batch))
+                                  _shown_name(batch_run), len(batch))
                         raise
                     log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
-                             batch_run, len(batch), running)
+                             _shown_name(batch_run), len(batch), _shown_name(running))
                     continue
                 engine_log = self._read_followed_log()
                 committed = None

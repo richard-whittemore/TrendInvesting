@@ -853,7 +853,8 @@ class OutboxLockTests(unittest.TestCase):
     def test_prior_batch_never_claims_success_before_strike(self):
         journal = self.stop_prior_batch()
         self.assertNotIn("struck off unsent", journal)
-        self.assertIn("stream batch of run engine (6 inputs) still queued", journal)
+        # The run name is shown as a stop message shows a name: quoted, masked.
+        self.assertIn('stream batch of run "engine" (6 inputs) still queued', journal)
 
     def test_record_reconciliation_and_reply_cleanup_stop(self):
         for case in ("report", "reconciliation", "reply", "committed", "settled"):

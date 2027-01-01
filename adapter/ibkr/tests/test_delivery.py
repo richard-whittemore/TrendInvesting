@@ -1069,7 +1069,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(loop.outbox.load(), before)
         message = "\n".join(journal.output)
         self.assertNotIn("struck off unsent", message)
-        self.assertIn(f"stream batch of run {RUN} marked dropped", message)
+        self.assertIn(f"stream batch of run {json.dumps(RUN)} marked dropped", message)
 
     def test_prior_batch_completion_logged_only_after_strike(self):
         self.queue_unsent()
@@ -1077,7 +1077,7 @@ class DeliveryTests(unittest.TestCase):
         fresh = self.loop(engine=engine, engine_log=log)
         earlier = [e["id"] for e in fresh.outbox.load()]
         strike_all = fresh.outbox.strike_all
-        completion = f"stream batch of run {RUN} ({len(earlier)} inputs) struck off unsent"
+        completion = f"stream batch of run {json.dumps(RUN)} ({len(earlier)} inputs) struck off unsent"
         strikes = []
 
         def strike(ids):

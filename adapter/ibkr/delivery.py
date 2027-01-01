@@ -1313,7 +1313,12 @@ class Deliverer:
                      ",".join(files), said[1])
 
     def dropped(self, run):
-        """Record the drop before the loop strikes any queued entries (docs/manual/market-data.md)."""
+        """Close run's tracked batch with its outcome=dropped line and mark its last queued batch dropped in .delivered.
+
+        The loop calls this before it strikes the run's entries off the outbox,
+        so a stop between the two leaves the batch dropped and still queued
+        (docs/manual/ibkr-adapter.md, "The same-day probe").
+        """
         t = self._tracking
         if t is not None:
             self._tracking = None
@@ -1321,7 +1326,8 @@ class Deliverer:
                      "engine now runs another run, so run %s gets it again if resumed", t["files"], t["inputs"],
                      t["answered"], t["struck"], t["resumed"], run)
         if self.record.drop_queued(run):
-            log.info("ibkr stream batch of run %s marked dropped, so a resumed run %s gets its files again", run, run)
+            log.info("ibkr stream batch of run %s marked dropped, so a resumed run %s gets its files again",
+                     _shown_name(run), _shown_name(run))
 
     def _read_batch(self, names, latest):
         """The files names of this run, in order, each read strictly and checked against the others (see the module)."""
