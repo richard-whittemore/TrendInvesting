@@ -1722,6 +1722,21 @@ class RetryAndInputTest(unittest.TestCase):
                 tidata._actions_reach(d, BASE)
             self.assertIn("64", str(refused.exception))
 
+    def test_actions_reach_refuses_a_recording_misnamed_for_its_kind_or_window(self):
+        # A digest-valid recording under another kind's or window's name never
+        # counts toward coverage (docs/manual/market-data.md, "The daily data job").
+        for name, kind, first, last in (("kind", "splits", "2026-03-03", "2026-03-06"),
+                                        ("window", "dividends", "2026-03-02", "2026-03-06")):
+            with self.subTest(mismatch=name), tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as elsewhere:
+                other = record.write(elsewhere, {"kind": kind, "source": "massive", "session": last, "from": first,
+                                                 "fetched_at": "2026-03-13T22:00:00Z", "rows": []})
+                path = os.path.join(d, "dividends_2026-03-03_2026-03-06.json")
+                os.link(other, path)
+                with self.assertRaises(record.Corrupt) as refused:
+                    tidata._actions_reach(d, D(2026, 3, 3))
+                self.assertIn(path, str(refused.exception))
+
     def test_action_windows_with_a_hole_reach_only_to_the_hole(self):
         with tempfile.TemporaryDirectory() as d:
             for kind in ("splits", "dividends"):

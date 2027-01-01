@@ -51,9 +51,97 @@ ENGINE_FAIL_MINUTES = 14
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
 
+# The go test and build flags that take a value: written without `=`, each
+# consumes the next argument, so this set must match go test's own parsing
+# (Go's cmd/go/internal/test/flagdefs.go and work/build.go) and is re-checked
+# when the Go version moves. Only flags forwarded to the test binary also
+# accept the `test.` prefix (docs/development.md, "Sharded Go tests").
+TEST_VALUE_FLAGS = {
+    "bench", "benchtime", "blockprofile", "blockprofilerate", "count", "coverprofile", "cpu",
+    "cpuprofile", "fuzz", "fuzzminimizetime", "fuzztime", "list", "memprofile", "memprofilerate",
+    "mutexprofile", "mutexprofilefraction", "outputdir", "parallel", "run", "shuffle", "skip",
+    "timeout", "trace",
+}
+VALUE_FLAGS = TEST_VALUE_FLAGS | {"test." + name for name in TEST_VALUE_FLAGS} | {
+    "C", "asmflags", "buildmode", "compiler", "covermode", "coverpkg", "debug-actiongraph",
+    "debug-runtime-trace", "debug-trace", "exec", "gccgoflags", "gcflags", "installsuffix",
+    "ldflags", "mod", "modfile", "o", "overlay", "p", "pgo", "pkgdir", "tags", "toolexec", "vet",
+}
+# An unknown flag makes cmd/go pass later packages to the test binary.
+# Keep these in sync with cmd/go/internal/test/testflag.go and work/build.go.
+TEST_BOOL_FLAGS = {"artifacts", "benchmem", "failfast", "fullpath", "short", "v"}
+BOOL_FLAGS = TEST_BOOL_FLAGS | {"test." + name for name in TEST_BOOL_FLAGS} | {
+    "a", "asan", "buildvcs", "c", "cover", "json", "linkshared", "modcacherw", "msan",
+    "n", "race", "trimpath", "work", "x",
+}
+# Go's strconv.ParseBool accepts only these spellings.
+TRUE_VALUES = {"1", "t", "T", "TRUE", "true", "True"}
+FALSE_VALUES = {"0", "f", "F", "FALSE", "false", "False"}
+
 
 class ShardError(Exception):
     pass
+
+
+def count_at_least_one(value):
+    """Whether -count is a positive Go int (strconv.ParseInt, base 0, 64 bits
+    on both supported architectures, docs/development.md, "Sharded Go tests")."""
+    if not value.isascii() or value != value.strip():
+        return False
+    try:
+        # A leading 0 means octal in Go's base 0, which Python spells 0o.
+        if re.fullmatch(r"[+-]?0[0-7_]+", value):
+            value = value.replace("0", "0o", 1)
+        return 1 <= int(value, 0) <= 2**63 - 1
+    except ValueError:
+        return False
+
+
+def validate_flags(flags):
+    """Check caller flags before go list and return the flags for test discovery
+    (docs/development.md, "Sharded Go tests"). A separate value belongs to its
+    flag even when it looks like another flag or the separator. Reject package
+    arguments, malformed or unknown flags, missing values, invalid booleans,
+    -args, a second separator, enabled -c, -exec, -toolexec, -run, -list and
+    counts outside the positive Go int range. Keep the caller's -skip. Drop
+    -json and -v from discovery, so neither is allowed in GOFLAGS."""
+    listing = []
+    tokens = iter(flags)
+    for token in tokens:
+        if token == "--":
+            raise ShardError("a second -- would send the runner's flags to the test binary")
+        if not token.startswith("-"):
+            raise ShardError(f"{token}: the runner chooses the packages; pass only flags")
+        flag = token[2:] if token.startswith("--") else token[1:]
+        name, equals, value = flag.partition("=")
+        if not name or name.startswith("-"):
+            raise ShardError(f"{token}: not a flag go test would parse; pass only flags")
+        if name == "args":
+            raise ShardError(f"{token} would send the runner's flags to the test binary")
+        if name in ("exec", "toolexec"):
+            raise ShardError(f"{token} could bypass test execution")
+        if name in ("run", "test.run", "list", "test.list"):
+            raise ShardError(f"{token} would replace the shard's own test selection")
+        if name in BOOL_FLAGS:
+            if equals and value not in TRUE_VALUES and value not in FALSE_VALUES:
+                raise ShardError(f"{token}: invalid Go boolean value")
+            if name == "c" and value not in FALSE_VALUES:
+                raise ShardError(f"{token} would compile the tests without running them")
+        elif name not in VALUE_FLAGS:
+            raise ShardError(f"{token}: unknown go test flag would send packages to the test binary")
+        if not equals and name in VALUE_FLAGS:
+            value = next(tokens, None)
+            if value is None:
+                raise ShardError(f"{token} requires a value")
+            token = [token, value]
+        else:
+            token = [token]
+        if name in ("count", "test.count") and not count_at_least_one(value):
+            raise ShardError(f"-{name} value {value!r} must be a Go integer from 1 to {2**63 - 1}")
+        if name in ("json", "v", "test.v"):
+            continue  # These wrap or bury the listed names.
+        listing.extend(token)
+    return listing
 
 
 def parse_list(output):
@@ -345,11 +433,9 @@ def go(args):
         raise ShardError(f"go {' '.join(args)} failed (exit status {e.returncode})")
 
 
-def list_shards(a, flags, times, tmp):
+def list_shards(a, list_flags, times, tmp):
     # -list builds the test binary with the same flags, so the shards
     # reuse its compiled packages.
-    # -json and -v would wrap or bury the listed names.
-    list_flags = [f for f in flags if f not in ("-json", "-v")]
     lister = Job(f"go test -list {a.shard_package}", None,
                  ["go", "test", *list_flags, "-coverprofile=" + os.path.join(tmp, "list.out"), "-list", ".",
                   a.shard_package], listing=True)
@@ -366,6 +452,22 @@ def list_shards(a, flags, times, tmp):
     return names, shards
 
 
+def report_budget(message, *, failed, env):
+    """Keep the log line and surface it on the run page (docs/development.md, "Sharded Go tests")."""
+    line = f"{'FAIL' if failed else 'warning'}: {message}"
+    print(line, file=sys.stderr)
+    if env.get("GITHUB_ACTIONS") == "true":
+        escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::{'error' if failed else 'warning'}::{escaped}")
+    summary = env.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as out:
+                print(f"- {line}", file=out)
+        except OSError as e:
+            print(f"go-test-shards: cannot append to GITHUB_STEP_SUMMARY: {e}", file=sys.stderr)
+
+
 def main(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--shards", type=int, required=True)
@@ -379,7 +481,7 @@ def main(argv):
     p.add_argument("--times", type=Path, metavar="FILE")
     p.add_argument("flags", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
-    flags = [f for f in a.flags if f != "--"]
+    flags = a.flags[1:] if a.flags[:1] == ["--"] else a.flags
     if a.shards < 1:
         raise ShardError("--shards must be at least 1")
     if a.check_manifests is not None:
@@ -408,6 +510,15 @@ def main(argv):
         if not a.select.isdecimal() or not 1 <= int(a.select) <= a.shards:
             raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
         selected = int(a.select)
+    list_flags = validate_flags(flags)
+    # Each GOFLAGS word is a complete flag (cmd/go/internal/base/goflags.go).
+    # Discovery inherits the environment, so it cannot drop output flags there.
+    for token in os.environ.get("GOFLAGS", "").split():
+        try:
+            if not validate_flags([token]):
+                raise ShardError(f"{token} would change the test listing")
+        except ShardError as e:
+            raise ShardError(f"GOFLAGS: {e}") from e
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action
@@ -427,7 +538,7 @@ def main(argv):
         jobs = []
         shards = []
         if a.select != "rest":
-            names, shards = list_shards(a, flags, times, tmp)
+            names, shards = list_shards(a, list_flags, times, tmp)
             if selected is not None and len(shards) != a.shards:
                 raise ShardError(f"expected {a.shards} shards, got {len(shards)}")
 
@@ -455,9 +566,10 @@ def main(argv):
         over = [job for job in slow if job.elapsed > ENGINE_FAIL_MINUTES * 60]
         for job in slow:
             # Tenths of a minute rounded up, so an overrun never reads as within budget (docs/development.md, "Sharded Go tests").
-            print(f"{'FAIL' if job in over else 'warning'}: shard {job.engine_shard} took "
-                  f"{ceil(job.elapsed / 6) / 10:.1f}m (warn above {ENGINE_WARN_MINUTES}m, fail above "
-                  f"{ENGINE_FAIL_MINUTES}m): rebalance engine-times.json or split the slow test", file=sys.stderr)
+            message = (f"shard {job.engine_shard} took {ceil(job.elapsed / 6) / 10:.1f}m "
+                       f"(warn above {ENGINE_WARN_MINUTES}m, fail above {ENGINE_FAIL_MINUTES}m): "
+                       "rebalance engine-times.json or split the slow test")
+            report_budget(message, failed=job in over, env=os.environ)
         if failed or over:
             return 1
         merge_profiles([job.profile for job in jobs], a.profile)

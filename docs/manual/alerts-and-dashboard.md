@@ -1355,9 +1355,12 @@ The delivery rules:
   only the public relay), the run is not an error; when your server's channel
   is set aside for a bad secret, the run still ends with an error naming that
   channel, as for any channel set aside. Once your server takes the summary,
-  the notice is forgotten (its GitHub issue is closed first; if that channel
-  is set aside then, or its close fails, its record is kept and the close retried at a later firing). It
-  tells you again only if your server is later left out or set aside.
+  the notice is forgotten on the phone channels at once. Its GitHub issue
+  closes only after the account save and folder flush that follow every
+  delivery; until it has closed, GitHub's record is kept, even while that
+  channel is set aside or left out, and the close is retried at a later
+  firing ("How an issue closes"). It tells you again only if your server is
+  later left out or set aside.
 - ntfy takes a message of at most 4096 bytes. A longer one (an alert naming
   many instruments, or a long summary) is sent as numbered parts, each titled
   with the alert's title and "(1/3)", "(2/3)" and so on; read them in order.
@@ -2028,8 +2031,33 @@ to look, and the figures stay on the server: read them with `journal-query`
 or on the dashboard. The daily summary carries your balances and is never
 sent here.
 
-**How an issue closes.** The reporter closes it, with a closing comment, when
-the alert resolves:
+**How an issue closes.** For account alerts the reporter finishes every
+delivery attempt before it closes issues. It first saves the account record
+and flushes its folder to disk. A failed folder flush can leave a replacement
+file in place, so even a close already pending in that file waits for a
+successful flush. No page waits for this final check. The reporter closes
+acknowledged alerts and ended information alerts first, then forgotten
+alerts (history, restored log and the two incomplete-read alerts), then
+Flex alerts and the notice that the daily summary has no channel. Unit,
+Gateway and clock checks handle their own closes separately.
+
+If a required save or the flush fails, the firing fails, spends no close
+try and leaves all those account issues open, a close already pending from
+an earlier firing included. The log identifies the failed step. An issue
+the unit, Gateway or clock checks closed earlier in the firing stays
+closed.
+
+```text
+reporter: the state could not be saved before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them
+reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them
+```
+
+With no close due, a failed flush reports only that the state folder could
+not be flushed. If the final check stalls, systemd stops the reporter at
+four minutes. The failure hook can stall on the same disk. For the reporter
+that sends the outside heartbeat, the missing ping is then the fallback.
+
+The reason for closing an issue depends on the alert.
 
 - an alert that repeats until you acknowledge it closes when the journal
   records your acknowledgement (`operator acknowledge`); it is not opened
@@ -2037,6 +2065,35 @@ the alert resolves:
 - a pending cash read that is for information closes when the difference is
   decided, or when you acknowledge it, if that is sooner; after a fresh run
   that replaced it, close it by hand ("Action needed or for information");
+- for Flex and the summary notice, the reporter cancels any outstanding
+  emergency and forgets phone deliveries when the alert ends. It keeps
+  GitHub's delivery until the issue closes, even while that channel is set
+  aside or left out of `-channel`. A deferred close waits for a firing that
+  can reach GitHub and sees the recovery again. The token check
+  needs a valid date for that login or an urgent stage replacing its weekly
+  warning. The reading check needs a configured ledger and no missing
+  reading. The notice needs `-summary`, a readable journal and a channel
+  that takes summaries, even if no summary is due.
+
+  If the issue closes but the last save is lost, the next such firing
+  drops the delivery without a second closing comment. If the fault comes
+  back while GitHub's delivery is still kept for its close, the phone
+  channels get a fresh alert under the usual delivery rules, but GitHub is
+  not told of the new incident: every such firing fails with a GitHub
+  delivery failure, `github-issues: <alert key> fired again while the
+  close of its earlier GitHub issue is held until a firing's state is
+  saved; this incident is not on GitHub until that close is saved`, and
+  the summary notice is also shown in the unit's output. The reporter
+  marks the kept delivery as held in its state file when the alert ends,
+  so a clock step never changes which delivery is held. A delivery
+  saved by a reporter version without the mark is the open incident's
+  own, not a held one, except a Flex alert's GitHub delivery saved with
+  no record that the alert is open: that version kept it for the close
+  of an ended incident, so it is held too, and the recurrence fails on
+  GitHub while every other channel is still sent it. The kept delivery is left as it is, also while GitHub is left out or set aside, so once
+  the alert ends again a firing that reaches GitHub closes the old issue
+  as above; the incident after that opens its own issue. Read the phone
+  alert and the journal for the incident meanwhile;
 - a page the reporter resolves for the other channels, such as a failed unit
   that recovers, a Gateway that logs in again or a clock check that passes
   again, closes its issue in the same firing. If the `github-issues` channel
@@ -2082,36 +2139,27 @@ the alert resolves:
   can be read again are closed at the very end of the firing that finds
   them so, after every page, and only once the reporter has flushed its
   state folder to disk, so the same fault arising again opens a new issue
-  that notifies you. A save whose folder flush failed has already replaced
-  the state file, so a close a later firing finds pending in that file is
-  trusted only after the flush. The flush comes after every delivery
-  attempt of the firing, so it delays none of the pages that firing sends.
-  If it fails, no issue of these four kinds is closed at that firing (the
-  reporter's log says "no forgotten issue closed"; with no GitHub channel,
-  or nothing to close, it says only that the state folder could not be
-  flushed to disk), no close try is spent, the firing fails, and a later
-  firing closes them. The same folder usually holds `host-clock.json`.
-  If a failed clock check cannot be saved there, the reporter pages the
-  fault immediately, even on the first failure. The firing still fails.
-  The reporter's failure hook (`OnFailure=`) follows the usual maintenance
-  and paging rules, so a [maintenance window](#maintenance-windows) can
-  hold the hook's page. Boost's reporter sends no outside heartbeat ping
-  on a failed firing, so Healthchecks pages once its grace has passed.
-  The other reporters run with `TI_HEARTBEAT=off`.
-  Only these four kinds
-  wait for this flush; the other closes in this section do not yet. A
-  known limit, not a guarantee: when the power is cut after a failed
-  flush, or when every save fails before the rename, the ended fault's
-  delivery records may survive (a later firing's save that works can still
-  make the forget stick before the cut). The same alert coming back before
-  a firing sees the fault end may then get no new message from the
-  reporter at all: these four kinds are sent once and not repeated, so a
-  return under the old key counts as already delivered ("may": whether the
-  new incident takes the old one's key varies by kind). Any emergency
-  still sounding on the phone is the old incident's, not a reminder from
-  the reporter. Its issue stays open, since no close
-  was made. A disk that misreports a flush can still lose the rename
-  (server.md, "What can still undo a correction"). The reporter saves
+  that notifies you. A folder that cannot be flushed also
+  fails the save of the host clock record (`host-clock.json` sits beside
+  the state file by default). If a failed clock check cannot be saved
+  there, the reporter pages the fault immediately, even on the first
+  failure. The firing still fails. What else shows it: the reporter's
+  failure hook (`OnFailure=`) pages under the usual maintenance and paging
+  rules, so a [maintenance window](#maintenance-windows) can hold that
+  page; and the reporter that owns the outside heartbeat (Boost's; the
+  others run with `TI_HEARTBEAT=off`) sends no ping at a failed firing, so
+  Healthchecks pages only once its grace has passed. Another instance's
+  failure shows only through its own failure hook.
+
+  If power fails after a failed flush, or every save fails before the
+  rename, the old phone records can survive. This applies to these four
+  kinds, Flex and the summary notice. If the same fault returns under the
+  same key before a firing records that it ended, the reporter can count
+  it as already delivered. You may get no new message. The issue stays
+  open. A disk that misreports a flush can still lose the rename
+  (server.md, "What can still undo a correction").
+
+  For the four forgotten kinds only, the reporter saves
   each such close as pending, without spending a try, before it saves
   that the fault has ended and before it asks GitHub to close the issue, so a GitHub set aside (a refused repeat count, or
   its token or settings missing) or a firing stopped part way cannot lose
@@ -2163,9 +2211,10 @@ a single-event alert keeps it until you remove it yourself.
 An alert that reports a single event, such as one refused order, has nothing
 that resolves it: its issue stays open until you close it yourself in the app
 once you have read it. A close the reporter could not make, because GitHub
-could not be reached, is tried again at the next firing; its closing comment
-is posted once, however many tries the close takes. An issue with more than
-1,000 comments is closed with no closing comment, since the reporter cannot
+could not be reached, is tried again at the next eligible firing as described
+above. Its closing comment is posted once, however many tries the close
+takes. An issue with more than 1,000 comments is closed with no closing
+comment, since the reporter cannot
 read them all to see whether one is there; once the reporter has
 closed it, it counts as done, and the alert's next incident opens a new
 issue. That new issue names the earlier one and says why only while the

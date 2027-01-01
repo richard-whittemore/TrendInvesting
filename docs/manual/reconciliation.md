@@ -737,8 +737,10 @@ input gets the reason it failed validation. A valid one is also refused
 and never reaches reconciliation. Its cash remains unexplained, including
 when a pending difference is reconsidered. Leave `--dividends` off.
 
-Both decoders reject amounts that lose precision when read. The Python
-writer can lose digits before either check runs. Before enabling delivery,
+Both decoders reject amounts that lose precision when read. They also
+refuse an amount written with more than 64 characters or with an exponent
+below −400 or above 400. The Python writer can lose digits before either
+check runs. Before enabling delivery,
 verify the writer preserves statement amounts and check precision against
 the first real dividend row at installation. Neither strategy changes
 rules version here. The upgrade that first accepts postings will change
@@ -786,7 +788,14 @@ readable and that the comparison assumes none. They also refuse, in the cash
 and costs ledgers, a time in any form but the reader's own
 (`2026-06-02T04:00:00Z`: no offset, no part second) and a currency that is not
 three capital letters; and, in the cash ledger, a note or an equity before
-basis stated with no value.
+basis stated with no value. The engine, reporter and dashboard also refuse
+the whole cash ledger if a line's `amount` or `equity_before` differs in value
+from its shortest round-trip decimal (for example, `1.0049999999999999`
+would become `1.005`), and the whole costs ledger if a line's `amount` does
+(for example, `1e-400` would become `0`, which on a restatement would cancel
+the cost). A number written with more than 64 characters or with an exponent
+below −400 or above 400 is refused the same way. The reader never writes a
+number longer than 24 characters.
 
 **Numbers already in the cash ledger.** The Flex reader checks each
 amount and equity before the transfer, including whole numbers. Each must
@@ -1534,7 +1543,9 @@ Run `sudo systemctl start ti-flex@<instance>` and check
 `journalctl -u ti-flex@<instance>` for a successful reading from that file
 ([deployment runbook](../runbooks/lightsail-deployment.md), “The Flex reader”).
 Only then update that login's expiry in `reporter.env`. The next reporter
-firing picks up the new date and clears the old alert.
+firing picks up the new date and clears the old alert. The warning or
+page's GitHub issue waits for the account save and folder flush after all
+deliveries (alerts-and-dashboard.md, "How an issue closes").
 
 If either query returns IBKR error **1012**, the reader records the cause
 in the cash status or executions proof for that query. Its last log line
@@ -1589,7 +1600,9 @@ and a morning that no channel took (the reporter down, or both channels
 failing) can first page the next day, a Saturday included. It is not repeated
 while no reading begins. Any reading that begins, even one set aside (whose
 failed unit then pages), resolves it; a later trading morning with no reading
-is a new page.
+is a new page. The GitHub issue closes only after the reporter saves the
+recovery and flushes the state folder after all deliveries
+(alerts-and-dashboard.md, "How an issue closes").
 
 A reader that fails before it writes its status file (a token or account
 file it refuses, or a missing `run.env`) fails its unit too, so this page can

@@ -437,7 +437,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	examined := false
 	var forgotten []string
 	// forgot is whether a forget below removed any record, and closesUnsaved
-	// whether a save made before the closes failed (closeForgotten).
+	// whether any save required for the account closes failed.
 	forgot, closesUnsaved := false, false
 	withIssueEvidence(senders, *journalPath)
 	withIssueRecords(senders, repeats)
@@ -642,13 +642,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 	}
-	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, record, unsavedSends...)...)
-	failures = append(failures, policy.flexReadingStep(*accountName, *cashLedger, senders, setAside, seen, sent, repeats, at, now, record)...)
-	// A repeating alert the owner has acknowledged closes its issue, as an
-	// alert for information that cleared does.
-	if err := closeAcknowledged(senders, alerts, seen); err != nil {
-		failures = append(failures, err)
-	}
+	var closes issueCloses
+	failures = append(failures, policy.flexTokenStep(*accountName, *cashLedger, senders, setAside, &closes, seen, sent, repeats, at, record, unsavedSends...)...)
+	failures = append(failures, policy.flexReadingStep(*accountName, *cashLedger, senders, setAside, &closes, seen, sent, repeats, at, now, record)...)
 	if err := record(); err != nil {
 		failures = append(failures, err)
 	}
@@ -713,7 +709,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// the account the journal names, so it is said only when the journal
 	// reads, as the summary itself is sent only then.
 	if *summary && !waiting && refused == nil {
-		if err := saySummaryRoute(senders, setAside, account, out, seen, sent, repeats, at, *repeat, record); err != nil {
+		if err := saySummaryRoute(senders, setAside, &closes, account, out, seen, sent, repeats, at, *repeat, record); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -745,11 +741,22 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 		}
 	}
 	failures = append(failures, cancelAsideReceipts(senders, asideKeys, seen, now())...)
-	// A forgotten alert closes its issue, so its next incident is a new one.
-	// The closes come after every delivery attempt of the firing, so the
-	// flush before them delays no delivery attempt (ADR 0019, "Alerting").
-	// No issue is closed while the save before the closes has failed, nor
-	// until the state folder is flushed: a save whose folder flush failed has
+	// Save the account record once more when any account issue is due to
+	// close, a close already pending from an earlier firing included, so
+	// none closes unless this firing's state is saved. All delivery
+	// attempts are over so no page waits on this save (ADR 0019,
+	// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
+	saveBeforeClose := len(closes.keys) > 0 || closesDue(senders, forgotten, superseded, seen, repeats) || hasIssuesSender(senders) && slices.ContainsFunc(alerts, func(a report.Alert) bool {
+		return acknowledgedCloseDue(a, seen)
+	})
+	if saveBeforeClose {
+		if err := record(); err != nil {
+			failures = append(failures, err)
+			closesUnsaved = true
+		}
+	}
+	// No account issue closes if a required save failed or the state
+	// folder cannot be flushed: a save whose folder flush failed has
 	// already replaced the file, so a close loaded from it may stand on no
 	// flushed save. A power cut after such a close would leave the fault's
 	// phone records on disk beside a closed issue, and its return would
@@ -757,16 +764,24 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// try; a later firing closes them (alerts-and-dashboard.md, "How an
 	// issue closes"; server.md, "What can still undo a correction").
 	if closesUnsaved {
-		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
+		_, _ = fmt.Fprintln(out, "reporter: the state could not be saved before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them")
 	} else if err := syncDir(*statePath); err != nil {
 		failures = append(failures, err)
-		if closesDue(senders, forgotten, superseded, seen, repeats) {
-			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed at this firing; a later firing closes them")
+		if saveBeforeClose {
+			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk before the issues were closed, so no forgotten issue closed, nor any Flex, summary-notice or acknowledged issue, at this firing; a later firing closes them")
 		} else {
 			_, _ = fmt.Fprintln(out, "reporter: the state folder could not be flushed to disk at the end of the firing")
 		}
-	} else if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
-		failures = append(failures, err)
+	} else {
+		// An issue keeps its first closing comment. Acknowledgements take
+		// precedence over forgotten alerts ("How an issue closes").
+		if err := closeAcknowledged(senders, alerts, seen); err != nil {
+			failures = append(failures, err)
+		}
+		if err := closeForgotten(senders, forgotten, superseded, closingLine, seen, sent, repeats); err != nil {
+			failures = append(failures, err)
+		}
+		failures = append(failures, closes.close(senders, seen, sent, repeats)...)
 	}
 	if err := record(); err != nil {
 		failures = append(failures, err)
@@ -993,15 +1008,12 @@ const summaryNoChannelPrefix = "summary-no-channel:"
 // balance, and is shown in the unit's output (out, or the stdout echo when
 // named) while no channel has it yet. A server of the owner's own that takes
 // the summary clears the notice, so it returns if the server is later left
-// out or set aside: it is resolved on each working channel that took it and
-// can close it, since an incident acknowledged on the phone takes no further
-// triggers under its key, and forgotten channel by channel, keeping the
-// record of such a channel set aside or whose resolve failed so the resolve
-// is sent in a later run (ADR 0019, "Alerting"; resolveAndForget).
-func saySummaryRoute(senders []sender, setAside []channelFault, account string, out io.Writer, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, record func() error) error {
+// out or set aside. The GitHub delivery stays on record until the close
+// after the save and flush (alerts-and-dashboard.md, "How an issue closes").
+func saySummaryRoute(senders []sender, setAside []channelFault, closes *issueCloses, account string, out io.Writer, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, record func() error) error {
 	for _, s := range senders {
 		if t, ok := s.(summaryTaker); ok && t.takesSummary() {
-			return clearSummaryNotice(senders, setAside, seen, sent, repeats, at)
+			return clearSummaryNotice(senders, setAside, closes, seen, sent, repeats, at)
 		}
 	}
 	a := report.Alert{
@@ -1011,18 +1023,28 @@ func saySummaryRoute(senders []sender, setAside []channelFault, account string, 
 			"never to Pushover or the public ntfy.sh relay, and no such server is named, or the one named is set aside (the channel alert says why). " +
 			"Set one up: docs/manual/server.md, \"Your own ntfy server\"; until then read the summary on the dashboard. This is said once.",
 	}
-	echoed := slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return echo })
-	if !echoed && !deliveredAnywhere(seen, a.Key) {
+	// A GitHub delivery held only for its close told no one of this notice.
+	held := heldClose(a.Key, seen)
+	told := maps.Clone(seen)
+	delete(told, channelKey(heldCloseChannel, a.Key))
+	if held {
+		delete(told, channelKey(issuesChannel, a.Key))
+	}
+	channels, heldErr := skipHeldClose(senders, a.Key, held)
+	// The echo shows an alert only beside a channel that reaches someone.
+	echo := func(s sender) bool { _, ok := s.(echoOnly); return ok }
+	echoed := slices.ContainsFunc(channels, echo) && slices.ContainsFunc(channels, func(s sender) bool { return !echo(s) })
+	if !echoed && !deliveredAnywhere(told, a.Key) {
 		_, _ = fmt.Fprintln(out, "reporter: "+a.Body)
 	}
 	// No paging policy: this is a routine notice said once, not an incident
 	// with an escalation clock (alerts-and-dashboard.md, "The delivery rules").
-	return deliver(senders, a, seen, sent, repeats, at, every, record, nil)
+	return errors.Join(deliver(channels, a, seen, sent, repeats, at, every, record, nil), heldErr)
 }
 
 // clearSummaryNotice resolves and forgets every notice that the daily
 // summary had no channel, channel by channel (see saySummaryRoute).
-func clearSummaryNotice(senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
+func clearSummaryNotice(senders []sender, setAside []channelFault, closes *issueCloses, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
 	keys := map[string]bool{}
 	for k := range seen {
 		if _, key, ok := strings.Cut(k, "|"); ok && strings.HasPrefix(key, summaryNoChannelPrefix) {
@@ -1031,7 +1053,7 @@ func clearSummaryNotice(senders []sender, setAside []channelFault, seen map[stri
 	}
 	var failures []error
 	for key := range keys {
-		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
+		if err := closes.forget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 			failures = append(failures, err)
 		}
 	}

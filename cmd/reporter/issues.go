@@ -568,9 +568,130 @@ func fitIssueText(text, evidence, tail string) string {
 	return cut + issueCutNote + tail
 }
 
+// issueCloses lists this firing's Flex and summary notices to close after
+// every page and the account save and flush (alerts-and-dashboard.md,
+// "How an issue closes"). The GitHub delivery itself survives a stop.
+type issueCloses struct {
+	keys []string
+}
+
+// heldCloseChannel names the record, in seen, that the GitHub delivery of
+// an alert is an ended incident's, kept only for its close. It is no
+// delivery: it lives exactly as long as that GitHub delivery, set by forget
+// and dropped with the delivery by close (alerts-and-dashboard.md, "How an
+// issue closes").
+const heldCloseChannel = "held-close"
+
+// forget cancels receipts and forgets phone deliveries and the observed
+// clock now so a recurrence pages afresh. The GitHub delivery is kept until
+// a firing with a GitHub channel closes its issue, even while that channel
+// is set aside or left out, and is marked held for that close; a recurrence
+// before then fails on GitHub (skipHeldClose).
+func (c *issueCloses) forget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time) error {
+	paging, trackers := splitTrackers(senders)
+	failed, err := resolveAll(paging, key, seen, at)
+	keep := awaitingResolve(setAside)
+	for _, name := range failed {
+		keep[name] = true
+	}
+	if seen[channelKey(issuesChannel, key)] {
+		keep[issuesChannel] = true
+		if hasIssuesSender(trackers) {
+			c.keys = append(c.keys, key)
+		}
+	}
+	forgetAlert(key, keep, seen, sent, repeats)
+	if seen[channelKey(issuesChannel, key)] {
+		seen[channelKey(heldCloseChannel, key)] = true
+	}
+	return err
+}
+
+// heldCloseFailure begins the GitHub failure of an alert that fires again
+// while the GitHub delivery of its earlier incident is held for its close.
+const heldCloseFailure = "fired again while the close of its earlier GitHub issue is held until a firing's state is saved"
+
+// heldClose reports whether the GitHub delivery of key is an earlier
+// incident's, kept by forget only for its close: the delivery is on record
+// and forget marked it held (heldCloseChannel). No clock is consulted, so a
+// clock step or a missing delivery time cannot move a delivery in or out of
+// the hold. A state saved before the mark existed holds only the Flex
+// closes markKeptFlexClose finds; a summary notice it saved is the open
+// notice's own (alerts-and-dashboard.md, "How an issue closes"; ADR 0019,
+// "Alerting").
+func heldClose(key string, seen map[string]bool) bool {
+	return seen[channelKey(issuesChannel, key)] && seen[channelKey(heldCloseChannel, key)]
+}
+
+// markKeptFlexClose marks held a Flex alert's GitHub delivery that has
+// neither the held-close mark nor an observed clock, called before the
+// firing sets that clock. Every build sets a Flex alert's observed clock
+// when it is first sent and drops it only when the alert ends, so such a
+// delivery is an ended incident's that an earlier build kept for its close
+// when GitHub was set aside or the close failed. Marking it fails the
+// recurrence closed on GitHub while every other channel is still sent the
+// alert (alerts-and-dashboard.md, "How an issue closes"; ADR 0019,
+// "Alerting": a page is never withheld).
+func markKeptFlexClose(key string, seen map[string]bool, sent map[string]time.Time) {
+	if seen[channelKey(issuesChannel, key)] && sent[channelKey("observed", key)].IsZero() {
+		seen[channelKey(heldCloseChannel, key)] = true
+	}
+}
+
+// skipHeldClose is senders without the GitHub channel, and that channel's
+// failure, when the alert keyed key fires while its earlier incident's
+// GitHub close is held (heldClose). The firing fails on GitHub instead of
+// counting the held record as this incident's delivery, every other channel
+// is still sent the alert, and the record is left for its close (ADR 0019,
+// "Alerting": a page is never withheld; alerts-and-dashboard.md, "How an
+// issue closes").
+func skipHeldClose(senders []sender, key string, held bool) ([]sender, error) {
+	if !held || !hasIssuesSender(senders) {
+		return senders, nil
+	}
+	rest := slices.DeleteFunc(slices.Clone(senders), func(s sender) bool { _, ok := s.(*issuesSender); return ok })
+	return rest, fmt.Errorf("%s: %s %s; this incident is not on GitHub until that close is saved", issuesChannel, key, heldCloseFailure)
+}
+
+// close drops only successful GitHub deliveries. A failed close is tried
+// again when the step next finds the alert over ("How an issue closes").
+func (c *issueCloses) close(senders []sender, seen map[string]bool, sent map[string]time.Time, repeats map[string]int) []error {
+	var failures []error
+	for _, s := range senders {
+		r, ok := s.(*issuesSender)
+		if !ok {
+			continue
+		}
+		for _, key := range c.keys {
+			if err := r.resolve(key); err != nil {
+				failures = append(failures, fmt.Errorf("%s: resolve %s: %w", s.name(), key, err))
+				continue
+			}
+			k := channelKey(issuesChannel, key)
+			delete(seen, k)
+			delete(sent, k)
+			delete(repeats, k)
+			delete(seen, channelKey(heldCloseChannel, key))
+		}
+	}
+	return failures
+}
+
+func hasIssuesSender(senders []sender) bool {
+	return slices.ContainsFunc(senders, func(s sender) bool { _, ok := s.(*issuesSender); return ok })
+}
+
 // resolvedKey is the state-file key recording that a channel has closed the
 // issue of an acknowledged alert, so the close is made once.
 func resolvedKey(key string) string { return "resolved:" + key }
+
+// acknowledgedCloseDue selects the same deliveries for the pre-close save
+// and the close (alerts-and-dashboard.md, "How an issue closes").
+func acknowledgedCloseDue(a report.Alert, seen map[string]bool) bool {
+	information := a.Attention() == report.ForInformation && a.Standing
+	over := a.Acknowledged && (a.Repeat || information) || a.Ended && information
+	return over && seen[channelKey(issuesChannel, a.Key)] && !seen[channelKey(issuesChannel, resolvedKey(a.Key))]
+}
 
 // closeAcknowledged closes, on every channel that can close what it opened,
 // the issue of each repeating alert the owner has acknowledged (ADR 0019,
@@ -583,14 +704,12 @@ func resolvedKey(key string) string { return "resolved:" + key }
 func closeAcknowledged(senders []sender, alerts []report.Alert, seen map[string]bool) error {
 	var failures []error
 	for _, a := range alerts {
-		information := a.Attention() == report.ForInformation && a.Standing
-		over := a.Acknowledged && (a.Repeat || information) || a.Ended && information
-		if !over {
+		if !acknowledgedCloseDue(a, seen) {
 			continue
 		}
 		for _, s := range senders {
 			r, ok := s.(*issuesSender)
-			if !ok || !seen[channelKey(s.name(), a.Key)] || seen[channelKey(s.name(), resolvedKey(a.Key))] {
+			if !ok {
 				continue
 			}
 			if err := r.resolve(a.Key); err != nil {
@@ -622,7 +741,7 @@ func forgottenIssues(prefixes, exact []string, seen map[string]bool) map[string]
 // log names held-back closes only when there are some
 // (alerts-and-dashboard.md, "How an issue closes").
 func closesDue(senders []sender, prefixes, exact []string, seen map[string]bool, repeats map[string]int) bool {
-	if !slices.ContainsFunc(senders, func(s sender) bool { _, ok := s.(*issuesSender); return ok }) {
+	if !hasIssuesSender(senders) {
 		return false
 	}
 	due, _ := closeWork(prefixes, exact, seen, repeats)
@@ -720,7 +839,7 @@ func closeForgotten(senders []sender, prefixes, exact []string, line func(string
 		}
 		for _, key := range slices.Sorted(maps.Keys(due)) {
 			drop := func() {
-				for _, k := range []string{channelKey(s.name(), key), channelKey(s.name(), resolvedKey(key)), closeTriesKey(key)} {
+				for _, k := range []string{channelKey(s.name(), key), channelKey(s.name(), resolvedKey(key)), channelKey(heldCloseChannel, key), closeTriesKey(key)} {
 					delete(seen, k)
 					delete(sent, k)
 					delete(repeats, k)

@@ -74,23 +74,25 @@ def unsafe_make_scope(scope):
     return not isinstance(env, dict) or "MAKEFLAGS" in env
 
 
-# The full set's condition: a job that holds it runs on a push and on a pull request that is not a draft, and is
-# skipped on a draft, which cannot merge. `go` fails unless such a job succeeded wherever it ran, so its checks
-# count as run; any other job condition counts as none (docs/development.md, "What CI runs").
-FULL_SET = "${{ github.event_name == 'push' || github.event.pull_request.draft != true }}"
-# Matrix summaries still run when a shard failed or was cancelled.
-FULL_SET_SUMMARY = "${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}"
-# The jobs a draft skips, and the jobs it runs (docs/development.md, "What CI runs").
+# The rule-surface job is skipped on main. A status function keeps that skip from
+# skipping its dependents too (docs/development.md, "What CI runs").
+FULL_SET = ("${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true"
+            " && needs.rule-surface-append-only.outputs.docs_only != 'true') }}")
+FULL_SET_SUMMARY = FULL_SET.replace("cancelled() == false", "always()")
+READY = "${{ cancelled() == false && (github.event_name == 'push' || github.event.pull_request.draft != true) }}"
+READY_SUMMARY = READY.replace("cancelled() == false", "always()")
+DEPLOY_JOBS = {"deploy-amd64-shard": READY, "deploy-amd64": READY_SUMMARY}
+# The independent amd64 runner uploads rest.out on every ready run.
+REST_UPLOAD = "${{ github.event_name == 'push' || github.event.pull_request.draft != true }}"
 FULL_SET_JOBS = {"go-arm64": FULL_SET, "go-arm64-engine-shard": FULL_SET, "go-arm64-engine": FULL_SET_SUMMARY,
-                 "marketdata-amd64": FULL_SET, "deploy-amd64-shard": FULL_SET,
-                 "deploy-amd64": FULL_SET_SUMMARY, "go-amd64-engine-shard": FULL_SET,
+                 "marketdata-amd64": FULL_SET, "go-amd64-engine-shard": FULL_SET,
                  "go-amd64-coverage": FULL_SET_SUMMARY}
 LIGHT_SET_JOBS = {"go-amd64": None, "workflow-and-shell-lint": None,
                   "rule-surface-append-only": "${{ github.event_name == 'pull_request' }}"}
 # The most jobs a draft's run may start, `go` included (docs/development.md, "What CI runs").
 DRAFT_JOB_LIMIT = 5
 # A job's concurrency setting: one group per job and pull request, a reopened run's and a run on main's their
-# own; a push that replaces the head, or marking the pull request ready, cancels the unfinished job.
+# own. A push or marking the pull request ready cancels only jobs both runs start in the same group.
 CANCEL = "${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}"
 GROUP = "${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}"
 
@@ -125,16 +127,18 @@ def targets_run(job):
 
 # The only keys a shard's job may hold, and its test step whole: a key spelled any other way, a condition among
 # them, is then refused without having to be recognised.
-SHARD_JOB_KEYS = ["name", "if", "strategy", "concurrency", "runs-on", "steps"]
+SHARD_JOB_KEYS = ["name", "needs", "if", "strategy", "concurrency", "runs-on", "steps"]
 # A deploy shard also carries its timeout (docs/development.md, "Deploy shards").
-DEPLOY_SHARD_JOB_KEYS = ["name", "if", "strategy", "concurrency", "runs-on", "timeout-minutes", "steps"]
+DEPLOY_SHARD_JOB_KEYS = ["name", "needs", "if", "strategy", "concurrency", "runs-on", "timeout-minutes", "steps"]
 SHARD_TEST_STEP = """      - name: Run the deploy tests
         run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}"""
 
 DEPLOY_GATE = """    concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event.action == 'synchronize' || github.event.action == 'ready_for_review' }}
-    needs: deploy-amd64-shard
+    needs:
+      - deploy-amd64-shard
+      - rule-surface-append-only
     if: ${{ always() && (github.event_name == 'push' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-latest
     permissions:
@@ -169,12 +173,12 @@ def deploy_targets(found):
     if gate != expected_deploy_gate():
         return set()
     if (list(job) != DEPLOY_SHARD_JOB_KEYS or job["name"] != "deploy-amd64-shard (${{ matrix.shard }})"
-            or job["if"] != FULL_SET or job["timeout-minutes"] != "25"):
+            or job["if"] != READY or job["timeout-minutes"] != "25"):
         return set()
     if job["strategy"] != {"fail-fast": "false", "matrix": {"shard": list(SHARD_IDS)}}:
         return set()
     test = jobs("jobs:\n  shard:\n    steps:\n" + SHARD_TEST_STEP)["shard"]["steps"][0]
-    if test not in make_steps(job):
+    if test not in make_steps(job, READY):
         return set()
     return set(SHARDS)
 
@@ -196,7 +200,7 @@ def engine_coverage(found):
     if (list(shard) != SHARD_JOB_KEYS or shard["name"] != "go-amd64-engine-shard (${{ matrix.shard }})"
             or shard["if"] != FULL_SET or shard["runs-on"] != "ubuntu-24.04"
             or shard["strategy"] != {"fail-fast": "false", "matrix": {"shard": ["1", "2", "3", "4", "5"]}}
-            or gate.get("needs") != ["go-amd64", "go-amd64-engine-shard"]):
+            or gate.get("needs") != ["go-amd64", "go-amd64-engine-shard", "rule-surface-append-only"]):
         return False
     test = "./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}"
     if [step.get("run") for step in make_steps(shard)] != ["./scripts/go-mod-download.sh", test]:
@@ -205,7 +209,7 @@ def engine_coverage(found):
     engine = "engine-${{ matrix.shard }}"
     upload = {"if-no-files-found": "error", "retention-days": "1"}
     if not artifact_step(found["go-amd64"]["steps"][-1], "upload",
-                         {**upload, "name": prefix + "rest", "path": "rest.out"}, FULL_SET):
+                         {**upload, "name": prefix + "rest", "path": "rest.out"}, REST_UPLOAD):
         return False
     if not artifact_step(shard["steps"][-1], "upload",
                          {**upload, "name": prefix + engine, "path": f"{engine}.out\n{engine}.json\n"}):
@@ -354,6 +358,7 @@ GATE = """    name: ${{{{ github.event.pull_request.draft && 'go (draft)' || 'go
 {env}
           EVENT_NAME: ${{{{ github.event_name }}}}
           DRAFT: ${{{{ github.event.pull_request.draft }}}}
+          DOCS_ONLY: ${{{{ needs.rule-surface-append-only.outputs.docs_only }}}}
         run: |
           set -eu
 {tests}
@@ -363,8 +368,13 @@ GATE = """    name: ${{{{ github.event.pull_request.draft && 'go (draft)' || 'go
             test "${on_pull_requests}" = skipped
           fi
           if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then
+            test "$DEPLOY_RESULT" = skipped
+          else
+            test "$DEPLOY_RESULT" = success
+          fi
+          if test "$EVENT_NAME" = pull_request && {{ test "$DRAFT" = true || test "$DOCS_ONLY" = true; }}; then
 {skipped}
-            echo "Full set skipped, draft: it runs when the pull request is marked ready for review."
+            echo "Full set skipped for a draft or docs-only pull request."
           else
 {succeeded}
           fi"""
@@ -399,10 +409,11 @@ def expected_check_text():
 # workflows and actions", "Operators").
 EXPRESSION_TOKEN = re.compile(r"\s+|github\.event_name|github\.event\.action|github\.event\.pull_request\.draft"
                               r"|github\.event\.pull_request\.number|github\.run_id|github\.ref|matrix\.shard"
-                              r"|always\(\)|true|false|'[a-z_ ()]*'|==|!=|&&|\|\||\(|\)")
+                              r"|needs\.rule-surface-append-only\.outputs\.docs_only|cancelled\(\)|always\(\)|true|false|'[a-z_ ()]*'|==|!=|&&|\|\||\(|\)")
 PYTHON_SPELLING = {"github.event_name": "event_name", "github.event.action": "action",
                    "github.event.pull_request.draft": "draft", "github.event.pull_request.number": "number",
                    "github.run_id": "run_id", "github.ref": "ref", "matrix.shard": "shard", "always()": "True",
+                   "needs.rule-surface-append-only.outputs.docs_only": "docs_only", "cancelled()": "false_",
                    "true": "true_", "false": "false_",
                    "&&": "and", "||": "or"}
 
@@ -463,7 +474,7 @@ def push_event(run_id=1):
 
 def pull_request_event(action, draft, run_id=1, number=7):
     return {"event_name": "pull_request", "action": action, "draft": draft, "number": number, "run_id": run_id,
-            "ref": f"refs/pull/{number}/merge"}
+            "docs_only": "false", "ref": f"refs/pull/{number}/merge"}
 
 
 def runs(job, event):
@@ -511,6 +522,177 @@ def adapter_suites(makefile):
     return found
 
 
+def raw_change(path, status=b"M", old=b"100644", new=b"100644"):
+    """One git diff --raw --no-abbrev -z record (docs/development.md, "What CI runs")."""
+    before = (b"0" if old == b"000000" else b"a") * 40
+    after = (b"0" if new == b"000000" else b"b") * 40
+    return b":" + b" ".join((old, new, before, after, status)) + b"\0" + path + b"\0"
+
+
+class ChangedPathsTest(unittest.TestCase):
+    """Check the step output against a NUL-delimited Git diff (docs/development.md, "What CI runs")."""
+
+    def check_output(self, expected, paths, event="pull_request", status=0, warning=""):
+        base, head = "a" * 40, "b" * 40
+        with tempfile.TemporaryDirectory() as folder:
+            git = Path(folder, "git")
+            git.write_text("""#!/bin/sh
+echo "$@" > args
+cat paths
+printf '%s' "$WARNING" >&2
+exit "$STATUS"
+""")
+            git.chmod(0o755)
+            Path(folder, "paths").write_bytes(paths)
+            env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"],
+                       GITHUB_EVENT_NAME=event, BASE_SHA=base, HEAD_SHA=head,
+                       STATUS=str(status), WARNING=warning)
+            run = subprocess.run([sys.executable, ROOT / "scripts/ci-jobs/changed_paths.py"],
+                                 cwd=folder, env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout, f"docs_only={expected}\n")
+            if event == "pull_request":
+                self.assertEqual(Path(folder, "args").read_text().strip(),
+                                 f"diff --no-renames --raw --no-abbrev -z {base}...{head} --")
+
+    def test_documentation_paths(self):
+        paths = (b"docs/manual/chart.svg", b"docs/a.png", b"docs/b.jpg", b"some/notes.md", b"README", b"sub/README.md")
+        self.check_output("true", b"".join(raw_change(path) for path in paths))
+
+    def test_only_regular_non_executable_files_on_each_side_qualify(self):
+        for mode in (b"100755", b"120000", b"160000"):
+            for status, old, new in ((b"A", b"000000", mode), (b"D", mode, b"000000"),
+                                     (b"M", mode, mode), (b"M", mode, b"100644"), (b"M", b"100644", mode)):
+                with self.subTest(status=status, old=old, new=new):
+                    self.check_output("false", raw_change(b"README.md", status, old, new))
+
+    def test_program_inputs_and_readme_prefixes_require_the_full_set(self):
+        for path in (b"cmd/triage/prompt.md", b"internal/pkg/spec.md", b"adapter/ibkr/README.md",
+                     b"cmd/engine/README_arm64.s", b"README_arm64.s", b"sub/README.txt",
+                     b"sub/README_extra.md", b"docs/README_old.md"):
+            with self.subTest(path=path):
+                self.check_output("false", raw_change(path))
+
+    def test_engine_templates_and_executed_manual_commands_require_the_full_set(self):
+        # Engine tests read every matching template, and adapter tests run the
+        # manual's commands (docs/development.md, "What CI runs").
+        for path in (b"deploy/etc/engines/boost.config.md", b"deploy/etc/engines/example.config/README",
+                     b"deploy/etc/engines/notes.md", b"docs/manual/ibkr-adapter.md"):
+            with self.subTest(path=path):
+                self.check_output("false", raw_change(path))
+        reader = (ROOT / "adapter/ibkr/tests/test_order_id_mark.py").read_text(encoding="utf-8")
+        self.assertIn("ibkr-adapter.md", reader)
+
+    def test_embed_directives_stay_in_trees_excluded_from_documentation(self):
+        # Go embed patterns can select any descendant of their package directory
+        # (docs/development.md, "What CI runs"). Check all build tags and test files.
+        import changed_paths
+        sources = subprocess.check_output(["git", "grep", "-lz", "//go:embed", "--", "*.go"], cwd=ROOT)
+        for source in sources.rstrip(b"\0").split(b"\0"):
+            with self.subTest(source=source):
+                self.assertTrue(source.startswith(changed_paths.PROGRAM_TREES))
+
+    def test_testdata_and_non_prose_under_docs_require_the_full_set(self):
+        for path in (b"testdata/golden.md", b"docs/testdata/image.svg", b"some/testdata/README",
+                     b"docs/a.json", b"docs/a.yaml", b"docs/a.csv", b"docs/script", b"docs/README"):
+            with self.subTest(path=path):
+                self.check_output("false", raw_change(path))
+
+    def engine_doc_paths(self, filename, text):
+        """Pin standalone quoted paths and inline references (docs/development.md, "What CI runs")."""
+        literal = re.compile(r'["`](?:(?:\.\.?|<root>)/)*(docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
+        names = set(literal.findall(text))
+        # writeDeclarations builds a temporary ADR tree, including deliberately
+        # invalid references (cmd/engine/shadow_test.go, TestADeclarationMustCiteAnExistingSection).
+        for args in re.findall(r'filepath\.Join\(([^()]*)\)', text):
+            parts = [part.strip().strip('"`') for part in args.rstrip().rstrip(",").split(",")]
+            if filename == "shadow_test.go" and parts == ["repo", "docs", "adr"]:
+                continue
+            if "docs" in parts:
+                names.add("/".join(parts[parts.index("docs"):]))
+        if filename == "shadow_test.go":
+            names.difference_update({"docs/adr/0026-test.md", "docs/adr/0099-absent.md",
+                                     "docs/adr/../adr/0026-test.md"})
+        references = set()
+        for name in names:
+            paths = [ROOT / name] if name.startswith("docs/") else (ROOT / "docs").rglob(name)
+            files = [path for path in paths if path.is_file()]
+            self.assertTrue(files, f"{filename}: unresolved documentation path {name!r}")
+            references.update(path.relative_to(ROOT).as_posix().encode() for path in files)
+        return references
+
+    def test_engine_doc_paths_include_relative_and_joined_paths_but_not_message_text(self):
+        for text in ('"../../docs/manual/engine.md"', '`../../docs/manual/engine.md`',
+                     '"<root>/docs/manual/engine.md"', 'filepath.Join("..", "..", "docs", "manual", "engine.md")',
+                     'filepath.Join(root, "docs", "manual", "engine.md")', '"engine.md#heading"'):
+            with self.subTest(text=text):
+                self.assertEqual(self.engine_doc_paths("example.go", text), {b"docs/manual/engine.md"})
+        self.assertEqual(self.engine_doc_paths("example.go", '"See docs/manual/restart.md"'), set())
+
+    def test_unresolved_engine_doc_paths_fail_the_inventory(self):
+        for text in ('"docs/manual/missing.md"', '"docs/manual/missing chapter.md"',
+                     '"docs/manual/%s.md"', '"docs/adr/*.md"', '"docs/manual"',
+                     '"missing.md#heading"', 'filepath.Join("..", "docs", "manual", "missing.md")'):
+            with self.subTest(text=text), self.assertRaises(AssertionError):
+                self.engine_doc_paths("example.go", text)
+        with self.assertRaises(AssertionError):
+            self.engine_doc_paths("shadow_test.go", '"docs/adr"')
+
+    def test_every_recorded_shadow_reference_requires_the_full_set(self):
+        import changed_paths
+        engine = ROOT / "cmd/engine"
+        fixtures = engine / "testdata"
+        files = list((fixtures / "shadow-replay-declared").glob("*.json"))
+        self.assertTrue(files)
+        expected = fixtures / "shadow-replay/expected.json"
+        if expected.exists():
+            files.append(expected)
+        references = {entry["reference"].split("#", 1)[0].encode()
+                      for file in files for entry in json.loads(file.read_text())["declarations"]}
+        self.assertTrue(references)
+        for source in engine.glob("*.go"):
+            references.update(self.engine_doc_paths(source.name, source.read_text()))
+        for path in references:
+            with self.subTest(path=path):
+                self.assertIn(path, changed_paths.SHADOW_REFERENCES)
+                self.check_output("false", raw_change(path))
+
+    def test_skipped_job_outputs_require_the_full_set_at_the_root(self):
+        for name in (b"arm64-manifests", b"engine-1.json", b"engine-1.out", b"engine-other.json",
+                     b"engine-a\nb.out", b"coverage.out", b"coverage.txt"):
+            with self.subTest(name=name):
+                path = name + b"/README.md"
+                self.check_output("false", raw_change(path))
+                self.check_output("true", raw_change(b"examples/" + path))
+
+    def test_any_code_or_workflow_requires_the_full_set(self):
+        for path in (b"main.go", b"tools/a.py", b"run.sh", b"Makefile", b"go.mod",
+                     b".github/workflows/ci.yml", b"docs-old/file", b"README-folder/file",
+                     b"docs/example.go", b"README.sh", b"unknown"):
+            with self.subTest(path=path):
+                self.check_output("false", raw_change(b"CHANGELOG.md") + raw_change(path))
+
+    def test_push_and_unknown_events_always_run_everything(self):
+        for event in ("push", ""):
+            self.check_output("false", raw_change(b"README.md"), event=event)
+
+    def test_missing_or_ambiguous_diff_requires_the_full_set(self):
+        record = raw_change(b"README.md")
+        for data in (b"", b"\0", b"README.md\0", record[:-1], record + b"\0", raw_change(b""),
+                     record + b"bad\0docs/a.md\0", raw_change(b"a.md", b"R100"), raw_change(b"a.md", b"T"),
+                     raw_change(b"a.md", b"A"), raw_change(b"a.md", b"D"), raw_change(b"a.md", old=b"000000"),
+                     record.replace(b"a" * 40, b"0" * 40), record.replace(b"b" * 40, b"xyz")):
+            with self.subTest(data=data):
+                self.check_output("false", data)
+        self.check_output("false", record, status=1)
+        self.check_output("false", record, warning="multiple merge bases")
+
+    def test_rename_checks_both_paths_even_with_newlines(self):
+        added = raw_change(b"docs/new\nname.md", b"A", old=b"000000")
+        self.check_output("false", raw_change(b"src/old\nname.py", b"D", new=b"000000") + added)
+        self.check_output("true", raw_change(b"old.md", b"D", new=b"000000") + added)
+
+
 class CIJobsTest(unittest.TestCase):
     def setUp(self):
         self.makefile = (ROOT / "Makefile").read_text()
@@ -539,7 +721,7 @@ class CIJobsTest(unittest.TestCase):
         self.assertTrue({"go-amd64-engine-shard", "go-amd64-coverage"} <= set(dependencies(found)))
         for old in ("      - go-amd64-engine-shard\n", "      - go-amd64-coverage\n",
                     "        shard: [1, 2, 3, 4, 5]", " SHARD=${{ matrix.shard }}",
-                    "    needs: [go-amd64, go-amd64-engine-shard]",
+                    "    needs: [go-amd64, go-amd64-engine-shard, rule-surface-append-only]",
                     "          SHARDS_RESULT: ${{ needs.go-amd64-engine-shard.result }}",
                     "python3 scripts/ci-jobs/check_shards.py engine",
                     "        run: ./scripts/isolated-tmp/run.sh make coverage-merge"):
@@ -590,6 +772,7 @@ class CIJobsTest(unittest.TestCase):
         self.assertIn("go-arm64-engine", dependencies(found))
         gate = found["go-arm64-engine"]
         expected = (DEPLOY_GATE.replace("deploy-amd64", "go-arm64-engine")
+                    .replace(READY_SUMMARY, FULL_SET_SUMMARY)
                     .replace("deploy-jobs.json", "engine-jobs.json")
                     .replace("Require every deploy shard", "Require every engine shard")
                     .replace("check_shards.py deploy", "check_shards.py arm64-engine"))
@@ -697,10 +880,10 @@ class CIJobsTest(unittest.TestCase):
         step = "      - name: Require every gating job\n"
         first, deploy = '          test "$AMD64_RESULT" = success\n', '            test "$DEPLOY_RESULT" = success\n'
         rule = '            test "$RULE_SURFACE_RESULT" = success\n'
-        draft = '          if test "$EVENT_NAME" = pull_request && test "$DRAFT" = true; then\n'
+        draft = '          if test "$EVENT_NAME" = pull_request && { test "$DRAFT" = true || test "$DOCS_ONLY" = true; }; then\n'
         skipped = '            test "$ARM64_RESULT" = skipped\n'
         name = "    name: ${{ github.event.pull_request.draft && 'go (draft)' || 'go' }}\n"
-        runs_on = "      - rule-surface-append-only\n"
+        runs_on = "    runs-on: ubuntu-latest\n    steps:\n" + step
         for old, new in (("    if: always()\n    needs:", "    needs:"),
                          ("          set -eu\n" + first, first),
                          (deploy, ""),
@@ -708,7 +891,7 @@ class CIJobsTest(unittest.TestCase):
                          (rule, "            true\n"),
                          (step, step + "        continue-on-error: true\n"),
                          (step, step + "        if: false\n"),
-                         (runs_on, runs_on + "    continue-on-error: true\n"),
+                         (runs_on, "    continue-on-error: true\n" + runs_on),
                          (first, "          exit 0\n" + first),
                          (first, "          set +e\n" + first),
                          (first, "          if false; then\n" + first + "          fi\n"),
@@ -726,7 +909,7 @@ class CIJobsTest(unittest.TestCase):
         self.assertEqual(set(found) - {"go", *INDIRECT}, set(dependencies(found)))
         for matrix, summary in INDIRECT.items():
             self.assertIn(summary, dependencies(found))
-            self.assertEqual(found[summary]["needs"], matrix)
+            self.assertEqual(found[summary]["needs"], [matrix, ON_PULL_REQUESTS])
 
     def test_new_jobs_cannot_escape_go_needs(self):
         for heading in ("extra_check:", "extra-check: # also required"):
@@ -806,7 +989,7 @@ class CIJobsTest(unittest.TestCase):
                          (matrix, matrix + "\n        exclude: [{shard: 1}]"),
                          (matrix, matrix + "\n\n        exclude: [{shard: 7}]"),
                          (matrix, matrix + "\n\n        include: [{shard: 8}]"),
-                         ("    needs: deploy-amd64-shard", "    needs: go-amd64"),
+                         ("      - deploy-amd64-shard\n", "      - go-amd64\n"),
                          ("SHARDS_RESULT: ${{ needs.deploy-amd64-shard.result }}", "SHARDS_RESULT: success")):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, old, new)), set(SHARDS))
@@ -948,8 +1131,8 @@ class CIJobsTest(unittest.TestCase):
         step = "      - name: Run the deploy tests\n"
         run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test-${{ matrix.shard }}\n"
         named = ("    name: deploy-amd64-shard (${{ matrix.shard }})\n"
-                 "    # Full set: skipped on a draft (see the note above the jobs).\n")
-        condition = named + "    if: " + FULL_SET + "\n"
+                 "    needs: rule-surface-append-only\n")
+        condition = named + "    if: " + READY + "\n"
         for old, new in ((run, '        "if": matrix.shard != 2\n' + run),
                          (run, "        'if': matrix.shard != 2\n" + run),
                          (run, "        if : matrix.shard != 2\n" + run),
@@ -1034,7 +1217,7 @@ class CIJobsTest(unittest.TestCase):
             self.workflow, "\nenv:\n", "\nenv:\n  NOTE: _te*/set_e*\n"))))
 
     def test_pull_requests_run_on_the_events_that_change_what_can_merge(self):
-        # Marking a draft ready starts the full set; no other event (an edited title) starts a run that could
+        # Marking a draft ready starts a new run; no other event (an edited title) starts a run that could
         # cancel one (docs/development.md, "What CI runs").
         document = load_workflow(self.workflow, plain_keys=False)
         self.assertEqual(document["on"]["pull_request"],
@@ -1045,9 +1228,10 @@ class CIJobsTest(unittest.TestCase):
         found = jobs(self.workflow)
         self.assertEqual({name: found[name].get("if") for name in FULL_SET_JOBS}, FULL_SET_JOBS)
         self.assertEqual({name: found[name].get("if") for name in LIGHT_SET_JOBS}, LIGHT_SET_JOBS)
-        self.assertEqual(set(found), {"go", *FULL_SET_JOBS, *LIGHT_SET_JOBS})
+        self.assertEqual({name: found[name].get("if") for name in DEPLOY_JOBS}, DEPLOY_JOBS)
+        self.assertEqual(set(found), {"go", *FULL_SET_JOBS, *DEPLOY_JOBS, *LIGHT_SET_JOBS})
         draft = pull_request_event("synchronize", True)
-        for name in FULL_SET_JOBS:
+        for name in (*FULL_SET_JOBS, *DEPLOY_JOBS):
             with self.subTest(job=name):
                 self.assertFalse(runs(found[name], draft))
                 self.assertTrue(runs(found[name], push_event()))
@@ -1073,6 +1257,76 @@ class CIJobsTest(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertEqual(started(found, pull_request_event(action, False)), everything)
 
+    def test_the_full_set_reads_the_event_diff_from_the_full_checkout(self):
+        found = jobs(self.workflow)
+        producer = found[ON_PULL_REQUESTS]
+        self.assertEqual(producer["outputs"], {"docs_only": "${{ steps.changed-paths.outputs.docs_only }}"})
+        self.assertEqual(producer["steps"][0]["with"]["fetch-depth"], "0")
+        self.assertEqual(producer["steps"][-1], {
+            "name": "Classify changed paths", "id": "changed-paths",
+            "env": {"BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+                    "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"},
+            "run": ('set -euo pipefail\n'
+                    'result=docs_only=false\n'
+                    'if [[ $BASE_SHA =~ ^[0-9a-f]{40}$ ]] && [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]; then\n'
+                    '  result=$(git show "$BASE_SHA:scripts/ci-jobs/changed_paths.py" | python3 -I -) || result=docs_only=false\n'
+                    'fi\n'
+                    'echo "$result" >> "$GITHUB_OUTPUT"\n')})
+        for name, condition in FULL_SET_JOBS.items():
+            with self.subTest(job=name):
+                if condition == FULL_SET:
+                    self.assertEqual(found[name]["needs"], ON_PULL_REQUESTS)
+                else:
+                    self.assertIn(ON_PULL_REQUESTS, found[name]["needs"])
+
+    def test_only_the_base_classifier_can_allow_a_skip(self):
+        step = next(step for step in jobs(self.workflow)[ON_PULL_REQUESTS]["steps"]
+                    if step.get("id") == "changed-paths")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder, "output")
+            git = Path(folder, "git")
+            git.write_text("""#!/bin/sh
+touch "$GITHUB_OUTPUT.called"
+test "$1" = show && test "$2" = "$BASE_SHA:scripts/ci-jobs/changed_paths.py" || exit 1
+echo 'print("docs_only=true")'
+exit "$STATUS"
+""")
+            git.chmod(0o755)
+            base, head = "a" * 40, "b" * 40
+            called = output.with_suffix(".called")
+            for first, last, status, expected in ((base, head, 0, "true"), (base, head, 1, "false"),
+                                                  ("", head, 0, "false"), (base, "", 0, "false"),
+                                                  (base.upper(), head, 0, "false"), (base, head[:-1], 0, "false")):
+                with self.subTest(base=first, head=last, status=status):
+                    output.write_text("")
+                    called.unlink(missing_ok=True)
+                    env = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"],
+                               GITHUB_OUTPUT=str(output), BASE_SHA=first, HEAD_SHA=last, STATUS=str(status))
+                    subprocess.run(["bash", "-e", "-c", step["run"]], cwd=ROOT, env=env, check=True)
+                    self.assertEqual(called.exists(), (first, last) == (base, head))
+                    self.assertEqual(output.read_text(), f"docs_only={expected}\n")
+
+    def test_docs_only_runs_keep_the_documentation_audits_on_amd64(self):
+        found = jobs(self.workflow)
+        docs = dict(pull_request_event("synchronize", False), docs_only="true")
+        selected = started(found, docs)
+        self.assertIn("go-amd64", selected)
+        self.assertNotIn("go-arm64", selected)
+        self.assertIn("check-main-ci", targets_run(found["go-amd64"]))
+        self.assertIn("rest-test", checks(self.makefile, "check-main-ci"))
+
+    def test_only_an_explicit_docs_only_output_allows_a_ready_skip(self):
+        found = jobs(self.workflow)
+        ready = pull_request_event("ready_for_review", False)
+        docs = dict(ready, docs_only="true")
+        deploy = [f"deploy-amd64-shard ({shard})" for shard in SHARD_IDS]
+        self.assertEqual(sorted(started(found, docs)), sorted(["go", *LIGHT_SET_JOBS, *deploy, "deploy-amd64"]))
+        self.assertEqual(started(found, dict(docs, draft=True)), started(found, pull_request_event("opened", True)))
+        self.assertEqual(interpolate(found["go"]["name"], docs), "go")
+        self.assertEqual(len(started(found, dict(push_event(), docs_only="true"))), 25)
+        for output in ("", "false", "unknown"):
+            self.assertEqual(len(started(found, dict(ready, docs_only=output))), 26)
+
     def test_the_required_check_is_named_go_only_where_it_can_merge(self):
         name = jobs(self.workflow)["go"]["name"]
         self.assertEqual(interpolate(name, push_event()), "go")
@@ -1084,7 +1338,7 @@ class CIJobsTest(unittest.TestCase):
 
     def gate_passes(self, event, results):
         step = required_check(self.workflow)["steps"][0]
-        env = dict(os.environ, EVENT_NAME=event["event_name"],
+        env = dict(os.environ, EVENT_NAME=event["event_name"], DOCS_ONLY=event.get("docs_only", ""),
                    DRAFT="" if event["draft"] is None else str(event["draft"]).lower())
         env.update({RESULTS[job]: result for job, result in results.items()})
         run = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step["run"]], capture_output=True,
@@ -1095,9 +1349,13 @@ class CIJobsTest(unittest.TestCase):
         outcomes = ("success", "failure", "cancelled", "skipped")
         ready = pull_request_event("synchronize", False)
         draft = pull_request_event("synchronize", True)
-        for event, label in ((push_event(), "push"), (ready, "ready"), (draft, "draft")):
-            if event is draft:
+        docs = dict(ready, docs_only="true")
+        for event, label in ((push_event(), "push"), (ready, "ready"), (draft, "draft"), (docs, "docs-only"),
+                             (dict(ready, docs_only=""), "missing output")):
+            if event is draft or event is docs:
                 good = {job: "skipped" if job in FULL_SET_JOBS else "success" for job in RESULTS}
+                if event is draft:
+                    good["deploy-amd64"] = "skipped"
             else:
                 good = dict.fromkeys(RESULTS, "success")
                 if event["event_name"] == "push":
@@ -1110,7 +1368,7 @@ class CIJobsTest(unittest.TestCase):
                         continue
                     with self.subTest(event=label, job=job, outcome=outcome):
                         self.assertFalse(self.gate_passes(event, dict(good, **{job: outcome})))
-        # Every full-set job skipped, as on a draft, still fails a pull request that is not one.
+        # A ready PR without a docs-only decision must pass the full set.
         skipped = {job: "skipped" if job in FULL_SET_JOBS else "success" for job in RESULTS}
         self.assertFalse(self.gate_passes(ready, skipped))
         self.assertFalse(self.gate_passes(dict(ready, draft=None), skipped))
@@ -1126,6 +1384,10 @@ class CIJobsTest(unittest.TestCase):
         every = {(name, shard) for name in gating
                  for shard in (found[name]["strategy"]["matrix"]["shard"] if "strategy" in found[name] else [None])}
         light = {job for job in every if job[0] in LIGHT_SET_JOBS}
+        with self.subTest(case="code to docs-only"):
+            code = pull_request_event("synchronize", False, run_id=1)
+            docs = dict(pull_request_event("synchronize", False, run_id=2), docs_only="true")
+            self.assertEqual(cancelled_by(found, code, docs), light | {job for job in every if job[0] in DEPLOY_JOBS})
         actions = ("opened", "synchronize", "reopened", "ready_for_review")
         for earlier in actions:
             for draft in (True, False):

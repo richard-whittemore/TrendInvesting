@@ -549,7 +549,7 @@ func TestStateCrashReplaySelections(t *testing.T) {
 			})
 			for _, stmt := range fn.Body.List {
 				if expr, ok := stmt.(*ast.ExprStmt); ok {
-					if call, ok := expr.X.(*ast.CallExpr); ok {
+					if call, ok := ast.Unparen(expr.X).(*ast.CallExpr); ok {
 						if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
 							direct[fn.Name.Name] = append(direct[fn.Name.Name], id.Name)
 						}

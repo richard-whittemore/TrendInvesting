@@ -174,6 +174,30 @@ func TestADividendAmountTokenMustBeRepresentable(t *testing.T) {
 	}
 }
 
+// TestDividendDecodersBoundTheAmount reads an exact 64-byte amount and
+// refuses one more trailing zero in both signed posting formats (ADR 0019,
+// "signed Flex dividend postings").
+func TestDividendDecodersBoundTheAmount(t *testing.T) {
+	atBound := "1." + strings.Repeat("0", 62)
+	overBound := atBound + "0"
+	const reason = "dividend amount exceeds 64 characters"
+
+	in := dividendEnvelope(strings.Replace(dividendJSON, "123.45", atBound, 1))
+	if p, n, err := event.DecodeDividendInput(in); err != nil || p.Amount != 1 || n != 0 {
+		t.Errorf("64-byte input: %+v, revision %d, %v", p, n, err)
+	}
+	refuseDividend(t, dividendEnvelope(strings.Replace(dividendJSON, "123.45", overBound, 1)), reason)
+
+	records := decodeDividends(t, strings.Replace(dividendLine, "100.0", atBound, 1)+"\n")
+	if len(records) != 1 || records[0].Row.CashAmount != 1 {
+		t.Errorf("64-byte file amount: %+v", records)
+	}
+	records, err := event.DecodeFlexDividends([]byte(dividendLine + "\n" + restatedDividend("1", overBound) + "\n"))
+	if records != nil || err == nil || !strings.Contains(err.Error(), reason) {
+		t.Errorf("65-byte file amount: got %+v, %v, want no records and %q", records, err, reason)
+	}
+}
+
 func TestTheDividendsFileRefusesAnInexactAmount(t *testing.T) {
 	for _, raw := range []string{"1e-400", "-1e-400", "1e-1000001", "1.0049999999999999", "9007199254740993"} {
 		records, err := event.DecodeFlexDividends([]byte(dividendLine + "\n" + restatedDividend("1", raw) + "\n"))
