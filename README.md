@@ -517,6 +517,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   same ID must name the same run. If either check fails, it stops with the
   [saved files intact](docs/manual/market-data.md#what-happens-to-the-file),
   even without a streams folder.
+  When a fresh run drops an earlier run's stream batch, the adapter
+  logs `struck off unsent` only after removing the queued inputs. If the
+  outbox lock refuses the write, it logs `still queued` and stops for a person.
   **Startup stops for a person if any pending input file is present
   alongside a queued margin reading or urgent snapshot input.** Even
   a matching copy stops cleanup before replay or release of held reports.

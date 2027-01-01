@@ -81,7 +81,7 @@ is moved into a staged file once (_stage_rest), and goes on in parts.
 
 A batch not delivered to its run is marked dropped: one a stop left queuing
 before its outbox write when a fresh run then started (nothing of it was
-recorded or sent), one whose entries a fresh run struck off the outbox
+recorded or sent), one whose entries a fresh run is about to strike off the outbox
 unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
 with parts still staged (deliver), whether or not a part of it is still in
 the outbox, which the loop then strikes off unsent. Until the strike
@@ -480,7 +480,7 @@ class DeliveryRecord:
         self._mark(DROPPED)
 
     def drop_queued(self, run):
-        """Mark run's last batch DROPPED if it is QUEUED: a fresh run struck its entries off the outbox unsent."""
+        """Mark run's last batch DROPPED if it is QUEUED, before the loop removes any remaining entries."""
         batches = self.load()
         last = max((n for n, b in enumerate(batches) if b["run"] == run), default=None)
         if last is None or batches[last]["state"] != QUEUED:
@@ -1313,16 +1313,22 @@ class Deliverer:
                      ",".join(files), said[1])
 
     def dropped(self, run):
-        """A fresh run struck run's entries off the outbox unsent: its last batch is not delivered (see the module)."""
+        """Close run's tracked batch with its outcome=dropped line and mark its last queued batch dropped in .delivered.
+
+        The loop calls this before it strikes the run's entries off the outbox,
+        so a stop between the two leaves the batch dropped and still queued
+        (docs/manual/ibkr-adapter.md, "The same-day probe").
+        """
+        shown = _shown_name(run, preserve_order_id=False)
         t = self._tracking
         if t is not None:
             self._tracking = None
             log.info("ibkr stream batch files=%s inputs=%d answered=%d struck=%d%s outcome=dropped reason=the "
                      "engine now runs another run, so run %s gets it again if resumed", t["files"], t["inputs"],
-                     t["answered"], t["struck"], t["resumed"], run)
+                     t["answered"], t["struck"], t["resumed"], shown)
         if self.record.drop_queued(run):
-            log.info("ibkr stream batch of run %s struck off unsent; dropped, so a resumed run %s gets its files "
-                     "again", run, run)
+            log.info("ibkr stream batch of run %s marked dropped, so a resumed run %s gets its files again",
+                     shown, shown)
 
     def _read_batch(self, names, latest):
         """The files names of this run, in order, each read strictly and checked against the others (see the module)."""

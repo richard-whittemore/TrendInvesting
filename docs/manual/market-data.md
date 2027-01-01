@@ -2874,6 +2874,9 @@ Choose between them only with help.
 
   A stop between those writes leaves a valid delivery record marking the
   batch dropped and entries tagged with the old run still in the outbox.
+  If the journal says `still queued` with `outbox lock refused`, leave
+  the adapter stopped and have the developer investigate the
+  [lock failure](redelivery.md#who-runs-the-commands) before any restart.
   An adapter started against the old log or without a streams folder
   stops and pages with `DeliveryRecordInvalid` before it reconciles,
   replays a pending input, sends, strikes or stages anything.

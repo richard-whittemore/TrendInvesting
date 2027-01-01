@@ -1079,8 +1079,16 @@ before the end. It ends with one final line: `inputs=N answered=A struck=S
 outcome=delivered` once every input it queued is answered by the engine or
 struck off as already committed (a retraction a later file repeats, say),
 A + S = N, an input a stop left awaiting its reply and asked for again
-included; or `outcome=dropped` when a fresh run strikes an earlier run's
-batch off. A batch a stop left queued, its inputs still unsent, is taken up
+included. A fresh run that drops an earlier run's batch reports
+`outcome=dropped` for a batch it was tracking. The `marked dropped`
+line confirms the change to `.delivered`. Any inputs in the outbox
+remain queued until the adapter removes them in one write. Only then
+does it log `struck off unsent`. If the outbox lock refuses the write,
+the adapter logs `still queued` and stops for a person. These four
+messages quote run names, escape line breaks and mask account numbers
+as `<account>` even when a run name looks like a client order ID.
+
+A batch a stop left queued, its inputs still unsent, is taken up
 by the next start before anything is asked again, the input that awaited
 its reply at the stop included. Its queued and final lines then say
 `resumed=1`, and they count the inputs still to settle: those still in
