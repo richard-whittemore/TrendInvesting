@@ -234,9 +234,9 @@ func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
 }
 
 // The manual's remedy for a refused repeat count under the tracker is to set
-// it to the number of repeat comments already on the alert's issue, never to
-// remove it: a removed count is read as none, and the tracker's next repeats
-// are then taken as already posted. With the count corrected, the next repeat
+// it to the highest number among the delivery markers on the alert's issue,
+// never to remove it: a removed count is read as none, and the tracker's next
+// repeats are then taken as already posted. With the count corrected, the next repeat
 // posts a new comment (ADR 0019, "Alerting": an unacknowledged alert
 // repeats; alerts-and-dashboard.md, "What can go wrong").
 func TestACorrectedTrackerCountPostsTheNextRepeat(t *testing.T) {
