@@ -823,16 +823,19 @@ class MainTest(unittest.TestCase):
                     else:
                         self.assertFalse(self.log.exists())
 
-    def test_ci_refuses_enabled_short_and_overlay_before_listing(self):
-        # -short skips testing.Short() tests and -overlay can drop test files, neither
-        # changing what the shards agree on (docs/development.md, "Sharded Go tests").
+    def test_ci_refuses_enabled_short_overlay_and_tags_before_listing(self):
+        # -short skips testing.Short() tests. With -overlay or -tags, every shard
+        # can agree on a smaller test list (docs/development.md, "Sharded Go tests").
         for select in ("rest", 1):
             for flags, env, named in ((["-short"], {}, "short"), (["--test.short=true"], {}, "short"),
                                       (["-test.short=1"], {}, "short"), ([], {"GOFLAGS": "--short"}, "short"),
                                       ([], {"STANDIN_GOENV": "-test.short=T"}, "short"),
                                       (["-overlay", "o.json"], {}, "overlay"), (["--overlay=o.json"], {}, "overlay"),
                                       ([], {"GOFLAGS": "-overlay=o.json"}, "overlay"),
-                                      ([], {"STANDIN_GOENV": "--overlay=o.json"}, "overlay")):
+                                      ([], {"STANDIN_GOENV": "--overlay=o.json"}, "overlay"),
+                                      (["-tags", "x"], {}, "tags"), (["--tags=x"], {}, "tags"),
+                                      ([], {"GOFLAGS": "-tags=x"}, "tags"),
+                                      ([], {"STANDIN_GOENV": "--tags=x"}, "tags")):
                 with self.subTest(select=select, flags=flags, env=env):
                     self.log.unlink(missing_ok=True)
                     result = self.run_main(select=select, flags=flags, **env)
@@ -946,15 +949,16 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_listing_keeps_flag_values_that_look_like_output_flags(self):
-        result = self.run_main(select="all", flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
+        result = self.run_main(select="all", flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v",
+                                                    "-tags", "-json"])
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
-        self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v"])
+        self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v", "-tags", "-json"])
 
     def test_a_selected_shard_runs_its_tests_even_with_a_cached_result(self):
         # -count=1 comes first, where no caller flag can take it as a value; a
         # caller's own count comes later and wins.
-        for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-tags", "count"],
+        for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-outputdir", "count"],
                       ["-bench", "-count=2"], ["-buildvcs", "-bench", "-count=2"], ["-bench", "--"],
                       ["--bench", "-c"], ["-test.bench", "--args"], ["--test.bench", "-args"]):
             with self.subTest(extra=extra):
@@ -1060,7 +1064,7 @@ class MainTest(unittest.TestCase):
                   '{"Action":"output","Test":"BenchmarkD","Output":"BenchmarkD-2  42  10 ns/op\\n"}\n'
                   '{"Action":"pass","Test":"TestB","Elapsed":2}\n')
         full = "=== RUN   TestB\nBenchmarkD-2  42  10 ns/op\n"
-        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-tags", "-json"], full),
+        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-outputdir", "-json"], full),
                             (["-v=false", "--test.v=T"], full), (["-bench", "."], full),
                             (["--test.bench=BenchmarkD"], full), (["-test.bench", "-v"], full),
                             (["-bench=.", "--test.bench=", "-v", "-test.v=0"], "")):
