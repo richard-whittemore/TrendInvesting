@@ -254,6 +254,14 @@ func TestCheckFlexTransferIdentity(t *testing.T) {
 	if in, p := good(); event.CheckFlexTransfer(in, p) != nil {
 		t.Fatal("want the reader's own identity accepted")
 	}
+	// A transaction ID stating U+FFFD as written is its own text.
+	if in, p := good(); true {
+		p.TransactionID, in.ID = "T1\ufffd", event.FlexLedgerIDPrefix+"T1\ufffd"
+		in.Payload = []byte(`{"transaction_id":"T1\ufffd"}`)
+		if err := event.CheckFlexTransfer(in, p); err != nil {
+			t.Fatalf("want a written U+FFFD accepted: %v", err)
+		}
+	}
 	for name, change := range map[string]func(*event.Envelope, *event.CashMovementPayload){
 		"blank": func(in *event.Envelope, p *event.CashMovementPayload) {
 			p.TransactionID, in.ID = "", event.FlexLedgerIDPrefix
@@ -274,6 +282,18 @@ func TestCheckFlexTransferIdentity(t *testing.T) {
 		"other_id":     func(in *event.Envelope, _ *event.CashMovementPayload) { in.ID = "cash:T1" },
 		"event_time":   func(in *event.Envelope, _ *event.CashMovementPayload) { in.EventTime = at.Add(time.Second) },
 		"recorded_at":  func(in *event.Envelope, _ *event.CashMovementPayload) { in.RecordedAt = at.Add(time.Second) },
+		// Neither the ledger nor the reader supplies provenance links.
+		"causation":   func(in *event.Envelope, _ *event.CashMovementPayload) { in.CausationID = "mark:0" },
+		"correlation": func(in *event.Envelope, _ *event.CashMovementPayload) { in.CorrelationID = "fixture" },
+		// Recorded text that decodes to other text than it states (ADR 0015).
+		"lone_surrogate": func(in *event.Envelope, p *event.CashMovementPayload) {
+			p.TransactionID, in.ID = "T1\ufffd", event.FlexLedgerIDPrefix+"T1\ufffd"
+			in.Payload = []byte(`{"transaction_id":"T1\ud800"}`)
+		},
+		"not_utf8": func(in *event.Envelope, p *event.CashMovementPayload) {
+			p.TransactionID, in.ID = "T1\ufffd", event.FlexLedgerIDPrefix+"T1\ufffd"
+			in.Payload = []byte("{\"transaction_id\":\"T1\xff\"}")
+		},
 	} {
 		in, p := good()
 		change(&in, &p)

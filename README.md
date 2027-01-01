@@ -207,9 +207,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   keeps the gate's own error with no replacement. A later reconciliation
   at Momentum's quantity scale is explained by the transfer, fresh or
   resumed. A transfer without the Flex ledger's identity (source, ID,
-  times and an unpadded transaction ID, so no transaction is stated under
-  a second ID), or not written as the exact decimal read, stops the
-  builder, as does a switch that is not the operator tool's own record.
+  times, no provenance links, text decoded as written and an unpadded
+  transaction ID, so no transaction is stated under a second ID), or not
+  written as the exact decimal read, stops the builder, as does a switch
+  that is not the operator tool's own record, byte for byte.
   An engaging switch and other later inputs stop the builder before
   commit.
   In the engine, a dry Momentum run takes that switch and transfer from

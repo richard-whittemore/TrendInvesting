@@ -841,7 +841,8 @@ func momentumLaterBoundary(t *testing.T) {
 	for _, kind := range []string{"foreign_config", "other_build", "nested", "decisions", "missing_mark_version", "missing_bar", "changed_bar", "bad_mark", "bad_bar", "failed_session",
 		"warmup_decision", "different_session", "different_base", "calendar", "engaging_switch", "mismatched_switch_refusal", "switch_decisions", "bad_switch", "bad_cash", "refused_cash",
 		"builder_switch_version", "builder_cash_version", "switch_source", "switch_id", "switch_event_time", "switch_recorded_at",
-		"stale_switch_source", "shifting_switch_refusal"} {
+		"stale_switch_source", "shifting_switch_refusal", "switch_extra_field", "switch_recased_key", "stale_switch_extra_field",
+		"switch_causation", "switch_correlation"} {
 		t.Run(kind, func(t *testing.T) {
 			r := startMomentumLater(t, nil, false)
 			in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
@@ -909,7 +910,7 @@ func momentumLaterBoundary(t *testing.T) {
 				in = openingCalendar(t, r.Handler)
 				in.ID, in.Sequence = "later", 3
 			case "engaging_switch":
-				// An engagement needs sale evidence (ADR 0030 §2).
+				// A later state cannot state an engaged switch (ADR 0030 §2).
 				in, _ = momentumLaterInput(t, r.Handler, kind, 3)
 				want = "engaged"
 			case "mismatched_switch_refusal":
@@ -917,7 +918,8 @@ func momentumLaterBoundary(t *testing.T) {
 				in, _ = momentumLaterInput(t, r.Handler, "foreign_switch", 3)
 				build := r.writer.build
 				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
-					s.Err = errors.New("targetweight: some other reason")
+					// A stored-text error, so only its reason can differ.
+					s.Err = fmt.Errorf("targetweight: some other reason: %w", s.Err)
 					return build(s)
 				}
 				want = "does not match the replayed gate"
@@ -962,6 +964,32 @@ func momentumLaterBoundary(t *testing.T) {
 				case "switch_recorded_at":
 					in.RecordedAt = in.RecordedAt.Add(time.Second)
 				}
+				want = "not the operator tool's record"
+			case "switch_extra_field", "switch_recased_key", "stale_switch_extra_field", "switch_causation", "switch_correlation":
+				// The operator tool writes exactly its payload and no
+				// provenance links; its inbox refuses any other bytes
+				// (internal/operator, Decode and Record.Envelope; ADR 0030 §2).
+				if kind == "stale_switch_extra_field" {
+					r.applyLater(t, "switch_off", 3)
+					in, _ = momentumLaterInput(t, r.Handler, "stale_switch", 4)
+				} else {
+					in, _ = momentumLaterInput(t, r.Handler, "switch_off", 3)
+				}
+				raw := bytes.Clone(in.Payload)
+				switch kind {
+				case "switch_extra_field", "stale_switch_extra_field":
+					raw = append(raw[:len(raw)-1], []byte(`,"note":"x"}`)...)
+				case "switch_recased_key":
+					raw = bytes.Replace(raw, []byte(`"engaged"`), []byte(`"Engaged"`), 1)
+				case "switch_causation":
+					in.CausationID = "mark:0"
+				case "switch_correlation":
+					in.CorrelationID = "fixture"
+				}
+				if bytes.Equal(raw, in.Payload) && in.CausationID == "" && in.CorrelationID == "" {
+					t.Fatal("the fixture changed nothing")
+				}
+				in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
 				want = "not the operator tool's record"
 			case "shifting_switch_refusal":
 				// The builder must check the text the recorder keeps, not a
@@ -1142,6 +1170,8 @@ func TestMomentumLaterCashRefusals(t *testing.T) {
 		{"source", `its source "fixture" is not ibkr-flex`}, {"restated_id", "is not ibkr-flex: and its transaction ID"},
 		{"restated_transaction", "marks a restatement's record"},
 		{"event_time", "is not its as of"}, {"recorded_at", "is not its as of"},
+		{"causation", "provenance link"}, {"correlation", "provenance link"},
+		{"lone_surrogate", "lone surrogate escape"}, {"not_utf8", "not valid UTF-8"},
 	} {
 		t.Run("identity/"+fault.name, func(t *testing.T) {
 			r := startMomentumLater(t, nil, false)
@@ -1157,6 +1187,17 @@ func TestMomentumLaterCashRefusals(t *testing.T) {
 				in.EventTime = in.EventTime.Add(time.Second)
 			case "recorded_at":
 				in.RecordedAt = in.RecordedAt.Add(time.Second)
+			case "causation":
+				in.CausationID = "mark:0"
+			case "correlation":
+				in.CorrelationID = "fixture"
+			case "lone_surrogate", "not_utf8":
+				// Decoded, either reads as U+FFFD, matching an envelope ID
+				// that states U+FFFD (ADR 0015, fail closed).
+				in = momentumFlexTransfer(t, r.Handler, "T1\ufffd", 3)
+				bad := map[string]string{"lone_surrogate": `\ud800`, "not_utf8": "\xff"}[fault.name]
+				raw := bytes.Replace(in.Payload, []byte("T1\ufffd"), []byte("T1"+bad), 1)
+				in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
 			}
 			r.refuse(t, in, fault.want)
 		})

@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,7 +139,7 @@ var storedErrorType = reflect.TypeOf(fmt.Errorf("%w", errors.New("")))
 // momentumGateCandidate checks a switch or Flex transfer and returns it
 // when the handler applied it. A switch must be the operator tool's own
 // record, as the engine delivers it from the inbox (internal/operator,
-// Record.Envelope). A stale or foreign switch keeps its unmarked handler
+// Record.Envelope): the same payload bytes and no provenance links. A stale or foreign switch keeps its unmarked handler
 // error, which must be the one the replayed gate gives for the same input,
 // and changes nothing; that error must store its text, so the text checked
 // is the one the recorder keeps. An engaging switch is refused, even one
@@ -159,7 +160,10 @@ func (h *Handler) momentumGateCandidate(r StateResult, later *momentumLater) (*m
 			return nil, errors.New("cannot state an engaged Momentum switch or its decisions")
 		}
 		rec, err := operator.KillSwitch(p)
-		if err != nil || in.Source != operator.Source || in.ID != rec.ID || !in.EventTime.Equal(rec.At) || !in.RecordedAt.Equal(rec.At) {
+		// The tool writes exactly its payload and no provenance links, and its
+		// inbox refuses any other bytes (internal/operator, Decode).
+		if err != nil || in.Source != operator.Source || in.ID != rec.ID || !in.EventTime.Equal(rec.At) || !in.RecordedAt.Equal(rec.At) ||
+			!bytes.Equal(in.Payload, rec.Payload) || in.CausationID != "" || in.CorrelationID != "" {
 			return nil, fmt.Errorf("cannot state Momentum switch %s: it is not the operator tool's record of its payload", in.ID)
 		}
 		// The replay's exact gate match also proves the account (risklimit.Gate.SetKillSwitch).

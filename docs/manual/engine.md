@@ -1596,7 +1596,9 @@ book, a pending sell on another instrument, or any gate change the
 builder did not state stops the build. Every switch must be the
 operator tool's own record as the engine delivers it from the inbox:
 source `operator`, the ID the tool gives its type, account and time, and
-event and recorded times both the payload's `as_of`. Any other switch
+event and recorded times both the payload's `as_of`, exactly the payload
+bytes the tool writes for it (the inbox refuses any other), and no
+causation or correlation ID. Any other switch
 stops the build, whatever the handler did with it. A switch set to off is stated:
 its state's standing replacement is the fresh gate's standing naming the
 switch's input ID, and later states replace the standing again only when
@@ -1614,7 +1616,11 @@ replacements, and the transfer remains evidence for reconciliation
 it: source `ibkr-flex`, a transaction ID that is not empty, not padded
 with white space (the Flex reader's rule: what Python's `str.strip`
 removes) and holds no restatement suffix, the ID `ibkr-flex:` and that
-transaction ID, and event and recorded times both its `as_of`. One Flex
+transaction ID, event and recorded times both its `as_of`, no causation
+or correlation ID, and a payload whose text decodes as written (valid
+UTF-8, no lone surrogate escape read as U+FFFD), so the transaction ID is
+the one recorded. The engine's Flex ledger decoder does not itself refuse
+a padded transaction ID; only this builder does. One Flex
 transaction then has one ID: the gate knows a transfer by its ID alone,
 so a transaction under a second ID would be counted twice. The build
 also stops when the movement's amount or equity before is not a JSON

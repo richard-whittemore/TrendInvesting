@@ -149,14 +149,23 @@ func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 
 // CheckFlexTransfer checks that a cash movement recovered from the journal
 // carries the identity the engine gives a Flex ledger record when it
-// journals one (DecodeFlexLedgerLine): source FlexSource; a transaction ID
-// neither empty, nor padded with white space Python's str.strip removes
-// (flexStrips, the Flex reader's rule), nor holding FlexCostRestated; the
-// envelope ID FlexLedgerIDPrefix and that transaction ID; and event and
-// recorded times both the payload's as of. One Flex transaction then has
-// one envelope ID, so no two IDs count it twice (ADR 0019, "Explained means").
+// journals one (DecodeFlexLedgerLine): source FlexSource; the envelope ID
+// FlexLedgerIDPrefix and the transaction ID; event and recorded times both
+// the payload's as of; no causation or correlation ID, which the ledger
+// never supplies; and a payload whose text decodes as written
+// (RefuseRewrittenText), so the transaction ID is the one recorded. It also
+// refuses a transaction ID that is empty, holds FlexCostRestated, or is
+// padded with white space Python's str.strip removes (flexStrips, the Flex
+// reader's rule); DecodeFlexLedgerLine itself does not refuse a padded one,
+// so only this check does. One Flex transaction then has one envelope ID,
+// so no two IDs count it twice (ADR 0019, "Explained means").
 func CheckFlexTransfer(in Envelope, p CashMovementPayload) error {
+	if err := RefuseRewrittenText(in.Payload); err != nil {
+		return err
+	}
 	switch id := p.TransactionID; {
+	case in.CausationID != "" || in.CorrelationID != "":
+		return fmt.Errorf("it states a provenance link the Flex ledger never supplies: causation %q, correlation %q", in.CausationID, in.CorrelationID)
 	case id == "" || strings.TrimFunc(id, flexStrips) != id:
 		return fmt.Errorf("its transaction ID %q is empty or padded with white space", id)
 	case strings.Contains(id, FlexCostRestated):
