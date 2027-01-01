@@ -531,7 +531,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or rules version if the data stays identical.** When the drain selects a
   stream entry under a settled input ID in `.run-ended`, it strikes the
   entry unsent only if both sides identify the same supported market-data
-  kind and the entry matches every settlement apart from five
+  kind, the queued envelope's payload verifies against its own hash,
+  and the entry matches every settlement apart from five
   [run and send fields](docs/manual/redelivery.md). A corrected close,
   a different instrument list or a warm-up start that changes the
   adjustment base stops the adapter. So does an encoder change that
