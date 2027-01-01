@@ -354,7 +354,7 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		}
 		page := report.ClockDriftAlert(host, *h.Last, failures)
 		if early {
-			page.Body = "The run of failures could not be saved, so the reporter is paging immediately. " + page.Body
+			page.Body = clockPagedEarly + page.Body
 		}
 		if len(outstanding) > 0 {
 			page.Body = earlierCloseNotKept + page.Body
@@ -374,6 +374,30 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	return h.Last, saveErr
 }
 
+// clockPagedEarly opens a clock page sent at a failure whose save failed,
+// before the run reached clockPagesAfter: a failed save never withholds a
+// page (ADR 0019, "Alerting"; clockStep).
+const clockPagedEarly = "The run of failures could not be saved, so the reporter is paging immediately. "
+
+// clockPhoneNotes returns, for a clock page, each note clockStep opened its
+// body with (earlierCloseNotKept, clockPagedEarly), after a space, so that
+// Pushover, which sends no body, carries them in what to do, which it never
+// cuts: every channel gets the warning and no page waits for it (ADR 0019,
+// "Alerting"; alerts-and-dashboard.md, "Pushover details"). The notes name no
+// account, so they need no masking.
+func clockPhoneNotes(a report.Alert) string {
+	if a.Kind != report.KindClockDrift {
+		return ""
+	}
+	out := ""
+	for _, note := range []string{earlierCloseNotKept, clockPagedEarly} {
+		if strings.Contains(a.Body, note) {
+			out += " " + strings.TrimSpace(note)
+		}
+	}
+	return out
+}
+
 // errClockUnlocked is the save refused to a step that could not take the
 // host clock state's lock (clockStep).
 var errClockUnlocked = errors.New("reporter: the host clock state is not saved without its lock")
@@ -388,12 +412,12 @@ const earlierCloseNotKept = "An earlier GitHub issue for this alert may still be
 
 // errEarlierCloseLost is returned when the tracker's send of a clock page
 // that forgot an earlier pending close failed, so that close is not claimed
-// (clockStep).
+// (ADR 0019, "Alerting"; clockStep).
 var errEarlierCloseLost = errors.New("reporter: the tracker's send of the clock page failed while the earlier clock issue's close was pending, so that issue's state is unknown: check it on GitHub, but do not close it")
 
 // clockUnlocked is the note on a clock page sent without the host clock
 // state's lock (clockStep).
-const clockUnlocked = "The reporter could not take the host clock state's lock, so its record may not be saved and another reporter on this server may send this alert too. Check the reporter's output and the state folder's permissions."
+const clockUnlocked = "The reporter could not take the host clock state's lock, so its record is not saved and another reporter on this server may send this alert too. Check the reporter's output and the state folder's permissions."
 
 // countsRefused reports a host record whose only fault is a refused count
 // (refusedCount), which fails the firing but holds back no page.
