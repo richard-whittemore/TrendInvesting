@@ -509,12 +509,31 @@ summary is no longer used.
   as there, so a JSON `null` read from it is refused, never taken as no file.
 
   The check reads the pending file and the outbox once, at the top of the
-  turn, so it judges what was saved before the turn began. An entry
-  recorded later in the same turn (a margin reading or broker snapshot
-  from the adapter's own fresh read, which the fresh-read rules above
-  cover, or an entry another program adds to the outbox) is first checked
-  at the top of the next turn, and the turn that recorded it may already
-  have sent it.
+  turn, so it judges what was saved before the turn began. An entry the
+  turn records later (a margin reading or broker snapshot from the
+  adapter's own fresh read, which the fresh-read rules above cover) is
+  checked at the top of the next turn only if it is still pending or
+  queued then. The turn that recorded it may already have sent it and
+  struck it off.
+
+  Only the adapter's loop thread writes the pending file and the outbox
+  while the adapter runs, so the cleanup straight after the check reads
+  what the check judged. The adapter takes the pending file's lock
+  (`PENDING_FILE.lock`) when it starts and keeps it until it stops.
+  Every owner command takes that lock before changing any adapter evidence.
+  A command that finds it held refuses with "stop it first", changing
+  nothing. Some refuse earlier, also changing nothing, for example with
+  no input waiting or a journal they cannot use. A second adapter using
+  the same pending file refuses to start ("is held by another adapter or
+  by relay.py resolve"). No other program adds to the outbox. Its own
+  lock (`PENDING_FILE.outbox.lock`) only keeps one change from overwriting
+  another. It cannot keep another writer out between the check and cleanup.
+  Editing, replacing or removing the pending file, the outbox or the lock
+  file by hand while the adapter runs is outside these safeguards. An
+  edit between the check and cleanup can go undetected. The adapter
+  may drop or send the edited entry before any check has judged it
+  (see the `PENDING_FILE.lock` row under "Every stop, and the command that
+  settles it").
 
   A refusal stops the adapter for a person with "Saved margin readings
   refused while running". A pending file or an outbox the adapter cannot
@@ -1235,8 +1254,8 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   An unsafe ID, disagreement, unreadable log or broken record hash chain stops
   cleanup with nothing dropped. Otherwise one outbox write removes all the
   other readings and extra snapshot inputs, both exact repeats and entries
-  with no commit. Adding an entry to the outbox (an order report between
-  turns, or another program's input) copies every entry already queued
+  with no commit. When the loop adds an entry to the outbox, such as a
+  fresh margin reading, it copies every entry already queued
   exactly as the file held it, so no later write can round a value before
   cleanup compares it. Only the new entry is written by the adapter's
   encoder.
