@@ -238,7 +238,9 @@ func TestARefusedTrackerCountSetsTheTrackerAside(t *testing.T) {
 // never to remove it: a removed count is read as none, and the tracker's next
 // repeats are then taken as already posted. With the count corrected, the next repeat
 // posts a new comment (ADR 0019, "Alerting": an unacknowledged alert
-// repeats; alerts-and-dashboard.md, "What can go wrong").
+// repeats; alerts-and-dashboard.md, "What can go wrong"). With no gap in the
+// repeats, as here, the highest marker equals the number of repeat comments
+// (the gap case is pinned in tracker_count_gap_test.go).
 func TestACorrectedTrackerCountPostsTheNextRepeat(t *testing.T) {
 	b, dir := newAsideBench(t), t.TempDir()
 	path := filepath.Join(dir, "boost.reporter.json")
