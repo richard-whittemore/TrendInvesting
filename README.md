@@ -109,13 +109,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The Boost opening builder reads the handler and risk gate after a
   successful dry bar or an approval. An accepted starting book supplies
   both cash comparisons, even on a fresh run with a previous log. The
-  gate still has no snapshot. The bar or accepted approval must match
-  the run's configuration hash and full strategy version, including the
-  build. The builder refuses repeated or non-ASCII keys in the dry bar
-  and accepts only approvals recorded by the engine, and only the exact
-  approval, down to its bytes, ID, schema version, source, strategy
-  version, configuration, input number and times, that the handler
-  accepted.
+  gate still has no snapshot. Both Boost and Momentum stop before commit
+  if the decoder would have to rewrite a starting instrument ID.
+  The dry bar or accepted approval must match the run's configuration
+  hash and full strategy version, including the build. The Boost builder
+  refuses repeated or non-ASCII keys at any depth in the dry bar or a
+  refused approval. An accepted approval must come from the engine and
+  match the one the handler accepted down to its bytes, ID, schema
+  version, source, strategy version, configuration, input number and times.
   The writer gives the handler its own copy of the bytes, and the
   builder requires that its own handler, and only it, accepted the
   approval during the writer's call for that input.
