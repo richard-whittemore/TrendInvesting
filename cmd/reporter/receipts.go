@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -197,7 +198,17 @@ func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[
 	}
 	for alert := range alerts {
 		if !deliveredAnywhere(seen, alert) {
+			// A hold is a page not yet sent, so it outlives the forgotten
+			// deliveries and is still released (ADR 0019, "Alerting": a
+			// duplicate is better than a missed failure).
+			holds := map[string]time.Time{}
+			for k, at := range sent {
+				if ch, a, ok := strings.Cut(k, "|"); ok && a == alert && strings.HasPrefix(ch, heldPrefix) {
+					holds[k] = at
+				}
+			}
 			forgetAlert(alert, nil, seen, sent, repeats)
+			maps.Copy(sent, holds)
 		}
 	}
 	return changed || len(alerts) > 0

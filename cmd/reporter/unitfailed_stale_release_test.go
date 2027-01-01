@@ -164,6 +164,43 @@ func TestAStaleHandledReleaseStampsAndRoutesAtTheClockUnderTheLock(t *testing.T)
 	}
 }
 
+// A clock read under the lock that is behind the step's start is still the
+// clock the hold is checked against: a hold stamped after it is refused.
+func TestAStaleHandledReleaseRefusesAHoldAfterABackwardClockUnderTheLock(t *testing.T) {
+	const unit = "ti-gateway.service"
+	start := time.Date(2026, 10, 31, 19, 59, 0, 0, newYork)
+	locked := start.Add(-2 * time.Minute)
+	heldAt := start.Add(-time.Minute)
+	path := staleUnitRecord(t, unit, secondRun, heldAt, nil)
+	before := readRecord(t, path)
+	phone := &policyRecorder{channel: "pushover"}
+	samples := map[string]unitSample{unit: {failed: true, invocation: firstRun}}
+	soft, hard := unitStep(path, []string{unit}, nil, samples, start.Add(-time.Minute), newStandInSystemd(t).journalctl(), nil, []sender{phone}, nil,
+		start, func() time.Time { return locked }, false, time.Hour, nil, nil, nil, &pagingPolicy{after: 0, schedule: scheduledWindow(t)})
+	if soft != nil || hard == nil || len(phone.alerts) != 1 || !strings.HasPrefix(phone.alerts[0].Key, report.UnitFailedKeyPrefix(unit)+"unrecorded-") {
+		t.Fatalf("want a refusal paged unrecorded: %v %v %v", soft, hard, phone.alerts)
+	}
+	if !bytes.Equal(readRecord(t, path), before) {
+		t.Error("refusal changed the record")
+	}
+}
+
+// Pruning an expired receipt forgets its alert's deliveries, but never its
+// hold: the hold is a page not yet sent (ADR 0019, "Alerting").
+func TestPruningAnExpiredReceiptKeepsTheAlertsHold(t *testing.T) {
+	key := report.UnitFailedKey("ti-gateway.service", secondRun)
+	at := lockSaturday
+	seen := map[string]bool{receiptKey("a", at, key): true}
+	sent := map[string]time.Time{channelKey("pushover", key): at}
+	holdAlert(sent, at.Add(48*time.Hour), at.Add(47*time.Hour), key)
+	if !pruneReceipts(seen, sent, map[string]int{}, at.Add(48*time.Hour)) {
+		t.Fatal("the expired receipt was not pruned")
+	}
+	if len(heldOf(sent, key)) != 1 {
+		t.Errorf("want the hold kept, got %v", sent)
+	}
+}
+
 // The first save of a release, before any channel is tried, already has
 // the observation in place of the hold, so a restart then still has the
 // failure as an open episode, and the next check that samples it pages
@@ -303,6 +340,15 @@ func TestAStaleHandledSampleRefusesAnAmbiguousRelease(t *testing.T) {
 		}},
 		{"held run already a later run", secondRun, func(u *unitState) {
 			u.sent[failedRunKey(other, key)] = heldAt
+		}},
+		{"handled after the clock", secondRun, func(u *unitState) {
+			markHandled(u, unit, at.Add(time.Hour), secondRun)
+		}},
+		{"held run a later run of another episode", secondRun, func(u *unitState) {
+			u.sent[failedRunKey(secondRun, report.UnitFailedKey(unit, other))] = heldAt
+		}},
+		{"held-prefixed repeat", secondRun, func(u *unitState) {
+			u.repeats[channelKey("held:garbage", key)] = 1
 		}},
 		{"held run already reminded", secondRun, func(u *unitState) {
 			u.sent[remindedKey("ntfy", key)] = heldAt

@@ -1598,9 +1598,7 @@ func staleRelease(u *unitState, unit, sampled, journalctl string, secrets []stri
 	}
 	lockAt := at
 	if clock != nil {
-		if now := clock(); now.After(lockAt) {
-			lockAt = now
-		}
+		lockAt = clock()
 	}
 	run, ok := releasableRun(u, unit, lockAt)
 	if !ok {
@@ -1641,20 +1639,30 @@ func releasableRun(u *unitState, unit string, lockAt time.Time) (run string, ok 
 			return "", false
 		}
 	}
-	// Nothing but the hold may be recorded of the run: any delivery,
-	// reminder, receipt, recovery or later run under its key means it is
+	// Nothing but the one validated hold may be recorded of the run: any
+	// delivery, reminder, receipt, recovery, other hold-shaped key or later
+	// run, under its own key or as another episode's later run, means it is
 	// not a new failure.
+	hold := heldKey(h.until, h.alertKey)
+	laterRun := channelKey("run:"+run, prefix)
 	for _, keys := range []func(func(string) bool){maps.Keys(u.sent), maps.Keys(u.seen), maps.Keys(u.repeats)} {
 		for k := range keys {
-			if ch, alert, cut := strings.Cut(k, "|"); cut && alert == h.alertKey && !strings.HasPrefix(ch, heldPrefix) {
+			if _, alert, cut := strings.Cut(k, "|"); cut && alert == h.alertKey && k != hold || strings.HasPrefix(k, laterRun) {
 				return "", false
 			}
 		}
 	}
-	if handled := u.sent[handledKey(unit, run)]; !handled.IsZero() {
-		// Seen recovered after it was held: the healthy close says so.
-		// Held again since: which is newer is unknown.
-		return "", handled.After(h.at)
+	if _, inSeen := u.seen[hold]; inSeen {
+		return "", false
+	}
+	if _, inRepeats := u.repeats[hold]; inRepeats {
+		return "", false
+	}
+	if handled, ok := u.sent[handledKey(unit, run)]; ok {
+		// Seen recovered after it was held, and no later than the clock:
+		// the healthy close says so. Held again since, or a recovery
+		// stamped in the future: which is newer is unknown.
+		return "", !handled.IsZero() && handled.After(h.at) && !handled.After(lockAt)
 	}
 	// Only runs resolved at or after the hold could have evicted its
 	// recovery from the bounded handled record; ties count.

@@ -37,6 +37,8 @@ A failed-unit page the reporter cannot record, because the lock of
 `unit-failures.json` cannot be got within 10 seconds or the record cannot
 be read, is routed as near
 whatever the time, so it reaches Pushover too ("Maintenance windows", below).
+So is the unrecorded page of a held failure the reporter refuses to release
+from a stale sample of a resolved run ("Maintenance windows", below).
 
 **Operational** incidents include failed units outside that trading exception,
 Gateway logout, reset waits, data jobs, Flex, memory, CPU steal and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
@@ -1222,7 +1224,10 @@ leaves the record exactly as it is, and pages the sampled unit
 covers more than one hold (even of one run), a hold beside an incident or a
 recovery marker, a held run with anything else recorded under its key,
 possible eviction as above, a hold at or after the run's recorded
-recovery, a hold time after the clock, and a bare `unnamed` or the hook's
+recovery, a recovery stamped after the clock, a held run recorded as
+another incident's later run, any other hold-shaped entry under its key, a
+hold time after the clock (the clock read under the lock, even if it is
+behind the check's start), and a bare `unnamed` or the hook's
 timestamped name for a run systemd did not name, since nothing in the
 record vouches for its time. Each such firing pages once per unit, even if
 listed twice. The page uses the sampled run for its journal line and a
@@ -1848,7 +1853,9 @@ two checks can go unremarked, and no clock page is promised. A receipt is kept, 
 Pushover channel is set aside for a missing secret, and is cancelled when the
 secret is back. If the channel is still away when the receipt passes its
 expiry and margin, the receipt is dropped anyway, together with the record of
-the cleared incident, so nothing is left in the state file. A receipt Pushover no longer knows (HTTP 400 whose answer says
+the cleared incident, so nothing is left in the state file. A maintenance
+window's hold of that alert is never dropped with it: a hold is a page not yet
+sent, so it is still released when its window ends. A receipt Pushover no longer knows (HTTP 400 whose answer says
 the receipt was not found) has nothing left to cancel; any other 400, such as an
 invalid application token, is a failure that is retried. An emergency whose
 answer carries no usable receipt is still a delivery (the phone rings), but

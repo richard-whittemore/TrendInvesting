@@ -565,9 +565,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
 - **Alerts** go to a private issue tracker and a phone. Capital-safety
   alerts reach the phone at once; operational ones (a unit down, the
   Gateway logged out) reach Pushover only when a session is near by default.
-  The exception is a failed-unit page the reporter cannot record because it
-  cannot lock or read `unit-failures.json`: that page goes to every channel, routed
-  as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
+  The exceptions are failed-unit pages the reporter does not record: one it
+  cannot record because it cannot lock or read `unit-failures.json`, and one
+  for a held failure it refuses to release from a stale sample. Those pages go
+  to every channel, routed as near
+  ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   The reporter saves a unit's recovery before every try at closing its
   incident. If that save fails, nothing is closed, the check fails and
   other pages still go out with a warning.
