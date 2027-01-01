@@ -105,10 +105,14 @@ func (b *boostBook) observe(r StateResult) error {
 	case event.AccountSnapshotEventType:
 		b.latestSnapshotID = in.ID
 		// A refused snapshot is recorded as written, so its figures must
-		// be readable too; the check reads raw members, never the payload.
+		// be readable too and its null scale is refused as on an accepted
+		// one; the checks read raw members, never the payload.
 		if r.Err != nil {
 			if err := boostSnapshotNumbers(in); err != nil {
 				return err
+			}
+			if err := boostNullScale(in.Payload); err != nil {
+				return fmt.Errorf("snapshot %s: %w", in.ID, err)
 			}
 		}
 		if r.Err == nil {
@@ -322,15 +326,18 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 // adapter/marketdata/engine_log.py exact_loads refuses such a number in the
 // durable log (ADR 0019; docs/manual/engine.md, "The book section").
 // Missing and null figures and a payload that is not an object are left
-// to the versioned decoder (ADR 0015).
+// to the versioned decoder (ADR 0015). Figures and keys are checked in a
+// fixed order, so the same input always gives the same error.
 func boostSnapshotNumbers(in event.Envelope) error {
 	// A payload that is not an object leaves members empty.
 	var members map[string]json.RawMessage
 	if json.Unmarshal(in.Payload, &members) != nil {
 		members = nil
 	}
-	for key, token := range members {
-		for _, name := range []string{"net_liquidation", "settled_cash", "total_cash"} {
+	keys := slices.Sorted(maps.Keys(members))
+	for _, name := range []string{"net_liquidation", "settled_cash", "total_cash"} {
+		for _, key := range keys {
+			token := members[key]
 			if !strings.EqualFold(key, name) || bytes.Equal(token, []byte("null")) {
 				continue
 			}

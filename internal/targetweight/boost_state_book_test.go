@@ -1552,6 +1552,41 @@ func TestBoostBookNumberBounds(t *testing.T) {
 			}
 		}
 	})
+	// A refused snapshot's explicit null scale is refused too: the record
+	// keeps the input as written, and the refusal is unconditional
+	// (docs/manual/engine.md, "The book section"; ADR 0015, fail closed).
+	for _, key := range []string{"quantity_scale", "QUANTITY_SCALE"} {
+		t.Run("snapshot/refused_null_"+key, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			in = editRaw(t, in, func(m map[string]json.RawMessage) {
+				delete(m, "quantity_scale")
+				m[key] = json.RawMessage("null")
+			})
+			err := r.book.observe(StateResult{Input: in, Err: errors.New("refused")})
+			if err == nil || !strings.Contains(err.Error(), "null quantity scale") || r.book.basis != nil {
+				t.Fatalf("refused snapshot with null %s: want null scale refusal, got %v", key, err)
+			}
+		})
+	}
+	// With several unreadable figures the refusal names the first in a
+	// fixed order, so identical input bytes give identical errors.
+	t.Run("snapshot/first_figure_fixed", func(t *testing.T) {
+		payload := json.RawMessage(`{"total_cash":1e-400,"Settled_Cash":1e-400,"settled_cash":1e-400,"net_liquidation":8530.0000000000000001}`)
+		for i := 0; i < 64; i++ {
+			err := boostSnapshotNumbers(event.Envelope{ID: "s1", Payload: payload})
+			if err == nil || !strings.Contains(err.Error(), "snapshot s1 net liquidation") {
+				t.Fatalf("attempt %d: want the net liquidation named first, got %v", i, err)
+			}
+		}
+		payload = json.RawMessage(`{"total_cash":1e-400,"settled_cash":1e-400,"Settled_Cash":1,"SETTLED_CASH":2}`)
+		for i := 0; i < 64; i++ {
+			err := boostSnapshotNumbers(event.Envelope{ID: "s1", Payload: payload})
+			if err == nil || !strings.Contains(err.Error(), "snapshot s1 settled cash") {
+				t.Fatalf("attempt %d: want the settled cash named first, got %v", i, err)
+			}
+		}
+	})
 	t.Run("snapshot/refused_recorder", func(t *testing.T) {
 		_, r := startBook(t, true)
 		in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)

@@ -1367,7 +1367,10 @@ exponent minus the number of fractional digits must fall between
 limits of 64-bit CPython's `_decimal`, used by the adapter's
 `exact_loads`. Signed zero keeps its sign. Quantities and scales require
 integers and cannot carry exponents. An explicit null `quantity_scale`
-in either input stops the writer rather than reading as whole shares.
+in either input, a refused snapshot included, stops the writer rather
+than reading as whole shares. With several unreadable figures, the
+error names the first of `net_liquidation`, `settled_cash` and
+`total_cash`, so the same input always gives the same error.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
