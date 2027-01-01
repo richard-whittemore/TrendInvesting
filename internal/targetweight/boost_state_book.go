@@ -163,7 +163,7 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 	if token == nil || json.Unmarshal(token, &text) != nil {
 		return errors.New("is not stated as a string")
 	}
-	if i := strings.IndexByte(text, '.'); i >= 0 {
+	if i := strings.IndexAny(text, ".,"); i >= 0 {
 		if rest := strings.TrimLeft(text[i+1:], "0"); rest != "" && rest[0] >= '1' && rest[0] <= '9' {
 			return fmt.Errorf("%q is not a whole second", text)
 		}
@@ -179,7 +179,8 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 // basis", adapter/ibkr/values.py, is_unset_figure).
 func boostExactCash(token json.RawMessage) error {
 	text := string(bytes.TrimSpace(token))
-	// ParseFloat fails on an underflow to zero; a subnormal parses.
+	// An underflow to zero and a subnormal both parse without error: the
+	// exact big.Rat comparison below catches the underflow.
 	v, err := strconv.ParseFloat(text, 64)
 	if cash := math.Abs(v); err != nil || cash != 0 && cash < 0x1p-1022 {
 		return errors.New("is unreadable")

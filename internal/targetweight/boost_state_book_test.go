@@ -327,6 +327,10 @@ func testBookEvidence(t *testing.T) {
 			at := bookAt.UTC().Format(time.RFC3339)
 			return rawSnapshot(t, in, `"as_of":"`+at+`"`, `"as_of":"`+strings.TrimSuffix(at, "Z")+`.0000000001Z"`)
 		}},
+		{"cutoff_comma_fraction", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
+			at := bookAt.UTC().Format(time.RFC3339)
+			return rawSnapshot(t, in, `"as_of":"`+at+`"`, `"as_of":"`+strings.TrimSuffix(at, "Z")+`,0000000001Z"`)
+		}},
 		{"cutoff_alias", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
 			return rawSnapshot(t, in, `"as_of":`, `"As_Of":`)
 		}},

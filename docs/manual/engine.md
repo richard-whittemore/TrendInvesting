@@ -1211,9 +1211,9 @@ it), text the decoder would rewrite (invalid UTF-8 or a lone surrogate
 escape), a missing or null `positions` member (an explicit empty list
 is a valid cash-only book), an `as_of` or `total_cash` member missing
 under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
-an `as_of` with a nonzero fraction of a second (the decoder truncates a
-fraction finer than a nanosecond, so `00.0000000001Z` would read as the
-whole second), or a `total_cash` that does not read back as
+an `as_of` with a nonzero fraction of a second, written with `.` or `,`
+(the decoder truncates a fraction finer than a nanosecond, so
+`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
 the figure written (an underflow such as `1e-400`, a subnormal, or a
 decimal a 64-bit float rounds). Explicit zero and fractional cents stay
 valid. The `daily` entry
