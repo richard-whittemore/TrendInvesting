@@ -311,6 +311,21 @@ class ClientTest(unittest.TestCase):
                 self.assertEqual(sorted(map(len, seen)), [32, 32])
         self.assertEqual(len(opener.requests), 3)
 
+    def test_page_rows_validate_each_page_after_the_lookahead(self):
+        # A page source that reuses one page object changes it on the
+        # lookahead; the rows read must be the rows checked, so this is refused.
+        pages, _ = self.three_ticker_pages()
+
+        def reused():
+            shared = dict(pages[0])
+            yield shared
+            shared.clear()
+            shared.update(pages[2])
+            yield shared
+
+        with self.assertRaisesRegex(massive.MarketDataError, "^invalid pagination from tickers$"):
+            list(massive.iter_page_rows(massive.TICKERS, reused()))
+
     def test_page_rows_enforces_the_page_limit_without_a_client(self):
         pages, _ = self.three_ticker_pages()
         with mock.patch.object(massive, "MAX_PAGES", 2):

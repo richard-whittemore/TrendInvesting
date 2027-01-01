@@ -390,10 +390,13 @@ def iter_page_rows(path, pages, adjusted=None):
     if page is end:
         raise MarketDataError("missing pages from {}".format(endpoint))
     while page is not end:
+        # Look ahead first, then check the page whose rows are read, so a
+        # source that changes a page on the lookahead is refused (manual,
+        # Market data, "Recording").
+        following = next(pages, end)
         cursor = check_page(path, page)
         if cursor is not None and count >= MAX_PAGES:
             raise MarketDataError("pagination of {} exceeded {} pages".format(endpoint, MAX_PAGES))
-        following = next(pages, end)
         if (cursor is None) != (following is end) or _repeated_cursor(seen, cursor):
             raise MarketDataError("invalid pagination from {}".format(endpoint))
         if adjusted is not None and page.get("adjusted") is not adjusted:
