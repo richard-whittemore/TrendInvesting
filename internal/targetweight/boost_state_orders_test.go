@@ -641,26 +641,10 @@ func orderReport(t *testing.T, r *laterRun, kind string) event.Envelope {
 	case "retirement", "counted_retirement_failure":
 		typ, v, p := retirementOf(o)
 		in = reportOf(t, r.Handler, "retire", typ, v, p)
-	case "lifecycle_submitted", "lifecycle_invalid", "lifecycle_cancel_pending", "ambiguous_lifecycle":
-		status := event.OrderLifecycleStatusSubmitted
-		if kind == "lifecycle_cancel_pending" {
-			status = event.OrderLifecycleStatusCancelPending
-		}
-		if kind == "lifecycle_invalid" {
-			status = event.OrderLifecycleStatusInvalid
-		}
-		p := event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "venue:1",
-			InstrumentID: o.InstrumentID, Side: o.Side, Status: status, Quantity: o.Quantity, LimitPrice: o.LimitPrice,
-			OccurredAt: refusalAt, Message: "fixture"}
-		in = reportOf(t, r.Handler, "status", event.OrderLifecycleEventType, p.SchemaVersion(), p)
+	case "ambiguous_lifecycle":
+		in = venueInput(t, r, paperBuy.want(r), "status", "submitted", "venue:1", refusalAt)
 	case "lifecycle_refused_after_release":
 		in = laterInput(t, r.Handler, "refused_lifecycle")
-	case "clearance_applied":
-		p := event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: refusalAt, DecisionID: o.Tag,
-			ClientOrderIDs: []string{o.ClientOrderID}, Operator: "owner", Detail: "never sent"}
-		in = reportOf(t, r.Handler, "clear", event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, p)
-	case "clearance_refused":
-		in = laterInput(t, r.Handler, "refused_clearance")
 	case "broker", "refused_broker":
 		in = laterInput(t, r.Handler, "broker_clear")
 		if kind == "refused_broker" {
@@ -807,13 +791,10 @@ func testUnsupportedOrders(t *testing.T) {
 	for _, kind := range strings.Fields("ambiguous_lifecycle ambiguous_fill refused_broker deep_payload counted_retirement_failure") {
 		t.Run(kind, func(t *testing.T) { testOrderStop(t, kind) })
 	}
-	const status = "cannot state a Boost order status after a release (ADR 0030 §2)"
-	const clearance = "cannot state a Boost clearance (ADR 0030 §2)"
 	const reservation = "cannot change a stated Boost sell reservation (ADR 0030 §2)"
 	for _, tc := range []struct{ kind, want string }{
-		{"fill", "working"}, {"retirement", "retired"}, {"refused_fill", "unsupported later Boost input"},
-		{"lifecycle_refused_after_release", status}, {"lifecycle_submitted", status}, {"lifecycle_invalid", status}, {"lifecycle_cancel_pending", status},
-		{"stopped_history", "rejected"}, {"clearance_applied", clearance}, {"clearance_refused", clearance}, {"incident", "incident"},
+		{"fill", "unsupported later Boost input"}, {"retirement", "retired"}, {"refused_fill", "unsupported later Boost input"},
+		{"stopped_history", "rejected"}, {"incident", "incident"},
 		{"broker", "reading evidence"}, {"margin", "reading evidence"}, {"refused_plan", "decisions"}, {"refused_plan_sale", "decisions"}, {"lapse", "decisions"}, {"second_release", "decisions"},
 		{"snapshot_while_selling", reservation}, {"refused_snapshot_while_selling", reservation},
 	} {
@@ -836,7 +817,7 @@ func testUnsupportedOrders(t *testing.T) {
 						}
 					case "refused_plan", "refused_plan_sale", "lapse", "second_release":
 						unsupportedDecisions(t, r, s, tc.kind)
-					case "refused_fill", "lifecycle_refused_after_release", "clearance_refused", "refused_snapshot_while_selling":
+					case "refused_fill", "refused_snapshot_while_selling":
 						if s.Err == nil {
 							t.Fatal("expected handler refusal")
 						}
@@ -881,7 +862,7 @@ func testOrderDisagreement(t *testing.T) {
 				}
 				if kind == "named_cleared" {
 					input = "lifecycle_refused_after_release"
-					want = "cannot state a Boost order status after a release"
+					want = "named Boost orders disagree with stated history"
 				}
 				switch kind {
 				case "pending_same_quantity_wrong_order":
@@ -1153,7 +1134,70 @@ func laterDecisions(t *testing.T, r *laterRun, s *StateResult, reuse string) []e
 	return d
 }
 
+// A refused market input still needs the right source before its state
+// can advance delivery (ADR 0030 §§1–3, docs/manual/engine.md,
+// "Account state in tests").
+func failForeignMarketInput(t *testing.T, r *laterRun, in event.Envelope, refusal, sourceError string) {
+	t.Helper()
+	in.Source = "other"
+	failOrder(t, r, in, sourceError, nil)
+	if r.cause == nil || !strings.Contains(r.cause.Error(), refusal) || len(r.prefix) != 0 {
+		t.Fatalf("want handler refusal %q without decisions, got %v and %d decisions", refusal, r.cause, len(r.prefix))
+	}
+}
+
+func TestBoostOrderMarkRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release bool
+		resume  bool
+	}{
+		{"fresh", false, false},
+		{"resumed", false, true},
+		{"after_release", true, false},
+		{"after_release_resumed", true, true},
+	} {
+		t.Run("foreign_source/"+tc.name, func(t *testing.T) {
+			r := paperBuy.start(t)
+			in := orderMark(t, r) // Same as-of as the accepted mark.
+			in.ID, in.Sequence = "mark:2", 6
+			if tc.release {
+				paperBuy.commit(t, r)
+				in.Sequence = 7
+			}
+			if tc.resume {
+				r = paperBuy.resume(t, r.log.Bytes())
+			}
+			failForeignMarketInput(t, r, in, "does not follow the last", "the Boost mark source must be the configured adapter")
+		})
+	}
+}
+
 func TestBoostOrderMarketInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, refusal, sourceError string
+		release                          bool
+	}{
+		{"second_bar", "second_bar", "a second bar for SPY", "the Boost bar source must be marketdata", false},
+		{"stale_bar", "second_bar", "does not follow the last session", "the Boost bar source must be marketdata", true},
+		{"duplicate_close", "session", "does not follow the last", "the Boost session source must be marketdata", true},
+	} {
+		t.Run("refused_foreign_source/"+tc.name, func(t *testing.T) {
+			r := paperBuy.start(t)
+			in := laterInput(t, r.Handler, tc.kind)
+			in.Sequence = 6
+			if tc.release {
+				paperBuy.commit(t, r)
+				in.Sequence = 7
+			}
+			if tc.kind == "session" {
+				in.ID = "session:again"
+			}
+			resumed := paperBuy.resume(t, r.log.Bytes())
+			t.Run("fresh", func(t *testing.T) { failForeignMarketInput(t, r, in, tc.refusal, tc.sourceError) })
+			t.Run("resumed", func(t *testing.T) { failForeignMarketInput(t, resumed, in, tc.refusal, tc.sourceError) })
+		})
+	}
 	t.Run("dry_opening_source", func(t *testing.T) {
 		h, w := boostOpening(t, false)
 		in := boostOpeningBar(t, h, "SPY")

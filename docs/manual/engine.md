@@ -1162,16 +1162,22 @@ group with one state. It names the preceding state in that run, repeats
 the full Boost strategy state and replaces only entries that changed
 (ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
 a later bar and a mark leave every replacement list empty unless an
-order's delivery changes. A second bar before the close keeps its
-original error and gets a state with no refusal mark or report. The next input links to that state.
+order's delivery changes.
+
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. A wrong source stops construction even if Boost refused the input.
+In that case the recorder reports both errors. It commits no group for
+that input and leaves earlier orders' delivery unchanged. With the right source,
+a second bar before the close keeps its original error and gets a state
+with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+Recorded bars and marks that Boost accepts must match the handler's
+values, including the mark's schema version.
+
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
 A quiet close with a SPY bar pending for its period must name SPY. A gap
 with neither SPY nor that bar stays quiet.
-Bars and closes must come from `marketdata` and marks from the configured
-adapter. The recorded bars and marks must match what the handler accepted,
-including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
@@ -1194,8 +1200,14 @@ unfilled, watched and awaiting a verdict. An exit sell also replaces
 and snapshot ID. The writer checks the contributor against the handler's
 release history and checks both its remaining quantity and the total
 reservation against the gate. The gate must still hold the sell as open,
-unlisted and without a venue order ID; a sell the venue has named stops
-construction. An empty later list leaves the reservation in force.
+unlisted and without a venue order ID. An empty later list leaves the
+reservation in force.
+
+If an applied sell status starts a rejection count, the writer's
+rejection-history check stops construction first with "cannot state
+rejected Boost orders". Otherwise, an applied sell status stops
+construction with "cannot state how an applied venue status changes a
+Boost sell reservation (ADR 0030 §2)".
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.
@@ -1227,22 +1239,66 @@ rebuilds the state links and standing from the flushed log. Redelivery
 applies none of the three inputs again. Interleaved Boost accounts and a
 synthetic Momentum control each produce the same log as when run alone.
 
-Before any order release, a refused paper cancellation for an unknown
-order or with an unreadable quantity keeps the exact version 1 refusal
-mark. The state follows it and links the refused report to that mark.
-The report could name all earlier releases, which here means an empty
-list. After a release, even a refused paper status stops construction.
-A refused retirement in dry-run, paper or live mode gets a version 1
-mark and a report naming no orders, including after a release. Neither
-refusal credits an acknowledgement, end or retirement. Before building either report, Boost
-checks that the mark comes from `target-weight` and matches the input's
-event time, recording time, configuration hash and full strategy version.
-A mismatch stops the recorder before commit.
+**Paper order reports.** The first status the handler applies to a buy
+sets the venue ID and the acknowledgement's input ID and time. A
+`submitted` order still awaits a verdict. A first `cancel-pending`
+counts as acceptance and leaves the order working. A first `canceled`
+both acknowledges and ends the order. An `invalid` after acceptance
+can end it too. A rejection that starts a rejection count still stops
+construction (ADR 0026 point 2, ADR 0030 §2).
 
-**The book section.** While a stated sell is open, both accepted and
-refused account snapshots stop construction before commit. The writer
-cannot yet state how a new reading affects the reservation. The following
-snapshot rules apply without that open sell.
+The first terminal report sets the venue end. Both times come from
+`occurred_at` in UTC, through nanoseconds. Even an earlier-dated report
+or a different venue ID cannot replace the first evidence. Each applied
+report names the affected order. Only a change to the order produces a
+replacement. When the report also advances delivery, one replacement
+records both changes.
+
+**Refusals.** A refused paper status keeps its original input and one
+version 1 refusal mark. The writer checks the mark's ID, source, times,
+configuration hash, full strategy version and exact reason. For each
+refused status or clearance, the writer also checks the input ID, type,
+schema version and payload hash against its own handler's call without
+decoding the refused business fields. It uses only
+`event.VenueReportNames` to identify possible orders. A recognized client
+order ID names that order. An unreadable or unknown ID names all earlier
+releases, even when there are none. No later release inherits that report.
+The writer sorts both the possible client order IDs and each order's
+possible naming input IDs. No refusal acknowledges or ends an order.
+
+For example, a cancellation for 47 shares against a 48-share buy leaves
+all 48 unfilled. The possible naming survives a subsequent valid cancel.
+An attempted retirement as never sent fails because the venue may have
+seen the order. A refused retirement or owner clearance keeps its checked
+mark and names no orders.
+
+**Owner clearance.** If the handler accepts the owner's exact settlement
+of a never-sent order, the end is `cleared` at the clearance's `as_of` in
+UTC. The end and `owner_clearance_id` name the clearance input. The order
+leaves the undecided list, stays watched and retains its remaining quantity.
+The handler can accept a clearance after a refused status. It refuses one
+after learning a venue ID, even from a submission. A later status that
+contradicts a clearance adds possible naming and leaves the end intact.
+A cleared sell still reserves its shares. The writer independently
+requires an undecided order released with `send=true` outside dry-run,
+with no prior clearance, end, synthetic end ID, acknowledgement, venue
+ID or acceptance (ADR 0026 point 2, ADR 0030 §2).
+
+The writer checks the order history against the handler and gate after
+each input. An applied status must come from the configured adapter and
+a clearance from the operator with event time equal to `as_of`. Neither
+may carry extra decisions. For each applied status or clearance, even
+after an order ends, the writer checks the input ID, type, schema version
+and payload hash recorded by its own handler during that call.
+Missing or conflicting evidence, rewritten text or a time the state
+cannot represent stops construction.
+A later deciding close after an end or clearance still lies outside the
+test writer's supported release history.
+
+**The book section.** After a stated paper sell, both accepted and
+refused account snapshots stop construction before commit, even after
+owner clearance. The writer cannot yet state how a new reading affects
+the reservation. The following snapshot rules apply without such a sell.
 
 After an accepted starting book, a later Boost
 account snapshot at version 4 that Boost accepts commits a state whose
@@ -1356,7 +1412,7 @@ Tests pin that behaviour. The planned check that the writer's handler is
 the one its builder is bound to closes it (ADR 0030 §1).
 
 The Boost builder still stops before commit for an order status outside
-paper mode (dry-run or live), a fill, a clearance, an applied retirement,
+paper mode (dry-run or live), a fill, an applied retirement,
 a second release while an order is open, a safety sale, a dry sell or a
 live release. A deciding close without a release also stops construction,
 including a withheld target, a target requiring no order or a refused

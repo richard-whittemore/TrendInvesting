@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -23,6 +25,7 @@ type boostOrders struct {
 	markAt   uint32
 	snapshot *boostBasis
 	entries  []boostOrder
+	cleared  []string // client IDs in clearance order
 }
 
 type boostOrder struct {
@@ -32,6 +35,7 @@ type boostOrder struct {
 	release   event.OrderReleasedPayload
 	synthetic *event.LimitOrderLifecyclePayload
 	state     event.StateOrder
+	accepted  bool // first deciding venue word was an acceptance (ADR 0026 point 2)
 }
 
 // write states orders and working sells on a staged copy that the caller
@@ -41,20 +45,34 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	p.Orders = []event.StateOrder{}
 	p.WorkingSells = []event.StateWorkingSell{}
 	in := r.Input
+	before := l.entries
+	var staged, needEvidence bool
+	if f.report == nil && (in.Type == event.OrderLifecycleEventType || in.Type == event.RebalanceClearedEventType) {
+		l.entries = slices.Clone(before)
+		staged = true
+		var err error
+		p.Report, needEvidence, err = l.readReport(r)
+		if err != nil {
+			return err
+		}
+	}
 	// Only earlier groups can advance. Neither stage is a venue
 	// acknowledgement, including for a synthetically ended order (ADR 0030 §2).
 	for i, e := range l.entries {
-		if in.Type == event.AccountSnapshotEventType && e.state.Side == event.OrderSideSell && e.state.End == nil {
+		if in.Type == event.AccountSnapshotEventType && e.release.Send && e.release.Side == event.OrderSideSell {
 			return errors.New("cannot change a stated Boost sell reservation (ADR 0030 §2)")
 		}
 		if e.state.Delivery == "committed" {
-			if len(p.Orders) == 0 {
-				l.entries = slices.Clone(l.entries)
+			if !staged {
+				l.entries = slices.Clone(before)
+				staged = true
 			}
 			e.state.Delivery, e.state.ReleasingInputID = "released", new(in.ID)
 			l.entries[i] = e
-			p.Orders = append(p.Orders, e.state)
+		} else if p.Report == nil || reflect.DeepEqual(e.state, before[i].state) {
+			continue
 		}
+		p.Orders = append(p.Orders, e.state)
 	}
 	o, err := l.readInput(r)
 	if err != nil {
@@ -73,14 +91,30 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 			return err
 		}
 	}
-	return l.check()
+	if err := l.check(); err != nil {
+		return err
+	}
+	if needEvidence && !r.evidence.proves(l.h, in) {
+		return errors.New("applied Boost input evidence disagrees with stated history")
+	}
+	slices.SortFunc(p.Orders, func(a, b event.StateOrder) int { return strings.Compare(a.ClientOrderID, b.ClientOrderID) })
+	return nil
 }
 
 // readInput retains accepted evidence and returns the new release, if any.
-// Replay bypasses the socket source check in cmd/engine/adapter_identity.go
-// (ADR 0025 point 3), so verify the source even during warm-up.
+// Replay bypasses the socket source check (ADR 0025 point 3). Even a
+// refusal can advance delivery, so check market sources before handling
+// refusals (ADR 0030 §§1–3, docs/manual/engine.md, "Account state in tests").
 func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	in := r.Input
+	switch {
+	case in.Type == event.CompletedBarEventType && in.Source != "marketdata":
+		return nil, errors.New("the Boost bar source must be marketdata")
+	case in.Type == event.MarkRecordedEventType && in.Source != l.h.cfg.Adapter:
+		return nil, errors.New("the Boost mark source must be the configured adapter")
+	case in.Type == event.SessionClosedEventType && in.Source != "marketdata":
+		return nil, errors.New("the Boost session source must be marketdata")
+	}
 	if len(r.Decisions) > 0 && !event.RecordsRefusal(in.Type) && (in.Type != event.SessionClosedEventType || r.Err != nil) {
 		return nil, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
@@ -92,9 +126,6 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	}
 	switch kind {
 	case event.CompletedBarEventType:
-		if in.Source != "marketdata" {
-			return nil, errors.New("the Boost bar source must be marketdata")
-		}
 		bar, err := decodeInput[event.CompletedBarAdjustedPayload](in, event.CompletedBarAdjustedVersion)
 		if err != nil {
 			return nil, err
@@ -104,9 +135,6 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		}
 		l.bar = &bar
 	case event.MarkRecordedEventType:
-		if in.Source != l.h.cfg.Adapter {
-			return nil, errors.New("the Boost mark source must be the configured adapter")
-		}
 		mark, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
 		if err != nil {
 			return nil, err
@@ -154,9 +182,6 @@ func (l *boostOrders) checkSnapshot(at time.Time) error {
 // session from one that must emit a target (Handler.applySession,
 // ADR 0026 points 1–2, ADR 0030 §1).
 func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
-	if r.Input.Source != "marketdata" {
-		return nil, errors.New("the Boost session source must be marketdata")
-	}
 	closeInput, err := decodeInput[event.SessionClosedPayload](r.Input, event.SessionClosedSchemaVersion)
 	if err != nil {
 		return nil, err
@@ -366,19 +391,16 @@ func orderDecision[T interface {
 	return p, nil
 }
 
-// check compares stated releases with the handler and gate, assuming no
-// sent order has ended while the writer states no venue end (ADR 0030 §2).
+// check compares the staged order history with the post-Apply handler
+// and gate. An owner clearance leaves the watch and reservation intact
+// (ADR 0026 point 2, ADR 0030 §2).
 func (l *boostOrders) check() error {
 	h := l.h
 	if len(h.released) != len(l.entries) {
 		return errors.New("released Boost orders disagree with stated history")
 	}
-	if len(h.cleared) != 0 {
-		return errors.New("cannot state cleared Boost orders")
-	}
-	if len(h.named) != 0 {
-		return errors.New("cannot state named Boost orders")
-	}
+	named := make(map[string]bool)
+	var working []undecidedOrder
 	var pending int64
 	var watch *watched
 	var undecided []undecidedOrder
@@ -401,12 +423,42 @@ func (l *boostOrders) check() error {
 			pending += o.Quantity
 		}
 		watch = &watched{order: o}
-		undecided = append(undecided, undecidedOrder{id: o.ClientOrderID})
+		v := undecidedOrder{id: o.ClientOrderID}
+		if e.state.VenueID != nil {
+			v.venueID = *e.state.VenueID
+			watch.venueID = v.venueID
+		}
+		if e.state.FirstAcknowledgement != nil || len(e.state.PossibleNamingInputIDs) > 0 {
+			named[v.id] = true
+		}
+		if e.state.OwnerClearanceID != nil {
+			// No venue word follows from an owner's settlement.
+			continue
+		}
+		switch {
+		case e.state.End != nil:
+			watch.status, watch.endedAt = e.state.End.Status, e.state.End.EndedAt
+		case e.accepted:
+			// Only one release can be working before a later decision needs
+			// recovery evidence. A second watch would require unwatch ordering.
+			working = append(working, v)
+		default:
+			undecided = append(undecided, v)
+		}
 	}
 	// Check the aggregate too, so an extra reservation cannot go unstated
 	// (ADR 0030 §2, working sells).
 	if h.gate.PendingSells(h.cfg.Boost.InstrumentID) != pending {
 		return errors.New("pending Boost sells disagree with stated releases")
+	}
+	if !maps.Equal(named, h.named) {
+		return errors.New("named Boost orders disagree with stated history")
+	}
+	if !slices.Equal(l.cleared, h.cleared) {
+		return errors.New("cleared Boost orders disagree with stated history")
+	}
+	if !slices.Equal(working, h.working) {
+		return errors.New("working Boost orders disagree with stated history")
 	}
 	if !reflect.DeepEqual(watch, h.watch) {
 		return errors.New("watched Boost order disagrees with stated history")

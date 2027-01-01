@@ -213,7 +213,7 @@ from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pe
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, SOURCE, LOG_INPUT,
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
-                   Outbox, OutboxInvalid, PendingInput,
+                   Outbox, OutboxInvalid, OutboxLockError, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _classify_run, _engine_safe_id, _is_text, _matches_stream_copy, _same_json, _same_market_data_kind,
                    _shown_id, _shown_name, _StatedTwice,
@@ -1645,8 +1645,9 @@ class AdapterLoop:
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
         # Before any cleanup: judge the pending input and every outbox entry
-        # saved before this turn by the start scan's rules, except the zero
-        # rule, and stop for a person on a refusal with the pending input,
+        # saved before this turn by the start scan's per-entry margin checks,
+        # except the zero rule (the start scan's own pending-file checks run
+        # only at startup), and stop for a person on a refusal with the pending input,
         # outbox and the other saved evidence untouched; run() then ends an
         # open incomplete-read episode, as at every stop for a person
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
@@ -1748,6 +1749,9 @@ class AdapterLoop:
                 matched.add(committed.id)
         try:
             self.outbox.strike_all(list(candidates))
+        except OutboxLockError as err:
+            err.progress = f"The cleanup strike did not run.\n{self._cleanup_line()}"
+            raise
         except OSError as err:
             # A failure after the file is replaced leaves the strike made, and
             # no later turn sees the entries to warn of them, so the stop names

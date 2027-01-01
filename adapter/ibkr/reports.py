@@ -805,7 +805,7 @@ def _is_stamp(value):
 
 def _figures(record):
     """An OpenOrderRecord's (client order ID, instrument, side, quantity, limit), as a lifecycle report states them."""
-    quantity, limit = record.quantity, record.limit_price
-    whole = int(quantity) if quantity == quantity.to_integral_value() else quantity
-    return (record.client_order_id, record.symbol, SIDES.get(record.action), whole,
+    # Compare shares directly: this callback's quantity has not passed the int64 bound yet.
+    limit = record.limit_price
+    return (record.client_order_id, record.symbol, SIDES.get(record.action), record.quantity,
             float(limit) if limit is not None else None)

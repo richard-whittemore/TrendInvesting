@@ -146,10 +146,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   even a bar, mark, Flex transfer or ordinary refusal, moves delivery from
   `committed` to `released` once. Neither stage proves IBKR saw the order.
   A switch set to off replaces standing and keeps any approval ID.
-  A refused retirement keeps its mark and names no orders. The writer
-  checks the mark's source, times and run identity. It records a refused
-  paper status only before the first release. Later statuses, deciding
-  closes without a release, dry sells and live releases stop construction.
+  For a paper buy, the first applied status records the acknowledgement
+  and venue ID. A submission still awaits a verdict. Later reports keep
+  the first acknowledgement and first venue end. A refused paper status
+  records which earlier orders it might name. A refused retirement or
+  clearance names none. Each refusal keeps its checked mark.
+  An accepted owner clearance ends the order as `cleared` and leaves any
+  sell reservation in force. Applied sell statuses, rejection history,
+  deciding closes without a release, dry sells and live releases still
+  stop construction.
   A second bar before the close keeps its error without a refusal mark.
   If a close
   advances the session and then fails, or the builder cannot state the
@@ -853,7 +858,11 @@ says which release each program is on.
 build, use `--engine` at an owner-approved fresh run with all engines
 stopped. It brings `operator` along. Even without `--engine`, the installer
 can restore the installed engine's own `operator`, which writes the approval
-the engine reads. The first release installed on the server was
+the engine reads. If the source check fails, `--status` reports `UNPROVED`.
+When repeating a tag, `ti-release` prints a repair command only for a kept
+program that matches its recorded checksum. Otherwise, follow the
+[manual repair guidance](docs/manual/server.md#upgrading-the-programs).
+The first release installed on the server was
 v0.1.68, on 2026-12-17, without `--engine`; until the first `--engine` install,
 the engine and `operator` stay on the hand-installed build. Nothing installs
 releases automatically, by the owner's decision of 2026-12-17: each install is

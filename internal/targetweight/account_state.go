@@ -34,11 +34,10 @@ type StateResult struct {
 	Decisions           []event.Envelope
 	Err                 error
 	ApprovalDisposition string
-	// evidence lists each Handler that accepted an approval during this
-	// writer call to the inner Apply, in order, and ends when the call
-	// returns. Only the writer sets it, so a builder can tell its bound
-	// handler's acceptance in this call from a nil error, which alone
-	// cannot (ADR 0030 §1).
+	// Only the writer supplies evidence of which handlers accepted an
+	// approval or applied or refused a lifecycle report or clearance.
+	// A nil error alone cannot prove the bound handler applied the input.
+	// The evidence expires when the writer returns (ADR 0030 §1).
 	evidence *acceptance
 }
 
@@ -51,8 +50,39 @@ type StateResult struct {
 // one input at a time, so the slot is single-threaded by contract and has
 // no mutex.
 type acceptance struct {
-	by    []*Handler
-	ended bool
+	by      []*Handler
+	reports []appliedInput
+	ended   bool
+}
+
+type appliedInput struct {
+	handler       *Handler
+	id, typ, hash string
+	schema        uint32
+	refused       bool
+}
+
+func (ev *acceptance) proves(h *Handler, in event.Envelope) bool {
+	return ev.provesReport(h, in, false)
+}
+
+// provesReport binds one outcome to the handler and the bytes it received.
+// A decorator can substitute bytes without updating the hash (ADR 0030 §1).
+func (ev *acceptance) provesReport(h *Handler, in event.Envelope, refused bool) bool {
+	return ev != nil && !ev.ended && len(ev.reports) == 1 &&
+		ev.reports[0] == (appliedInput{h, in.ID, in.Type, in.PayloadHash, in.SchemaVersion, refused}) &&
+		in.PayloadHash == event.HashPayload(in.Payload)
+}
+
+// noteReport preserves the input identity without decoding refused fields
+// or relying on times the handler need not retain (ADR 0030 §§1–2).
+func noteReport(ctx context.Context, h *Handler, in event.Envelope, refused bool) {
+	if ctx == nil || (in.Type != event.OrderLifecycleEventType && in.Type != event.RebalanceClearedEventType) {
+		return
+	}
+	if ev, ok := ctx.Value(acceptanceKey{}).(*acceptance); ok {
+		ev.reports = append(ev.reports, appliedInput{h, in.ID, in.Type, event.HashPayload(in.Payload), in.SchemaVersion, refused})
+	}
 }
 
 // only reports whether h alone accepted an approval in the writer call ev
@@ -118,8 +148,11 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	// The inner handler gets bytes of its own, as the recorder gives the
 	// writer, so no decorator editing its argument in place can change what
 	// the builder states (ADR 0030 §1; journal's cloneEnvelope rule, ADR 0017).
-	// A fresh slot per call names the handlers that accepted an approval in
-	// this call. A nil ctx carries no slot, so an accepted opening is refused.
+	// A nil ctx carries no evidence slot, so construction fails for an
+	// accepted opening and for an applied or refused Boost lifecycle report
+	// or clearance. An ambiguous refusal, or a report that fails after it
+	// was counted, returns event.ProcessingFailedError and the writer
+	// returns before building anything (ADR 0030 §§1–3).
 	handed := in
 	handed.Payload = bytes.Clone(in.Payload)
 	ev := &acceptance{}
