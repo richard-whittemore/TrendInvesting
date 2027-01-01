@@ -64,10 +64,21 @@ Recovery before eligibility normally sends no Pushover message. **An
 undelivered unit failure is paged at recovery.** If the reporter recorded the
 failure but has no confirmed delivery of its page or a reminder, it marks
 the episode over and sends `HOST: UNIT failed and recovered` to the
-channels eligible then. If none is eligible or every send fails, it keeps
-the episode and retries on later checks. Pushover gets the page when eligible
-if delivery is still owed. It is one priority 1 message with no emergency
-receipt. A confirmed delivery on any channel ends the need for this page.
+channels eligible then. Pushover gets the page when eligible if delivery
+is still owed. It is one priority 1 message with no emergency receipt.
+If no channel takes the page, even because none is eligible, the reporter
+returns a delivery error and retries on later checks. That stops the
+heartbeat ping except for jobs checked only for recovery, such as the
+data job, whose delivery errors go to the journal.
+
+A confirmed delivery on any delivery channel ends the need for this page.
+Finding an earlier GitHub issue alone does not count. The reporter can
+post the recovery as a comment on that open issue and verify the comment
+on retry. A missing or manually closed issue receives no reminder. For
+each unit, the reporter tries older recoveries first by observation time,
+breaking ties by invocation ID. A new failure pages first. If it reuses
+an invocation ID whose recovery is still owed, the new failure gets a
+time-based key so the original observation and recovery stay together.
 
 For a failed unit, the reporter skips the Pushover delay on each firing
 when it cannot save the escalation start and cannot reconstruct it from
@@ -879,8 +890,11 @@ time it tries the close: a recovery it marked earlier counts only once a
 save, including the flush of the state folder, succeeds in the check that
 closes. If that save fails, it leaves the close pending and tries to save
 the recovery again. It still sends any owed "failed and recovered" page
-due then, with the same warning as other pages. If the delivery record
-survives, the next check retries only the close. If the delivery record is
+due then, with the same warning as other pages. A failed save of a new
+failure also leaves earlier incidents open without holding back their
+recovery pages. The reporter saves delivery evidence before closing an
+incident. If the delivery record survives, the next check retries only
+the close. If the delivery record is
 lost, the page can repeat. A failed save fails the firing without a heartbeat
 ping, even for a job that gets no reminders. Once the recovery is on disk, a distinct failure pages afresh
 even if the reporter could not save the result of closing the old incident.

@@ -457,6 +457,9 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 	}
 
+	// Only an owed unit recovery reaches delivery. An inherited key
+	// identifies an incident, not a delivery (ADR 0019, "Alerting").
+	recovery := a.Kind == report.KindUnitFailed && a.Severity == report.Routine
 	var pending []sender
 	for _, s := range senders {
 		_, echo := s.(echoOnly)
@@ -469,7 +472,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
 			last = time.Time{}
 		}
-		if echo || report.Due(a, seen[key], last, now, every) {
+		if echo || recovery || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -485,6 +488,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 	// An issue tracker is sent the alert after every other channel, so a
 	// slow one never holds back a page (ADR 0019, "Alerting").
 	pending = trackersLast(pending)
+	var unconfirmed string
 	var failures []error
 	failures = append(failures, policyErr)
 	for _, s := range pending {
@@ -493,7 +497,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			continue
 		}
 		repeat := 0
-		if seen[key] {
+		if seen[key] && !recovery {
 			repeat = nextCount(repeats[key])
 		}
 		page := a
@@ -502,7 +506,16 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 				page = withStateNotSaved(a, n)
 			}
 		}
-		err := s.send(page, repeat)
+		var err error
+		if is, ok := s.(*issuesSender); ok && recovery {
+			err = is.recoverUnit(page, seen[key], sent[channelKey("observed", a.Key)])
+		} else {
+			err = s.send(page, repeat)
+		}
+		if errors.Is(err, errUnitIssueUnconfirmed) {
+			unconfirmed = key
+			continue
+		}
 		if _, echo := s.(echoOnly); echo {
 			continue
 		}
@@ -512,7 +525,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 		keepReceipt(s, a, seen, now, near)
 		seen[key] = true
-		if a.Repeat || policy != nil {
+		if a.Repeat || policy != nil || recovery {
 			sent[key] = now
 		}
 		if repeat > 0 {
@@ -521,6 +534,13 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if err := save(); err != nil {
 			failures = append(failures, err)
 		}
+	}
+	// Keep the incident for reminder or close only after the callbacks
+	// that stamp new deliveries. pageAlert saves it in finish.
+	if unconfirmed != "" && !seen[unconfirmed] {
+		// Linking the issue must not validate an orphan reminder.
+		delete(sent, remindedKey(issuesChannel, a.Key))
+		seen[unconfirmed] = true
 	}
 	return errors.Join(failures...)
 }

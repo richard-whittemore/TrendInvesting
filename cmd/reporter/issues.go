@@ -260,11 +260,28 @@ func (s *issuesSender) hasComment(ctx context.Context, number int, id string) (b
 	return slices.ContainsFunc(own, func(c string) bool { return strings.Contains(c, id) }), nil
 }
 
+// A retained issue identifies a possible close, but a no-op proves no
+// delivery for this unit episode (ADR 0019, "Alerting").
+var errUnitIssueUnconfirmed = errors.New("no unit notification was posted to the issue")
+
 func (s *issuesSender) send(a report.Alert, repeat int) error {
 	if repeat == 0 {
 		return s.open(a)
 	}
 	return s.addComment(a, deliveryMarker(a.Key, repeat), fmt.Sprintf("Still open (repeat %d).", repeat))
+}
+
+// recoverUnit opens the recovery issue or comments on an existing one
+// (ADR 0019, "Alerting"). Bind the existing delivery marker to the
+// observation so a retry can verify this episode's own comment.
+func (s *issuesSender) recoverUnit(a report.Alert, inherited bool, observed time.Time) error {
+	if !inherited {
+		if err := s.open(a); !errors.Is(err, errUnitIssueUnconfirmed) {
+			return err
+		}
+	}
+	id := deliveryMarker(a.Key+"|"+observed.UTC().Format(time.RFC3339Nano), 0)
+	return s.addComment(a, id, s.redactor.Text(a.Title))
 }
 
 // remind adds a failed unit's reminder, the ordinal-th, to its open issue:
@@ -288,6 +305,9 @@ func (s *issuesSender) addComment(a report.Alert, id, heading string) error {
 		return s.note(err, true)
 	}
 	if !found || !issue.Open {
+		if a.Kind == report.KindUnitFailed {
+			return errUnitIssueUnconfirmed
+		}
 		return nil
 	}
 	done, err := s.hasComment(ctx, issue.Number, id)
@@ -463,6 +483,9 @@ func (s *issuesSender) open(a report.Alert) error {
 		}
 	}
 	if note == "" && found && issue.Open {
+		if a.Kind == report.KindUnitFailed {
+			return errUnitIssueUnconfirmed
+		}
 		return nil
 	}
 	if note == "" && found {
@@ -470,8 +493,13 @@ func (s *issuesSender) open(a report.Alert) error {
 		switch {
 		case errors.Is(err, errTooManyComments):
 			note = fmt.Sprintf("The earlier issue of this alert, #%d, has more than %d comments, so it is taken as closed and this issue replaces it.\n\n", issue.Number, maxComments)
-		case err != nil || !resolved:
+		case err != nil:
 			return s.note(err, false)
+		case !resolved:
+			if a.Kind == report.KindUnitFailed {
+				return errUnitIssueUnconfirmed
+			}
+			return nil
 		}
 	}
 	title := s.redactor.Text(a.Title)

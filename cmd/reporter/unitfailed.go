@@ -445,8 +445,14 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if len(takeHeld(u.sent, report.UnitFailedKeyPrefix(unit), time.Time{})) > 0 {
 			dropErr = u.record()
 		}
-		if !episodeOpen(u, unit) {
-			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
+		if !episodeOpen(u, unit) && !owedRecovery(u, unit, run) {
+			// Retire a pending close before stamping the new observation.
+			// Otherwise the old marker would claim the new run's page.
+			key := report.UnitFailedKey(unit, run)
+			if episodeOver(u, unit, run) {
+				reopenRun(u, key, setAside)
+			}
+			u.sent[channelKey("observed", key)] = at
 		}
 		return errors.Join(dropErr, failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy.classified(near)))
 	})
@@ -516,7 +522,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 			episode, opened = invocation, recorded
 		}
 	}
-	if episode == "" && slices.Contains(over, run) {
+	if episode == "" && slices.Contains(over, run) && !owedRecovery(u, unit, run) {
 		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
 		// A firing observes the new failure now; the hook recorded its
 		// own observation before this (alerts-and-dashboard.md, "Paging
@@ -537,6 +543,12 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 // survive even successful closes if the final save fails.
 func episodeOver(u *unitState, unit, invocation string) bool {
 	return u.repeats[recoveredKey(report.UnitFailedKey(unit, invocation))] > 0
+}
+
+// owedRecovery reserves an ended episode's key and original observation
+// until its page has been delivered (ADR 0019, "Alerting").
+func owedRecovery(u *unitState, unit, run string) bool {
+	return episodeOver(u, unit, run) && owesPage(u, report.UnitFailedKey(unit, run))
 }
 
 // episodeOpen reports whether unit has an episode that is not over.
@@ -585,21 +597,32 @@ func reminderCounts(u *unitState, key string) map[string]int {
 	return counts
 }
 
+// orderRecoveries puts the oldest observations first, breaking ties by
+// invocation so a channel that stops mid-firing reaches the same episodes
+// on replay (ADR 0019, "Alerting").
+func orderRecoveries(u *unitState, unit string, runs []string) []string {
+	observed := func(run string) time.Time {
+		return u.sent[channelKey("observed", report.UnitFailedKey(unit, run))]
+	}
+	slices.SortFunc(runs, func(a, b string) int {
+		if c := observed(a).Compare(observed(b)); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	return runs
+}
+
 // closeOver retries owed pages and closes for ended episodes, each begun by the run
 // named. It runs after the page of the failure now open, which no issue
-// tracker may hold back (ADR 0019, "Alerting"), and only once that page is
-// saved: with the record not on disk nothing is closed, and the episodes wait
-// for the next firing, as does one whose close fails.
+// tracker may hold back (ADR 0019, "Alerting"). A failed preliminary
+// save warns on every owed page and defers every close to a later firing.
 func closeOver(u *unitState, unit string, over []string, journalctl string, secrets []string, senders []sender, setAside []channelFault, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	if len(over) == 0 {
 		return nil
 	}
-	if err := u.record(); err != nil {
-		return err
-	}
-	slices.Sort(over)
-	var errs []error
-	for _, invocation := range over {
+	errs := []error{u.record()}
+	for _, invocation := range orderRecoveries(u, unit, over) {
 		errs = append(errs, resolveKey(u, unit, invocation, journalctl, secrets, senders, setAside, at, every, policy))
 	}
 	return errors.Join(errs...)
@@ -790,7 +813,10 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, readAt
 			var err error
 			if is, ok := s.(*issuesSender); ok {
 				ordinal := nextCount(u.repeats[remindedKey(s.name(), key)])
-				if err = is.remind(a, ordinal); err == nil {
+				if err = is.remind(a, ordinal); errors.Is(err, errUnitIssueUnconfirmed) {
+					continue
+				}
+				if err == nil {
 					u.repeats[remindedKey(s.name(), key)] = ordinal
 				}
 			} else {
@@ -811,22 +837,32 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, readAt
 // pageRun pages each eligible channel that has yet to take the failed run
 // (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
 func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, readAt time.Time, every time.Duration, policy *pagingPolicy) error {
+	episode := invocation
+	if owedRecovery(u, unit, invocation) {
+		// The invocation cannot distinguish these episodes. Use the
+		// usual time key for the new one, retaining the invocation for
+		// the journal read and the original key for closeOver.
+		episode = unnamedRun + "-" + readAt.UTC().Format("20060102T150405.000000000Z")
+		u.sent[channelKey("observed", report.UnitFailedKey(unit, episode))] = readAt
+	}
 	return pageAlert(u, unit, invocation, journalctl, secrets, senders, readAt, every, policy, func(reason string, _ time.Time) report.Alert {
-		return report.UnitFailedAlert(hostName(), unit, invocation, reason, readAt)
+		return report.UnitFailedAlert(hostName(), unit, episode, reason, readAt)
 	})
 }
 
 // pageAlert routes a failure or its owed recovery page under the same key
-// (alerts-and-dashboard.md, "Paging invariant"). The builder receives the
-// notification time from the routing check after the journal read.
+// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+// The builder receives the notification time from the routing check after
+// the journal read. Its key identifies the episode, while invocation
+// identifies the journal to read.
 // readAt orders failed runs against a firing's systemd sample. The clock
 // under the lock controls routing after cancellations and journal reads,
 // including the hook's late line (docs/manual/server.md, "A failed unit").
 // Any delivery later than the failure reading, by the hook or a firing,
 // sets that channel's first reminder baseline.
 func pageAlert(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, readAt time.Time, every time.Duration, policy *pagingPolicy, build func(string, time.Time) report.Alert) error {
-	key := report.UnitFailedKey(unit, invocation)
 	base := build("", readAt)
+	key := base.Key
 	all := senders
 	deliverAt := readAt
 	if u.hookRun == "" {
@@ -915,7 +951,7 @@ func pageAlert(u *unitState, unit, invocation, journalctl string, secrets []stri
 		}
 		return errors.Join(policyErr, pageErr, u.record())
 	}
-	if allTook(senders, key, u.seen) {
+	if base.Severity != report.Routine && allTook(senders, key, u.seen) {
 		recheck("")
 		if allTook(senders, key, u.seen) {
 			return finish(nil)
@@ -933,15 +969,14 @@ func pageAlert(u *unitState, unit, invocation, journalctl string, secrets []stri
 	}
 	a := recheck(reason)
 	a = withUnitRecordUnsaved(u, a)
-	// Stamp each channel with the step's reading (readAt), never the
-	// delivery time after a wait, which deliver keeps only for a
-	// repeating alert: a firing resolves no page stamped at or after its own
+	// Stamp active failures with the step's reading (readAt), never the
+	// delivery time after a wait. A firing resolves no page stamped at or after its own
 	// sample of systemd, so a sample taken during the wait still resolves it.
 	// Read the reminder baseline as each delivery is recorded so a slow
 	// channel gets its full interval (remindedKey).
-	// A channel that had taken it before is sent nothing here and gets no
-	// time: one without a time keeps an earlier episode's incident and is
-	// still to be reminded (remindRun).
+	// A retained incident with no time still needs a reminder (remindRun).
+	// For an owed recovery, deliverClassified stamps the actual send,
+	// including a notification on such an incident.
 	before := maps.Clone(u.seen)
 	record := func() error {
 		var now time.Time
@@ -1470,7 +1505,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 							}
 							continue
 						}
-						if !episodeOpen(u, unit) && run != unnamedRun {
+						if !episodeOpen(u, unit) && run != unnamedRun && !episodeOver(u, unit, run) {
 							u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 						}
 						if !slices.Contains(runs, run) {
@@ -1584,7 +1619,8 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				continue
 			}
 			routed := policy.classified(decided())
-			for invocation, recorded := range records {
+			for _, invocation := range orderRecoveries(u, unit, slices.Collect(maps.Keys(records))) {
+				recorded := records[invocation]
 				key := report.UnitFailedKey(unit, invocation)
 				// The sample ends the episode only if it is newer than the
 				// opener's record, its later run's record, and every hold of
@@ -1820,9 +1856,16 @@ func clearUnit(path, unit, current, journalctl string, secrets []string, senders
 			}
 			failures = append(failures, u.record())
 		}
-		for invocation := range unitRecords(u, unit) {
+		runs := slices.Collect(maps.Keys(unitRecords(u, unit)))
+		for _, invocation := range orderRecoveries(u, unit, runs) {
 			if invocation == current {
 				continue
+			}
+			key := report.UnitFailedKey(unit, invocation)
+			// Save the handled runs with the recovery marker, while the
+			// episode still names its latest run (ADR 0019, "Alerting").
+			if owesPage(u, key) && !handledRun(u, unit, invocation) {
+				handleRuns(u, unit, key, invocation, at)
 			}
 			if err := resolveKey(u, unit, invocation, journalctl, secrets, senders, setAside, at, every, policy); err != nil {
 				failures = append(failures, err)
@@ -1834,17 +1877,17 @@ func clearUnit(path, unit, current, journalctl string, secrets []string, senders
 
 // owesPage reports whether an observed episode still lacks a stamped
 // delivery or reminder (ADR 0019, "Alerting"). Receipts, cancellation
-// requests and pending closes alone do not establish delivery.
+// requests, echoes and channels outside the delivery registry (including
+// retired channels) cannot establish delivery.
 func owesPage(u *unitState, key string) bool {
-	if u.sent[channelKey("observed", key)].IsZero() {
+	observed := u.sent[channelKey("observed", key)]
+	if observed.IsZero() {
 		return false
 	}
-	for k, seen := range u.seen {
-		ch, alert, ok := strings.Cut(k, "|")
-		if !seen || !ok || alert != key || ch == "" || ch == heldCloseChannel || strings.Contains(ch, ":") {
-			continue
-		}
-		if !u.sent[k].IsZero() || !u.sent[remindedKey(ch, key)].IsZero() {
+	for _, kind := range channelKinds {
+		ch := kind.sender.name()
+		ck := channelKey(ch, key)
+		if u.seen[ck] && (!u.sent[ck].Before(observed) || !u.sent[remindedKey(ch, key)].Before(observed)) {
 			return false
 		}
 	}
@@ -1877,7 +1920,14 @@ func resolveKey(u *unitState, unit, invocation, journalctl string, secrets []str
 			return report.UnitFailedRecoveredAlert(hostName(), unit, invocation, reason, observed, notified)
 		})
 	}
-	if saveErr != nil || owesPage(u, key) {
+	// A failed save anywhere under this lock leaves the close pending.
+	// In particular, an in-memory stamp after a failed delivery save
+	// cannot authorize a close (ADR 0019, "Alerting").
+	owed := owesPage(u, key)
+	if owed && pageErr == nil {
+		pageErr = fmt.Errorf("reporter: no channel took the recovery page for %s", unit)
+	}
+	if u.unsaved || owed {
 		return errors.Join(saveErr, pageErr, u.record())
 	}
 	counts := reminderCounts(u, key)

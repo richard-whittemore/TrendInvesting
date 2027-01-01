@@ -382,7 +382,7 @@ func TestPagingUndeliveredWindowIncidentCanResolve(t *testing.T) {
 	}
 	healthy := map[string]unitSample{unit: {state: "active"}}
 	soft, hard := unitStep(path, []string{unit}, nil, healthy, start.Add(time.Minute), systemd.journalctl(), nil, []sender{p}, nil, start.Add(time.Minute), nil, sessionNear(start.Add(time.Minute)), time.Hour, func() time.Time { return time.Time{} }, nil, nil, policy)
-	if soft != nil || hard != nil {
+	if soft != nil || hard == nil || !strings.Contains(hard.Error(), "no channel took") {
 		t.Fatal(soft, hard)
 	}
 	if err := withUnitState(path, start.Add(4*time.Hour), func(u *unitState) error {
