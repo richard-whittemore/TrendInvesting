@@ -1155,7 +1155,7 @@ def _positive_equity_after(equity, amount):
 
 
 def _ledger_number(text, parse=float):
-    """Read a ledger number only at its stated value (ADR 0019, zero tolerance; internal/event exactJSONDecimal).
+    """Read a ledger number only at its stated value (ADR 0019, zero tolerance; internal/event checkJSONDecimal).
 
     Bound the token before parsing it. Keep integers (including schema_version) as integers.
     None fails the field check but lets read_ledger name the transfer on the refused line.

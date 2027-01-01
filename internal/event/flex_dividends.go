@@ -104,15 +104,12 @@ type flexDividendLineRow struct {
 // (adapter/ibkr/flex.py read_dividends). Both readers refuse these lines: a
 // field stated twice even when both agree, a time not in flexStampLayout,
 // the first second of the year 1, Go's zero time, and an amount outside the
-// length or exponent bounds of exactJSONDecimal (the reader's
+// length or exponent bounds of checkJSONDecimal (the reader's
 // _ledger_number). Within those bounds the amount must equal the shortest
 // round-trip decimal of the float64 it decodes to (dividendAmount,
 // DecimalRat, ADR 0019). It reads 1.00 and refuses 0.1000000000000000055.
-// Their record ID checks differ: FlexCostID finds the restatement marker
-// anywhere after the prefix, so a transaction ID such as "restated:1",
-// which the reader takes, is refused here (fail closed). A dividend and its
-// withholding are two records, never netted here (ADR 0019, amended
-// 2026-12-12).
+// A dividend and its withholding are two records, never netted here (ADR
+// 0019, amended 2026-12-12).
 // A row's first record is under its own ID, and each
 // restatement after it is numbered in turn, so an ID written twice is refused
 // whether or not its figure changed. The file is refused whole, naming the
@@ -182,8 +179,11 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 	if _, err := decodeFlexObject(l.Payload, flexDividendPayloadFields, &p); err != nil {
 		return FlexDividendRecord{}, fmt.Errorf("its payload: %w", err)
 	}
-	base, restatement, ok := FlexCostID(l.ID)
-	if !ok || base != FlexLedgerIDPrefix+p.TransactionID {
+	if err := validateDividendTransactionID(p.TransactionID); err != nil {
+		return FlexDividendRecord{}, fmt.Errorf("its ID %q: %w", l.ID, err)
+	}
+	restatement, ok := flexRecordRevision(l.ID, p.TransactionID)
+	if !ok {
 		return FlexDividendRecord{}, fmt.Errorf("its ID %q is not %s and its transaction ID %q, or a restatement of it", l.ID, FlexLedgerIDPrefix, p.TransactionID)
 	}
 	if (restatement == 0 && stated["note"] != nil) || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
@@ -221,6 +221,15 @@ func parseFlexStamp(text string) (time.Time, error) {
 // space, and the four separators U+001C to U+001F that Go does not count.
 func flexStrips(r rune) bool {
 	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+}
+
+// validateDividendTransactionID checks the identifier as stated in either
+// dividend format (ADR 0019, "signed Flex dividend postings").
+func validateDividendTransactionID(id string) error {
+	if id == "" || strings.TrimFunc(id, flexStrips) != id || strings.Contains(id, FlexCostRestated) {
+		return errors.New("dividend transaction_id is empty, padded or contains the restatement suffix")
+	}
+	return nil
 }
 
 // validate checks each field but the time is one the reader writes

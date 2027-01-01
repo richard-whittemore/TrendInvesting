@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -104,5 +105,37 @@ func TestDefaultFractionalIncrement(t *testing.T) {
 	p.Execution.FractionalIncrement = event.DefaultFractionalIncrement
 	if after := event.TargetWeightConfigurationHash(p); after != before {
 		t.Errorf("stating the default increment changed the configuration hash: %s, want %s", after, before)
+	}
+}
+
+func TestFlexLedgerDecimalRefusalsNameTheFailedCheck(t *testing.T) {
+	for _, tc := range []struct{ token, reason string }{
+		{"1." + strings.Repeat("0", 63), "exceeds 64 bytes"},
+		{"1.0049999999999999", "differs in value from the decoded float64's shortest round-trip decimal"},
+		// Exactly representable as a float64, but its shortest round-trip
+		// decimal is 1000000000000000100.
+		{"1000000000000000128", "differs in value from the decoded float64's shortest round-trip decimal"},
+		// Each decodes to zero, so the check must come before the nonzero
+		// amount and positive equity checks.
+		{"1e-401", "exponent outside [-400, 400]"},
+		{"1e-400", "differs in value from the decoded float64's shortest round-trip decimal"},
+		{"0." + strings.Repeat("0", 63), "exceeds 64 bytes"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			for _, field := range []struct{ original, name string }{
+				{"1000.0", "amount"},
+				{"20000.0", "equity_before"},
+			} {
+				raw := strings.Replace(ledgerLine, field.original, tc.token, 1) + "\n"
+				records, err := event.DecodeFlexLedger([]byte(raw))
+				if records != nil || err == nil || !strings.Contains(err.Error(), field.name) || !strings.Contains(err.Error(), tc.reason) {
+					t.Errorf("cash %s: got %d records, %v, want refusal naming %q", field.name, len(records), err, tc.reason)
+				}
+			}
+			records, err := event.DecodeFlexCosts([]byte(costLine + "\n" + restatedLine("1", tc.token) + "\n"))
+			if records != nil || err == nil || !strings.Contains(err.Error(), "amount") || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("cost: got %d records, %v, want refusal naming %q", len(records), err, tc.reason)
+			}
+		})
 	}
 }

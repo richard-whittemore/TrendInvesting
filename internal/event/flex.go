@@ -118,14 +118,22 @@ func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	if payloadStates["equity_before_basis"] != nil && p.EquityBeforeBasis == "" {
 		return FlexLedgerRecord{}, errors.New("its equity before basis is stated with no value")
 	}
+	// A stated number is checked before its value is: 1e-401 decodes to 0,
+	// and its refusal must name the bound, not the nonzero amount (ADR 0019,
+	// "Quantities and unexplained cash residuals both have zero tolerance").
+	// A missing or null field is left to ValidateSchema's reason.
+	for _, field := range []struct {
+		name  string
+		value float64
+	}{{"amount", p.Amount}, {"equity_before", p.EquityBefore}} {
+		if raw := payloadStates[field.name]; raw != nil && !bytes.Equal(raw, []byte("null")) {
+			if err := checkJSONDecimal(raw, field.value); err != nil {
+				return FlexLedgerRecord{}, fmt.Errorf("its %s %w", field.name, err)
+			}
+		}
+	}
 	if err := p.ValidateSchema(CashMovementTransferVersion); err != nil {
 		return FlexLedgerRecord{}, err
-	}
-	if !exactJSONDecimal(payloadStates["amount"], p.Amount) {
-		return FlexLedgerRecord{}, errors.New("its amount cannot be represented exactly")
-	}
-	if !exactJSONDecimal(payloadStates["equity_before"], p.EquityBefore) {
-		return FlexLedgerRecord{}, errors.New("its equity_before cannot be represented exactly")
 	}
 	if strings.Contains(p.TransactionID, FlexCostRestated) {
 		return FlexLedgerRecord{}, fmt.Errorf("its transaction ID %q holds %q, which marks a restatement's record", p.TransactionID, FlexCostRestated)
@@ -308,8 +316,8 @@ func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	// 1e-400 decodes to 0, a restatement's reversal, so the stated amount
 	// must be the decimal decoded (ADR 0019, "Quantities and unexplained
 	// cash residuals both have zero tolerance").
-	if !exactJSONDecimal(payloadStates["amount"], p.Amount) {
-		return FlexCostRecord{}, errors.New("its amount cannot be represented exactly")
+	if err := checkJSONDecimal(payloadStates["amount"], p.Amount); err != nil {
+		return FlexCostRecord{}, fmt.Errorf("its amount %w", err)
 	}
 	if err := p.ValidateRecord(l.ID); err != nil {
 		return FlexCostRecord{}, err

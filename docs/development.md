@@ -279,7 +279,7 @@ default setup.
 
 On docs-only pull requests, CI skips `go-arm64` even when its tests read
 the changed documents. The same documentation audits run in `go-amd64`
-through `make check-main-ci` and `rest-test`. They cover the manual and
+through `make check-main-ci` and `rest-test`. They include the manual and
 reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
 (`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
 deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
@@ -292,15 +292,21 @@ A change under `.github/workflows/` runs the pull request's own workflow,
 so its CI result is only as good as the reviewed diff. Review the job
 conditions, classifier step and `go` check in that diff.
 
-The script compares the PR head to the merge base of the event's two
-commits. Git reports modes and paths in NUL-delimited raw records with
+The script verifies that the checked-out `HEAD` matches the runner's
+`GITHUB_SHA` and has exactly two parents, the event base and PR head in
+that order. It checks two diffs, from the merge base to the PR head and
+from the event base to the checked-out merge commit. The second catches
+changes in how the edit lands after a rename or mode change on the base
+branch. Git reports modes and paths in NUL-delimited raw records with
 rename detection off so both names count. The script returns `docs_only=true`
-only for a nonempty list where every path qualifies and every file is
-regular and non-executable (mode `100644`) on each side where it exists.
+only when both diffs are nonempty and every path in both qualifies.
 
 - Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
   `docs/`. A basename starting with `README` must be exactly `README.md`
   or, outside `docs/`, exactly `README`.
+- On each side where it exists, a file must be regular and non-executable
+  (mode `100644`). Every Markdown or extensionless `README` blob on those
+  sides must be readable, valid UTF-8 and free of NUL bytes.
 - The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
   and any `testdata/` component. A test checks that every `go:embed`
   directive stays in an excluded program tree, covering
@@ -323,11 +329,17 @@ regular and non-executable (mode `100644`) on each side where it exists.
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
   with a `"docs"` component. It ignores paths embedded in longer messages
-  and the temporary ADR fixtures in `shadow_test.go`. An unresolved
-  repository path fails the test.
+  and the temporary ADR fixtures in `shadow_test.go`. The test fails
+  closed: an unresolved repository path fails it. A standalone docs path
+  must be assigned or returned whole, a composite-literal element or a
+  `strings.Contains` argument. A join must be assigned or returned whole
+  from `root` or `"..", ".."`. Anything else fails the test: a `"docs"`
+  literal outside such a join, a prefix before a `docs` component, a
+  wrapping call such as `filepath.Dir`, or concatenation, `+=` or slicing.
 
-On a ready pull request, invalid SHAs, an unavailable base script, an
-ambiguous or incomplete diff or a missing output select the full suite.
+On a ready pull request, missing or invalid SHAs, an unverified merge or
+parent list, an unavailable base script, a blob read error, an ambiguous
+or incomplete diff or a missing output select the full suite.
 Job conditions use a status function so the skipped rule-surface check on
 `main` never skips its dependents.
 
@@ -764,6 +776,34 @@ Local `make test` and both CI architectures use `scripts/go-test-shards/run.py`
 with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
+
+Pass `go test` flags after the runner's `--` separator. Before starting
+even `go list`, the runner checks both single- and double-dash spellings,
+including the `test.` aliases that Go supports. It rejects the following.
+
+- A package argument (the runner chooses the packages), a malformed flag
+  such as `-` or `---x`, or a flag missing a required value.
+- `-args`, a second `--` or any flag outside the known `go test` build and
+  test flags. These can send the runner's package arguments to the test
+  binary. This includes package-specific flags and `-test.paniconexit0`.
+- `-exec` and `-toolexec`, which can bypass test execution.
+- `-c` unless explicitly set to false. Enabling it compiles the tests
+  without running them.
+- Explicit boolean values outside Go's `strconv.ParseBool` spellings
+  (`1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`).
+- `-run` and `-list`, which replace the shard's selection, and any `-count`
+  that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
+  and digit separators are allowed. Surrounding whitespace is refused.
+
+On the command line, a flag that requires a value and has no `=` takes the
+next argument even if it looks like a flag. Callers can choose a `-skip`
+pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
+listing drops every spelling of `-json` and `-v`. The shards keep them.
+
+The runner applies the same checks to each whitespace-separated flag in
+the environment's `GOFLAGS`. Each flag must include any required value
+with `=`, as in `-p=2`. The runner also rejects `-json` and `-v` there, even
+when set to false, because the listing inherits the environment.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
 (supervisor decision 2026-12-31 12:35Z). If the tests pass but take more

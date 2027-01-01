@@ -968,8 +968,9 @@ If unsure, stop for a person.
     `deploy/etc/engines/run.env.example` (B4), with `TI_RUN`, `TI_AS_OF` and
     `TI_RESTART_ARGS=-approval <the approval of B4 step 5>`.
   - **A first paper run without its starting book** ("decides nothing until
-    the owner's approval states the starting book"): write the first run's
-    approval as B4 step 5 says and give it with `-approval`.
+    the owner's approval states the starting book"): write Boost's first
+    approval with [`operator approve -first-run`](../manual/operator.md#an-accounts-first-run)
+    as B4 step 5 says and give it with `-approval`.
   - **A first run's approval after an earlier run** ("is a first run's,
     but ... holds an earlier run"): the dry run's logs are in the folder,
     so the paper run is a fresh run. Approve the latest log with

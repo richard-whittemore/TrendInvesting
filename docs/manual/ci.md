@@ -30,6 +30,9 @@ Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
 `docs/`. A filename starting with `README` must be exactly `README.md`
 or, outside `docs/`, exactly `README`. Each file must be a regular,
 non-executable file on each side of the change where it exists.
+CI reads both the old and new versions of Markdown files and extensionless
+`README` files where present. An unreadable version, invalid UTF-8 or a
+NUL byte requires the full suite on a ready pull request.
 The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`
 and any `testdata/` directory. It reserves the top-level names
 `arm64-manifests`, `engine-*.json`, `engine-*.out`, `coverage.out` and
@@ -41,9 +44,14 @@ It excludes everything under `deploy/etc/engines/`, because an engine test
 reads the configuration templates it finds there. It excludes the
 [IBKR adapter](ibkr-adapter.md) chapter, because adapter tests run shell
 commands printed in it.
-Both names of a moved file count. If any path falls outside these rules
-or the list is empty or uncertain, a ready pull request runs the full
-suite. Every push to `main` runs the full suite.
+
+CI checks both the pull request's changes since the branches diverged and
+the changes the merge would make to the base branch. Both names of a moved
+file count. A rename or permission change on the base branch can therefore
+trigger full CI even if the original edit was prose only. A ready pull
+request runs the full suite if either list is empty or uncertain, any file
+fails these rules, or CI cannot verify the checked-out merge commit and
+its two parents against the event. Every push to `main` runs the full suite.
 
 For workflow changes, review the workflow diff itself. The pull request
 runs its own workflow, including the steps that select and check jobs.

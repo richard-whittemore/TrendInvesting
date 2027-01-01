@@ -18,7 +18,7 @@ func TestFlexCostsRefusesInexactInterest(t *testing.T) {
 		t.Fatal(err)
 	}
 	records, err := event.DecodeFlexCosts(raw)
-	if records != nil || err == nil || !strings.Contains(err.Error(), "amount cannot be represented exactly") {
+	if records != nil || err == nil || !strings.Contains(err.Error(), "amount differs in value from the decoded float64's shortest round-trip decimal") {
 		t.Fatalf("DecodeFlexCosts = %+v, %v; want no records and an inexact amount error", records, err)
 	}
 }

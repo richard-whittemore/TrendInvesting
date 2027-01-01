@@ -119,7 +119,8 @@ When those all agree, one order goes out like this:
 Start the **engine first**: the adapter reads the engine's durable log (the
 file the engine was given as `-log`) for the run it belongs to, and refuses
 to start without it. In paper, **every run starts with your Run
-approval**: the account's first run with `operator approve -first-run`
+approval**: the account's first run with `operator approve -first-run` for
+Boost or `operator approve -first-run -strategy momentum` for an IRA
 (it names no previous log and states the **starting book**, the holdings and
 cash you checked in IBKR; [operator](operator.md), "An approval"), a fresh
 run after an earlier one with `operator approve -log` naming the latest

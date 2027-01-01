@@ -728,9 +728,11 @@ unit's command, after that engine is in.
 **The engine's side (built, not connected).** The engine reads neither
 `dividends.jsonl` nor its status. The file decoder checks each row and
 refuses the whole file for a damaged or incomplete line, a duplicate ID
-or a restatement out of order. The mapping to `account.dividend` version 1
-keeps each signed row separate, including withholding, corrections and
-zero reversals. No running component delivers those inputs.
+or a restatement out of order. Both the file and journal decoders refuse
+an empty transaction ID or one with leading or trailing whitespace.
+The mapping to `account.dividend` version 1 keeps each signed row separate,
+including withholding, corrections and zero reversals. No running component
+delivers those inputs.
 
 Boost and Momentum still refuse **every** `account.dividend`. A malformed
 input gets the reason it failed validation. A valid one is also refused
@@ -738,7 +740,7 @@ and never reaches reconciliation. Its cash remains unexplained, including
 when a pending difference is reconsidered. Leave `--dividends` off.
 
 Both decoders reject amounts that lose precision when read. They also
-refuse an amount written with more than 64 characters or with an exponent
+refuse an amount written with more than 64 bytes or with an exponent
 below −400 or above 400. The Python writer refuses an amount it cannot
 write exactly, so it no longer loses digits; a record written before that
 check may have. Before enabling delivery, check precision against the
@@ -793,14 +795,14 @@ the whole cash ledger if a line's `amount` or `equity_before` differs in value
 from its shortest round-trip decimal (for example, `1.0049999999999999`
 would become `1.005`), and the whole costs ledger if a line's `amount` does
 (for example, `1e-400` would become `0`, which on a restatement would cancel
-the cost). A number written with more than 64 characters or with an exponent
+the cost). A number written with more than 64 bytes or with an exponent
 below −400 or above 400 is refused the same way. The reader never writes a
-number longer than 24 characters.
+number longer than 24 bytes.
 
 **Numbers already in the Flex files.** The adapter and the engine's file
 decoders apply the same check to each transfer's `amount` and `equity_before`,
 each cost's `amount` and each dividend's `cash_amount`, including restatements.
-A number must fit in 64 characters, be written with an exponent from −400
+A number must fit in 64 bytes, be written with an exponent from −400
 to 400, read as a finite float and equal that float's shortest decimal in
 value (ADR 0019). The exponent bound holds for a zero too: both readers refuse
 `0e-401`. For example, `100` and `1e2`
@@ -838,11 +840,19 @@ a transaction ID that already held it would read as another transaction's
 restatement, and the engine would refuse the whole costs ledger. The reader
 therefore refuses to write one. For a cost or a dividend, that step alone is
 set aside; for a deposit or withdrawal, no transfer of that reading is
-written, and the costs are still read. A line already in the cash ledger that
-holds the mark in its transaction ID is refused by every reader of it, the
-Flex reader, the adapter, the engine, the reporter and the dashboard, as a
-damaged line is: its record could share an ID with a cost's restatement, and
-the engine records each ID once. IBKR's transaction IDs are plain
+written, and the costs are still read. For a dividend, the mark is reserved
+only when it falls entirely inside the transaction ID. For example,
+`restated:7` is a valid dividend transaction ID, and the first correction of
+`T:restated` has the record ID `ibkr-flex:T:restated:restated:1`. The engine
+still refuses the whole costs ledger for a cost with either transaction ID,
+apart from the first record of `T:restated`, as earlier builds did, and for
+any record of a cost with an empty transaction ID, which earlier builds
+refused too.
+
+The Flex reader, adapter, engine, reporter and dashboard all refuse a cash
+ledger line whose transaction ID contains the mark. Its record could share
+an ID with a cost's restatement, and the engine records each ID once.
+IBKR's transaction IDs are plain
 numbers as far as has been seen, so this is not expected.
 
 The costs are read **in their own step, after the cash ledger is written**,
@@ -1553,7 +1563,9 @@ Run `sudo systemctl start ti-flex@<instance>` and check
 `journalctl -u ti-flex@<instance>` for a successful reading from that file
 ([deployment runbook](../runbooks/lightsail-deployment.md), “The Flex reader”).
 Only then update that login's expiry in `reporter.env`. The next reporter
-firing picks up the new date and clears the old alert.
+firing picks up the new date and clears the old alert. The warning or
+page's GitHub issue waits for the account save and folder flush after all
+deliveries (alerts-and-dashboard.md, "How an issue closes").
 
 If either query returns IBKR error **1012**, the reader records the cause
 in the cash status or executions proof for that query. Its last log line
@@ -1608,7 +1620,9 @@ and a morning that no channel took (the reporter down, or both channels
 failing) can first page the next day, a Saturday included. It is not repeated
 while no reading begins. Any reading that begins, even one set aside (whose
 failed unit then pages), resolves it; a later trading morning with no reading
-is a new page.
+is a new page. The GitHub issue closes only after the reporter saves the
+recovery and flushes the state folder after all deliveries
+(alerts-and-dashboard.md, "How an issue closes").
 
 A reader that fails before it writes its status file (a token or account
 file it refuses, or a missing `run.env`) fails its unit too, so this page can
