@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -171,7 +172,8 @@ func receiptOver(stamp string, life time.Duration, now time.Time) bool {
 // recovered while its channel was set aside, or the channel is no longer
 // configured), it does what a successful cancel would: the alert's remaining
 // bookkeeping (its recovery marker, runs and reminders) goes too, so nothing
-// is left behind. It reports whether it changed anything, for the caller to
+// is left behind but a maintenance window's hold, which is never dropped
+// here. It reports whether it changed anything, for the caller to
 // save.
 func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time) bool {
 	changed := discardUnscopedCancellations(seen)
@@ -195,10 +197,23 @@ func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[
 			delete(seen, k)
 		}
 	}
+	// A hold is a page not yet sent, so the prune never forgets one: every
+	// held: key is kept whole, matched on the full key and never on the alert
+	// part after a separator (an alert key may itself hold one), and a hold
+	// clears only through its own release or refusal
+	// (alerts-and-dashboard.md, "Maintenance windows"; ADR 0019, "Alerting":
+	// a duplicate is better than a missed failure).
+	holds := map[string]time.Time{}
+	for k, at := range sent {
+		if strings.HasPrefix(k, heldPrefix) {
+			holds[k] = at
+		}
+	}
 	for alert := range alerts {
 		if !deliveredAnywhere(seen, alert) {
 			forgetAlert(alert, nil, seen, sent, repeats)
 		}
 	}
+	maps.Copy(sent, holds)
 	return changed || len(alerts) > 0
 }

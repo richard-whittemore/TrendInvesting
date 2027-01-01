@@ -373,52 +373,6 @@ func TestAStaleHandledSampleRefusesAnAmbiguousRelease(t *testing.T) {
 	}
 }
 
-// A receipt pruned under the lock before the release check may have taken
-// with it the evidence that refuses the release, or the hold itself, so a
-// firing whose prune changed the record refuses: the sampled unit is paged
-// unrecorded on every channel, never silently dropped (ADR 0019,
-// "Alerting": a duplicate is better than a missed failure;
-// alerts-and-dashboard.md, "Maintenance windows").
-func TestAStaleHandledSampleRefusesAfterAReceiptPrune(t *testing.T) {
-	const unit = "ti-gateway.service"
-	const other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	at := lockSaturday
-	heldAt := at.Add(-5 * time.Minute)
-	expired := at.Add(-24 * time.Hour)
-	key := report.UnitFailedKey(unit, secondRun)
-	for _, tc := range []struct {
-		name  string
-		setup func(*unitState)
-	}{
-		{"the held run's own receipt", func(u *unitState) {
-			u.seen[receiptKey("r", expired, key)] = true
-		}},
-		{"another episode's receipt over a later run of the held run", func(u *unitState) {
-			otherKey := report.UnitFailedKey(unit, other)
-			u.seen[receiptKey("r", expired, otherKey)] = true
-			u.sent[failedRunKey(secondRun, otherKey)] = heldAt
-		}},
-		{"another alert's receipt over a hold with an embedded separator", func(u *unitState) {
-			holdAlert(u.sent, heldAt.Add(time.Minute), heldAt, report.UnitFailedKey(unit, "bad")+"|halted:x")
-			u.seen[receiptKey("r", expired, "halted:x")] = true
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := staleUnitRecord(t, unit, secondRun, heldAt, tc.setup)
-			ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
-			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, ntfy, phone)
-			if soft != nil || hard == nil || !strings.Contains(hard.Error(), unit) {
-				t.Errorf("want a hard refusal naming the unit, got soft %v, hard %v", soft, hard)
-			}
-			for _, s := range []*policyRecorder{ntfy, phone} {
-				if len(s.alerts) != 1 || !strings.HasPrefix(s.alerts[0].Key, report.UnitFailedKeyPrefix(unit)+"unrecorded-") || !strings.HasSuffix(s.alerts[0].Body, heldReleaseNote) {
-					t.Errorf("%s: want one unrecorded page of the sampled unit, got %v", s.name(), s.alerts)
-				}
-			}
-		})
-	}
-}
-
 // The same refusal for the resolve-only data job: its page goes on every
 // channel and the record is untouched, but, as for any of its delivery
 // faults, the error is soft (unitStep).
@@ -676,5 +630,106 @@ func TestAStaleHandledDataJobReleaseSaysAFailedPreSendSave(t *testing.T) {
 	}
 	if len(rec.alerts) != 1 || rec.alerts[0].Key != report.UnitFailedKey(dataJob, secondRun) || !strings.HasPrefix(rec.alerts[0].Title, report.StateNotSavedTitle) {
 		t.Fatalf("want the released run paged saying the state was not saved: %v", rec.alerts)
+	}
+}
+
+// heldBesideExpiredReceipts is a stale Gateway record whose two holds each
+// sit beside a Pushover receipt past its emergency's life and margin: one of
+// the held run itself, one of an alert whose key is the tail of the other
+// hold's key after an embedded separator. The receipt prune forgets both
+// alerts, and a hold is never forgotten with them: holds clear only through
+// their own release or refusal (alerts-and-dashboard.md, "Maintenance
+// windows"; ADR 0019, "Alerting": a duplicate is better than a missed
+// failure). It returns the record's path and the holds' keys.
+func heldBesideExpiredReceipts(t *testing.T, at time.Time, setup func(*unitState)) (path string, holds []string) {
+	t.Helper()
+	const unit = "ti-gateway.service"
+	heldAt := at.Add(-5 * time.Minute)
+	expired := at.Add(-24 * time.Hour)
+	key := report.UnitFailedKey(unit, secondRun)
+	piped := report.UnitFailedKey(unit, "bad") + "|halted:x"
+	path = staleUnitRecord(t, unit, secondRun, heldAt, func(u *unitState) {
+		u.seen[receiptKey("r", expired, key)] = true
+		holdAlert(u.sent, heldAt.Add(time.Minute), heldAt, piped)
+		u.seen[receiptKey("s", expired, "halted:x")] = true
+		if setup != nil {
+			setup(u)
+		}
+	})
+	return path, []string{heldKey(heldAt.Add(time.Minute), key), heldKey(heldAt.Add(time.Minute), piped)}
+}
+
+// Every site that takes the unit-failure record's lock prunes receipts
+// first, and none of them loses a hold to the prune.
+func TestAReceiptPruneAtAnyLockLeavesEveryHold(t *testing.T) {
+	at := lockSaturday
+	for _, tc := range []struct {
+		name  string
+		setup func(*unitState)
+		site  func(t *testing.T, path string) error
+	}{
+		{"the hook for another unit", nil, func(t *testing.T, path string) error {
+			return notifyAt(t, &relay{sent: map[string][]string{}}, filepath.Dir(path), newStandInSystemd(t), twoChannels(), at, "ti-adapter-boost.service")
+		}},
+		{"the clear of another unit", nil, func(_ *testing.T, path string) error {
+			return clearUnit(path, "ti-adapter-boost.service", "", nil, nil, at)
+		}},
+		{"a Gateway hold", nil, func(_ *testing.T, path string) error {
+			return holdGateway(path, "synthetic", at.Add(time.Hour), at)
+		}},
+		{"a Gateway hold's close", func(u *unitState) {
+			holdAlert(u.sent, at.Add(-time.Minute), at.Add(-2*time.Minute), gatewayHeldKey("synthetic"))
+		}, func(_ *testing.T, path string) error {
+			return closeGatewayHold(path, "synthetic", true, at, nil)
+		}},
+		{"an echo-only firing", nil, func(t *testing.T, path string) error {
+			soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, stdoutSender{out: &bytes.Buffer{}})
+			return errors.Join(soft, hard)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, holds := heldBesideExpiredReceipts(t, at, tc.setup)
+			if err := tc.site(t, path); err != nil {
+				t.Fatal(err)
+			}
+			seen, sent, _, _, err := loadUnitRecord(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if seen[receiptKey("r", at.Add(-24*time.Hour), report.UnitFailedKey("ti-gateway.service", secondRun))] {
+				t.Error("the expired receipt was not pruned")
+			}
+			for _, h := range holds {
+				if _, ok := sent[h]; !ok {
+					t.Errorf("the prune dropped the hold %q: %v", h, sent)
+				}
+			}
+		})
+	}
+}
+
+// An unrelated alert's expired Pushover receipt, pruned under the lock, does
+// not change the stale check of any unit: the one releasable hold is
+// released and paged under its own key (alerts-and-dashboard.md,
+// "Maintenance windows").
+func TestAnUnrelatedReceiptPruneLeavesTheStaleReleaseAlone(t *testing.T) {
+	const unit = "ti-gateway.service"
+	at := lockSaturday
+	path := staleUnitRecord(t, unit, secondRun, at.Add(-5*time.Minute), func(u *unitState) {
+		u.seen[receiptKey("r", at.Add(-24*time.Hour), "halted:x")] = true
+	})
+	ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+	soft, hard := staleGatewayStep(path, newStandInSystemd(t).journalctl(), at, ntfy, phone)
+	if soft != nil || hard != nil {
+		t.Fatalf("want the release, got soft %v, hard %v", soft, hard)
+	}
+	key := report.UnitFailedKey(unit, secondRun)
+	if len(ntfy.alerts) != 1 || ntfy.alerts[0].Key != key {
+		t.Errorf("ntfy: want one page of the released run, got %v", ntfy.alerts)
+	}
+	for _, a := range phone.alerts {
+		if a.Key != key {
+			t.Errorf("pushover: want only the released run's page, got %v", phone.alerts)
+		}
 	}
 }
