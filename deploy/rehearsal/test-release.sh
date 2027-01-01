@@ -1605,6 +1605,65 @@ older_install() { # TAG: what the older script left: TAG's operator on the hand 
   if test "$1" != v1.0.0; then run "$1" >/dev/null; fi
   cp "$work/rel/$1/operator" "$TI_PREFIX/bin/operator"
 }
+# Fail one inspection even when it emitted the expected value. Only a
+# proven mismatch rules out a source (server.md, "Installing by class").
+mkdir -p "$work/shim-source"
+cat >"$work/shim-source/cat" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "$FAIL_SOURCE" = BUILD && test "$1" = "$TI_PREFIX/bin/BUILD" && test ! -e "$FAKE_CTL_LOG.failed"; then
+  : >"$FAKE_CTL_LOG.failed"
+  exit 1
+fi
+exec cat "$@"
+SHIM
+cat >"$work/shim-source/tr" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "$FAIL_SOURCE" = stamp && [[ $1 = '\000'* ]] && test ! -e "$FAKE_CTL_LOG.failed"; then
+  : >"$FAKE_CTL_LOG.failed"
+  exit 1
+fi
+exec tr "$@"
+SHIM
+cat >"$work/shim-source/awk" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if [[ $1 = *'== "operator"'* ]] && test "$2" = "$TI_PREFIX/releases/initial/checksums.txt" && test ! -e "$FAKE_CTL_LOG.failed"; then
+  if test "$FAIL_SOURCE" = second && test ! -e "$FAKE_CTL_LOG.first"; then
+    : >"$FAKE_CTL_LOG.first"
+  elif [[ $FAIL_SOURCE = checksum || $FAIL_SOURCE = after-checksum || $FAIL_SOURCE = second ]]; then
+    if test "$FAIL_SOURCE" != checksum; then awk "$@" || exit 1; fi
+    : >"$FAKE_CTL_LOG.failed"
+    exit 2
+  fi
+fi
+exec awk "$@"
+SHIM
+chmod +x "$work/shim-source/"*
+for fault in BUILD stamp checksum; do
+  what="same tag after a failed $fault inspection"
+  if test "$fault" = BUILD; then
+    fresh_server
+    expect "$what setup" 0 "$(run --engine v1.0.0)"
+  else
+    older_install v1.0.0
+  fi
+  rm -f "$FAKE_CTL_LOG.failed"
+  expect "$what" 0 "$(FAIL_SOURCE=$fault PATH=$work/shim-source:$PATH run v1.0.0)"
+  test -f "$FAKE_CTL_LOG.failed" || fail "$what missed the inspection"
+  says "$what" "fetching v1.0.0"
+  if grep -Fq "nothing to do" "$work/out"; then fail "$what skipped the install"; fi
+done
+
+# Matching stamps cannot replace a failed byte check (server.md, "Installing a release").
+what="status with a failed operator checksum lookup and matching stamps"
+stamped operator altered hand-build
+rm -f "$FAKE_CTL_LOG.failed"
+expect "$what" 0 "$(FAIL_SOURCE=after-checksum PATH=$work/shim-source:$PATH run --status)"
+test -f "$FAKE_CTL_LOG.failed" || fail "$what missed the lookup"
+says "$what" "operator: WARNING: UNPROVED"
+
 older_install v1.0.0
 expect "status with operator out of step" 0 "$(run --status)"
 says "status with operator out of step" "operator: WARNING: v1.0.0's, but the engine is hand-build"
@@ -1636,13 +1695,24 @@ expect "status once the build of an operator out of step is pruned" 0 "$(run --s
 says "status once the build of an operator out of step is pruned" "operator: WARNING: UNPROVED"
 # The unfinished --engine install of an older script kept no operator: a kept
 # build with the engine gives it back, else the install says it may not match.
-for tag in v1.0.0 v1.1.0; do
-  older_install "$tag"
+older_pending() {
+  older_install "$1"
   mkdir -p "$TI_PREFIX/releases/.engine-before/initial"
   cp "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/BUILD" "$TI_PREFIX/releases/.engine-before/initial/"
   printf '%s  ti-engine\n' "$(sha "$TI_PREFIX/bin/ti-engine")" >"$TI_PREFIX/releases/.engine-before/initial/checksums.txt"
   engine_set "$TI_PREFIX/releases/.engine-before/initial"
   : >"$TI_PREFIX/releases/.engine-before/pending"
+}
+what="recovery loses the operator source on the second lookup"
+older_pending v1.0.0
+rm -f "$FAKE_CTL_LOG.first" "$FAKE_CTL_LOG.failed"
+expect "$what" 1 "$(FAIL_SOURCE=second PATH=$work/shim-source:$PATH run --engine v1.2.0)"
+test -f "$FAKE_CTL_LOG.first" && test -f "$FAKE_CTL_LOG.failed" || fail "$what missed the second lookup"
+test -f "$TI_PREFIX/releases/.engine-before/pending" || fail "$what cleared pending"
+says "$what" "ALERT: the engine, operator and BUILD could not be put back"
+
+for tag in v1.0.0 v1.1.0; do
+  older_pending "$tag"
   expect "a failed retry of an older unfinished install over $tag" nonzero "$(nonzero "$(run --engine v1.2.0)")"
   if test "$tag" = v1.0.0; then
     pair "a failed retry with the engine's build kept" hand hand
@@ -2623,6 +2693,32 @@ rm -rf "$TI_PREFIX/releases/.lock" "$TI_PREFIX/releases/.replaced"
 fi
 
 if section rollback; then
+
+# A failed inspection of a valid identity cannot substitute initial
+# (docs/manual/server.md, "Installing a build").
+mkdir -p "$work/shim-identity"
+cat >"$work/shim-identity/tr" <<'SHIM'
+#!/bin/bash
+PATH=${PATH#*:}
+if test "$1" = -d && test "$2" = 'A-Za-z0-9._\n-' && test ! -e "$FAKE_CTL_LOG.identity"; then
+  tr "$@" || exit 1
+  : >"$FAKE_CTL_LOG.identity"
+  exit "$FAIL_TR"
+fi
+exec tr "$@"
+SHIM
+chmod +x "$work/shim-identity/tr"
+for code in 1 2; do
+  what="engine rollback after tr exited $code validating the hand build"
+  fresh_server
+  expect "$what setup" 0 "$(run --engine v1.0.0)"
+  rm -f "$FAKE_CTL_LOG.identity"
+  expect "$what" 1 "$(FAIL_TR=$code PATH=$work/shim-identity:$PATH run --engine --rollback)"
+  test -f "$FAKE_CTL_LOG.identity" || fail "$what missed the validation"
+  says "$what" "could not inspect $TI_PREFIX/releases/initial/BUILD for engine rollback"
+  expect "$what keeps current" v1.0.0 "$(state current)"
+  all_are "$what" v1.0.0
+done
 
 # Initial snapshots restore only valid one-line BUILD identities
 # (docs/manual/server.md, Installing a build).
@@ -4227,6 +4323,15 @@ for saved in make_six make_six_full_sums; do
   chmod 0644 "$file"
   refuse_repeat "$saved: same tag over mode-0644 universe-rank" "$file has mode 0644, not 0755" --auto-only v1.1.0
   if grep -Fq "install -T -m 0755 $TI_PREFIX/releases/v1.1.0/universe-rank" "$work/out"; then fail "$saved offered a missing repair source"; fi
+  if test "$saved" = make_six; then
+    what="same tag with an unlisted regular repair source"
+    kept=$TI_PREFIX/releases/v1.1.0/universe-rank
+    fake_program "$kept" "echo unverified"
+    refuse_repeat "$what" "$file has mode 0644, not 0755" --auto-only v1.1.0
+    says "$what" "restore a verified regular file with mode 0755 by hand"
+    if grep -Fq "sudo install" "$work/out"; then fail "$what offered unverified bytes"; fi
+    rm "$kept"
+  fi
   chmod 0755 "$file"
   expect "$saved: the same tag" 0 "$(run v1.1.0)"
   on "$saved: the same tag" v1.1.0 v1.1.0

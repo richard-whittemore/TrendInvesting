@@ -675,15 +675,20 @@ kept_tag() {
 
 # Validate the raw identity before shell substitution can discard bytes
 # (docs/manual/server.md, "Installing a build"). Accept one ASCII line,
-# with an optional final newline, bounded for backup filenames.
+# with an optional final newline, bounded for backup filenames. Return 1
+# for a missing or invalid identity and 2 for a failed inspection.
 valid_build_identity() {
   local count
-  test -f "$1" &&
-    count=$(wc -c <"$1") && test "$count" -le 65 &&
-    count=$(wc -l <"$1") && test "$count" -le 1 &&
-    count=$(LC_ALL=C awk 'END {print NR}' "$1") && test "$count" -eq 1 &&
-    count=$(LC_ALL=C tr -d 'A-Za-z0-9._\n-' <"$1" | wc -c) && test "$count" -eq 0 &&
-    LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1"
+  test -f "$1" || return 1
+  count=$(wc -c <"$1") || return 2
+  test "$count" -le 65 || return 1
+  count=$(wc -l <"$1") || return 2
+  test "$count" -le 1 || return 1
+  count=$(LC_ALL=C awk 'END {print NR}' "$1") || return 2
+  test "$count" -eq 1 || return 1
+  count=$(LC_ALL=C tr -d 'A-Za-z0-9._\n-' <"$1" | wc -c) || return 2
+  test "$count" -eq 0 || return 1
+  LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}' "$1" || { test "$?" = 1 && return 1; return 2; }
 }
 
 # same_engine DIR [IDENTITY]: the engine build in DIR is the installed one:
@@ -767,7 +772,9 @@ build_stamp() {
   printf '%s\n' "$values"
 }
 # same_stamp OPERATOR: OPERATOR, the installed engine and BUILD are one build.
-# A rejected stamp has a reason. No reason means inspection failed.
+# Return 1 if a stamp was rejected with a reason or the identities differ.
+# Return 2 if a stamp could not be inspected (no reason) or BUILD is invalid
+# or unreadable (docs/manual/server.md, "Installing by class").
 same_stamp() {
   local op eng installed
   op=$(build_stamp "$1") || { test -n "$op" || return 2; return 1; }
@@ -947,9 +954,13 @@ operator_state() {
   cur=$(current_build)
   if test ! -f "$bin/operator"; then echo "no operator is installed; --engine installs it with its engine"; return 0; fi
   hand="installed by hand beside the engine ($eng), UNPROVED: its own build is not recorded; compare the two before approving a fresh run $see"
-  src=$(operator_source) || src=
-  if test -n "$src" && cmp -s "$bin/operator" "$src/operator"; then
-    say_proved "$eng" "$cur" "${src##*/}"
+  if src=$(operator_source); then
+    if cmp -s "$bin/operator" "$src/operator"; then
+      say_proved "$eng" "$cur" "${src##*/}"
+      return 0
+    fi
+  elif test "$?" != 1; then
+    echo "WARNING: UNPROVED: could not verify the operator source for the engine ($eng); compare the two before approving a fresh run $see"
     return 0
   fi
   for name in current previous; do
@@ -1902,7 +1913,14 @@ verify_attested() {
 # a build).
 install_from() {
   local dir=$1 p identity=${2:-${1##*/}} include_engine=${3:-$engine} build_file=${4:-}
-  if test "$identity" = initial && valid_build_identity "$dir/BUILD"; then identity=$(cat "$dir/BUILD"); fi
+  if test "$include_engine" = 1 && test -z "$build_file" && test "$identity" = initial; then
+    if valid_build_identity "$dir/BUILD"; then
+      identity=$(cat "$dir/BUILD")
+    elif test "$?" != 1; then
+      echo "could not inspect $dir/BUILD for engine rollback" >&2
+      return 1
+    fi
+  fi
   # Keep the installed identity with the engine for the services backup
   # label (docs/manual/server.md, "Installing a build").
   if test "$include_engine" = 1; then
@@ -1946,11 +1964,15 @@ install_from() {
 }
 
 # match_operator [DIR IDENTITY]: install the installed engine's own operator from
-# the folder operator_source names, the same way install_from does; when there
-# is none, or it is already installed, operator is left as it is.
+# the folder operator_source names. A plain install may leave operator alone.
+# Engine recovery requires the source put_back found because the snapshot
+# lacks operator (docs/manual/server.md, "If a release fails part way").
 match_operator() {
   local src
-  src=$(operator_source "$@") || return 0
+  if ! src=$(operator_source "$@"); then
+    if test "$engine" = 1; then return 1; fi
+    return 0
+  fi
   if ! cmp -s "$bin/operator" "$src/operator"; then
     if test "$asks" = 2 && test "$asked_operator" != 1; then
       log "operator now needs replacing but was not in the confirmation request"
@@ -2798,10 +2820,12 @@ if test "$mode" = release; then
         why="has mode ${got%% *}, not 0755"
       fi
       if test -n "$why"; then
-        if test ! -f "$releases/$cur/$p"; then
-          die "$bin/$p $why; nothing changed. The kept build lacks $p. Restore a verified regular file with mode 0755 by hand before retrying (docs/manual/server.md, Installing by class)"
+        # Legacy builds may contain an unlisted file (server.md, Installing by class).
+        if want=$(awk -v f="$p" '$2 == f { print $1 }' "$releases/$cur/checksums.txt") && test -n "$want" &&
+          kept=$(state_entry "$releases/$cur/$p" file digest) && test "$kept" = "$want"; then
+          die "$bin/$p $why; nothing changed. Reinstall by hand with 'sudo install -T -m 0755 $releases/$cur/$p $bin/$p' then retry (docs/manual/server.md, Installing by class)"
         fi
-        die "$bin/$p $why; nothing changed. Reinstall by hand with 'sudo install -T -m 0755 $releases/$cur/$p $bin/$p' then retry (docs/manual/server.md, Installing by class)"
+        die "$bin/$p $why; nothing changed. The kept build has no verified copy of $p. Please restore a verified regular file with mode 0755 by hand before retrying (docs/manual/server.md, Installing by class)"
       fi
       # An older build can list a program it did not keep. A weekday
       # install can keep one it left on the previous tag. Read that tag

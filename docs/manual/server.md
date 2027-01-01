@@ -358,6 +358,7 @@ The server has no Go and does not update itself. To put a fix on it, merge it: a
 | `<build>, in step with the engine` | `operator` matches the engine, and the current build is theirs, or is the hand-installed one (`initial`), or no release is installed over them. With `initial`, or no release over them, this can rest on the build stamps alone, as in the next row | before you approve a fresh run, check the installed `operator`'s SHA-256 (below): this line does not say whether the bytes were compared |
 | `held back on the engine's build (<build>), not <tag>'s` | `operator` is from the engine's build: a kept build proves it byte for byte, or, when no kept build has the engine, the build stamps inside both programs and `BUILD` are all the same. In that second case only the stamps are compared, not the bytes, so an `operator` of the right build with altered bytes would read the same | being held back is expected, not a fault, but before you approve a fresh run, check the installed `operator`'s SHA-256 (below): this line does not say which of the two cases it is |
 | `installed by hand beside the engine (<build>), UNPROVED: ...`, or the same after `held back, not <tag>'s:` | both were there before the first release. `ti-release` copied them as they were, and their build stamps do not show one build | compare the two (below) before you approve a fresh run |
+| `WARNING: UNPROVED: could not verify the operator source for the engine (<build>)` | The check of the kept builds failed. Matching stamps alone cannot prove that the installed bytes are right. | Check the build files, checksums and permissions, then repeat `ti-release --status` and compare the two programs below before approval. |
 | `WARNING: UNPROVED: no kept build holds this operator with the engine (<build>)` | `ti-release` cannot tell whether they match. No kept build proves it, and the build stamps are missing, unreadable or different. It can mean that `BUILD` is not valid, that someone copied `operator` by hand, or that a failed `--engine` install left a newer `operator` | compare the two (below) before you approve a fresh run |
 | `WARNING: an --engine install did not finish (or is running now), ...` | an unfinished install may have replaced an engine file, or the installer cannot check the unfinished-install mark. The `engine:` line may be wrong too | do not approve a fresh run. See "If a release fails part way" below |
 | `WARNING: <tag>'s, but the engine is <build>` | an older `ti-release` or a hand copy put another build's `operator` beside the engine | do not approve a fresh run with it. Run `sudo ti-release <the current tag>` again: it puts the right one back if a kept build is shown to have it. Otherwise put the engine's own `operator` there by hand (below) |
@@ -389,7 +390,8 @@ Matching stamps alone cannot show altered bytes. When a kept build has
 the same engine and holds a verified `operator` (its checksum matches, and
 for the hand-installed `initial` build its stamp is the engine's),
 `ti-release --status` compares `operator` with that build's copy byte for
-byte. Otherwise it relies on the build stamps and `bin/BUILD`.
+byte. It relies on the build stamps and `bin/BUILD` only after confirming
+that no kept build supplies that operator.
 Follow the table above for any warning. If the stamps match but the status
 says `UNPROVED` and there is a current release tag (not before the first
 release, and not after a rollback to `initial`), run
@@ -444,9 +446,11 @@ Only a run without `--engine` that confirms there is no such `operator` source c
 The check stops before downloading or changing anything, including `.engine-before/pending`, in each of these cases.
 
 - It cannot inspect `.tags`, read `checksums.txt` or an existing `.tags`, or find a required checksum or tag in those files. Check the named record and its permissions before retrying.
-- A selected entry in `bin/` is a link, has the wrong mode, or `is not a regular file or could not be read`. This check applies even when an older release did not keep the program. Inspect the named entry and its permissions. For a directory, pipe or unreadable entry, have the owner resolve the problem before retrying. If the kept build lacks the program, restore a verified regular copy with mode `0755` by hand.
+- A selected entry in `bin/` is a link, has the wrong mode, or `is not a regular file or could not be read`. This check applies even when an older release did not keep the program. Inspect the named entry and its permissions. For a directory, pipe or unreadable entry, have the owner resolve the problem before retrying.
 
-For a link or a wrong mode with a verified copy in the kept build, use the paths in the message. For example, run `sudo install -T -m 0755 /opt/trend-investing/releases/v1.2.3/ti-reporter /opt/trend-investing/bin/ti-reporter`. The GNU `-T` option treats the destination as the exact file name, so a link to a directory cannot redirect the install into that directory. Check the installed SHA-256 against the build's `checksums.txt`, then repeat the original command.
+For a link or a wrong mode, `ti-release` prints an install command only when the kept program is a regular file that matches its recorded SHA-256. An older build can contain a file that its `checksums.txt` does not list. Never use that file for repair. If the message says the build has no verified copy, restore a verified regular file with mode `0755` by hand before retrying.
+
+If the message gives a command, use the paths it prints. For example, run `sudo install -T -m 0755 /opt/trend-investing/releases/v1.2.3/ti-reporter /opt/trend-investing/bin/ti-reporter`. The GNU `-T` option treats the destination as the exact file name, so a link to a directory cannot redirect the install into that directory. Check the installed SHA-256 against the build's `checksums.txt`, then repeat the original command.
 
 The saved build must pass its checksums and generation check even if the installed files match. Each line in `.tags` that names the saved build's own tag must match the SHA-256 for that program in `checksums.txt`. If a digest disagrees, or if `.tags` is present and `.programs` is missing or says `six`, `ti-release` refuses. An `--engine` retry leaves `.engine-before/pending` in place in either case. If the current build's folder or its `checksums.txt` is gone, the run refuses, changing nothing.
 
@@ -549,6 +553,8 @@ Each record, including the first `current`, is written to a fresh file and flush
 
 `sudo ti-release --rollback` puts the previous build of the other programs back and leaves the engine and `operator` untouched. It refuses, changing nothing, a previous build that holds no `ti-gateway-start` (one saved or installed by hand before that program joined the release), or whose reporter does not know the CPU steal and network watchdog units once the installed reporter unit names them: roll forward to a newer tag instead. A rollback of the adapter past the build that sends market data in parts needs its delivery record rewritten first ([market data](market-data.md), "Installing this build, and rolling it back"). To roll the engine back too, use `sudo ti-release --engine --rollback` only at an approved fresh run, with all engine instances stopped. It refuses while an engine unit is starting or stopping, or, with --engine, running or failed; it also refuses while reloading. Wait for a transition to finish; for a failed engine follow “Resume after a crash” in `docs/runbooks/durable-log.md`. Only once the owner has decided it is a fresh run, `systemctl reset-failed ti-engine@<instance>`. `--engine --rollback` installs the engine and `operator` from the previous **programs** release (it refuses a hand-installed build that lacks either), which may differ from the engine that was running. Compare `engine:` with `previous:` in `ti-release --status` first. It refuses, changing nothing, unless that release's kept shadow-replay result is a verified `PASS` (above; it needs `gh` and GitHub to check it); the hand-installed build needs none. For a build with no kept result, the runbook says how to go back by hand. The step-by-step is in `docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`".
 
+For an engine rollback to the hand-installed build, a missing or malformed `BUILD` gives the engine the name `initial`. If validation itself fails, the rollback stops with `could not inspect .../BUILD for engine rollback` and tries to put the current build back. Check the recovery message, the file and its permissions before retrying.
+
 `ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If installing the programs or restarting the dashboard fails, it tries to put the current build back. For a failure recording or flushing an installed build, follow “Release state” above.
 
 **If a release fails part way.** Before taking the install lock, marking an engine install or opening a maintenance window, every install and rollback writes a line to standard output, even when there is no wait for a quiet moment. If that write fails, `ti-release` exits 1 and reports `could not write to stdout; nothing replaced` on standard error. Fix the output destination before retrying.
@@ -636,6 +642,13 @@ retrying, have the owner restore the real file or, if there is no
 `pending` mark, remove the damaged snapshot. With `pending` present,
 keep the snapshot and mark. Do not approve a fresh run until the problem
 is resolved and the engine install has finished.
+
+If the snapshot lacks `operator`, recovery may need the installed engine's
+own copy from a kept build. If the installer finds that copy but cannot
+verify it again during restoration, it reports that the engine, operator
+and BUILD could not be put back and keeps `pending`. Keep the snapshot
+and mark, check the kept build and complete the engine install before
+approving a fresh run.
 
 `ti-release` builds the new snapshot in `.engine-before/initial.new`. It checks
 the copies against `bin/`, checks the files and `checksums.txt` against
