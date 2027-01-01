@@ -906,7 +906,9 @@ class AdapterLoop:
         if settlement is not None:
             earlier, _ = _classify_run(self.pending, self._engine_log_path, waiting)
             if earlier:
-                ended = EarlierRun(waiting["id"], None, False, (), None)
+                # No earlier log is read here, so whether that run committed
+                # the input, and what it left unsent, stays unknown (None).
+                ended = EarlierRun(waiting["id"], None, None, None, None)
                 raise EarlierRunInput(ended, self._pending_path, self._engine_log_path, settlement=settlement)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a

@@ -65,7 +65,8 @@ class SettledReportStartTests(unittest.TestCase):
     def evidence(self):
         return {p: p.read_bytes() for p in Path(self.dir.name).rglob("*") if p.is_file()}
 
-    def assert_stopped(self, shown, number=1):
+    def assert_refused(self, refusal):
+        """The start raises refusal before any book refresh, write, delivery or IBKR contact."""
         before = self.evidence()
         adapter = self.adapter
         with ExitStack() as stack:
@@ -73,7 +74,7 @@ class SettledReportStartTests(unittest.TestCase):
                      for obj, name in ((adapter, "_check_book_basis"), (adapter, "_check_pending_fill"),
                                        (adapter.delivery, "resume"), (adapter, "_drop_unsent"),
                                        (loop, "OrderReportJournal"), (adapter, "reconcile"))]
-            with self.assertRaises(relay.EarlierRunInput) as stop:
+            with self.assertRaises(refusal) as stop:
                 adapter.run(lambda: True)
         for spy in spies:
             spy.assert_not_called()
@@ -81,8 +82,15 @@ class SettledReportStartTests(unittest.TestCase):
         self.assertFalse(self.fake.connect_timeouts)
         self.assertFalse(self.fake.placed)
         self.assertEqual([i["type"] for i in self.current.received], ["operator.run.approved"])
-        self.assertEqual(stop.exception.ended.input_id, self.waiting["id"])
-        message = str(stop.exception)
+        return stop.exception
+
+    def assert_stopped(self, shown, number=1):
+        stop = self.assert_refused(relay.EarlierRunInput)
+        self.assertEqual(stop.ended.input_id, self.waiting["id"])
+        # The stop examines no earlier log, so what the earlier run did is unknown.
+        self.assertIsNone(stop.ended.committed)
+        self.assertIsNone(stop.ended.unsent)
+        message = str(stop)
         self.assertIn(f"line {number} of .run-ended already settles input {shown}", message)
         self.assertIn("settlement stopped part way", message)
         self.assertIn("nothing was recorded, struck or sent", message)
@@ -195,3 +203,42 @@ class SettledReportStartTests(unittest.TestCase):
         self.interrupt()
         self.save_pending_entry(self.adapter, self.cancel)
         self.assert_ordinary_stop()
+
+    def assert_unsafe_id_refused(self):
+        stop = self.assert_refused(relay.HandoverRecordInvalid)
+        message = str(stop)
+        self.assertIn("engine would read", message)
+        self.assertIn("Stop for a person", message)
+        self.assertIn("docs/manual/redelivery.md", message)
+        self.assertIn("IBKR was not contacted", message)
+        self.assertNotIn(ACCOUNT, message)
+        self.assertNotIn("\n", message)
+
+    def test_an_unsafe_waiting_id_stops_before_the_book_check(self):
+        # Go reads a lone surrogate as U+FFFD, so the two name one input there.
+        self.prepare("saved-" + ACCOUNT + "\ud800")
+        self.record_settlement(dict(self.waiting, id="saved-" + ACCOUNT + "\ufffd"))
+        self.assert_unsafe_id_refused()
+
+    def test_an_unsafe_settled_report_id_stops_before_the_book_check(self):
+        self.prepare("saved-" + ACCOUNT + "\ufffd")
+        self.record_settlement(dict(self.waiting, id="saved-" + ACCOUNT + "\ud800"))
+        self.assert_unsafe_id_refused()
+
+    def test_a_run_record_stating_a_field_twice_stops_before_the_book_check(self):
+        self.prepare()
+        self.interrupt()
+        sent_to = self.files.run_of()
+        # The last "run" names the running run, the first the run it was sent to.
+        text = '{{"input_id": {}, "log": {}, "run": {}, "run": {}}}'.format(
+            *(relay.json.dumps(v) for v in (sent_to["input_id"], sent_to["log"], sent_to["run"],
+                                              relay.run_identity(self.current.path))))
+        Path(self.files.run_path).write_text(text, encoding="utf-8")
+        stop = self.assert_refused(relay.HandoverRecordInvalid)
+        self.assertIn("states the field", str(stop))
+        self.assertIn("twice", str(stop))
+
+    def test_the_settlement_stop_leaves_what_the_earlier_run_did_unknown(self):
+        self.prepare()
+        self.interrupt()
+        self.assert_stopped(STATUS)

@@ -439,6 +439,16 @@ The message counts blank lines and points to the line naming set-aside
 entries if there is one. It shows generated report IDs in full and masks
 account numbers in other IDs.
 
+**“line N of .run-ended or the input awaiting its reply … has an ID the
+engine would read changed”** stops the same way, at the same point. The
+engine reads a damaged character (a lone surrogate) as the replacement
+character `�`, so two IDs that differ in the files could name one input
+there, and the adapter cannot tell which report the line settles. It
+checks the pending input and every line that could settle it as a status
+report or fill. A `.run` record that states a field twice stops the start
+there too: which run it names is not certain. Treat both as above: keep the
+adapter stopped, preserve the files and have a person reconcile by hand.
+
 The adapter has connected to the engine and checked the saved inputs.
 It stops before creating or replacing `.basis`, resuming delivery,
 cleaning the outbox, opening the report journal or contacting IBKR.

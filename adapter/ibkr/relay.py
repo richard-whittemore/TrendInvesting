@@ -602,7 +602,7 @@ class EarlierRunInput(Exception):
     def __init__(self, ended, pending_path, engine_log_path, *, settlement=None):
         self.ended = ended
         if settlement is not None:
-            number, _ = settlement
+            number = settlement
             # Show generated IDs whole. Other saved text could expose an
             # account number or split the stop across lines (ADR 0028).
             generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", ended.input_id)
@@ -1426,9 +1426,12 @@ class PendingInput:
     def _read_run(self, f):
         """The record f holds, exactly as record_run writes it, else HandoverRecordInvalid (fail closed, AGENTS.md)."""
         try:
-            entry = json.load(f)
+            text = f.read()
         except ValueError as err:
             raise HandoverRecordInvalid("{} is not JSON: {}".format(self.run_path, err)) from None
+        # A field stated twice would let the early settlement stop trust a
+        # run the record does not name unambiguously (docs/manual/redelivery.md).
+        entry = _handover_json(text, self.run_path)
         if (not isinstance(entry, dict) or tuple(sorted(entry)) != RUN_FIELDS
                 or not all(isinstance(entry[k], str) for k in RUN_FIELDS) or not entry["input_id"]):
             raise HandoverRecordInvalid("{} is not a record of the run an input was sent to".format(self.run_path))
@@ -1484,24 +1487,36 @@ class PendingInput:
         return entries if numbered else [entry for _, entry in entries]
 
     def report_settlement(self, waiting):
-        """Return the settling line number and whether it names set-aside entries, or None.
+        """Return the number of the line settling waiting as a report, preferring one naming set-aside entries, or None.
 
         Either copy can identify a report, but only the input ID counts
         (docs/manual/redelivery.md, "An interrupted report settlement").
-        Leave an unusable ID to the existing replay refusal.
+        An input with no text ID can match no settlement, so it is left to
+        the replay refusal. An ID the engine would read changed
+        (_engine_safe_id), in the input or in a line that could settle it
+        as a report, could alias another, so it raises HandoverRecordInvalid
+        before the start writes anything (fail closed, AGENTS.md rule 5).
         """
-        if not isinstance(waiting, dict) or not _engine_safe_id(waiting.get("id")):
+        if not isinstance(waiting, dict) or not _is_text(waiting.get("id")):
             return None
         reports = (LIFECYCLE_TYPE, FILL_TYPE)
         first = None
         for number, entry in self.run_ended(numbered=True):
             saved = entry["input"]
-            if saved["id"] == waiting["id"] and (waiting.get("type") in reports or saved.get("type") in reports):
+            if not (waiting.get("type") in reports or saved.get("type") in reports):
+                continue
+            if not (_engine_safe_id(waiting["id"]) and _engine_safe_id(saved["id"])):
+                raise HandoverRecordInvalid(
+                    "line {} of .run-ended or the input awaiting its reply ({}) has an ID the engine would read "
+                    "changed, so which report it settles cannot be known. Stop for a person. See "
+                    "docs/manual/redelivery.md. On this start nothing was recorded, struck or sent. IBKR was not "
+                    "contacted.".format(number, _shown_name(waiting["id"], preserve_order_id=False)))
+            if saved["id"] == waiting["id"]:
                 # An older file can name set-aside entries on a later line.
                 if "set_aside" in entry:
-                    return number, True
+                    return number
                 if first is None:
-                    first = (number, False)
+                    first = number
         return first
 
     def record_run_ended(self, entry, text=None):
