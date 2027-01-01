@@ -7,17 +7,225 @@ import json
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from marketdata import encode, record, sectors, tidata
 from marketdata.tests.test_compact import FakeRanker
 from marketdata.tests.test_encode import FIRST, LAST, bars_for, build, stamp
-from marketdata.tests.test_sector_refusal import DAY
+from marketdata.tests.test_sector_refusal import (DAY, FIRING, REFUSAL, changed_pages, fire, morning_job,
+                                                    published_sectors, refusal, unavailable, warm_up)
 from marketdata.tests.test_tidata import after_settle
 from marketdata.tests.test_tidata_momentum import FakeMassive, MomentumJob, sector_pages
 
 NEXT = dt.date(2026, 12, 1)
 BACKFILL = ("--backfill-from", FIRST.isoformat())
+
+
+class ConcurrentRefusalTest(unittest.TestCase):
+    """Other instances share the recordings but not the run lock (ADR 0026, note of 2026-12-31)."""
+
+    def job(self, case):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        job = morning_job(tmp.name, unavailable)
+        manifest = job.stream_dir() / tidata.MANIFEST
+        if case == "wait":
+            for p in job.data.glob("sectors-*_2026-11-25.json"):
+                p.unlink()
+        if case in ("recover", "rebuild", "recheck"):
+            write = tidata._write_manifest
+
+            def interrupt(directory, contents, first=False):
+                if case == "recover" and not first:
+                    raise OSError("stopped after link")
+                return write(directory, contents, first)
+
+            with mock.patch.object(tidata, "_write_manifest", interrupt):
+                status, _, err = fire(job)
+            self.assertEqual(status, int(case == "recover"), err)
+            self.assertTrue(job.path(DAY).exists())
+            if case == "rebuild":
+                manifest.rename(job.root / "saved-manifest")
+        return job, manifest
+
+    def assert_stopped(self, result):
+        status, out, err = result
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("ti-data refused: Refused:", err)
+        self.assertIn(REFUSAL, err)
+
+    def test_a_refusal_recorded_by_another_job_during_the_firing_stops_at_the_next_check(self):
+        for case in ("recover", "rebuild", "recheck", "listing", "wait"):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                job, _ = self.job(case)
+                directory = job.stream_dir()
+                before = {p: p.read_bytes() for p in directory.glob("*")}
+
+                def inject():
+                    record.write(job.data, refusal())
+
+                if case == "listing":
+                    dates = tidata._sector_dates
+
+                    def wrap(*args):
+                        labels, check = dates(*args)
+
+                        def listing(files):
+                            check(files)
+                            inject()
+
+                        return labels, listing
+
+                    stack.enter_context(mock.patch.object(tidata, "_sector_dates", wrap))
+                elif case == "wait":
+                    until = tidata.quiet_until
+
+                    def waiting(day):
+                        inject()
+                        return until(day)
+
+                    stack.enter_context(mock.patch.object(tidata, "quiet_until", waiting))
+                else:
+                    get = job.fx_get
+
+                    def fx_get(url):
+                        inject()
+                        return get(url)
+
+                    job.fx_get = fx_get
+                args = ["--rebuild-manifest"] if case == "rebuild" else []
+                with mock.patch.object(encode, "sync_stream", wraps=encode.sync_stream) as sync, \
+                        mock.patch.object(tidata, "_write_manifest", wraps=tidata._write_manifest) as write:
+                    result = job.main(FIRING.replace(hour=7), *BACKFILL, *args)
+                self.assertTrue((job.data / REFUSAL).exists(), result)
+                self.assert_stopped(result)
+                sync.assert_not_called()
+                write.assert_not_called()
+                self.assertEqual({p: p.read_bytes() for p in directory.glob("*")}, before)
+                if case in ("listing", "wait"):
+                    self.assertFalse(directory.exists())
+
+    def test_a_cleared_refusal_missing_from_a_later_listing_stops_publication(self):
+        job, manifest = self.job("new")
+        warm_up(job)
+        before = manifest.read_bytes()
+        record.write(job.data, refusal())
+        sectors.record_sectors(job.data, DAY, get=changed_pages, now=lambda: FIRING)
+        get = job.fx_get
+
+        def lose_evidence(url):
+            # The early check saw a cleared refusal. Only older labels remain at assembly.
+            for name in (REFUSAL, "sectors-iwv_2026-11-27.json", "sectors-nasdaq_2026-11-27.json"):
+                (job.data / name).rename(job.root / name)
+            return get(url)
+
+        job.fx_get = lose_evidence
+        with mock.patch.object(tidata, "_write_manifest", wraps=tidata._write_manifest) as write:
+            result = job.main(FIRING)
+        self.assertTrue((job.root / REFUSAL).is_file(), result)
+        self.assert_stopped(result)
+        self.assertIn("stop every data timer", result[2].splitlines()[-1][:300])
+        self.assertIn("bring it to the owner", result[2])
+        write.assert_not_called()
+        self.assertFalse(job.path(DAY).exists())
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_a_refusal_during_envelope_consumption_stops_in_the_temporary_file_check(self):
+        for first in (True, False):
+            for cleared in (False, True):
+                with self.subTest(first=first, cleared=cleared):
+                    job, manifest = self.job("new")
+                    if not first:
+                        warm_up(job)
+                    write = encode.write_stream
+                    before = None
+                    reads = 0
+
+                    def assemble(path, envelopes, check, **kwargs):
+                        def consume():
+                            nonlocal before
+                            iterator = iter(envelopes)
+                            yield next(iterator)
+                            before = manifest.read_bytes()
+                            record.write(job.data, refusal())
+                            if cleared:
+                                sectors.record_sectors(job.data, DAY, get=changed_pages, now=lambda: FIRING)
+                            yield from iterator
+
+                        def checked(tmp):
+                            nonlocal reads
+                            self.assertTrue(os.path.getsize(tmp))
+                            with mock.patch.object(sectors, "standing_refusals", wraps=sectors.standing_refusals) as reader:
+                                try:
+                                    check(tmp)
+                                finally:
+                                    reads = reader.call_count
+
+                        return write(path, consume(), check=checked, **kwargs)
+
+                    with mock.patch.object(encode, "write_stream", assemble), mock.patch("os.link", wraps=os.link) as link, \
+                            mock.patch.object(encode, "sync_stream", wraps=encode.sync_stream) as sync:
+                        result = fire(job, FIRING.replace(hour=7))
+                    self.assertIsNotNone(before, result)
+                    self.assertEqual(reads, 1, "temporary stream check skipped the refusal reader")
+                    self.assert_stopped(result)
+                    self.assertNotIn(job.path(DAY), [Path(c.args[1]) for c in link.call_args_list])
+                    sync.assert_not_called()
+                    self.assertFalse(job.path(DAY).exists())
+                    self.assertFalse(list(job.stream_dir().glob("*.part")))
+                    self.assertEqual(manifest.read_bytes(), before)
+                    self.assertEqual(len(json.loads(before)["files"]), 0 if first else 1)
+                    self.assertTrue((job.data / "universe_2026-11-27.json").is_file())
+                    if cleared:
+                        status, _, err = fire(job, FIRING.replace(hour=8))
+                        self.assertEqual(status, 0, err)
+                        self.assertEqual(published_sectors(job), {"AAA": "Energy", "CCC": "Technology"})
+
+    def test_a_refusal_recorded_between_the_last_check_and_the_link_stops_the_next_firing(self):
+        for case in ("link", "recover", "recheck"):
+            with self.subTest(case=case):
+                job, manifest = self.job(case)
+                operation = "link" if case == "link" else "replace"
+                commit = getattr(os, operation)
+                target = job.path(DAY) if case == "link" else manifest
+
+                def install(src, dst):
+                    if Path(dst) == target and not (job.data / REFUSAL).exists():
+                        record.write(job.data, refusal())
+                    return commit(src, dst)
+
+                with mock.patch.object(os, operation, install):
+                    result = fire(job, FIRING.replace(hour=7))
+                self.assertTrue((job.data / REFUSAL).is_file(), result)
+                self.assertEqual([e["name"] for e in json.loads(manifest.read_bytes())["files"]], [job.path(DAY).name])
+                before = job.path(DAY).read_bytes(), manifest.read_bytes()
+                with mock.patch.object(encode, "sync_stream", wraps=encode.sync_stream) as sync, \
+                        mock.patch.object(tidata, "_write_manifest", wraps=tidata._write_manifest) as write:
+                    self.assert_stopped(fire(job, FIRING.replace(hour=8)))
+                sync.assert_not_called()
+                write.assert_not_called()
+                self.assertEqual((job.path(DAY).read_bytes(), manifest.read_bytes()), before)
+                if case == "recover":
+                    # Recovery committed its rename. The separate requested-file recheck still has to stop.
+                    self.assert_stopped(result)
+                else:
+                    self.assertEqual(result[0], 0, result)
+
+    def test_a_busy_lock_defers_the_refusal_check_until_a_firing_gets_the_lock(self):
+        job, _ = self.job("new")
+        record.write(job.data, refusal())
+        with tidata._instance_lock(job.streams, job.instance), \
+                mock.patch.object(sectors, "standing_refusals", wraps=sectors.standing_refusals) as read:
+            for hour, expected in ((7, 0), (8, 1)):
+                status, out, err = fire(job, FIRING.replace(hour=hour))
+                self.assertEqual((status, out), (expected, ""), err)
+                self.assertIn("holds its lock", err)
+                self.assertIn("has no OnFailure", err)
+                self.assertFalse(job.stream_dir().exists())
+            read.assert_not_called()
+        self.assert_stopped(fire(job, FIRING.replace(hour=8)))
+        self.assertFalse(job.stream_dir().exists())
 
 
 class StreamAssemblyTest(unittest.TestCase):

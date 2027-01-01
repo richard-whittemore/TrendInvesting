@@ -44,7 +44,7 @@ func countContaining(sent []string, s string) int {
 func TestTheReporterPagesAnIncompleteReadOnceAtSixtyMinutesAndAgainOnlyForANewEpisode(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
-	record := filepath.Join(dir, "pending.json.incomplete-read")
+	record := adapterRecord(t, dir, "boost")
 	started := t0.Add(30 * time.Minute)
 	writeEpisode(t, record, started, "")
 	const title = "waiting for a complete IBKR reading since"
@@ -94,7 +94,7 @@ func TestTheReporterPagesAnIncompleteReadOnceAtSixtyMinutesAndAgainOnlyForANewEp
 func TestTheReporterPagesAWaitingDeliveryAtOnceAndOnce(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
-	record := filepath.Join(dir, "pending.json.incomplete-read")
+	record := adapterRecord(t, dir, "boost")
 	started := t0.Add(30 * time.Minute)
 	writeEpisode(t, record, started, `"in-7"`)
 	for _, at := range []time.Time{started.Add(time.Minute), started.Add(10 * time.Minute)} {
@@ -110,7 +110,7 @@ func TestTheReporterPagesAWaitingDeliveryAtOnceAndOnce(t *testing.T) {
 func TestAMissingRecordIsNoEpisodeAndAnUnreadableOneIsSaidOnce(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
-	record := filepath.Join(dir, "pending.json.incomplete-read")
+	record := adapterRecord(t, dir, "boost")
 	if err := episodeRun(t, r, dir, record, t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
