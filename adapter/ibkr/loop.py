@@ -29,6 +29,9 @@ every reconnect or restoration. It then settles the input left awaiting
 its reply by a stop, if any, before anything new: only an input of the
 run now running is asked for again, and one an earlier run left stops the
 adapter for a person (relay.EarlierRunInput) before anything is sent.
+An interrupted settlement of an earlier run's report stops startup
+before the book check, delivery, report journal or IBKR connection
+(docs/manual/redelivery.md, "An interrupted report settlement").
 
 Each step keeps the link up (Connection.maintain), takes one callback from
 IB Gateway (Connection.pump), checks for executions whose commission report
@@ -211,8 +214,8 @@ from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _is_text, _same_json, _shown_id, _shown_name, _StatedTwice, _stated_float, _stated_once,
-                   _stated_twice, released_orders, released_quantity, run_logs)
+                   _earlier_run, _engine_safe_id, _is_text, _same_json, _shown_id, _shown_name, _StatedTwice,
+                   _stated_float, _stated_once, _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
 from wire import kinds, marketdata_module
@@ -595,14 +598,6 @@ def _new_id(event_type):
     return "{}:{}:{}".format(SOURCE, event_type, uuid.uuid4().hex)
 
 
-def _engine_safe_id(ident):
-    """A nonempty ID the engine reads unchanged on cleanup, replay or drain (docs/manual/redelivery.md, "What can go wrong").
-
-    Go reads a lone surrogate as U+FFFD, so two IDs distinct here could name one input there.
-    """
-    return _is_text(ident) and not any(0xD800 <= ord(c) <= 0xDFFF for c in ident)
-
-
 class CallbacksUnsettled(EngineUnavailable):
     """The callbacks queued when the engine's reply came could not all be applied in time, so the reply is not acted on.
 
@@ -901,6 +896,16 @@ class AdapterLoop:
         # anything is resumed or sent (docs/manual/market-data.md, "What
         # happens to the file"; ADR 0015, fail closed).
         check_saved_keys(self.pending, self.outbox, self.delivery)
+        # Preserve the evidence for reconciliation before the book check
+        # can create or replace .basis (docs/manual/redelivery.md,
+        # "An interrupted report settlement"). Judge the same pending copy
+        # against both the settlement and the engine runs.
+        waiting = self.pending.load()
+        settlement = self.pending.report_settlement(waiting)
+        if settlement is not None:
+            ended = _earlier_run(self.pending, self._engine_log_path, waiting)
+            if ended is not None:
+                raise EarlierRunInput(ended, self._pending_path, self._engine_log_path, settlement=settlement)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
         # required log, mark, cash or fill that fails stops for a person,

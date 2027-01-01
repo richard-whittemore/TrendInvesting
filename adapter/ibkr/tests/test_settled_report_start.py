@@ -1,0 +1,151 @@
+"""Starting after an interrupted report settlement (ADR 0025, docs/manual/redelivery.md)."""
+import sys
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import loop
+import relay
+import test_loop
+from fake_tws import ACCOUNT
+from test_relay import fill_payload
+
+STATUS = "ibkr:execution.order.lifecycle:" + "abcd" * 8
+FILL = "ibkr:execution.fill:" + "0123" * 8
+
+
+class SettledReportStartTests(unittest.TestCase):
+    setUp = test_loop.LoopTests.setUp
+    gateway = test_loop.LoopTests.gateway
+    loop = test_loop.LoopTests.loop
+    fresh_run = test_loop.LoopTests.fresh_run
+    approve_run = test_loop.LoopTests.approve_run
+    final_hash = test_loop.LoopTests.final_hash
+    lifecycle_entry = test_loop.LoopTests.lifecycle_entry
+    save_pending_entry = test_loop.LoopTests.save_pending_entry
+    envelope_of = test_loop.LoopTests.envelope_of
+
+    def prepare(self, ident=STATUS):
+        first = self.loop()
+        close = dict(id="session:1", event_type="market.session.closed", schema_version=1,
+                     event_time=test_loop.SESSION_CLOSED, payload=test_loop.CLOSE_PAYLOAD)
+        self.engine.decide(self.envelope_of(first, close))
+        self.files, self.queue = first.pending, first.outbox
+        status = self.lifecycle_entry()
+        self.cancel = dict(status, id="cancel", payload=dict(status["payload"], status="canceled"))
+        entry = dict(status, id=ident)
+        if ident == FILL:
+            payload = dict(fill_payload("later.01", ACCOUNT), client_order_id="tw-paper-1")
+            entry = dict(id=ident, event_type=relay.FILL_TYPE, schema_version=5,
+                         event_time=payload["filled_at"], payload=payload)
+        self.waiting = self.save_pending_entry(first, entry)
+        self.queue.extend([entry, self.cancel])
+        self.current = self.fresh_run("engine.log", "run-2.log")
+        folder = Path(self.dir.name) / "streams"
+        (folder / self.current.path.stem).mkdir(parents=True)
+        self.adapter = self.loop(engine=self.current, engine_log=self.current.path, streams=str(folder))
+
+    def interrupt(self, *, before_clear=False, aside=False):
+        target, method = (self.files, "clear") if before_clear else (relay.Outbox, "strike_all")
+        with mock.patch.object(target, method, side_effect=OSError("interrupted")), self.assertRaisesRegex(
+                OSError, "interrupted"):
+            relay.resolve_run_ended(self.files, self.waiting["id"], "fresh run", str(self.current.path),
+                                    today=test_loop.SESSION, set_aside_malformed=aside)
+        line = self.files.run_ended()[0]
+        self.assertEqual(line["input"], self.waiting)
+        self.assertEqual(line["outbox"], [self.cancel])
+        self.assertEqual(self.files.load(), self.waiting)
+
+    def evidence(self):
+        return {p: p.read_bytes() for p in Path(self.dir.name).rglob("*") if p.is_file()}
+
+    def assert_stopped(self, shown, number=1):
+        before = self.evidence()
+        adapter = self.adapter
+        with ExitStack() as stack:
+            spies = [stack.enter_context(mock.patch.object(obj, name, wraps=getattr(obj, name)))
+                     for obj, name in ((adapter, "_check_book_basis"), (adapter, "_check_pending_fill"),
+                                       (adapter.delivery, "resume"), (adapter, "_drop_unsent"),
+                                       (loop, "OrderReportJournal"), (adapter, "reconcile"))]
+            with self.assertRaises(relay.EarlierRunInput) as stop:
+                adapter.run(lambda: True)
+        for spy in spies:
+            spy.assert_not_called()
+        self.assertEqual(self.evidence(), before)
+        self.assertFalse(self.fake.connect_timeouts)
+        self.assertFalse(self.fake.placed)
+        self.assertEqual([i["type"] for i in self.current.received], ["operator.run.approved"])
+        self.assertEqual(stop.exception.ended.input_id, self.waiting["id"])
+        message = str(stop.exception)
+        self.assertIn(f"line {number} of .run-ended already settles input {shown}", message)
+        self.assertIn("settlement stopped part way", message)
+        self.assertIn("nothing was recorded, struck or sent", message)
+        self.assertIn("IBKR was not contacted", message)
+        self.assertIn("stop for a person", message.lower())
+        self.assertIn("docs/manual/redelivery.md", message)
+        for command in ("retry", "resolve", "--set-aside-malformed", "resume"):
+            self.assertNotIn(command, message.lower())
+        return message
+
+    def test_status_settlement_before_strike_stops_without_creating_the_book_basis(self):
+        self.prepare()
+        self.interrupt()
+        self.assertFalse(Path(self.pending + ".basis").exists())
+        self.assert_stopped(STATUS)
+
+    def test_fill_settlement_before_clear_stops_without_replacing_the_book_basis(self):
+        self.prepare(FILL)
+        self.interrupt(before_clear=True)
+        self.assertEqual(self.queue.load(), [])
+        Path(self.pending + ".basis").write_bytes(b"previous basis")
+        self.assert_stopped(FILL)
+
+    def test_set_aside_stop_names_the_physical_line(self):
+        self.prepare()
+        self.queue.append(dict(self.cancel, id="bad-retirement", event_type=relay.RETIRED_TYPE, schema_version=99))
+        Path(self.files.run_ended_path).write_text("\n  \n", encoding="utf-8")
+        self.interrupt(aside=True)
+        self.assertTrue(self.files.run_ended()[0]["set_aside"])
+        self.assert_stopped(STATUS, number=3)
+
+    def test_a_later_set_aside_line_identifies_the_interruption(self):
+        self.prepare()
+        self.interrupt()
+        self.queue.append(dict(self.cancel, id="bad-retirement", event_type=relay.RETIRED_TYPE, schema_version=99))
+        self.interrupt(aside=True)
+        first, later = self.files.run_ended()
+        self.assertNotIn("set_aside", first)
+        self.assertTrue(later["set_aside"])
+        self.assert_stopped(STATUS, number=2)
+
+    def test_the_settlement_copy_alone_can_identify_the_report(self):
+        self.prepare()
+        self.interrupt()
+        self.files.save(dict(self.waiting, type="account.cost"))
+        self.assert_stopped(STATUS)
+
+    def test_non_generated_id_is_masked_and_escaped(self):
+        self.prepare("saved-" + ACCOUNT + "\nline")
+        self.interrupt()
+        message = self.assert_stopped(r'"saved-<account>\nline"')
+        self.assertNotIn(ACCOUNT, message)
+        self.assertNotIn("\n", message)
+
+    def assert_ordinary_stop(self):
+        with self.assertRaisesRegex(relay.EarlierRunInput, "awaits its reply from an earlier engine run") as stop:
+            self.adapter.start()
+        self.assertTrue(self.adapter.ready())
+        self.assertIn("resolve --run-ended", str(stop.exception))
+
+    def test_unsettled_report_still_stops_after_reconciliation(self):
+        self.prepare()
+        self.assert_ordinary_stop()
+
+    def test_a_report_only_listed_in_the_outbox_is_not_a_settled_input(self):
+        self.prepare()
+        self.interrupt()
+        self.save_pending_entry(self.adapter, self.cancel)
+        self.assert_ordinary_stop()

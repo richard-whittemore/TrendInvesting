@@ -399,8 +399,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   components were unreadable (`[]` if all were read), and readable cash
   must name USD, the account's currency, without a second spelling of
   `currency`.
-  An older approval cannot replace a defective book. Every start makes
-  the same check first, walking afresh every linked log it needs (back
+  An older approval cannot replace a defective book. Before delivery
+  or replay, the adapter walks afresh every linked log it needs (back
   to both bases and each named order's release), and stops for a
   person before any retry or resume; that includes a first snapshot
   committed while its reconciliation is still queued. After checking
@@ -413,6 +413,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   outbox entries, appears as both an input and an outbox entry, or names
   different inputs. Each later line for the same input and run must add an
   outbox entry or name a set-aside text new to that input.
+  If a line already settles an earlier run's pending status report or
+  fill as its input, [startup stops for a person](docs/manual/redelivery.md#an-interrupted-report-settlement)
+  before refreshing the book basis, resuming delivery or contacting IBKR.
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
   why the same checks can also stop `resolve --run-ended`. That command
   also refuses, changing nothing, a pending file that is there but holds
