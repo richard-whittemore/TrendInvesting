@@ -3229,8 +3229,9 @@ class AdapterLoop:
         and only at the top level. Both envelopes must state them and prove
         the same market-data kind before the rest is compared whole, hash
         included (ADR 0027, the restart model). The drain verifies the
-        queued envelope's payload hash once before comparing it with each
-        settlement, whose keys were sorted on storage (ADR 0017).
+        queued envelope's payload hash (ADR 0017) once before comparing it
+        with each settlement, whose keys relay._run_ended_text sorted on
+        storage.
 
         The fields _envelope copies from an entry without an envelope are
         compared, each through relay._same_json, type for type: the settled
