@@ -130,8 +130,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   checked against the gate's book, and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
-  fractional-second cutoff or a cash figure that does not read back). A
-  refused snapshot commits no book and leaves the previous books in force.
+  fractional-second cutoff or a cash figure that does not read back). While
+  a sell is reserved, any new account snapshot stops construction.
+  Otherwise a refused snapshot leaves the previous books in force.
   The test writer checks a reconciliation's original cash figure, the
   pair's currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
@@ -139,13 +140,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   cash can complete just the daily pair, unless a newer refused snapshot
   has a missing pair. No applied reconciliation commits an account state
   yet. A handler refusal still stops the run with its input and refusal mark.
-  Quiet session closes, bars, marks and Flex transfers leave the
-  replacement lists empty. A switch set to off replaces the
-  account's standing and keeps any approval ID. For ordinary refusals
-  before the first release, the builder records a refused order status in
-  paper mode or a refused retirement in dry-run, paper or live mode. It
-  checks the refusal mark's source, times and run identity. A second bar
-  before the close keeps its error without a refusal mark. If a close
+  The Boost test writer records an ordinary paper buy or sell at the
+  deciding close, including the shares reserved for a sell. A dry buy
+  ends by synthetic cancellation in the same group. The next stated input,
+  even a bar, mark, Flex transfer or ordinary refusal, moves delivery from
+  `committed` to `released` once. Neither stage proves IBKR saw the order.
+  A switch set to off replaces standing and keeps any approval ID.
+  A refused retirement keeps its mark and names no orders. The writer
+  checks the mark's source, times and run identity. It records a refused
+  paper status only before the first release. Later statuses, deciding
+  closes without a release, dry sells and live releases stop construction.
+  A second bar before the close keeps its error without a refusal mark.
+  If a close
   advances the session and then fails, or the builder cannot state the
   result, the recorder stops without committing that input or delivering
   any decisions, even a release triggered by a broker snapshot.
@@ -155,10 +161,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   configured cash rule. A dry calendar or refused start leaves the books
   empty. For an accepted approval, the builder checks the input ID, schema
   version and SHA-256 hash of the payload bytes against the handler's
-  in-memory record. The writer also identifies which handler accepted it.
-  A missing record or mismatch stops the recorder before commit. On a
-  match, the owner's book starts the cumulative and daily comparisons at
-  approval time. The gate book stays empty.
+  in-memory record. The writer must also show that this handler alone
+  accepted it in this call. Missing or mismatched evidence stops the
+  recorder before commit. On a match, the owner's book starts the
+  cumulative and daily comparisons at approval time. The gate book
+  stays empty.
   Like Boost's, a dry calendar or accepted approval must match the run's
   build, and only an accepted approval must come from the engine. The
   gate must hold no switch, reading, alarm or incident, and the handler
@@ -167,9 +174,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The approval alone cannot identify the earlier group.
   Only after a dry calendar opening, Momentum tests link later states
   across bars, quiet session closes and price marks. A second bar for
-  the same instrument and session or a stale mark keeps its original
-  error and gets a state without a refusal mark. The next input links
-  to that state. Other later inputs stop the builder before commit.
+  the same instrument and session must have the same adjusted base or
+  the builder stops. For a second bar or stale mark, the builder must
+  verify the previous observation and the error text. The refusal keeps
+  its original error and gets a state without a refusal mark. The next
+  input links to that state. With no order history, a refused order
+  status or dry retirement keeps its version 1 mark before a state whose
+  report names only that mark. The builder checks the mark's source, times,
+  configuration hash, full strategy version and reason. Other later inputs
+  stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -458,6 +471,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   read back. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
+  Before settling, the owner's `resolve --run-ended` command checks any
+  outbox copy under the waiting input's ID against its source and contents
+  and never sets that copy aside, even with `--set-aside-malformed`.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged
@@ -479,9 +495,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   before cleanup or sending, except that a zero is allowed.
   The next turn checks what this turn records. If this check fails with
   an input pending, the stop says to check IBKR for orders that input may
-  already have released. At startup an unreadable delivery record can stop
-  the adapter before that warning. Check IBKR for any orders a pending
-  input may have released even then.
+  already have released. If the adapter cannot read the delivery record
+  at startup, check IBKR for those orders even if no warning appears.
+  Before replay or delivery, the adapter also checks that every stream
+  envelope in the outbox names one run folder in `correlation_id`, spelled
+  exactly that way. A pending stream input and its outbox copy under the
+  same ID must name the same run. If either check fails, it stops with the
+  [saved files intact](docs/manual/market-data.md#what-happens-to-the-file),
+  even without a streams folder.
   **Startup stops for a person if any pending input file is present
   alongside a queued margin reading or urgent snapshot input.** Even
   a matching copy stops cleanup before replay or release of held reports.
@@ -914,9 +935,9 @@ exactly one of nine shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. When a shard's tests pass but take
-more than 12 minutes, the job log and a GitHub Actions annotation ask for
-a rebalance or a split of the slow test. Through 14 minutes, the annotation
-is a warning and the check stays green. Over 14 minutes, the annotation is
+more than 10 minutes, the job log and a GitHub Actions annotation ask for
+a rebalance or a split of the slow test. Through 12 minutes, the annotation
+is a warning and the check stays green. Over 12 minutes, the annotation is
 an error and the check fails. A shard whose tests fail gets the ordinary
 failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile

@@ -84,12 +84,13 @@ before its outbox write when a fresh run then started (nothing of it was
 recorded or sent), one whose entries a fresh run struck off the outbox
 unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
 with parts still staged (deliver), whether or not a part of it is still in
-the outbox, which the loop then strikes off unsent. Its files are not
-delivered: if that run is resumed (a crash resumes the same run, ADR 0027,
-under its identity, stream_run),
-they are queued for it again behind a fresh snapshot, and any of their
-inputs its engine already committed is struck off unsent, as every
-committed outbox entry is.
+the outbox, which the loop then strikes off unsent. Until the strike
+finishes, that batch's own run stops for a person (docs/manual/market-data.md,
+"What happens to the file"). After the strike, its files are queued again
+behind a fresh snapshot only if the engine accepts a resume of that run
+under its identity (stream_run). The engine resumes only the latest log
+in its folder (ADR 0027). Any input it already committed is struck off
+unsent, as every committed outbox entry is.
 
 Fail closed (AGENTS.md): every file of a batch is read and checked before
 anything of the batch is written. A file that is not as the data job writes
@@ -122,7 +123,8 @@ from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
 from relay import (_ReadsAsZero, _StatedTwice, _envelope_fault, _stated_float, _stated_once,
-                   LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_outbox_entry, _is_text,
+                   LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _engine_safe_id, _is_count,
+                   _is_outbox_entry, _is_text,
                    _same_json, _shown_id, _shown_name, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
@@ -162,6 +164,7 @@ SESSION_OPEN = clock_time(9, 30)
 BOOST = "boost"
 # The IRA whose units the manual's refused-file steps name (docs/manual/market-data.md, "What happens to the file").
 MANUAL_IRA = "trad-ira"
+_CHECK_IBKR = "Check IBKR for orders a pending input may have released."
 
 
 # The data job's calendar, table of the inputs it writes and strict read of a
@@ -264,6 +267,124 @@ def read_stream(path, run, configuration_hash, strategy_version):
     return Stream(read.name, read.session, read.first, read.sha256, envelopes)
 
 
+def last_batch_dropped(batches, run):
+    """Whether run's last batch was dropped, even if another run followed it (ADR 0027)."""
+    last = next((b for b in reversed(batches) if b["run"] == run), None)
+    return last is not None and last["state"] == DROPPED
+
+
+def _is_stream_run_name(name):
+    """One UTF-8 folder name on the server (docs/manual/market-data.md, "What happens to the file")."""
+    return (_engine_safe_id(name) and name not in (".", "..") and "/" not in name and "\x00" not in name
+            and len(name.encode("utf-8")) <= 255)
+
+
+def _unverifiable_delivery(why):
+    return DeliveryRecordInvalid(
+        f"{_CHECK_IBKR} Leave the adapter stopped, keep the files intact and ask the developer. "
+        f"{why} (docs/manual/market-data.md, \"What happens to the file\").")
+
+
+def _pending_tags(waiting, waiting_text):
+    """Every correlation_id the pending input states, each with its spelling, as the engine reads them.
+
+    The engine matches field names case-insensitively, so each spelling
+    counts (docs/manual/market-data.md, "What happens to the file").
+    waiting_text is the pending file's text: a plain JSON reader
+    keeps only the last of two exact repeats (engine_log._Pairs keeps both).
+    """
+    return _pending_fields(waiting, waiting_text, "correlation_id")
+
+
+def _pending_fields(waiting, waiting_text, name):
+    """Every top-level field the pending input states whose name casefolds to name, repeats included.
+
+    The engine matches field names case-insensitively, so every spelling and
+    every repeat is returned for the caller to refuse (ADR 0015, fail closed;
+    docs/manual/market-data.md, "What happens to the file"). waiting_text is
+    the pending file's text; when it is absent or unreadable, the already
+    decoded waiting is used, which has lost any exact repeat.
+    """
+    pairs = None
+    if waiting_text is not None:
+        try:
+            pairs = json.loads(waiting_text, object_pairs_hook=engine_log._Pairs)
+        except ValueError:
+            pairs = None
+    if not isinstance(pairs, engine_log._Pairs):
+        pairs = list(waiting.items())
+    return [(key, value) for key, value in pairs if key.casefold() == name]
+
+
+def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=None):
+    """Stop for a person when a run's last batch is marked dropped but the outbox still holds entries of that run.
+
+    The fresh run that marked it dropped stopped before its strike; only it
+    may finish the strike (docs/manual/market-data.md, "What happens to the
+    file"). run is the running run's stream folder name (stream_run), or
+    None when no streams folder is configured: a crash resume runs under a
+    new TI_RUN (ADR 0027), so whose entries they are cannot be established,
+    and any run's interrupted drop stops the adapter (fail closed). Checked
+    before the adapter writes to the outbox, the delivery record or the
+    pending input, so a refusal leaves each as it was. A different run
+    on a pending stream input's outbox copy could hide the dropped batch
+    even when both names are valid, and so could a pending tag the engine
+    reads and the adapter does not: every run tag stated must be spelled
+    exactly, stated once and one folder name, or the adapter stops
+    (ADR 0015, fail closed). waiting_text is the pending file's text, so a
+    tag stated twice is seen.
+
+    A pending input that states source must state it once, spelled exactly
+    that way, or the adapter stops (ADR 0015, fail closed;
+    docs/manual/market-data.md, "What happens to the file").
+    """
+    # Only an adapter entry can be untagged. Go matches field names
+    # case-insensitively, but a stream line must use the exact spelling
+    # (engine_log.read_stream, docs/manual/market-data.md, "What happens to the file").
+    tags = _pending_tags(waiting, waiting_text) if waiting is not None else []
+    if tags and (len(tags) != 1 or tags[0][0] != "correlation_id" or not _is_stream_run_name(tags[0][1])):
+        raise _unverifiable_delivery(
+            "The pending input must state correlation_id once, spelled exactly that way, as one UTF-8 "
+            f"folder name for input {_shown_id(waiting.get('id'))}")
+    # The adapter can also submit a session close (loop.AdapterLoop._envelope,
+    # ADR 0025 point 3). Its source is ibkr and it has no correlation_id. An
+    # input that states no source, or states any other, is a stream input
+    # (fail closed).
+    sources = [] if waiting is None else _pending_fields(waiting, waiting_text, "source")
+    # The pending reader keeps one copy of a repeated field, so a source
+    # stated twice or miscased cannot be classed and stops before any replay
+    # (ADR 0015, fail closed).
+    if sources and (len(sources) != 1 or sources[0][0] != "source"):
+        raise _unverifiable_delivery(
+            "The pending input must state source once, spelled exactly that way, for input "
+            f"{_shown_id(waiting.get('id'))}")
+    stream = waiting is not None and (bool(tags) or sources != [("source", "ibkr")])
+    runs = set()
+    for entry in entries:
+        named = _entry_run(entry)
+        if ("envelope" in entry or "run" in entry) and not _is_stream_run_name(named):
+            raise _unverifiable_delivery(
+                "The outbox run tag (a stream envelope's correlation_id, spelled exactly that way, or an "
+                f"adapter entry's run) must be one UTF-8 folder name for input {_shown_id(entry.get('id'))}")
+        # Adapter inputs have no correlation_id even when their outbox
+        # entry names a batch. If either copy is a stream input, both
+        # copies must name the same run.
+        if (waiting is not None and entry["id"] == waiting.get("id")
+                and ("envelope" in entry or stream)
+                and (not tags or tags[0][1] != named)):
+            raise _unverifiable_delivery(
+                f"The pending correlation_id and outbox run tag disagree for input {_shown_id(entry['id'])}")
+        if named is not None and (run is None or named == run):
+            runs.add(named)
+    for named in sorted(runs):
+        if last_batch_dropped(batches, named):
+            raise DeliveryRecordInvalid(
+                f"{_CHECK_IBKR} Restart the fresh run once, with its streams folder, to finish the strike. "
+                "Leave the outbox, delivery record, staged file and pending input intact. "
+                f"Run {_shown_name(named)}'s last batch is marked dropped, but the outbox still holds entries "
+                "tagged with that run (docs/manual/market-data.md, \"What happens to the file\").")
+
+
 class DeliveryRecord:
     """The batches of stream files the adapter has recorded in its outbox, oldest first, in a JSON file.
 
@@ -289,9 +410,13 @@ class DeliveryRecord:
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                record = json.load(f)
+                # A name stated twice would let a later "state" hide a
+                # dropped batch (relay._stated_once; fail closed).
+                record = json.load(f, object_pairs_hook=_stated_once)
         except FileNotFoundError:
             return []
+        except _StatedTwice as err:
+            raise self._invalid("it states the field {} twice in one object".format(err.name)) from None
         except ValueError as err:
             raise self._invalid("it is not JSON ({})".format(err)) from None
         if not isinstance(record, dict) or tuple(sorted(record)) != ("batches",) or not isinstance(
@@ -370,9 +495,8 @@ class DeliveryRecord:
         self._write(batches)
 
     def _invalid(self, why):
-        return DeliveryRecordInvalid(
-            "the delivery record {} cannot be read: {}. Nothing is delivered: never edit it; restore it from the "
-            "backup as it was (docs/manual/market-data.md, \"What happens to the file\")".format(self.path, why))
+        return _unverifiable_delivery(
+            f"Nothing is delivered because the delivery record {self.path} cannot be read: {why}")
 
     def _write(self, batches):
         tmp = self.path + ".tmp"
@@ -858,15 +982,17 @@ class Deliverer:
     <run> is stream_run's, found at check: the run's own name, or for a
     crash resume the name of the run that began it.
 
-    outbox is the adapter's relay.Outbox; record_path the delivery record's
-    file; snapshot() returns the broker snapshot's snapshot.Record, or None
+    outbox is the adapter's relay.Outbox and pending its relay.PendingInput
+    for the run check before a write. record_path is the delivery record's
+    file. snapshot() returns the broker snapshot's snapshot.Record, or None
     when it cannot be taken now (the link went during the read, say; nothing
     is then delivered, and the next step tries again), and raises
     SnapshotRefused when it cannot be taken at all; new_id an input ID for
     an event type.
     """
 
-    def __init__(self, streams, record_path, outbox, engine_log_path, snapshot, new_id, wait_reason=lambda: ""):
+    def __init__(self, streams, record_path, outbox, engine_log_path, snapshot, new_id, wait_reason=lambda: "",
+                 pending=None):
         self._streams = streams
         # The log's own run name until check finds the run's folder.
         self.run = run_name(engine_log_path)
@@ -874,6 +1000,7 @@ class Deliverer:
         self.record = DeliveryRecord(record_path)
         self.staged = StagedBatch(record_path + STAGED_SUFFIX)
         self._outbox = outbox
+        self._pending = pending
         self._engine_log_path = engine_log_path
         self._snapshot = snapshot
         self._new_id = new_id
@@ -933,6 +1060,11 @@ class Deliverer:
     def deliver(self):
         """Record the next batch of undelivered files, after a fresh broker snapshot, in the outbox (see the module)."""
         batches = self.record.load()
+        # Before any write, so a refused resume drops no batch of the fresh
+        # run queued behind the interrupted drop.
+        waiting = self._pending.load() if self._pending is not None else None
+        text = _pending_text(self._pending) if waiting is not None else None
+        refuse_interrupted_drop(batches, self._outbox.load(), self.run, waiting, text)
         if batches and batches[-1]["state"] == QUEUING:
             if not self._finish(batches[-1]):
                 return

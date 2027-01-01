@@ -23,6 +23,29 @@ section() {
   matched=true
 }
 
+# The stop-protection checks need HUP, INT and TERM at their defaults, and
+# bash cannot undo a signal ignored on entry (CI and nohup start it that way).
+# Re-exec once through python3, which can (docs/manual/server.md, "Installing
+# a build"). Without python3 the checks skip and the section fails closed.
+# Python itself ignores PIPE and XFSZ, so those are reset too. The guard is
+# this process's pid (exec keeps it) and is dropped before any test runs.
+if test "${TEST_RELEASE_SIGNALS_RESET:-}" != "$$" && command -v python3 >/dev/null; then
+  for sig in HUP INT TERM; do
+    trap : "$sig"
+    if [[ $(trap -p "$sig") != *:* ]]; then
+      TEST_RELEASE_SIGNALS_RESET=$$ exec python3 -I -c '
+import os, signal, sys
+for name in ("SIGHUP", "SIGINT", "SIGTERM", "SIGPIPE", "SIGXFSZ"):
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])
+' /bin/bash "$0" ${1+"$@"}
+    fi
+    trap - "$sig"
+  done
+fi
+unset TEST_RELEASE_SIGNALS_RESET
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 script=$repo/deploy/release.sh
@@ -32,6 +55,7 @@ unset TI_RELEASE_URL TI_RELEASE_API TI_PREFIX TI_LINK_DIR TI_SYSTEMCTL TI_GH TI_
 
 export TI_UNIT_DIR=$work/no-units TI_PROC=$work/proc
 failures=0
+skipped=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
 expect() { # description expected actual
   if test "$2" != "$3"; then fail "$1: want '$2', got '$3'"; fi
@@ -357,11 +381,26 @@ interrupted_release() {
       command mv "$@"
     }
     rm() {
-      local arg
+      local arg sig
       for arg in "$@"; do
         if test "$arg" = "${FAKE_RM_KILL:-}"; then trap - EXIT; exit 137; fi
+        if test "${FAKE_LOCK_STOP:-}" = 1 && test "$arg" = "$TI_PREFIX/releases/.lock/pid"; then
+          # Only the release shell may signal itself. A subshell shares its $$.
+          test "$BASH_SUBSHELL" -eq 0 || return 1
+          for sig in HUP INT TERM; do
+            kill -"$sig" "$$" || return 1
+            echo "sent $sig during lock removal" >&2
+          done
+        fi
       done
       command rm "$@"
+    }
+    rmdir() {
+      # Bash can defer INT. Check the shell itself after the pid is gone.
+      if test "${FAKE_LOCK_STOP:-}" = 1 && test "${*: -1}" = "$TI_PREFIX/releases/.lock"; then
+        trap -p HUP INT TERM >&2
+      fi
+      command rmdir "$@"
     }
     source "$0"
   ' "$script" "$@"
@@ -371,7 +410,7 @@ interrupted_release() {
 run() {
   local s=0 release=$script
   rm -f "$work/ctl.log.lists"
-  if test -n "${FAKE_EXIT_AFTER_MV:-}${FAKE_MV_KILL:-}${FAKE_RM_KILL:-}"; then release=interrupted_release; fi
+  if test -n "${FAKE_EXIT_AFTER_MV:-}${FAKE_MV_KILL:-}${FAKE_RM_KILL:-}${FAKE_LOCK_STOP:-}"; then release=interrupted_release; fi
   if test -n "${RELEASE_TIMEOUT:-}"; then
     timeout -k 5 "$RELEASE_TIMEOUT" "$release" "$@" >"$work/out" 2>&1 || s=$?
   else
@@ -1801,23 +1840,59 @@ fi
 
 if section verification; then
 
-# A stop after the pid is gone must not split the lock removal
-# (docs/manual/server.md, "Installing a build"). rmdir stops only itself, so
-# the child that removes the folder must ignore TERM.
-mkdir "$work/stop-cleanup"
-cat >"$work/stop-cleanup/rmdir" <<'STUB'
+# The release shell and both removal commands must ignore stops while
+# dropping the lock (docs/manual/server.md, "Installing a build"). Bash
+# cannot set a trap for a signal already ignored on entry.
+if ignored=$(/bin/bash -c '
+  for sig in HUP INT TERM; do
+    trap : "$sig" || exit 1
+    [[ $(trap -p "$sig") == *:* ]] || { echo "$sig"; exit 2; }
+  done
+'); then
+  fresh_server
+  expect "rollback interrupted at lock pid removal" 1 "$(FAKE_LOCK_STOP=1 run --rollback)"
+  says "interrupted rollback" "no previous build to roll back to"
+  for sig in HUP INT TERM; do
+    says "release shell at pid removal" "sent $sig during lock removal"
+    # POSIX mode prints the name without SIG.
+    grep -Eq "^trap -- '' (SIG)?$sig\$" "$work/out" \
+      || fail "release shell between lock removals does not ignore $sig: $(cat "$work/out")"
+  done
+  test ! -e "$TI_PREFIX/releases/.lock" || fail "stops at pid removal left the release lock behind"
+
+  mkdir "$work/stop-cleanup"
+  cat >"$work/stop-cleanup/rm" <<'STUB'
 #!/bin/bash
-if test "${*: -1}" = "$TI_PREFIX/releases/.lock"; then
-  echo "sending TERM during lock removal" >&2
-  kill -TERM "$$"
+cmd=${0##*/}
+target=$TI_PREFIX/releases/.lock
+if test "$cmd" = rm; then target=$target/pid; fi
+if test "${*: -1}" = "$target"; then
+  # Bash 3.2 can print nothing for an inherited ignore. Try the same
+  # harmless trap as the entry probe and check that it did not take.
+  for sig in HUP INT TERM; do
+    trap : "$sig" || exit 1
+    disposition=$(trap -p "$sig") || exit 1
+    if [[ $disposition != *:* ]]; then echo "$cmd inherited $sig ignored" >&2; fi
+  done
 fi
-exec /bin/rmdir "$@"
+exec "/bin/$cmd" "$@"
 STUB
-chmod +x "$work/stop-cleanup/rmdir"
-fresh_server
-expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/stop-cleanup:$PATH run --rollback)")"
-says "release cleanup" "sending TERM during lock removal"
-test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during rmdir left the release lock folder behind"
+  chmod +x "$work/stop-cleanup/rm"
+  ln "$work/stop-cleanup/rm" "$work/stop-cleanup/rmdir"
+  fresh_server
+  expect "rollback without a previous release" 1 "$(PATH=$work/stop-cleanup:$PATH run --rollback)"
+  for cmd in rm rmdir; do
+    for sig in HUP INT TERM; do
+      says "lock removal" "$cmd inherited $sig ignored"
+    done
+  done
+  test ! -e "$TI_PREFIX/releases/.lock" || fail "lock removal left the release lock behind"
+elif test "$?" -eq 2; then
+  echo "SKIP: release shell and removal command stop checks ($ignored ignored on entry; the section will exit 1)" >&2
+  skipped=$((skipped + 2))
+else
+  fail "could not probe the release shell's entry signal dispositions"
+fi
 
 # Losing the shared lock must leave the new owner's pid in place, both
 # before and after the .replaced check (server.md, Installing a build).
@@ -6596,4 +6671,10 @@ fi
 
 if ! "$matched"; then echo "test-release: unknown section $wanted" >&2; exit 2; fi
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
+# A skipped case is not a pass: a required run must not go green with the
+# stop protection unchecked (docs/manual/server.md, "Installing a build").
+if test "$skipped" -ne 0; then
+  echo "test-release: $skipped case(s) skipped; rerun with HUP, INT and TERM at their defaults" >&2
+  exit 1
+fi
 echo "test-release: ok"

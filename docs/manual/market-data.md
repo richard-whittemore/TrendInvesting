@@ -1247,12 +1247,17 @@ number of resumes:
   recorded (it is in the copied log) is struck off and never sent again,
   the input it was waiting on is asked for again and answered from the
   copied log, and the rest of the batch goes to the resumed run, behind the
-  snapshot already taken, once. One exception: if the copied log holds the
+  snapshot already taken, once. If the copied log holds the
   batch's account snapshot but its paired reconciliation is still queued
   (the crash fell between the two), the adapter does not carry on. Its
   start stops with `... has no readable total_cash (unpaired)` before it
   sends anything; follow [the IBKR adapter](ibkr-adapter.md), "The book
-  basis", for that stop.
+  basis", for that stop. Once a fresh run has started, the old run
+  can no longer be resumed: the engine resumes only the latest log in
+  its folder (ADR 0027). If the fresh run marked the batch dropped but
+  stopped before clearing it from the outbox, an adapter started against
+  the old run's log stops before writing anything; **restart the fresh
+  run once** to finish the strike.
 
 Keep the first run's log (`<first TI_RUN>.log`) in the engine's folder
 while its resumes run: the folder is matched to the run through it. If it
@@ -2468,10 +2473,18 @@ every other input does ([re-delivery](redelivery.md)). So:
   if more than one part of it is left there, the rest moves to the staged
   file once (the log says `... moved from the outbox to its staged file`)
   and goes on in parts;
-- a fresh run that finds an earlier run's last batch with parts still
-  staged drops that batch, whether or not a part of it is still in the
-  outbox. The adapter strikes that earlier run's batch off unsent.
-  A resume of that run gets its files again behind a fresh snapshot.
+- a fresh run marks an earlier run's batch dropped before striking its
+  remaining entries off the outbox unsent. It also drops a batch with
+  parts still staged, even if the outbox is empty. If the strike is
+  interrupted, an adapter started against the earlier run's log stops
+  and pages, before it writes to the outbox or the delivery record,
+  while the outbox still holds entries tagged with that run; so does an
+  adapter started with no streams folder, which cannot tell whose
+  entries they are. Check IBKR for orders a pending input may have
+  released. **Restart the fresh run once**, with its streams
+  folder, to finish the strike. The engine resumes only the latest run
+  (ADR 0027), so the earlier run is not resumed after the fresh run
+  has started.
 
 **When a warm-up repeats a settled input.** A bar or session close can
 have the same ID in two runs. When the drain chooses a stream entry whose
@@ -2725,9 +2738,37 @@ Choose between them only with help.
   server and restoring it rolls back both accounts ([server](server.md),
   "Backups"). If the adapter's message still says to restore the log from
   the backup, do not follow that part.
-- **The `.delivered` file cannot be read**: something other than the adapter
-  changed it. The adapter stops before delivering anything. Restore it from
-  the backup as it was ([server](server.md), "Backups"); never edit it.
+- **The `.delivered` file cannot be read.** This includes a field stated
+  twice in the same object, such as two values for a batch's `state`.
+  Every run stops before delivering anything while the record is unreadable.
+  Leave the adapter stopped and keep all the files intact. Check IBKR's
+  open orders, executions and order history for orders a pending input
+  may have released. Ask the owner or developer for help. Never edit the
+  record or restore a server snapshot for it. Restoring the snapshot
+  rolls back both accounts ([server](server.md), "Backups").
+- **The adapter cannot verify a stream input's run.** Every stream envelope
+  in the outbox must carry the run name in `correlation_id`, spelled
+  exactly that way. It must be one folder name on the server, between
+  1 and 255 UTF-8 bytes, with no slash or NUL and neither `.` nor `..`.
+  An adapter input's `run` tag in the outbox, when it has one, must be a
+  valid folder name too. A pending input that states `correlation_id`
+  must state it once, spelled exactly that way, as a valid folder name,
+  whether or not its outbox copy is still there. The adapter treats a
+  pending input as a stream input if it states `correlation_id` in any
+  spelling, states no `source`, or states a source other than `ibkr`.
+  A pending input that states `source` more than once, or spells it any
+  other way than `source` (for example `Source`), stops the adapter:
+  the adapter cannot tell which copy is meant. A pending stream input
+  and its outbox copy under the same ID must both carry the tag and name
+  the same run. A missing, misspelled, repeated, invalid or conflicting
+  tag stops the adapter before it changes the files or replays a pending
+  input, at startup and at every turn while running, even without a
+  streams folder.
+  Ordinary inputs the adapter creates outside a batch need no run tag.
+  For example, a session close from `ibkr` can replay on restart or on
+  the next turn when both copies are untagged.
+  Check IBKR for orders a pending input may have released. Leave the
+  adapter stopped, keep the files intact and ask the developer.
 - **The staged batch cannot be read** ("the staged batch ... cannot be
   read"): the `.delivered.staged` file is missing, or is not the one the
   `.delivered` file names (its checksum or length differ). At startup the
@@ -2815,18 +2856,31 @@ Choose between them only with help.
   relay retires it automatically and goes on. See
   [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
   Keep the adapter running on a paper day.
-- **A fresh run with the old run's file still in the outbox** (you started a
-  new `TI_RUN` before the old file was all sent): its snapshot and lines are
-  dropped unsent together, in one write, with one log line, so a stop
-  partway never leaves the lines without their snapshot; the new run's own
-  warm-up carries
-  the whole history again. The old run's files are then marked "dropped" in
-  `.delivered`, not delivered, as they are when a stop left them written
-  down but not yet in the outbox. If you later resume the old run (its own
-  under a new `TI_RUN` with its log's copy, after a crash: [durable
-  log](../runbooks/durable-log.md), and "A crash resume", above), the
-  adapter hands its dropped files over again behind a fresh snapshot; any
-  line its engine had already recorded is skipped, never sent twice.
+- **A fresh run with the old run's file still in the outbox.** If you start
+  a new `TI_RUN` before the adapter finishes sending the old file, the
+  fresh run's own warm-up carries the whole history again. The adapter
+  first marks the old batch "dropped" in `.delivered`, just as it does for
+  an old batch that never reached the outbox. It then strikes the remaining
+  entries off the outbox unsent in one write, so a stop partway never
+  leaves the lines without their snapshot.
+
+  A stop between those writes leaves a valid delivery record marking the
+  batch dropped and entries tagged with the old run still in the outbox.
+  An adapter started against the old log or without a streams folder
+  stops and pages with `DeliveryRecordInvalid` before it reconciles,
+  replays a pending input, sends, strikes or stages anything.
+
+  First check IBKR for orders a pending input may have released.
+  **Restart the fresh run once** only for this interrupted strike. Use
+  the run that marked the batch dropped, with its streams folder, to
+  finish the strike. Leave the outbox, delivery record, staged file and
+  pending input intact.
+
+  The old run cannot be [resumed](../runbooks/durable-log.md#resume-after-a-crash)
+  once the fresh run has started: the engine resumes only the latest log
+  in its folder (ADR 0027). Its dropped files are handed over again, behind
+  a fresh snapshot and skipping each line its engine already recorded,
+  only to a resume the engine accepts.
 - **More than one stream folder of one run** (a warm-up run for a resumed
   `TI_RUN` while the first run's log was missing, then the log restored,
   say: "A crash resume", above): the adapter refuses to start, naming both

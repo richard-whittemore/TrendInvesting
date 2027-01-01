@@ -561,14 +561,37 @@ def check_while_running(pending, outbox, delivery=None):
     The rule is docs/manual/ibkr-adapter.md, "The margin ratio".
 
     It loads each file once, at the top of the turn, and judges what they
-    hold then. An entry recorded after that load, by this turn from a fresh
-    read under the fresh-read rules or by another program through the
-    outbox's lock, is first judged at the top of the next turn; this turn
-    may already have sent it. The start scan's rules apply, except the zero
-    rule (docs/manual/ibkr-adapter.md, "The margin ratio"): a genuine fresh
-    zero must still reach the engine, where Excess Liquidity below 20% of
-    net liquidation, or net liquidation of zero or less, is urgent
-    (docs/manual/states-and-kill-switch.md, "The margin-cushion alarm"). It
+    hold then. An entry this turn records after that load, from a fresh
+    read under the fresh-read rules, is judged at the top of the next turn
+    only if it is still pending or queued then. This turn may already have
+    sent and struck it.
+
+    Invariant: while the adapter runs, only its own loop thread writes the
+    pending file and the outbox, so the cleanup straight after this check
+    reads what it judged. The relay holds the pending file's lock from
+    start to close. Every owner command takes that lock
+    before changing any adapter evidence. A command that reaches the
+    held lock refuses without changing anything. Some refuse earlier,
+    also changing nothing. A second adapter using the same pending file
+    refuses to start
+    (docs/manual/redelivery.md, "Who runs the commands";
+    docs/manual/ibkr-adapter.md, "The margin ratio"). The outbox's own
+    lock only orders changes. A file edited, replaced or removed by hand
+    is outside these safeguards (docs/manual/ibkr-adapter.md, "Every stop,
+    and the command that settles it").
+
+    The start scan's shared per-entry margin checks (_problem) apply, except
+    the zero rule (docs/manual/ibkr-adapter.md, "The margin ratio"): a
+    genuine fresh zero must still reach the engine, where Excess Liquidity
+    below 20% of net liquidation, or net liquidation of zero or less, is
+    urgent (docs/manual/states-and-kill-switch.md, "The margin-cushion
+    alarm"). The start scan's own pending checks are not run here: a change
+    between reads; the engine's field-name check (engine_log._key_fault:
+    names that match under its case-insensitive match, or that it could
+    read differently) on the input's top-level names, and in a financial
+    input at every depth; and, in a financial input, a repeated field or a
+    number that cannot be held exactly. A judged payload field stated in
+    another case is still refused here (margin_pair). It
     never refuses what the next start would pass, and writes nothing. A
     refusal raises WhileRunningRefused, a relay.OutboxInvalid and a stop for
     a person; so does every relay.OutboxInvalid raised here, a pending file

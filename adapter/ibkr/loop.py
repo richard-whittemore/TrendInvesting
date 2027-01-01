@@ -197,8 +197,9 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
-from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, check_saved_keys,
-                      market_open, nyse_calendar, run_name)
+from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, DeliveryRecord, PostCloseReading,
+                      SnapshotRefused, _pending_text, check_saved_keys, market_open, nyse_calendar,
+                      refuse_interrupted_drop, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
@@ -210,11 +211,12 @@ from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
                           check_while_running)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
-from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, LOG_INPUT,
+from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, SOURCE, LOG_INPUT,
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
                    Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _classify_run, _engine_safe_id, _is_text, _same_json, _shown_id, _shown_name, _StatedTwice,
+                   _classify_run, _engine_safe_id, _is_text, _matches_stream_copy, _same_json, _same_market_data_kind,
+                   _shown_id, _shown_name, _StatedTwice,
                    _stated_float, _stated_once, _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
@@ -235,9 +237,6 @@ from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SN
 log = logging.getLogger("ibkr")
 engine_log = marketdata_module("engine_log")
 
-# The adapter's name in every input it sends (event.AdapterIBKR; ADR 0025
-# point 3).
-SOURCE = "ibkr"
 # The adapter's files beside its pending file (relay.PendingInput's own
 # suffixes are .handover, .refused, .not-handed-over, .run, .run-ended,
 # .corrections, .late-fills and .lock, and relay.OUTBOX_SUFFIX the outbox's).
@@ -280,7 +279,7 @@ BROKER_SNAPSHOT_ATTEMPTS = len(SNAPSHOT_RETRY_WAITS) + 1
 RECONCILE_CUTOFFS = 3
 # The source a mark names: the data job, whose delivered bar's official close
 # it is (adapter/marketdata/kinds.py SOURCE).
-MARK_SOURCE = "marketdata"
+MARK_SOURCE = kinds.SOURCE
 # The cash drift since the previous close a reading may show and still stand
 # for this close, as a share of its net liquidation at the close: room for
 # the postings IBKR makes with no order or execution (interest, a fee, a
@@ -469,16 +468,6 @@ def _check_committed_content(entry, committed):
     """A queued copy must agree type for type, even for numbers (docs/manual/paper-trading.md)."""
     if not _matches_commit(entry["event_type"], entry["schema_version"], entry["payload"], committed):
         raise _content_conflict(entry["id"])
-
-
-def _same_market_data_kind(queued, settled):
-    """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
-    for envelope in (queued, settled):
-        version = envelope.get("schema_version")
-        if (envelope.get("source") != kinds.SOURCE or type(version) is not int or not _is_text(envelope.get("type"))
-                or (envelope.get("type"), version) not in kinds.KINDS):
-            return False
-    return _same_json([queued["type"], queued["schema_version"]], [settled["type"], settled["schema_version"]])
 
 
 def _next_entry(entries):
@@ -823,7 +812,7 @@ class AdapterLoop:
         self._answered = False
         self.delivery = None if streams is None else Deliverer(
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
-            wait_reason=lambda: self._last_wait)
+            wait_reason=lambda: self._last_wait, pending=self.pending)
         # The margin account's intraday Excess Liquidity readings (margin_reading; ADR 0026, note of 2026-12-15).
         self.margin = MarginReadings(engine_log_path, self.outbox, self.pending, now, self.submit)
         # The extra full snapshot for an urgent sale withheld as stale (urgent_snapshot; ADR 0019, amended 2026-12-15).
@@ -896,12 +885,16 @@ class AdapterLoop:
         # anything is resumed or sent (docs/manual/market-data.md, "What
         # happens to the file"; ADR 0015, fail closed).
         check_saved_keys(self.pending, self.outbox, self.delivery)
+        # An interrupted drop stops the start before reconcile can queue a
+        # reconciliation or a waiting input is asked for again
+        # (docs/manual/market-data.md, "What happens to the file").
+        waiting = self.pending.load()
+        self._refuse_interrupted_drop(waiting)
         # Preserve the evidence for reconciliation before the book check
         # can create or replace .basis (docs/manual/redelivery.md,
         # "An interrupted report settlement"). Judge the same pending copy
         # against the settlement and the running log. An earlier log's
         # reports must never replace this stop with other recovery advice.
-        waiting = self.pending.load()
         settlement = self.pending.report_settlement(waiting)
         if settlement is not None:
             earlier, _ = _classify_run(self.pending, self._engine_log_path, waiting)
@@ -1652,13 +1645,17 @@ class AdapterLoop:
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
         # Before any cleanup: judge the pending input and every outbox entry
-        # saved before this turn by the start scan's rules, except the zero
-        # rule, and stop for a person on a refusal with the pending input,
+        # saved before this turn by the start scan's per-entry margin checks,
+        # except the zero rule (the start scan's own pending-file checks run
+        # only at startup), and stop for a person on a refusal with the pending input,
         # outbox and the other saved evidence untouched; run() then ends an
         # open incomplete-read episode, as at every stop for a person
         # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
         # records later is judged at the top of the next turn.
         check_while_running(self.pending, self.outbox, self.delivery)
+        # Before this turn writes a reconciliation, delivers or drains
+        # (docs/manual/market-data.md, "What happens to the file").
+        self._refuse_interrupted_drop(self.pending.load())
         self._drop_unsent()
         # An open episode's page never waits for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
@@ -3225,7 +3222,7 @@ class AdapterLoop:
         """Whether the selected outbox entry matches the settled input (docs/manual/redelivery.md).
 
         A fresh warm-up can repeat a market-data ID across runs, configurations
-        and rules versions. Only the five run and send fields below may vary,
+        and rules versions. Only the five run and send fields may vary,
         and only at the top level. Both envelopes must state them and prove
         the same market-data kind before the rest is compared whole, hash
         included (ADR 0027, the restart model).
@@ -3241,16 +3238,7 @@ class AdapterLoop:
         not compared: _envelope makes them anew at each send.
         """
         if "envelope" in entry:
-            queued = entry["envelope"]
-            if not _same_market_data_kind(queued, settled):
-                return False
-            text = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
-            for envelope in (queued, settled):
-                if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in text):
-                    return False
-            exempt = (*text, "sequence")
-            return _same_json({k: v for k, v in queued.items() if k not in exempt},
-                              {k: v for k, v in settled.items() if k not in exempt})
+            return _matches_stream_copy(entry["envelope"], settled, warm_up=True)
         for field, value in (("source", SOURCE), ("id", entry["id"]), ("type", entry["event_type"]),
                              ("schema_version", entry["schema_version"]), ("event_time", entry["event_time"]),
                              ("payload", entry["payload"])):
@@ -3274,6 +3262,10 @@ class AdapterLoop:
                 reason, _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery), self.pending.run_path))
 
         waiting = self.pending.load()
+        # Check the same copy about to be replayed. Even with no pending
+        # input, an interrupted strike must stop the drain before any write
+        # (docs/manual/market-data.md, "What happens to the file").
+        self._refuse_interrupted_drop(waiting)
         if waiting is None:
             return
         input_id = waiting.get("id")
@@ -3308,8 +3300,21 @@ class AdapterLoop:
         self._settled(envelope["id"], answered=True)
         self.urgent.answered(envelope, kinds)
 
+    def _refuse_interrupted_drop(self, waiting):
+        """Stop for a person on an interrupted drop of a batch that may be this run's (delivery.refuse_interrupted_drop).
+
+        Without a streams folder the run's name is not known (a crash resume
+        runs under a new TI_RUN, ADR 0027), so any run's interrupted drop refuses.
+        """
+        record = self.delivery.record if self.delivery is not None else DeliveryRecord(
+            self._pending_path + DELIVERED_SUFFIX)
+        run = self.delivery.run if self.delivery is not None else None
+        text = _pending_text(self.pending) if waiting is not None else None
+        refuse_interrupted_drop(record.load(), self.outbox.load(), run, waiting, text)
+
     def _drain(self):
         try:
+            running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
             self._settle_waiting()
             while True:
                 # Finish the current acknowledged input before honoring a
@@ -3359,17 +3364,13 @@ class AdapterLoop:
                     self._settled(entry["id"], answered=False)
                     continue
                 batch_run = _batch_run(entry)
-                # The run's stream folder name: a crash resume keeps the
-                # first run's (delivery.stream_run), so its batch goes on.
-                running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
                 if batch_run is not None and batch_run != running:
                     # An earlier run's stream batch: the run now running is a
                     # fresh run with its own, and the earlier run gets it
                     # again if resumed.
                     # Marked dropped first, then struck off whole in one
                     # write, so a stop leaves the batch whole in the outbox
-                    # (sent whole to that run if it is resumed) or wholly
-                    # gone, never its stream without its snapshot.
+                    # or wholly gone, never its stream without its snapshot.
                     batch = [e["id"] for e in entries if _batch_run(e) == batch_run]
                     log.info("ibkr stream batch of run %s (%d inputs) struck off unsent: the engine now runs %s",
                              batch_run, len(batch), running)

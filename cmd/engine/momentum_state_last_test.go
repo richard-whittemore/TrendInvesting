@@ -87,13 +87,14 @@ type momentumLaterPlan struct {
 // Exercise the opt-in writer through the decider and the adapter socket.
 // Only the committed log sees the account state (ADR 0030 §1).
 func TestMomentumStateLast(t *testing.T) {
-	for _, kind := range []string{"quiet", "second_bar", "stale_mark"} {
+	for _, kind := range []string{"quiet", "second_bar", "stale_mark", "status", "retire"} {
 		for _, path := range []string{"live", "resume_redeliver"} {
-			name := kind
-			if kind != "quiet" {
+			name := kind + "/" + path
+			switch {
+			case kind == "status" || kind == "retire":
+				name = "plain/" + path + "/" + kind
+			case kind != "quiet":
 				name = "unmarked/" + path + "/" + kind
-			} else if path == "resume_redeliver" {
-				continue
 			}
 			t.Run(name, func(t *testing.T) {
 				f := dryMomentumOpening(t, false)
@@ -119,6 +120,15 @@ func TestMomentumStateLast(t *testing.T) {
 					dup.ID = "mark:stale"
 					p.request(t, dup, true)
 					p.reason = fmt.Sprintf("targetweight: mark for SPY as of %s does not follow the last, %s", at, at)
+				case "status":
+					p.cancelUnknown(t, at, true)
+					p.reason = "targetweight: execution.order.lifecycle status:unknown names order tw-unknown, which this run never released"
+				case "retire":
+					p.send(t, "retire", event.OrderRetiredEventType, 2, at,
+						event.OrderRetiredPayload{AccountID: p.cfg.AccountID, ClientOrderID: "tw-unknown", InstrumentID: "SPY",
+							Side: event.OrderSideBuy, Quantity: 10000, QuantityScale: 10000, LimitPrice: 100,
+							Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}, true)
+					p.reason = "targetweight: retirement retire names order tw-unknown in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on"
 				}
 				next := at.Add(time.Hour)
 				p.send(t, "mark:fresh", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, next,
@@ -162,6 +172,13 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 			}
 			send(p.requests[len(p.requests)-1], "")
 			got := q.check(t, p.inputs)
+			// Once the successor is committed, the quiet mark is stale.
+			// Its old ID must still return its original reply (ADR 0027 §4).
+			if repeat && target.sent.Type == event.MarkRecordedEventType && p.reason == "" {
+				if !bytes.Equal(first, send(target, "")) || !bytes.Equal(q.check(t, p.inputs), got) {
+					t.Fatal("redelivering the older mark changed the reply or log")
+				}
+			}
 			if resume && !bytes.Equal(got, whole) {
 				t.Fatal("resume changed continuation")
 			}
@@ -182,6 +199,16 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 		entries = entries[1:]
 		if i == 0 {
 			continue
+		}
+		// A plain refusal's mark comes first, then the state (ADR 0030 §3).
+		var refusal *string
+		if event.RecordsRefusal(in.Type) {
+			if len(entries) == 0 || entries[0].Kind != journal.KindDecision || entries[0].Envelope.ID != "input-refused:"+in.ID ||
+				entries[0].Envelope.Type != event.InputRefusedEventType || entries[0].Envelope.CausationID != in.ID {
+				t.Fatalf("%s: missing refusal mark", in.ID)
+			}
+			refusal = &entries[0].Envelope.ID
+			entries = entries[1:]
 		}
 		if len(entries) == 0 || entries[0].Kind != journal.KindDecision {
 			t.Fatal("missing state")
@@ -205,6 +232,10 @@ func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
 			want.Releases = []event.StateRelease{}
 			want.CashAccount = []event.StateCashAccount{}
 			want.Strategy.Momentum = &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}
+			if refusal != nil {
+				want.Report = &event.StateReport{Outcome: "refused", ClientOrderIDs: []string{}, RefusalDecisionID: refusal,
+					PossibleVenueOrderIDs: []string{}, AllEarlierReleases: in.Type == event.OrderLifecycleEventType}
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s: got %+v, want %+v", in.ID, got, want)
 			}
@@ -282,8 +313,9 @@ func (p *momentumLaterPlan) directLater(t *testing.T, o options, q *momentumLate
 	defer guard.close()
 	decide := newDecider(guard, engine, rec, c.strategyVersion, c.configurationHash, nil)
 	drive(q, func(req replyRequest, reason string) []byte {
+		before, _ := engine.Next()
 		reply, cause := decide(t.Context(), req.sent)
-		if next, ok := engine.Next(); !ok || next != req.at+1 || rec.Failed() || guard.failure() != nil {
+		if next, ok := engine.Next(); !ok || next != max(before, req.at+1) || rec.Failed() || guard.failure() != nil {
 			t.Fatalf("%s next=%d failed=%t: %v", req.sent.ID, next, rec.Failed(), cause)
 		}
 		if cause != nil {

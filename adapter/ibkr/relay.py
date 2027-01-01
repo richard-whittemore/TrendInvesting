@@ -327,6 +327,8 @@ NEVER_SENT_RETIREMENT_FIELDS = ("account_id", "client_order_id", "detail", "inst
                                 "reason", "retired_at", "retired_by", "side")
 NEVER_SENT_UNMARKED = "unmarked"
 NEVER_SENT_REFUSED = "refused"
+# The source stamped on the adapter's own inputs (event.AdapterIBKR, ADR 0025 point 3).
+SOURCE = "ibkr"
 # The adapter's outbox (Outbox), beside the pending file, and the fields of
 # one of its entries.
 OUTBOX_SUFFIX = ".outbox"
@@ -340,6 +342,9 @@ OUTBOX_FIELDS = ("event_time", "event_type", "id", "payload", "schema_version")
 # run it was read for, so neither is ever sent to another run.
 OUTBOX_STREAM_FIELDS = tuple(sorted(OUTBOX_FIELDS + ("envelope",)))
 OUTBOX_RUN_FIELDS = tuple(sorted(OUTBOX_FIELDS + ("run",)))
+# Only delivery._entries adds the stream folder to adapter inputs (ADR 0025).
+OUTBOX_BATCH_TYPES = (kinds.ACCOUNT_SNAPSHOT[0], kinds.BROKER_SNAPSHOT[0], kinds.RECONCILIATION[0],
+                      kinds.MARK[0], kinds.MARK_UNAVAILABLE[0])
 # An input that awaits its reply from an earlier run (earlier_run): its ID,
 # the earlier run's log file name (None when no log of the chain holds it
 # and the adapter recorded none), whether that run committed it, the orders
@@ -372,7 +377,6 @@ RECORD_HASH = engine_log.RECORD_HASH
 ENVELOPE_VERSION = engine_log.ENVELOPE_VERSION
 ENVELOPE_FIELDS = engine_log.ENVELOPE_FIELDS
 ENVELOPE_OPTIONAL = engine_log.ENVELOPE_OPTIONAL
-PAYLOAD_HASH = engine_log.PAYLOAD_HASH
 TIME = engine_log.TIME
 TIME_PARTS = engine_log.TIME_PARTS
 WHOLE_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
@@ -1162,9 +1166,13 @@ class PendingInput:
         except FileNotFoundError:
             return None
 
-    def load_for_owner(self, inspected):
-        """Read only the input _lock_for_owner saw (docs/manual/redelivery.md, "Who runs the commands")."""
-        return self._read_for_owner(self.path, "pending file", inspected, self._read_input_strict)
+    def load_for_owner(self, inspected, *, with_text=False):
+        """Read only the inspected input, optionally retaining its number tokens (docs/manual/redelivery.md)."""
+        def read(f):
+            return self._read_input_strict(f, with_text=with_text)
+
+        result = self._read_for_owner(self.path, "pending file", inspected, read)
+        return (None, None) if with_text and result is None else result
 
     def _read_for_owner(self, path, what, inspected, read):
         """Read only the file inspected by the owner command (docs/manual/redelivery.md, "Who runs the commands")."""
@@ -1173,7 +1181,7 @@ class PendingInput:
             return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
         try:
-            with open(path, encoding="utf-8", opener=open_record) as f:
+            with open(path, encoding="utf-8", opener=open_record, newline="" if path == self.path else None) as f:
                 opened = os.fstat(f.fileno())
                 if inspected is None or not os.path.samestat(inspected, opened):
                     raise ResolveRefused("the {} {} changed; check the adapter's folder".format(what, path))
@@ -1199,7 +1207,7 @@ class PendingInput:
         except _ReadsAsZero as err:
             raise OutboxInvalid(_reads_as_zero(self.path, err)) from None
 
-    def _read_input_strict(self, f):
+    def _read_input_strict(self, f, *, with_text=False):
         """The owner commands' read: also refuses a field stated twice at any depth.
 
         An owner command settles only an input it can read one way
@@ -1208,7 +1216,9 @@ class PendingInput:
         (docs/manual/ibkr-adapter.md, "What can go wrong").
         """
         try:
-            return json.load(f, object_pairs_hook=_stated_once, parse_float=_stated_float)
+            text = f.read()
+            value = json.loads(text, object_pairs_hook=_stated_once, parse_float=_stated_float)
+            return (value, text) if with_text else value
         except _StatedTwice as err:
             raise OutboxInvalid(_stated_twice(self.path, err)) from None
         except _ReadsAsZero as err:
@@ -3243,8 +3253,15 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     2026-12-31; AGENTS.md rule 5; docs/manual/redelivery.md, "An interrupted
     report settlement"). A retry for any other input must match the recorded
     input and any of its recorded outbox entries still queued,
-    type for type as JSON (AGENTS.md rule 5). If the pending file has
-    changed at the check before recording, the command also refuses
+    type for type as JSON (AGENTS.md rule 5). Before any settlement write,
+    even on the first attempt, the waiting input's own copy, if still
+    queued, must match its source and contents (_matches_waiting_copy).
+    Its numbers must be finite and it can never be set aside as a
+    malformed retirement. Neither copy may round a decimal on reading.
+    Even without a queued copy, a pending marketdata input must name a
+    supported kind and pass the stream envelope checks (ADRs 0015 and 0017,
+    docs/manual/redelivery.md, "Who runs the commands").
+    If the pending file has changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
     recorded, its outbox entries struck and the pending file in place.
@@ -3257,11 +3274,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     HandoverRecordInvalid naming its outbox entry, with nothing struck or
     recorded, so no retirement is struck on a record the relay did not write
     (fail closed, AGENTS.md), unless set_aside_malformed, the owner's
-    remedy: each such entry is then copied, byte for byte, into the
+    remedy: each eligible entry is then copied, byte for byte, into the
     outbox's set-aside file (Outbox.set_aside, never deleted), named in the
     settlement by that same text (its set_aside), and struck off the outbox
-    with the settlement's other entries. Only an entry no order of the
-    fresh run's log is named by is set aside: one naming an order that log
+    with the settlement's other entries. Only entries under other IDs
+    are eligible. One naming an order the fresh run's log
     released, by its payload or by its entry ID (_orders_retired), may be
     the fresh run's own, which its engine reads, so it refuses the
     settlement even so, with nothing struck or recorded. Every other is an
@@ -3278,7 +3295,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         raise ResolveRefused("a reason is required: it is kept with the settlement")
     held, inspected = _lock_for_owner(pending, "settles an earlier run's input")
     try:
-        waiting = _owner_read(lambda: pending.load_for_owner(inspected), pending.path)
+        waiting, waiting_text = _owner_read(lambda: pending.load_for_owner(inspected, with_text=True), pending.path)
         # Only a pending file that is absent reads as no input: one that is
         # there and holds anything but an object (null included) is not one
         # the adapter wrote, so it never stands for a settled input (fail
@@ -3366,16 +3383,33 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # 2026-12-12, item 4; fail closed, AGENTS.md).
         pending.refusal()
 
+        def check_decimals(text, path):
+            # Duplicate and underflow checks run first. Rounding can still hide a cent (ADR 0019).
+            try:
+                engine_log.exact_loads(text)
+            except engine_log.Inexact:
+                raise ResolveRefused(
+                    f"input {shown(input_id)} in {path} holds a number that would change when read. "
+                    "This command changed nothing. Keep the adapter stopped and check the pending input and "
+                    "its copy against the engine's logs (docs/manual/redelivery.md).") from None
+
         def unchanged():
-            # The input settled and cleared is only ever the one inspected and
-            # read: one saved or rewritten while the command reads refuses it
-            # (fail closed, AGENTS.md rule 5).
-            checked = pending.load_for_owner(inspected)
-            if not _same_json(checked, waiting):
-                raise ResolveRefused("the pending file {} changed; check the adapter's folder".format(pending.path))
+            # Only the exact text first read may be settled or cleared.
+            # JSON equality hides changes to the hashed payload's key order (ADR 0017).
+            checked, checked_text = pending.load_for_owner(inspected, with_text=True)
+            if checked_text != waiting_text:
+                raise ResolveRefused(
+                    f"input changed while being read (ID {shown(input_id)}). "
+                    f"The pending file {pending.path} changed; check the adapter's folder")
             return checked
 
-        ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path), owner=True)
+        try:
+            ended = _earlier_run(pending, engine_log_path, _owner_read(unchanged, pending.path), owner=True)
+        except OverflowError as err:
+            # Go's zero instant falls before year one in New York (internal/event.Envelope).
+            raise ResolveRefused(
+                f"cannot determine the earlier run for input {shown(input_id)} in {pending.path}. "
+                "This command changed nothing. Check recorded_at and the engine's logs before starting.") from err
         if ended is None:
             raise ResolveRefused(
                 "input {} belongs to the run now running (its durable log {}): it is asked for its reply again "
@@ -3433,8 +3467,43 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 refuse_unsafe("{} element {}".format(outbox.path, number))
         queued = [e for e, _ in texts]
         retirements, malformed = _queued_retirements(queued)
+        # Classification also goes by ID, even for a stream. The same input
+        # cannot be both settled and set aside (docs/manual/redelivery.md).
+        if any(e["id"] == input_id for e in malformed):
+            raise HandoverRecordInvalid(
+                f"outbox entry {shown(input_id)} in {outbox.path} is the waiting input's own copy and is "
+                "not a retirement as the relay queues one. It is never set aside, even with --set-aside-malformed. "
+                "This command changed nothing. Keep the adapter stopped and the files intact. Check the copy "
+                f"against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
         if malformed and not set_aside_malformed:
             raise _not_a_queued_retirement(outbox.path, malformed[0])
+        check_decimals(waiting_text, pending.path)
+        by_id = {e["id"]: (e, text) for e, text in texts}
+        if input_id in by_id:
+            copy, copy_text = by_id[input_id]
+            if not _finite_copy_numbers(copy):
+                raise ResolveRefused(
+                    f"outbox entry {shown(input_id)} in {outbox.path} holds a non-finite number or an integer "
+                    "outside a float's range. This command changed nothing. Keep the adapter stopped and check "
+                    f"the copy against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
+            check_decimals(copy_text, outbox.path)
+            if not _owner_read(lambda: _matches_waiting_copy(copy, waiting), outbox.path):
+                raise ResolveRefused(
+                    f"outbox entry {shown(input_id)} in {outbox.path} does not match the input awaiting its reply "
+                    f"in {pending.path}. This command changed nothing. Keep the adapter stopped and the files "
+                    "intact. Check both against the engine's logs (docs/manual/redelivery.md).")
+        elif waiting.get("source") == kinds.SOURCE:
+            if not _is_market_data_kind(waiting):
+                fault = "names an unsupported market-data kind"
+            elif not _owner_read(lambda: _valid_owner_stream(waiting), pending.path):
+                fault = "has an invalid market-data envelope"
+            else:
+                fault = None
+            if fault:
+                raise ResolveRefused(
+                    f"input {shown(input_id)} in {pending.path} {fault}. "
+                    "This command changed nothing. Keep the adapter stopped and check the pending input "
+                    "against the engine's logs (docs/manual/redelivery.md).")
         retiring = {e["id"] for e in retirements}
         aside = {e["id"] for e in malformed}
         own = released_client_order_ids(engine_log_path) - at_broker
@@ -3452,12 +3521,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         prior_entries = [entry for e in previous for entry in e["outbox"]]
         unstruck = []
         if prior_entries:
-            by_id = {e["id"]: e for e in queued}
             for entry in prior_entries:
                 ident = entry["id"]
                 if ident not in by_id:
                     continue
-                if not _same_json(by_id[ident], entry):
+                if not _same_json(by_id[ident][0], entry):
                     raise ResolveRefused(
                         "outbox entry {} does not match the settlement record in {}; check the adapter's "
                         "folder before starting".format(_shown_id(ident), pending.run_ended_path))
@@ -4647,11 +4715,108 @@ def _is_outbox_entry(entry):
         return _is_text(entry["run"])
     if "envelope" not in entry:
         return True
-    envelope = entry["envelope"]
-    return isinstance(envelope, dict) and all(
-        k in envelope and _same_json(envelope[k], entry[f]) for k, f in (
+    return _matches_entry_fields(entry, entry["envelope"])
+
+
+def _matches_entry_fields(entry, envelope):
+    """Match all five fields AdapterLoop._envelope takes from an entry (docs/manual/redelivery.md)."""
+    if not isinstance(envelope, dict):
+        return False
+    for key, field in (
             ("id", "id"), ("type", "event_type"), ("schema_version", "schema_version"),
-            ("event_time", "event_time"), ("payload", "payload")))
+            ("event_time", "event_time"), ("payload", "payload")):
+        if key not in envelope or not _same_json(envelope[key], entry[field]):
+            return False
+    return True
+
+
+def _is_market_data_kind(envelope):
+    """Whether the envelope names the data job and a type and version it writes (ADR 0015)."""
+    version = envelope.get("schema_version")
+    return (envelope.get("source") == kinds.SOURCE and type(version) is int and _is_text(envelope.get("type"))
+            and (envelope["type"], version) in kinds.KINDS)
+
+
+def _same_market_data_kind(queued, other):
+    """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
+    return (_is_market_data_kind(queued) and _is_market_data_kind(other)
+            and _same_json([queued["type"], queued["schema_version"]], [other["type"], other["schema_version"]]))
+
+
+_STREAM_TEXT = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
+
+
+def _valid_owner_stream(envelope):
+    """Validate a supported market-data envelope before settlement (internal/event.Envelope, ADRs 0015 and 0017)."""
+    if tuple(sorted(envelope)) != engine_log.STREAM_FIELDS:
+        return False
+    zero = (datetime.min.replace(tzinfo=timezone.utc), 0)
+    return (all(_is_text(envelope[k]) for k in _STREAM_TEXT)
+            and _is_count(envelope["sequence"]) and envelope["sequence"] < 2 ** 64
+            and _is_count(envelope["envelope_version"]) and envelope["envelope_version"] == ENVELOPE_VERSION
+            and all(_is_time(envelope[k], TIME) and engine_log._exact(envelope[k]) != zero
+                    for k in ("event_time", "recorded_at"))
+            and isinstance(envelope["payload"], dict) and engine_log.stream_payload_hash_matches(envelope))
+
+
+def _matches_stream_copy(queued, other, *, warm_up):
+    """Compare stream envelopes of the same supported kind (ADR 0015, docs/manual/redelivery.md).
+
+    The owner (warm_up=False) validates both envelopes' metadata and payload
+    hashes and compares every field except sequence and recorded_at.
+    The drain (warm_up=True, ADR 0027) checks only that sequence is an
+    integer and the four run and send fields are nonempty text, exempting
+    all five from comparison across runs.
+    """
+    if not _same_market_data_kind(queued, other):
+        return False
+    if warm_up:
+        for envelope in (queued, other):
+            if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in _STREAM_TEXT):
+                return False
+        exempt = (*_STREAM_TEXT, "sequence")
+    else:
+        if not _valid_owner_stream(queued) or not _valid_owner_stream(other):
+            return False
+        exempt = ("sequence", "recorded_at")
+    return _same_json({k: v for k, v in queued.items() if k not in exempt},
+                      {k: v for k, v in other.items() if k not in exempt})
+
+
+def _matches_waiting_copy(entry, waiting):
+    """Match a loaded outbox entry to the input awaiting a reply (docs/manual/redelivery.md, "Who runs the commands").
+
+    AdapterLoop._envelope stamps ordinary and batch inputs with SOURCE
+    and replaces only sequence and recorded_at on a stream.
+    A batch's run names the stream folder, never the engine identity in .run.
+    """
+    source = waiting.get("source")
+    if source == kinds.SOURCE:
+        return "envelope" in entry and _matches_stream_copy(entry["envelope"], waiting, warm_up=False)
+    if source != SOURCE or "envelope" in entry:
+        return False
+    if "run" in entry and entry["event_type"] not in OUTBOX_BATCH_TYPES:
+        return False
+    return _matches_entry_fields(entry, waiting)
+
+
+def _finite_copy_numbers(entry):
+    """Check every number, including send-time fields omitted from comparison (docs/manual/redelivery.md).
+
+    The waiting copy is excluded from the settlement's outbox list, so
+    encoding the settlement cannot check it. JSON encoding alone also
+    accepts integers past a float's range (_is_number).
+    """
+    remaining = [entry]
+    while remaining:
+        value = remaining.pop()
+        if isinstance(value, dict):
+            remaining.extend(value.values())
+        elif isinstance(value, list):
+            remaining.extend(value)
+        elif type(value) in (int, float) and not _is_number(value):
+            return False
+    return True
 
 
 def _refuse_folded_envelopes(path, entries):
@@ -5014,8 +5179,9 @@ def main(argv=None, today=None):
                      help="with --run-ended or --resend: the durable log of the engine run now running (its -log "
                           "file); --resend needs it for an order an order report released")
     cmd.add_argument("--set-aside-malformed", action="store_true",
-                     help="with --run-ended: move each queued retirement the adapter could not have written into "
-                          "the outbox's .set-aside file (kept, never sent), print it, and settle the input")
+                     help="with --run-ended: move malformed retirements to the outbox's .set-aside file "
+                          "(kept, never sent), print them and settle the input. Set aside only eligible entries, "
+                          "never the waiting input's own copy or a retirement naming an order of the fresh run")
     cmd.add_argument("--reason", required=True, help="what IBKR showed, or why it was refused; kept with the decision")
     ack = commands.add_parser("acknowledge-correction",
                               help="acknowledge IBKR's correction of an execution, so the adapter can start again")

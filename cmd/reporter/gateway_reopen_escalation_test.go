@@ -56,3 +56,65 @@ func TestGatewayOutageDuringAPendingResolutionWaitsItsOwnEscalationDelay(t *test
 		t.Fatalf("new outage: %d Pushover pages at its escalation delay, want 2 (a page is never withheld past due)", len(pushover.alerts))
 	}
 }
+
+// The same holds when the resolution is pending because the channel that can
+// close the incident is set aside: that channel keeps its record of the
+// recovered outage, which then stands for the new one, but the new outage's
+// escalation clock is its own start, so Pushover waits its full delay
+// off-session (alerts-and-dashboard.md, "Paging invariant": a recovery clears
+// the clock; "How an issue closes").
+func TestGatewayOutageWhileAResolvingChannelIsSetAsideWaitsItsOwnEscalationDelay(t *testing.T) {
+	g, path, start := pagingGatewayFixture(t)
+	g.ibc(stamp(start.Add(-time.Hour), ibcCompleted), stamp(start, ibcRefused))
+	issues := &gatewayIntentSender{policyRecorder: policyRecorder{channel: issuesChannel}}
+	pushover := &policyRecorder{channel: "pushover"}
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	aside := []channelFault{{channel: issuesChannel}}
+	step := func(minute int, setAside bool) {
+		t.Helper()
+		senders, faults := []sender{issues, pushover}, []channelFault(nil)
+		if setAside {
+			senders, faults = []sender{pushover}, aside
+		}
+		at := start.Add(time.Duration(minute) * time.Minute)
+		if err := gatewayStep(path, gatewayJournalChecker(g.path(), nil), func() (gatewayUnitSample, error) { return gatewayUnitSample{active: true}, nil }, "synthetic", sched, nil, "", nil, senders, faults, func() time.Time { return at }, &pagingPolicy{after: 30 * time.Minute}); err != nil {
+			t.Fatalf("firing at +%d min: %v", minute, err)
+		}
+	}
+	for minute := 0; minute <= 35; minute += 5 {
+		step(minute, false)
+	}
+	if len(issues.alerts) == 0 || len(pushover.alerts) != 1 {
+		t.Fatalf("first outage: %d issue pages and %d Pushover pages, want at least 1 and exactly 1", len(issues.alerts), len(pushover.alerts))
+	}
+	// The Gateway logs in while the issue tracker is set aside, so its close
+	// stays pending.
+	g.ibc(stamp(start.Add(-time.Hour), ibcCompleted), stamp(start, ibcRefused), stamp(start.Add(37*time.Minute), ibcCompleted))
+	step(40, true)
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), `"resolving":true`) {
+		t.Fatalf("resolution not pending with the issue tracker set aside: %s (%v)", raw, err)
+	}
+	if strings.Contains(string(raw), `escalation|`) {
+		t.Fatalf("the recovered outage's escalation clock survived its resolution: %s", raw)
+	}
+	// A new outage, first seen at +45: its grace ends at +55, and its
+	// escalation delay of 30 minutes at +75.
+	g.ibc(stamp(start.Add(-time.Hour), ibcCompleted), stamp(start, ibcRefused), stamp(start.Add(37*time.Minute), ibcCompleted), stamp(start.Add(42*time.Minute), ibcRefused))
+	for minute := 45; minute <= 70; minute += 5 {
+		step(minute, true)
+		if len(pushover.alerts) != 1 {
+			t.Fatalf("new outage paged Pushover at +%d min, before its own escalation delay (the recovered outage's clock escalated it)", minute)
+		}
+	}
+	if len(issues.resolutions) != 0 {
+		t.Fatalf("the set-aside issue tracker was asked to resolve: %v", issues.resolutions)
+	}
+	step(75, true)
+	if len(pushover.alerts) != 2 {
+		t.Fatalf("new outage: %d Pushover pages at its escalation delay, want 2 (a page is never withheld past due)", len(pushover.alerts))
+	}
+}

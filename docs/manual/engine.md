@@ -500,7 +500,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `targetweight: retirement ... names order ..., which a venue has named or reported executed, in a record read or refused` (Boost), or `... retires order ..., which a venue record names, so it was sent or may have been` (the Traditional IRA) | The order may have reached IBKR, so the engine refuses to count it as never sent, and plans nothing in its place: "A refused report from IBKR, and the order it names", below. | Do not retire it again. Look in IBKR for the order and any fill of it, then start a fresh run you approve with what the account really holds ([restart](restart.md)); in Boost, if the order is the sale back to 98%, the approval states it attempted, and any sale still needed is yours to make by hand. |
 | `the run stops for a person to investigate ...: the engine counted ... and then failed, so its state needs investigation` | The engine counted a report and then failed at what should follow, such as planning the buys after the last sale. It records that, answers the adapter, and stops with an error, so its unit fails and you are paged. `-resume` refuses the log. | "A report counted before the engine failed", below. Leave the log unchanged, check every open order and trade at IBKR, and open an issue. |
 | `input "..." of type "..." names source "...", and this run's configuration names the adapter "ibkr"` | The source is unknown or the message type is not allowed for that source. Even a message labelled `ibkr` is refused if it carries an operator instruction or a data job message. In dry-run, paper or live the engine decides nothing from it and stops with an error, so its unit fails and you are paged (ADR 0025, point 3). The service journal gives the ID, type and source. The durable log has no record of the message. | Read [the stop sentence](restart.md#the-stop-sentence) first. Stop the sender. Compare the ID, type and source in the engine service journal with the adapter’s pending input. If a foreign process sent it, keep that process stopped. If the configured adapter sent it, leave the adapter stopped and open an issue. Preserve its [pending file and outbox](redelivery.md). The adapter retries the same input, so check that the installed builds agree on that type and source before restarting. **The engine stopped itself. Never resume this run.** Once all stop conditions are resolved, start a [fresh run with the owner's approval](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one) (ADR 0027, amended 2026-10-17 and 2026-12-15). If the stopped run only copied an earlier log, keep the copy as evidence and name the original in the approval. |
-| `invalid_frame: duplicate top-level JSON key` in the adapter's log | A request repeated a field name. The reply contains only this error, without an input ID or sequence. A frame the engine reads as repeating a field name stops the run even when it is otherwise malformed JSON. This is deliberately strict: the adapter never sends malformed JSON, so such a frame means something is wrong, and the way on is the same as for any repeated field. The engine stops with an error even if it cannot send the reply. Its unit fails and you are paged (ADR 0025, point 3). The service journal gives the duplicate-key reason, or any other failure alongside it or in its place: an earlier stop cause is kept first, and a run already refusing decisions after an abandoned one names that instead. When the frame was refused while an abandoned decision was still running (`while an abandoned decision was still running`, or a `deadline passed` cause when that decision had just passed its deadline), and that decision then fails, the run's final error names that failure too, after the refusal: `the decision still running then failed to record` for a recording failure (followed by `engine: recording failed, so the run stops; recover the log to see where it ends` when the disk failed), or `the decision still running then failed` for any other. The refusal still decides the stop and the way on, a fresh run you approve. The engine skips the lookup of earlier replies, delivers no operator or Flex records and records nothing from the request. | Read [the stop sentence](restart.md#the-stop-sentence) first. The adapter stops and keeps the input. Preserve its [pending file and outbox](redelivery.md). Leave the sender stopped and investigate how it wrote the repeated field. Never edit the saved input to choose one value. **The engine stopped itself. Never resume this run**, even if the duplicate key was the only error. If the service journal names another failure alongside the refusal or in its place, the decision may have failed to record. Use the other row only to investigate and preserve evidence. For a deadline or an abandoned decision, check the timeout row below and every order at IBKR. For a recording or journal failure, check free space and recover the log to see where it ends. Once the sender is fixed and all stop conditions are resolved, start a [fresh run with the owner's approval](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one) (ADR 0027, amended 2026-10-17 and 2026-12-15). If the stopped run only copied an earlier log, keep the copy as evidence and name the original in the approval. |
+| `invalid_frame: duplicate top-level JSON key` in the adapter's log | A request repeated a field name. The reply contains only this error, without an input ID or sequence. A frame the engine reads as repeating a field name stops the run even when it is otherwise malformed JSON. This is deliberately strict: the adapter never sends malformed JSON, so such a frame means something is wrong, and the way on is the same as for any repeated field. The engine stops with an error even if it cannot send the reply. Its unit fails and you are paged (ADR 0025, point 3). The service journal gives the duplicate-key reason, or any other failure alongside it or in its place: an earlier stop cause is kept first, and a run already refusing decisions after an abandoned one names that instead. When the frame was refused while an abandoned decision was still running (`while an abandoned decision was still running`, or a `deadline passed` cause when that decision had just passed its deadline), and that decision then fails, the run's final error names that failure too, after the refusal: `the decision still running then failed to record` for a recording failure (followed by `engine: recording failed, so the run stops; recover the log to see where it ends` when the disk failed), or `the decision still running then failed` for any other. The refusal still decides the stop, and the way on starts at [the stop sentence](restart.md#the-stop-sentence), never a resume. The engine skips the lookup of earlier replies, delivers no operator or Flex records and records nothing from the request. | Read [the stop sentence](restart.md#the-stop-sentence) first. The adapter stops and keeps the input. Preserve its [pending file and outbox](redelivery.md). Leave the sender stopped and investigate how it wrote the repeated field. Never edit the saved input to choose one value. **The engine stopped itself. Never resume this run**, even if the duplicate key was the only error. If the service journal names another failure alongside the refusal or in its place, the decision may have failed to record. Use the other row only to investigate and preserve evidence. For a deadline or an abandoned decision, check the timeout row below and every order at IBKR. For a recording or journal failure, check free space and recover the log to see where it ends. Once the sender is fixed and all stop conditions are resolved, start a [fresh run with the owner's approval](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one) (ADR 0027, amended 2026-10-17 and 2026-12-15). If the stopped run only copied an earlier log, keep the copy as evidence and name the original in the approval. |
 | `refused input` for a different run, naming `configuration_hash` or `strategy_version` | The sender and engine disagree about the configuration, strategy, rules version or build. The engine stops without recording the exchange. The service journal shows the received and expected values even if the sender lost the reply. Long values are shortened for display. | Stop the sender and preserve the [pending file and outbox](redelivery.md). Check that the adapter reads the log belonging to the engine whose socket it uses. Compare the pending input with the log header and check the account, mode and build. Leave the adapter stopped if you cannot explain the difference. Follow the [restart instructions](restart.md) once the cause is clear. Never edit the pending input to make it match. |
 | `... was recorded at sequence N with incomplete decisions, so the run stops` and `emission K of event ... cannot be journalled` | The engine stops with an error even if a deadline or shutdown interrupted the reply. It releases **none** of that input's decisions and leaves no clean-stop mark. The durable log still holds the input and any valid decisions before the first invalid one. It has no separate record of the failure. | Stop the adapter, preserve the files and service output, and open an issue. Check orders and fills against IBKR before approving a [fresh run](restart.md). Do not infer delivery from that last group. Check any affected instruction or Flex input by hand. The run that failed leaves the failed input out of its delivery count and writes it no `.delivered` marker. A resume of that run does not get past the input: the same build replays it, fails the same way and refuses the resume ([restart](restart.md), `did not reproduce what the log records for it`), so the next run is a fresh one. An operator instruction is not delivered again: the fresh run finds its ID in the earlier log in the `-log` folder and then writes its `.delivered` marker, saying it is journalled in that earlier log. That marker shows the input is in a log, not that its decisions were released. A Flex ledger or cost record is delivered anew: a fresh run reads the Flex ledger and the costs file again and delivers every record in them. A Flex status is delivered as the reader's status file then stands, which is the failed input again only if the reader has not written since. Check them in the fresh run's log. A fresh run starts with its kill switch released, so check which switch is in force ([operator](operator.md#checking-the-switch)) and write a new instruction if it is not the one you want. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1`, or, when the disk failed, `engine: recording failed, so the run stops; recover the log to see where it ends` | The durable log could not be written (the disk is full, or failing), or the run reached one of its own limits (the records one run may hold, or the decisions one input may cause: ADR 0017); the text says which. It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Read [the stop sentence](restart.md#the-stop-sentence) first: it overrides this row, including its "takes precedence", when a stopping refusal is held or suspected. Free space (`df -h /var/lib/trend-investing`). After a disk failure, stop the adapter and recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)); the rest of this cell is for a limit. The adapter retries an unrecorded input with the sequence it first sent. If operator or Flex inputs were recorded before it in that exchange, that sequence is already taken: the engine's refusal to the adapter, in the adapter's log, says `recorded through sequence` and names the last one (the engine's own stop message does not). The resumed engine refuses the retry as out of order, and the adapter does not renumber it. Then stop the adapter, preserve its [pending file and outbox](redelivery.md), and open an issue. The log omits the failed input and a resumed run may stop the same way. Open an issue and approve a fresh run after reconciling the account. |
@@ -1161,14 +1161,54 @@ After a usable opening, the Boost test writer ends each supported input
 group with one state. It names the preceding state in that run, repeats
 the full Boost strategy state and replaces only entries that changed
 (ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
-a later bar and a mark each leave every replacement list empty. A second
-bar before the close keeps its original error and gets a state with no
-refusal mark or report. The next input links to that state.
+a later bar and a mark leave every replacement list empty unless an
+order's delivery changes. A second bar before the close keeps its
+original error and gets a state with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+For every successful close, even during warm-up, the handler must have
+counted the recorded period. A quiet close must have no other decisions.
+A quiet close with a SPY bar pending for its period must name SPY. A gap
+with neither SPY nor that bar stays quiet.
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. The recorded bars and marks must match what the handler accepted,
+including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
 by the failed close still pending.
+
+**Orders at the close.** In the Boost test writer, an ordinary paper
+release follows exactly one decided target and one limit order plan.
+The writer checks the target's adjusted close, latch and weight, the
+plan's raw close and price band, and the release's reference price and
+mark figures. The target may claim only the order history the writer
+can account for. A release requires a USD account snapshot as of that
+close. The writer checks holdings and net liquidation against the handler.
+At release and on later inputs it checks the snapshot ID, cutoff, currency,
+positions, quantity scale and cash against the gate's book. Missing or
+conflicting evidence or an extra decision stops construction.
+
+The new `orders` entry names the close and release. It starts open,
+unfilled, watched and awaiting a verdict. An exit sell also replaces
+`working_sells` with the reserved shares, contributing client order ID
+and snapshot ID. The writer checks the contributor against the handler's
+release history and checks both its remaining quantity and the total
+reservation against the gate. The gate must still hold the sell as open,
+unlisted and without a venue order ID; a sell the venue has named stops
+construction. An empty later list leaves the reservation in force.
+
+In an approved dry run, a buy has `send=false`. A synthetic cancellation
+in the same group ends it at the close and supplies the end evidence.
+All shares remain unfilled. There is no venue acknowledgement, watch,
+undecided order or incoming report.
+
+Both orders start with delivery `committed`. The next input with a state
+replaces the order once with delivery `released` and that input's ID,
+even for the ended dry buy. A bar, an ordinary refusal, a switch setting
+or a Flex transfer can make this change. Repeating a request adds no
+input. If construction fails, resume starts from the last durable group
+and the next stated input still makes the change. Neither delivery
+stage proves that IBKR saw the order (ADR 0030 §2).
 
 An operator instruction setting the switch to off, a Flex transfer and
 an adapter mark get three separate commits, in that order. Even if the
@@ -1191,14 +1231,20 @@ Before any order release, a refused paper cancellation for an unknown
 order or with an unreadable quantity keeps the exact version 1 refusal
 mark. The state follows it and links the refused report to that mark.
 The report could name all earlier releases, which here means an empty
-list. A refused retirement in dry-run, paper or live mode also gets a
-version 1 mark and a report naming no venue orders. Neither refusal credits an
-acknowledgement, end or retirement. Before building either report, Boost
+list. After a release, even a refused paper status stops construction.
+A refused retirement in dry-run, paper or live mode gets a version 1
+mark and a report naming no orders, including after a release. Neither
+refusal credits an acknowledgement, end or retirement. Before building either report, Boost
 checks that the mark comes from `target-weight` and matches the input's
 event time, recording time, configuration hash and full strategy version.
 A mismatch stops the recorder before commit.
 
-**The book section.** After an accepted starting book, a later Boost
+**The book section.** While a stated sell is open, both accepted and
+refused account snapshots stop construction before commit. The writer
+cannot yet state how a new reading affects the reservation. The following
+snapshot rules apply without that open sell.
+
+After an accepted starting book, a later Boost
 account snapshot at version 4 that Boost accepts commits a state whose
 `book` replaces two entries, `daily` and `gate`, both stated from that
 snapshot's own input: its ID as source and snapshot, its input number,
@@ -1310,11 +1356,14 @@ Tests pin that behaviour. The planned check that the writer's handler is
 the one its builder is bound to closes it (ADR 0030 §1).
 
 The Boost builder still stops before commit for an order status outside
-paper mode (dry-run or live), a fill, a clearance or any order history.
-Other examples include a session that emits a target, a recovered
-decision, a session calendar, a cost, a Flex status update and a corporate
-action. An engaged switch, a snapshot it cannot state, a margin reading or an incident
-still in force also stops the builder. It refuses later inputs with the
+paper mode (dry-run or live), a fill, a clearance, an applied retirement,
+a second release while an order is open, a safety sale, a dry sell or a
+live release. A deciding close without a release also stops construction,
+including a withheld target, a target requiring no order or a refused
+plan. Other examples include a recovered decision, a session calendar,
+a cost, a Flex status update and a corporate action. An engaged switch,
+a snapshot it cannot state, a margin reading or an incident still in
+force also stops the builder. It refuses later inputs with the
 wrong configuration hash or full strategy version, and unmarked inputs
 with repeated or non-ASCII keys at any depth. Only the previously committed
 groups replay. A stopping refusal or a processing failure bypasses the
@@ -1341,13 +1390,13 @@ its separate run, and to its resumed log, byte for byte.
 
 The test-only Momentum opening builder checks the input ID, schema
 version and payload hash against the handler's record. It hashes the
-entire payload again, including who approved it. Copying the original
-hash onto a different book cannot make it pass. Even if two runs accepted
-identical bytes, the writer identifies which handler accepted the approval
-in this call. If the record is missing, the identity differs or the writer
-names a different handler, the builder returns no state. The live journal
-keeps the approval and acceptance, but only the configuration reaches
-the log. The recorder delivers nothing and the writer blocks later inputs.
+exact payload bytes again, including who approved it. Copying the original
+hash fails even if only the whitespace changed. Two runs can accept
+identical bytes, so the writer must also show that this handler alone
+accepted the approval in this call. If either proof is missing or
+disagrees, the builder returns no state. The live journal keeps the
+approval and acceptance, but only the configuration reaches the log.
+The recorder delivers nothing and the writer blocks later inputs.
 
 On a match, the acceptance precedes `account-state:2`. The owner's book
 starts both the cumulative and daily comparisons. Each names the approval
@@ -1355,10 +1404,10 @@ input and its sequence, uses the owner's approval time as the cutoff and
 records the USD cash and positions in their original units, including
 whole shares under D7-F. The gate book stays empty until the gate takes
 a snapshot. A dry calendar or refused start leaves all three books empty
-(ADR 0030 §§1–2). Tests with the Momentum builder replay an accepted
-opening byte for byte, including two interleaved accepted runs, and a
-start cut short after the configuration resumes, records the approval and
-opens with the same bytes. After a mismatch stop, resuming the
+(ADR 0030 §§1–2). Tests with the Momentum builder compare two interleaved
+accepted runs with their separate logs byte for byte. Separate crash tests
+replay an accepted opening and resume a run cut short after configuration.
+Both reproduce the same opening bytes. After a mismatch stop, resuming the
 configuration-only log with a builder that is again given a different book
 stops at the same check.
 
@@ -1397,17 +1446,41 @@ record later states. The run must stay in dry-run mode with no evidence
 of an accepted approval, including after resume. A bar, a quiet session
 close or a price mark gets one state linked to the last state built.
 A quiet close is a non-decision session with no pending or missed
-decision and no emissions. Even a decision session that emits nothing
-during warm-up stops the builder.
+decision and no emissions. The close must name exactly the instruments
+whose bars the writer recorded for the open session. Every bar must
+have the same period end as the close. Even a decision session that
+emits nothing during warm-up stops the builder.
 
-A second bar for the same instrument and session keeps its original
-error. So does a new mark whose `as_of` is equal to or earlier than
-the last committed mark for that instrument. Neither replaces the
-price. The group contains just the input and its state, with no refusal
-mark. The next state links to it. Asking again for that input after
-resume returns the same refusal without another group (ADR 0030 §§1–4).
+The builder stops before commit if the handler reports success for a
+second bar for the same instrument in the open session or for a mark
+whose `as_of` is equal to or earlier than the last mark the writer
+accepted for that instrument. If the handler refuses the stale mark,
+the writer keeps the original error. A second bar for the same
+instrument and session keeps its original error only if its adjusted
+base matches both the recorded bar and the handler's current base.
+For either refusal, the builder stops if the handler's retained observation
+does not match one the builder recorded for that instrument or if it
+cannot verify the error text. Neither refusal replaces the price. The
+group contains just the input and its state, with no refusal mark.
+The next state links to it. Asking again for that input after resume
+returns the same refusal without another group (ADR 0030 §§1–4).
 
-In all these later states, `start` and `report` are null, the replacement
+With that same empty history, a refused order status or a refused
+dry-run retirement keeps its version 1 refusal mark immediately before
+its state. The state's report is `refused`, names that mark and credits
+nothing: no order, execution or original input. A refused order status
+names every earlier release (there are none) and a retirement names
+none. After checking the history and gate, the builder requires a handler
+error and exactly one decision. It reads the error's own text and checks
+the mark's ID, type, version, `target-weight` source, times, configuration
+hash, full strategy version and reason. A typed nil can supply a reason
+if its `Error` method handles a nil receiver and returns nonempty text.
+The builder treats empty text or a panic from `Error` as an unreadable
+reason. Any mismatch or unreadable reason stops the build
+before commit. The recorder separately inspects the error tree
+(ADR 0030 §§2–3, "Apply error inspection").
+
+In the other later states, `start` and `report` are null, the replacement
 lists are empty and Momentum has no rebalance, outcome or buy budget.
 The builder checks the run identity and payload keys again. It requires
 an empty order history, including ended orders, and no rebalance,

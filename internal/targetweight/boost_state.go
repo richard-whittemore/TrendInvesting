@@ -29,14 +29,16 @@ func BoostState(h *Handler) func(StateResult) (event.AccountStatePayload, error)
 func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountStatePayload, error) {
 	var previous string
 	var last event.StateStanding
-	writers := [...]func(StateResult, boostStateFrame, *event.AccountStatePayload) error{
-		h.boostStateStanding,
-		h.boostStateOrders,
-		h.boostStateFills,
-		h.boostStateSale,
-		b.write,
-	}
+	orders := boostOrders{h: h}
 	writeSections := func(r StateResult, f boostStateFrame) (event.AccountStatePayload, error) {
+		staged := orders
+		writers := [...]func(StateResult, boostStateFrame, *event.AccountStatePayload) error{
+			h.boostStateStanding,
+			staged.write,
+			h.boostStateFills,
+			h.boostStateSale,
+			b.write,
+		}
 		in := r.Input
 		p := event.AccountStatePayload{
 			AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
@@ -52,13 +54,14 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 		var state event.AccountStatePayload
 		if err == nil {
 			state = p
+			orders = staged
 		}
 		return state, err
 	}
 	return func(r StateResult) (event.AccountStatePayload, error) {
 		in := r.Input
 		if in.Sequence > 2 {
-			standing, err := h.boostLaterInput(r)
+			standing, err := h.boostLaterInput(r, len(orders.entries) != 0)
 			if err != nil {
 				return event.AccountStatePayload{}, err
 			}
@@ -67,6 +70,10 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 			}
 			var report *event.StateReport
 			switch {
+			case in.Type == event.RebalanceClearedEventType:
+				return event.AccountStatePayload{}, errors.New("cannot state a Boost clearance (ADR 0030 §2)")
+			case in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper && r.Err == nil && len(r.Decisions) == 0:
+				return event.AccountStatePayload{}, errors.New("cannot state an applied Boost order status (ADR 0030 §2)")
 			case in.Type == event.OrderRetiredEventType || in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper:
 				report, err = boostPlainReport(r)
 				if err != nil {
@@ -211,7 +218,7 @@ func startingBookRefusals(book *event.StartingBook, strategy string) []error {
 
 // boostLaterInput checks the run and the completed Apply before projecting
 // state. Empty replacements cannot stand for missing history (ADR 0030 §§1–4).
-func (h *Handler) boostLaterInput(r StateResult) (event.StateStanding, error) {
+func (h *Handler) boostLaterInput(r StateResult, hasRelease bool) (event.StateStanding, error) {
 	in := r.Input
 	if h.cfg.StrategyID != event.TargetWeightStrategyBoost || in.ConfigurationHash != h.hash || in.StrategyVersion != h.strategyVersion {
 		return event.StateStanding{}, fmt.Errorf("%s does not match this Boost handler", in.Type)
@@ -224,20 +231,14 @@ func (h *Handler) boostLaterInput(r StateResult) (event.StateStanding, error) {
 		return event.StateStanding{}, errors.New("cannot state the provenance of a recovered decision")
 	case h.verdicts.Rejections() != len(h.verdicts.inARow):
 		return event.StateStanding{}, errors.New("the Boost rejection count disagrees with its order history")
-	case len(h.released) != 0:
-		return event.StateStanding{}, errors.New("cannot state released Boost orders")
+	// A status can also change working orders or rejections. Classify the report
+	// by the earlier stated release before considering its effects (ADR 0030 §3).
+	case hasRelease && in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper:
+		return event.StateStanding{}, errors.New("cannot state a Boost order status after a release (ADR 0030 §2)")
 	case len(h.working) != 0:
 		return event.StateStanding{}, errors.New("cannot state working Boost orders")
 	case len(h.retired) != 0:
 		return event.StateStanding{}, errors.New("cannot state retired Boost orders")
-	case len(h.cleared) != 0:
-		return event.StateStanding{}, errors.New("cannot state cleared Boost orders")
-	case len(h.named) != 0:
-		return event.StateStanding{}, errors.New("cannot state named Boost orders")
-	case h.watch != nil:
-		return event.StateStanding{}, errors.New("cannot state a watched Boost order")
-	case len(h.verdicts.undecided) != 0:
-		return event.StateStanding{}, errors.New("cannot state undecided Boost orders")
 	case len(h.verdicts.inARow) != 0:
 		return event.StateStanding{}, errors.New("cannot state rejected Boost orders")
 	}
@@ -250,14 +251,11 @@ func (h *Handler) boostLaterInput(r StateResult) (event.StateStanding, error) {
 	if in.Type == event.SessionClosedEventType && r.Err != nil && h.counted {
 		return event.StateStanding{}, errors.New("cannot state a Boost session that failed after advancing")
 	}
-	if len(r.Decisions) != 0 && !event.RecordsRefusal(in.Type) {
-		return event.StateStanding{}, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
-	}
 	return standing, nil
 }
 
-// boostPlainReport credits only the refusal (ADR 0030 §§2–3). There are
-// no releases, so any venue report necessarily names all earlier releases
+// boostPlainReport credits only the refusal (ADR 0030 §§2–3). A venue
+// report here precedes every release, so it names all earlier releases
 // (ADR 0026 point 2, Boost, clarified 2026-12-16). A retirement names none.
 func boostPlainReport(r StateResult) (*event.StateReport, error) {
 	in := r.Input
