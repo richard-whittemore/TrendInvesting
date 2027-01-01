@@ -537,9 +537,11 @@ class SettledReportStartTests(unittest.TestCase):
         self.files.save(dict(self.waiting, payload=dict(self.waiting["payload"], quantity=-4)))
         self.assert_retry_refused(FILL)
 
+    DEEP = '{"a":' * 100000 + '{}' + '}' * 100000
+
     def append_deep_line(self, **fields):
         """Append a settlement line as append_settlement_line does, each DEEP value nested deeper than JSON re-encodes."""
-        deep = '{"a":' * 100000 + '{}' + '}' * 100000
+        deep = self.DEEP
         line = relay.json.loads(Path(self.files.run_ended_path).read_text(encoding="utf-8").splitlines()[0])
         line.pop("set_aside", None)
         line.update(fields)
@@ -547,6 +549,14 @@ class SettledReportStartTests(unittest.TestCase):
             f.write(relay.json.dumps(line, sort_keys=True).replace('"DEEP"', deep) + "\n")
 
     def test_a_line_nested_too_deeply_to_compare_refuses_by_number(self):
+        # Only a value that decodes but does not encode again reaches the
+        # re-encode refusal; the decoder's own refusal has the same words.
+        try:
+            value = relay._strict_loads(self.DEEP)
+        except RecursionError:
+            self.skipTest("this interpreter's JSON decoder refuses the depth itself, before the re-encode check")
+        with self.assertRaises(RecursionError):
+            relay._canonical_json(value)
         for repeated in (False, True):
             with self.subTest(repeated=repeated):
                 self.setUp()
@@ -570,7 +580,8 @@ class SettledReportStartTests(unittest.TestCase):
     def test_the_cli_refuses_a_damaged_saved_id_before_comparing_it(self):
         damaged = "saved" + ACCOUNT + "x\n\ud800"
         self.prepare(damaged)
-        # A command line cannot carry a lone surrogate: U+FFFD stands in its place.
+        # Python's argv carries an undecodable byte as U+DC80..U+DCFF, never a
+        # high surrogate such as U+D800: U+FFFD stands in its place here.
         err = self.assert_command_refused_for(damaged.replace("\ud800", "\ufffd"))
         self.assertIn("engine would read changed", err)
         self.assertNotIn(ACCOUNT, err)
@@ -590,6 +601,90 @@ class SettledReportStartTests(unittest.TestCase):
         self.assertNotIn(ACCOUNT, err)
         self.assertIn(r'"saved<account>x\nline"', err)
         self.assertIn(r'"typed<account>y\nline"', err)
+
+    def assert_nothing_written(self, pattern):
+        before = self.evidence()
+        with ExitStack() as stack:
+            spies = [stack.enter_context(mock.patch.object(obj, name, autospec=True, side_effect=getattr(obj, name)))
+                     for obj, name in ((relay.Outbox, "set_aside"), (relay.PendingInput, "record_run_ended"),
+                                       (relay.Outbox, "strike_all"), (relay.PendingInput, "clear"))]
+            with self.assertRaisesRegex(relay.ResolveRefused, pattern) as refused:
+                self.resolve()
+        for spy in spies:
+            spy.assert_not_called()
+        self.assertEqual(self.evidence(), before)
+        return str(refused.exception)
+
+    def test_a_queued_outbox_id_the_engine_would_read_changed_refuses_the_first_settlement(self):
+        self.prepare("saved-\ufffd")
+        # Go reads this queued report's ID as the waiting input's own.
+        self.queue.append(dict(self.cancel, id="saved-\ud800"))
+        self.assertFalse(Path(self.files.run_ended_path).exists())
+        self.assert_nothing_written("engine would read changed")
+
+    def test_a_cleared_input_refuses_a_settlement_line_the_engine_would_read_changed(self):
+        self.prepare("saved-\ufffd")
+        self.queue_bad_retirement()
+        self.assertTrue(self.resolve(aside=True))
+        self.assertIsNone(self.files.load())
+        # Go reads this line's input ID as the cleared input's own.
+        self.append_settlement_line(input=dict(self.cancel, id="saved-\ud800"), outbox=[])
+        with self.unchanged_by_command(), self.assertRaisesRegex(relay.ResolveRefused, "engine would read changed"):
+            self.resolve()
+
+    def test_a_pending_input_with_no_usable_id_refuses_as_missing_or_unreadable(self):
+        for ident in (None, "", 5):
+            with self.subTest(ident=ident):
+                self.setUp()
+                self.prepare()
+                saved = dict(self.waiting)
+                if ident is None:
+                    del saved["id"]
+                else:
+                    saved["id"] = ident
+                Path(self.files.path).write_text(relay.json.dumps(saved), encoding="utf-8")
+                with self.unchanged_by_command(), self.assertRaises(relay.ResolveRefused) as refused:
+                    self.resolve()
+                message = str(refused.exception)
+                self.assertIn("ID is missing or unreadable", message)
+                self.assertNotIn("engine would read changed", message)
+                self.assertIn("This command changed nothing", message)
+
+    def test_a_comparison_too_deep_after_decoding_refuses_by_number(self):
+        # Comparing copies encodes them again, deeper in the stack than the
+        # preflight encode, so a value that decodes and encodes at the top
+        # can still exceed the depth there: the marker stands in for it.
+        real = relay._same_json
+
+        def too_deep(a, b):
+            if "nested-past-the-stack" in relay.json.dumps(a):
+                raise RecursionError("maximum recursion depth exceeded")
+            return real(a, b)
+
+        marker = {"nested-past-the-stack": []}
+        for repeated in (False, True):
+            with self.subTest(repeated=repeated):
+                self.setUp()
+                self.prepare()
+                self.interrupt()
+                if repeated:
+                    other = dict(self.cancel, id="other", payload=marker)
+                    self.append_settlement_line(input=other, outbox=[])
+                    self.append_settlement_line(input=other, outbox=[], run="run-9")
+                    number = 3
+                else:
+                    entry = dict(self.cancel, id="deep", payload=marker)
+                    envelope = dict(id="deep", type=entry["event_type"], schema_version=entry["schema_version"],
+                                    event_time=entry["event_time"], payload=marker)
+                    self.append_settlement_line(input=dict(self.cancel, id="other"),
+                                                outbox=[dict(entry, envelope=envelope)])
+                    number = 2
+                with mock.patch.object(relay, "_same_json", side_effect=too_deep):
+                    err = self.assert_command_refused()
+                    self.assertIn(f"line {number} is too deeply nested", err)
+                    self.assertIn("this command changed nothing", err)
+                    stop = self.assert_refused(relay.HandoverRecordInvalid)
+                    self.assertIn(f"line {number} is too deeply nested", str(stop))
 
     def test_a_listed_outbox_id_the_engine_would_read_changed_refuses_the_settlement(self):
         self.prepare("saved-\ufffd")

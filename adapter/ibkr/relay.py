@@ -1098,7 +1098,14 @@ def _check_settlement_ownership(path, numbered):
             raise HandoverRecordInvalid(
                 f"{path} line {n} settles input {_shown_id(ident)} listed in the outbox on line {outbox_lines[ident]}")
         first, original = inputs.setdefault(ident, (n, settled))
-        if first != n and not _same_json(original, settled):
+        try:
+            differs = first != n and not _same_json(original, settled)
+        except RecursionError:
+            # Compared deeper in the stack than run_ended's encode of each
+            # line, so refused by number too, never a traceback (fail
+            # closed, AGENTS.md rule 5).
+            raise HandoverRecordInvalid(f"{path} line {n} is too deeply nested to read as JSON") from None
+        if differs:
             raise HandoverRecordInvalid(
                 f"{path} line {first} and line {n} settle different inputs under ID {_shown_id(ident)}")
 
@@ -1473,14 +1480,14 @@ class PendingInput:
             try:
                 # Comparing copies as JSON (_same_json) encodes them again,
                 # and json reads deeper nesting than it writes: a line too
-                # deeply nested to encode is refused here by number, so no
-                # later comparison of its parts is a traceback (fail closed,
-                # AGENTS.md rule 5).
+                # deeply nested to encode is refused here by number. The
+                # checks that follow compare its parts deeper in the stack
+                # than this encode, so they are guarded too: no comparison
+                # of a line is a traceback (fail closed, AGENTS.md rule 5).
                 _canonical_json(entry)
-            except RecursionError:
-                raise HandoverRecordInvalid("{} line {} is too deeply nested to read as JSON".format(
-                    self.run_ended_path, n)) from None
-            if (not isinstance(entry, dict) or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
+                invalid = (
+                    not isinstance(entry, dict)
+                    or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))
                     or not isinstance(entry["input"], dict) or not _is_text(entry["input"].get("id"))
@@ -1489,7 +1496,11 @@ class PendingInput:
                     or not (entry["run"] is None or isinstance(entry["run"], str))
                     or not isinstance(entry["unsent"], list) or not all(_is_text(c) for c in entry["unsent"])
                     or not isinstance(entry["outbox"], list) or not all(_is_outbox_entry(e) for e in entry["outbox"])
-                    or not all(isinstance(e["event_type"], str) for e in entry["outbox"])):
+                    or not all(isinstance(e["event_type"], str) for e in entry["outbox"]))
+            except RecursionError:
+                raise HandoverRecordInvalid("{} line {} is too deeply nested to read as JSON".format(
+                    self.run_ended_path, n)) from None
+            if invalid:
                 raise HandoverRecordInvalid("{} line {} is not a settled input as resolve --run-ended writes "
                                             "one".format(self.run_ended_path, n))
             if not _is_text(entry["run"]):
@@ -3190,7 +3201,12 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     reason, no input awaiting its reply, a pending file that is there but
     holds no input object (null included: only a missing file is no input)
     or that cannot be read as JSON at any read before the first write, a
-    pending input whose type is not a string, a settlement too deeply
+    pending input whose type is not a string, a pending input whose ID is
+    missing or not nonempty text, an ID the engine would read changed (a
+    lone surrogate, _engine_safe_id) in the pending input, in any
+    .run-ended line's input or outbox list or in any queued outbox entry,
+    each checked before it is compared or written, and the .run-ended
+    lines so checked also once the input is cleared, a settlement too deeply
     nested to encode or read back, another input than the one
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
@@ -3249,11 +3265,29 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "the pending file {} holds {}, not an input object: it is not as the adapter writes it; this "
                 "command changed nothing: check it against the engine's logs and the adapter's folder before "
                 "starting".format(pending.path, _json_type(waiting)))
+        def refuse_unsafe(where):
+            raise ResolveRefused(
+                "{} has an ID the engine would read changed, so which input it settles cannot be known. Stop for a "
+                "person. See docs/manual/redelivery.md. This command changed nothing.".format(where))
+
+        def refuse_unsafe_lines():
+            # Every settled input and listed outbox ID is compared with the
+            # IDs being settled, so one Go would read changed could alias an
+            # ID Python calls different: it refuses before any comparison or
+            # write (docs/manual/redelivery.md, "What can go wrong"; fail
+            # closed, AGENTS.md rule 5).
+            for number, entry in pending.run_ended(numbered=True):
+                if not all(_engine_safe_id(i) for i in [entry["input"]["id"]] + [o["id"] for o in entry["outbox"]]):
+                    refuse_unsafe("line {} of .run-ended".format(number))
+
         if waiting is None:
             # A stop after the clear and before the notice is printed: the
             # input's own settlements still name what they set aside, so each
             # is returned, and printed, on every rerun (ADR 0019, amended
-            # 2026-10-17, reading 4; fail closed, AGENTS.md).
+            # 2026-10-17, reading 4; fail closed, AGENTS.md). Which
+            # settlements are the input's is known only if no ID aliases
+            # another in the engine.
+            refuse_unsafe_lines()
             named = [t for e in pending.run_ended() if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
             if named:
                 return named
@@ -3263,14 +3297,16 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             generated = _is_text(ident) and re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", ident)
             return ident if generated else _shown_name(ident, preserve_order_id=False) if _is_text(ident) else _shown_id(ident)
 
-        def refuse_unsafe(where):
+        # Checked before it is compared: a pending input with no ID as the
+        # adapter writes one settles nothing, and Go reads a lone surrogate
+        # as U+FFFD, so a damaged saved ID can alias another there: each is
+        # refused as what it is, never as a mismatch with the ID typed
+        # (fail closed, AGENTS.md rule 5).
+        if not _is_text(waiting.get("id")):
             raise ResolveRefused(
-                "{} has an ID the engine would read changed, so which input it settles cannot be known. Stop for a "
-                "person. See docs/manual/redelivery.md. This command changed nothing.".format(where))
-
-        # Checked before it is compared: a command line cannot carry a lone
-        # surrogate, and Go reads one as U+FFFD, so a damaged saved ID is
-        # refused as damaged, never as a mismatch (fail closed, AGENTS.md rule 5).
+                "the input awaiting its reply in {} has no usable ID: its ID is missing or unreadable, so it is not "
+                "as the adapter writes it. Stop for a person. See docs/manual/redelivery.md. This command changed "
+                "nothing.".format(pending.path))
         if not _engine_safe_id(waiting.get("id")):
             refuse_unsafe("the input awaiting its reply ({})".format(shown(waiting.get("id"))))
         if waiting["id"] != input_id:
@@ -3300,14 +3336,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 f"line {line_number} of .run-ended already settles input {shown(input_id)}. The settlement stopped part way "
                 "and this command changed nothing. Stop for a person to reconcile the account by hand "
                 "(docs/runbooks/reconciliation.md). Do not run this command again or start the adapter.")
-        # Every settled input and listed outbox ID is compared below with
-        # the IDs being settled, so one Go would read changed could alias
-        # an ID Python calls different: it refuses before any settlement
-        # write (docs/manual/redelivery.md, "What can
-        # go wrong"; fail closed, AGENTS.md rule 5).
-        for number, entry in pending.run_ended(numbered=True):
-            if not all(_engine_safe_id(i) for i in [entry["input"]["id"]] + [o["id"] for o in entry["outbox"]]):
-                refuse_unsafe("line {} of .run-ended".format(number))
+        refuse_unsafe_lines()
         # Read strictly before anything is recorded or struck: a refusal
         # record the adapter cannot read is never removed when the input is
         # settled, so it refuses the settlement (ADR 0026, note of
@@ -3373,6 +3402,12 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # nothing struck or recorded (_queued_retirements; fail closed,
         # AGENTS.md).
         texts = outbox.load_texts()
+        # A queued ID is compared with the settled ones and may be written
+        # into the settlement, so one Go would read changed refuses the
+        # whole command first, as a settled one does (refuse_unsafe_lines).
+        for number, (entry, _) in enumerate(texts, 1):
+            if not _engine_safe_id(entry["id"]):
+                refuse_unsafe("{} element {}".format(outbox.path, number))
         queued = [e for e, _ in texts]
         retirements, malformed = _queued_retirements(queued)
         if malformed and not set_aside_malformed:
