@@ -665,8 +665,12 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person." >&2
       exit "$b4_status"
     }
+    if ! builtin declare -p BASH_VERSINFO >/dev/null 2>&1; then
+      { echo "STOP: cannot check shell variables with Bash's declare builtin. Keep every file and ask a person. If cleared to retry, open a fresh Bash login and restore next from TI_RUN in run.env and settled from the session checked in step 9 before rerunning only step 10." >&2 || true; }
+      exit 1
+    fi
     check_b4_name() {
-      if declare -p "$1" >/dev/null 2>&1; then
+      if builtin declare -p "$1" >/dev/null 2>&1; then
         { echo "STOP: a shell variable named $1 is already declared. Keep every file and ask a person. If cleared to retry, open a fresh Bash login and restore next from TI_RUN in run.env and settled from the session checked in step 9 before rerunning only step 10." >&2 || true; }
         exit 1
       fi

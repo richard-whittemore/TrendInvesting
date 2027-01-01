@@ -565,6 +565,17 @@ class AdapterBlockTest(PastedBlocks):
                 self.assertEqual(self.state(), "inactive")
                 self.assertEqual((self.root / "err.txt").read_text().splitlines()[-1], trap_line(130))
 
+    def test_disabled_declare_refuses_before_start(self):
+        self.paper()
+        self.fresh(journal=self.READY)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix="declare -i b4_state; enable -n declare\n")
+        self.assertEqual(self.calls(), "")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("STOP: cannot check shell variables", result.stderr)
+        self.assertIn("ask a person", result.stderr)
+        self.assertIn("open a fresh Bash login", result.stderr)
+
     def test_any_inherited_handler_name_refuses_before_start(self):
         # B4 step 10 must check the loop variable before assigning it. Its attributes can
         # rewrite the handler names before declare -p sees them.
