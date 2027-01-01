@@ -49,8 +49,13 @@ places. At an increment below one share (which IBKR refuses over the API
 today; the IRA ships a one-share increment), an order for 7.25 shares would
 be handed to IBKR as decimal 7.25, and a fill of 3.5 would leave 3.75
 outstanding. At the IRA's increment every order and fill is whole shares. The summary, dashboard and probe use the
-same account policy. A fifth decimal place is refused with its reason,
-without rounding; a fraction on a whole-share account is also refused.
+same account policy. Trailing zeros do not count (`3.50000` is 3.5 shares).
+The adapter refuses any nonzero digit beyond four places and any fraction
+on a whole-share account. When converting shares to engine units, it checks
+the digits and exponent first, so even `1E+999999999` is refused as an
+overflow without writing out the zeros. If IBKR shows an already reported
+order again, the adapter compares the decimal shares directly and stops if
+the quantity changed. It never rounds a quantity to fit.
 
 The engine records integer ten-thousandths with `quantity_scale: 10000`:
 12.3456 shares is quantity 123456. Fractional account snapshots use v6 (v7
@@ -305,6 +310,14 @@ summary is no longer used.
   `TotalCashValue`, the same figure the account summary gave. IBKR's
   separate figures for its securities and commodities segments (the
   `-S` and `-C` names) are not read.
+- **How to read a number from IBKR.** The adapter reads monetary values
+  as exact decimals (ADR 0019). Its input check accepts only
+  decimal text with at least one ASCII digit (`0` through `9`), an optional
+  leading sign and an optional decimal point. An exponent may follow with
+  `e` or `E`, an optional sign and one or more ASCII digits. For example,
+  `1.5E2` means 150. Underscores and whitespace anywhere, even at the ends,
+  make the figure unreadable. IBKR's unset marker in exponent form still
+  counts as unset.
 - **What is unreadable.** Any of these makes that balance **unreadable**,
   never zero:
   - the balance in a currency other than US dollars;
@@ -496,12 +509,17 @@ summary is no longer used.
   **While running**, at the top of every turn and before it drops any
   unsent margin reading or urgent snapshot, retries the pending input or
   sends anything, the adapter checks the pending input and every outbox
-  entry again. The checks for changes between reads and repeated fields
-  in pending financial inputs run only at startup. A zero is allowed
-  while running. The pending input's ID, event type and payload shape, and a
-  broker snapshot's unreadable list and placeholders, are checked exactly
-  as at start. A genuine fresh zero Excess Liquidity must still reach
-  the engine and count as urgent ([the margin-cushion
+  entry again. Some checks of the pending file run only at startup: for a
+  change between reads; the engine's field-name check (names it would
+  match regardless of case, or could read differently) on the input's
+  top-level names, and in a financial input at every depth; and, in
+  pending financial inputs, for repeated fields and numbers that cannot be
+  held exactly. A field the check reads (`unreadable`, `as_of_close`, a balance or a cash figure) stated in another case is refused
+  while running too. A zero is allowed while running. The pending input's ID,
+  event type and payload shape, and a broker snapshot's unreadable list
+  and placeholders, are checked exactly as at start. A genuine fresh zero
+  Excess Liquidity must still reach the engine and count as urgent ([the
+  margin-cushion
   alarm](states-and-kill-switch.md#the-margin-cushion-alarm)). A pending
   file that holds JSON `null` or anything but an input object is refused
   here too. It does not check staged files while running. At start and
