@@ -2128,11 +2128,16 @@ The reason for closing an issue depends on the alert.
 
   When the reporter sends the urgent Flex token alert for the same expiry
   date, it closes the weekly issue with “Closed: this warning reached the
-  urgent stage. The Flex token still needs renewal. See the urgent alert
-  for instructions.” This applies even if the reporter used the saved date
-  because the setting was missing or invalid, or GitHub refused to open
-  the urgent issue. If you renew the token and record a new expiry date,
-  the old alert's issue closes with “Resolved: this alert has cleared.”
+  urgent stage. The Flex token still needs renewal: follow
+  docs/manual/reconciliation.md, "Flex token expiry", to renew it and
+  record the new date.” The comment names the renewal steps itself, so it
+  holds even if no channel delivered the urgent alert. This applies even
+  if the reporter used the saved date because the setting was missing or
+  invalid, or GitHub refused to open the urgent issue. If you renew the
+  token and record a new expiry date before that closing comment is
+  posted, the old alert's issue closes with “Resolved: this alert has
+  cleared.” A closing comment already posted is kept when a failed close
+  is retried, so an issue whose escalation comment went through keeps it.
 
   If the issue closes but the last save is lost, the next such firing
   drops the delivery without a second closing comment. If the fault comes

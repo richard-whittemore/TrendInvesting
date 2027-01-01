@@ -1570,7 +1570,7 @@ const (
 	pendingCloseLine = "Closed by the reporter: an earlier close of this alert was pending."
 	// flexEscalatedLine closes the weekly warning when the same expiry date
 	// reaches the urgent stage (docs/manual/alerts-and-dashboard.md, "How an issue closes").
-	flexEscalatedLine = "Closed: this warning reached the urgent stage. The Flex token still needs renewal. See the urgent alert for instructions."
+	flexEscalatedLine = "Closed: this warning reached the urgent stage. The Flex token still needs renewal: follow docs/manual/reconciliation.md, \"Flex token expiry\", to renew it and record the new date."
 	// clearedLine closes the issue of an alert that has cleared.
 	clearedLine = "Resolved: this alert has cleared."
 )

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -23,17 +24,21 @@ func (f flexRefuseCreate) Create(context.Context, string, string, []string) (int
 func TestFlexTokenWarningClose(t *testing.T) {
 	const date = "2026-10-30"
 	const routine = "flex-token-expiry:boost:routine:" + date
-	const escalated = "Closed: this warning reached the urgent stage. The Flex token still needs renewal. See the urgent alert for instructions."
+	const escalated = "Closed: this warning reached the urgent stage. The Flex token still needs renewal: follow docs/manual/reconciliation.md, \"Flex token expiry\", to renew it and record the new date."
 	at := time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name, setting, want string
-		refuseCreate, retry bool
+		// retrySetting, when set, is the setting at the retried firing.
+		retrySetting                    string
+		refuseCreate, retry, closeFails bool
 	}{
 		{name: "valid", setting: date, want: escalated},
 		{name: "missing", setting: "", want: escalated},
 		{name: "invalid", setting: "bad-input", want: escalated},
 		{name: "urgent issue refused", setting: date, want: escalated, refuseCreate: true},
 		{name: "retry before comment", setting: date, want: escalated, retry: true},
+		{name: "renewed before comment retry", setting: date, retrySetting: "2027-12-31", want: clearedLine, retry: true},
+		{name: "renewed after comment posted", setting: date, retrySetting: "2027-12-31", want: escalated, closeFails: true},
 		{name: "renewed", setting: "2027-12-31", want: clearedLine},
 		{name: "different date urgent", setting: "2026-10-29", want: clearedLine},
 	} {
@@ -60,10 +65,18 @@ func TestFlexTokenWarningClose(t *testing.T) {
 					t.Fatalf("expected close to fail before posting, got %v and %v", errs, warning.comments)
 				}
 				tr.commentsFailing = nil
-				flexStep(t, path, tc.setting, at.Add(time.Minute), phone, newIssues(tr))
+				flexStep(t, path, cmp.Or(tc.retrySetting, tc.setting), at.Add(time.Minute), phone, newIssues(tr))
 				if len(phone.alerts) != 1 {
 					t.Errorf("expected one page across retry, got %v", flexKeys(phone.alerts))
 				}
+			case tc.closeFails:
+				tr.closeFailing = errors.New("synthetic close failure")
+				errs := flexFaultyStep(t, path, tc.setting, at, phone, newIssues(tr))
+				if !errors.Is(errors.Join(errs...), tr.closeFailing) || !warning.open || len(warning.comments) != 1 {
+					t.Fatalf("expected the comment posted and the close refused, got %v and %v", errs, warning.comments)
+				}
+				tr.closeFailing = nil
+				flexStep(t, path, tc.retrySetting, at.Add(time.Minute), phone, newIssues(tr))
 			default:
 				flexStep(t, path, tc.setting, at, phone, newIssues(tr))
 			}
