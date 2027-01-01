@@ -430,15 +430,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   If a line already settles an earlier run's pending status report or
   fill as its input, [startup stops for a person](docs/manual/redelivery.md#an-interrupted-report-settlement)
   before refreshing the book basis, resuming delivery or contacting IBKR.
+  `resolve --run-ended` refuses a repeat of that interrupted settlement
+  for any run, changing nothing. Keep the adapter stopped and
+  [reconcile by hand](docs/runbooks/reconciliation.md).
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
-  why the same checks can also stop `resolve --run-ended`. That command
+  the checks on past settlements. The command
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string or whose run record names
   an empty run, a run record (`PENDING_FILE.run`) that is not a regular
   file (a link, dangling or not, a FIFO or a folder), and a settlement too
-  deeply nested to write or read back; only a missing pending file
-  counts as an input already settled. The line it appends is the one it
+  deeply nested to write or read back. Only a missing pending file
+  counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It

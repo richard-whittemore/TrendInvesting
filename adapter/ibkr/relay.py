@@ -3182,8 +3182,12 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     an input with no record of the run it was sent to (the settlement
     would name no run, which run_ended refuses), and a .run record that is
     not a regular file (a link, dangling or not, a FIFO or a folder), read
-    only as the file inspected (PendingInput.run_of_for_owner). A retry must match the
-    recorded input and any of its recorded outbox entries still queued,
+    only as the file inspected (PendingInput.run_of_for_owner). If a line
+    already settles the waiting input as a report, the command refuses
+    before checking the run or touching the outbox (ADR 0025, note of
+    2026-12-31, rule 3; docs/manual/redelivery.md, "An interrupted report
+    settlement"). A retry for any other input must match the recorded
+    input and any of its recorded outbox entries still queued,
     type for type as JSON (AGENTS.md rule 5). If the pending file has
     changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
@@ -3211,7 +3215,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     reads is set aside; the order's sale stays attempted, for the owner to
     sell by hand if needed (ADR 0019, amended 2026-10-17, reading 4).
     Returns the text of every entry this input's settlements set aside,
-    including on a rerun after a stop part way. Once the input is cleared,
+    including on a successful rerun after a stop part way. Once the input is cleared,
     a rerun with no other input waiting returns the texts its settlements
     name, changing nothing. today defaults to today in New York.
     """
@@ -3249,6 +3253,15 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "the pending input {} in {} has a type that is not a string ({}): it is not as the adapter writes "
                 "it; this command changed nothing: check it against the engine's logs and the adapter's folder "
                 "before starting".format(input_id, pending.path, _json_type(waiting["type"])))
+        line_number = pending.report_settlement(waiting)
+        if line_number is not None:
+            # As in EarlierRunInput, only generated report IDs are safe to show whole (ADR 0028).
+            generated = re.fullmatch(r"ibkr:execution\.(?:order\.lifecycle|fill):[0-9a-f]{32}", input_id)
+            shown = input_id if generated else _shown_name(input_id, preserve_order_id=False)
+            raise ResolveRefused(
+                f"line {line_number} of .run-ended already settles input {shown}. The settlement stopped part way "
+                "and this command changed nothing. Stop for a person to reconcile the account by hand "
+                "(docs/runbooks/reconciliation.md). Do not run this command again or start the adapter.")
         # Read strictly before anything is recorded or struck: a refusal
         # record the adapter cannot read is never removed when the input is
         # settled, so it refuses the settlement (ADR 0026, note of
