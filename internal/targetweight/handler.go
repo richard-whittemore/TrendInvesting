@@ -1162,13 +1162,13 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 	return nil
 }
 
-// approvalIdentity names an approval by its input ID, schema version, the
-// hash of the exact bytes decoded, never the envelope's PayloadHash field,
-// which the handler does not validate, and the envelope's source, strategy
-// version, configuration hash, input sequence and both times, so a start
-// belongs to this run down to the build and the declared start (ADR 0030
-// §§1–2, 4). The times are held as canonical envelope bytes render them,
-// UTC RFC 3339 with nanoseconds, so one instant in two zones is one time.
+// approvalIdentity names an approval by its input ID, schema version, hash
+// of the exact bytes decoded, source, strategy version, configuration hash,
+// input sequence and both envelope times (ADR 0030 §§1–2, 4). Never trust
+// the envelope's PayloadHash field here, as the handler does not validate it.
+// The state builder matches the exact timestamps the handler accepted.
+// Canonical UTC RFC 3339 with nanoseconds treats one instant in two zones
+// as one time.
 type approvalIdentity struct {
 	id                string
 	schemaVersion     uint32

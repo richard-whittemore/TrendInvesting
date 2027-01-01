@@ -111,7 +111,7 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 		p, err := writeSections(r, boostStateFrame{opening: true, standing: standing, approval: approval})
 		if err == nil && (r.ApprovalDisposition == "dry" || r.ApprovalDisposition == "accepted") {
 			previous, last = "account-state:2", standing
-			// The writer sets the same reference on the opening after we return (ADR 0030 §2).
+			// stateWriter.Apply sets the same reference on the opening standing after we return (ADR 0030 §2).
 			if r.ApprovalDisposition == "accepted" {
 				last.AcceptedApprovalID = new(in.ID)
 			}
