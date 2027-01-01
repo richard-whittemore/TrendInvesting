@@ -19,12 +19,13 @@ func (g *Gate) BookSnapshot() (reconcile.Book, bool) {
 }
 
 // UnlistedPendingSell returns the remaining shares for this released sell
-// only while it has no end or broker listing. The state writer must also
+// only while it has no end, broker listing or venue order ID; the state
+// record cannot describe a sell the venue has named. The state writer must also
 // check PendingSells for the aggregate against the holding (ADR 0030 §2,
 // ADR 0026 point 2.5).
 func (g *Gate) UnlistedPendingSell(clientOrderID, instrumentID string) (int64, bool) {
 	s := g.ledger.sells[clientOrderID]
-	if s == nil || s.instrumentID != instrumentID || s.ended || len(s.listings) != 0 {
+	if s == nil || s.instrumentID != instrumentID || s.ended || len(s.listings) != 0 || s.venueID != "" {
 		return 0, false
 	}
 	return s.released - s.filledBy(now), true

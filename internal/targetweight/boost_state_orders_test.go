@@ -396,10 +396,25 @@ func TestBoostOrderState(t *testing.T) {
 		extra_lapse reordered safety_sale withheld_substituted latch target_weight target_instrument
 		decision_time two_targets phase plan_weight client_id_derived reference_price band held plan_value
 		release_value tag plan_id release_id client_id account instrument side quantity scale limit mode send
-		repeated_key session_source session_counted session_period snapshot_cutoff`) {
+		repeated_key snapshot_cutoff`) {
 				t.Run(kind, func(t *testing.T) {
 					r := paperBuy.start(t)
 					failOrder(t, r, orderClose(t, r), "cannot state Boost decisions for market.session.closed:", changeOrderDecision(t, kind))
+				})
+			}
+			// A close refused before its release is read is not a decision
+			// fault and keeps its own reason (ADR 0030 §1).
+			for kind, want := range map[string]string{
+				"session_source":  "the Boost session source must be marketdata",
+				"session_counted": "session does not match the handler's counted close",
+				"session_period":  "session does not match the handler's counted close",
+			} {
+				t.Run(kind, func(t *testing.T) {
+					r := paperBuy.start(t)
+					failOrder(t, r, orderClose(t, r), want, changeOrderDecision(t, kind))
+					if strings.Contains(r.construction.Error(), "cannot state Boost decisions") {
+						t.Fatalf("close refusal named as a decision fault: %v", r.construction)
+					}
 				})
 			}
 			t.Run("non_session", func(t *testing.T) {
@@ -1017,6 +1032,9 @@ func checkReleaseFault(t *testing.T, kind string) {
 	if kind == "tag" {
 		want = "plan disagrees"
 	}
+	if kind == "close_malformed" {
+		want = "invalid session closed payload"
+	}
 	fault := func(r *laterRun, s *StateResult) {
 		d := s.Decisions
 		switch kind {
@@ -1092,6 +1110,9 @@ func checkReleaseFault(t *testing.T, kind string) {
 			}
 		}
 		failOrder(t, r, orderClose(t, r), want, fault)
+		if kind == "close_malformed" && strings.Contains(r.construction.Error(), "cannot state Boost decisions") {
+			t.Fatalf("undecodable close named as a decision fault: %v", r.construction)
+		}
 	}
 	resumed := f.resume(t, prefix)
 	f.commit(t, resumed)
@@ -1219,6 +1240,31 @@ func TestBoostOrderMarketInputs(t *testing.T) {
 	t.Run("quiet_decisions", func(t *testing.T) {
 		r := paperBuy.start(t)
 		failOrder(t, r, orderClose(t, r), "quiet", func(r *laterRun, _ *StateResult) { r.decideFrom = refusalAt.Add(time.Hour) })
+	})
+	// A quiet close must still name the stated SPY bar for its period; only
+	// a gap with neither SPY nor a bar is quiet without one (ADR 0026
+	// point 5, ADR 0030 §1).
+	t.Run("quiet_swapped_close", func(t *testing.T) {
+		f := laterStart{mode: event.TradingModeDryRun}
+		live := f.start(t, nil)
+		for _, r := range []*laterRun{live, f.start(t, live.log.Bytes())} {
+			in := laterInput(t, r.Handler, "session")
+			in.Sequence = 3
+			failOrder(t, r, in, "quiet session does not name the stated Boost bar", func(_ *laterRun, s *StateResult) {
+				replaceOrderPayload(t, &s.Input, event.SessionClosedPayload{PeriodEnd: refusalAt, InstrumentIDs: []string{"QQQ"}})
+			})
+		}
+	})
+	t.Run("quiet_close_after_bar", func(t *testing.T) {
+		f := laterStart{mode: event.TradingModeDryRun}
+		live := f.start(t, nil)
+		for _, r := range []*laterRun{live, f.start(t, live.log.Bytes())} {
+			in := laterInput(t, r.Handler, "session")
+			in.Sequence = 3
+			if _, reason := r.commitBook(t, in); reason != "" {
+				t.Fatal(reason)
+			}
+		}
 	})
 	t.Run("quiet_period", func(t *testing.T) {
 		r := laterStart{mode: event.TradingModeDryRun}.start(t, nil)

@@ -74,8 +74,10 @@ func TestGateBookSnapshot(t *testing.T) {
 	})
 }
 
-// Only an open, unlisted sell reserves its unfilled remainder under its
-// own client and instrument IDs (ADR 0030 §2, ADR 0026 point 2.5).
+// Only an open, unlisted sell with no venue order ID reserves its unfilled
+// remainder under its own client and instrument IDs (ADR 0030 §2, ADR 0026
+// point 2.5). A gate-only submitted report names a venue order ID the
+// state record cannot describe, so the sell is no longer unlisted.
 func TestUnlistedPendingSell(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -86,6 +88,7 @@ func TestUnlistedPendingSell(t *testing.T) {
 		{"wrong_instrument", 0, false},
 		{"ended", 0, false},
 		{"listed", 0, false},
+		{"venue_submitted", 0, false},
 		{"open_remainder", 24, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,6 +104,8 @@ func TestUnlistedPendingSell(t *testing.T) {
 				sellStatus(t, g, id, event.OrderLifecycleStatusCanceled, sale.Quantity, sale.LimitPrice, 1)
 			case "listed":
 				observe(t, g, "broker:2", later(boosted(listed(id, event.BrokerOrderWorking, sale.Quantity)), 1))
+			case "venue_submitted":
+				sellStatus(t, g, id, event.OrderLifecycleStatusSubmitted, sale.Quantity, sale.LimitPrice, 1)
 			case "open_remainder":
 				sellFill(t, g, id, "fill", 30, 1)
 			}

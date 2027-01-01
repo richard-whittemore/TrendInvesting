@@ -1167,6 +1167,8 @@ original error and gets a state with no refusal mark or report. The next input l
 The same holds for a duplicate close refused before the session advances.
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
+A quiet close with a SPY bar pending for its period must name SPY. A gap
+with neither SPY nor that bar stays quiet.
 Bars and closes must come from `marketdata` and marks from the configured
 adapter. The recorded bars and marks must match what the handler accepted,
 including the mark's schema version.
@@ -1191,8 +1193,9 @@ unfilled, watched and awaiting a verdict. An exit sell also replaces
 `working_sells` with the reserved shares, contributing client order ID
 and snapshot ID. The writer checks the contributor against the handler's
 release history and checks both its remaining quantity and the total
-reservation against the gate. An empty later list leaves the reservation
-in force.
+reservation against the gate. The gate must still hold the sell as open,
+unlisted and without a venue order ID; a sell the venue has named stops
+construction. An empty later list leaves the reservation in force.
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.

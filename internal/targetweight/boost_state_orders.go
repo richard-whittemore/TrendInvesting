@@ -118,7 +118,7 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	case event.SessionClosedEventType:
 		o, err := l.readSession(r)
 		if err != nil {
-			return nil, fmt.Errorf("cannot state Boost decisions for %s: %w", in.Type, err)
+			return nil, err
 		}
 		l.bar = nil
 		return o, nil
@@ -136,6 +136,8 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 }
 
 // checkSnapshot ties the valuation to the accepted input and gate book.
+// A zero at checks only the handler valuation and gate book; a release
+// passes its close, so the snapshot's cutoff must equal it.
 // Handler.applySession withholds a target for a snapshot before or after
 // the deciding close (WithheldStaleAccountSnapshot, ADR 0030 §§1–2).
 func (l *boostOrders) checkSnapshot(at time.Time) error {
@@ -163,18 +165,27 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 	if !h.counted || !at.Equal(h.lastPeriod) {
 		return nil, errors.New("session does not match the handler's counted close")
 	}
+	id := h.cfg.Boost.InstrumentID
 	if at.Before(h.decideFrom) || !at.After(h.quietUntil) {
 		if len(r.Decisions) != 0 {
 			return nil, errors.New("unexpected Boost decisions for a quiet session")
 		}
+		// A stated SPY bar for this period means the close counted SPY.
+		// Only a gap with neither SPY nor that bar is quiet without naming
+		// it (ADR 0026 point 5, ADR 0030 §1).
+		if l.bar != nil && l.bar.InstrumentID == id && l.bar.PeriodEnd.Equal(at) && !slices.Contains(closeInput.InstrumentIDs, id) {
+			return nil, errors.New("quiet session does not name the stated Boost bar")
+		}
 		return nil, nil
 	}
-	id := h.cfg.Boost.InstrumentID
 	if !slices.Contains(closeInput.InstrumentIDs, id) || l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at) {
 		return nil, errors.New("session does not match the stated Boost bar")
 	}
 	o, err := l.readRelease(r, at)
-	return &o, err
+	if err != nil {
+		return nil, fmt.Errorf("cannot state Boost decisions for %s: %w", r.Input.Type, err)
+	}
+	return &o, nil
 }
 
 // readRelease binds the only ordinary Boost decision sequence to the close,
