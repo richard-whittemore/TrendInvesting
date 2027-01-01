@@ -27,30 +27,30 @@ def _scale(scale):
 
 
 def units(value, scale=0, what="quantity"):
-    """Convert finite broker shares without rounding or Decimal context arithmetic."""
+    """Convert finite broker shares to int64 units without rounding (ADR 0026, D7-F)."""
     _scale(scale)
     value = to_decimal(value, what)
-    if scale == 0:
-        if value != value.to_integral_value():
+    if value.is_zero():
+        return 0
+    sign, digits, exponent = value.as_tuple()
+    if scale and sign:
+        raise ValueError("{} {} must be nonnegative for D7-F".format(what, value))
+
+    # Position of the decimal point in units. Only zeros may follow it:
+    # "3.50000" is 3.5, but context arithmetic could hide a far nonzero digit.
+    width = len(digits) + exponent + (4 if scale else 0)
+    if width <= 0 or any(digits[width:]):
+        if not scale:
             raise ValueError("{} {} is fractional on a whole-share (D7-L) account".format(what, value))
-        if value < Decimal(-(1 << 63)) or value > Decimal(INT64_MAX):
-            raise ValueError("{} overflows int64 quantity units".format(what))
-        result = int(value)
-    else:
-        if value < 0:
-            raise ValueError("{} {} must be nonnegative for D7-F".format(what, value))
-        # Judged by value, not by how the broker spelled it: "3.50000" is 3.5, "3.50001"
-        # is not (ADR 0026, D7-F). The digits are read as written: decimal context
-        # arithmetic could round a far digit away before it was checked.
-        whole, _, fraction = format(value, "f").partition(".")
-        if any(digit != "0" for digit in fraction[4:]):
-            raise ValueError("{} {} exceeds four decimal places".format(what, value))
-        if value > Decimal("922337203685477.5807"):
-            raise ValueError("{} overflows int64 quantity units".format(what))
-        result = int(whole + fraction[:4].ljust(4, "0"))
-    if result < -(1 << 63) or result > INT64_MAX:
+        raise ValueError("{} {} exceeds four decimal places".format(what, value))
+
+    # Bound the exponent before expansion. Both int64 limits have 19 digits.
+    if width > 19:
         raise ValueError("{} overflows int64 quantity units".format(what))
-    return result
+    scaled = Decimal((sign, digits[:width], max(0, width - len(digits))))
+    if scaled < -(1 << 63) or scaled > INT64_MAX:
+        raise ValueError("{} overflows int64 quantity units".format(what))
+    return int(scaled)
 
 
 def shares(value, scale=0):

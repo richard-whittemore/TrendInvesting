@@ -102,10 +102,19 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 }
 
 // readInput retains accepted evidence and returns the new release, if any.
-// Replay bypasses the socket source check in cmd/engine/adapter_identity.go
-// (ADR 0025 point 3), so verify the source even during warm-up.
+// Replay bypasses the socket source check (ADR 0025 point 3). Even a
+// refusal can advance delivery, so check market sources before handling
+// refusals (ADR 0030 §§1–3, docs/manual/engine.md, "Account state in tests").
 func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	in := r.Input
+	switch {
+	case in.Type == event.CompletedBarEventType && in.Source != "marketdata":
+		return nil, errors.New("the Boost bar source must be marketdata")
+	case in.Type == event.MarkRecordedEventType && in.Source != l.h.cfg.Adapter:
+		return nil, errors.New("the Boost mark source must be the configured adapter")
+	case in.Type == event.SessionClosedEventType && in.Source != "marketdata":
+		return nil, errors.New("the Boost session source must be marketdata")
+	}
 	if len(r.Decisions) > 0 && !event.RecordsRefusal(in.Type) && (in.Type != event.SessionClosedEventType || r.Err != nil) {
 		return nil, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
@@ -117,9 +126,6 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	}
 	switch kind {
 	case event.CompletedBarEventType:
-		if in.Source != "marketdata" {
-			return nil, errors.New("the Boost bar source must be marketdata")
-		}
 		bar, err := decodeInput[event.CompletedBarAdjustedPayload](in, event.CompletedBarAdjustedVersion)
 		if err != nil {
 			return nil, err
@@ -129,9 +135,6 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		}
 		l.bar = &bar
 	case event.MarkRecordedEventType:
-		if in.Source != l.h.cfg.Adapter {
-			return nil, errors.New("the Boost mark source must be the configured adapter")
-		}
 		mark, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
 		if err != nil {
 			return nil, err
@@ -179,9 +182,6 @@ func (l *boostOrders) checkSnapshot(at time.Time) error {
 // session from one that must emit a target (Handler.applySession,
 // ADR 0026 points 1–2, ADR 0030 §1).
 func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
-	if r.Input.Source != "marketdata" {
-		return nil, errors.New("the Boost session source must be marketdata")
-	}
 	closeInput, err := decodeInput[event.SessionClosedPayload](r.Input, event.SessionClosedSchemaVersion)
 	if err != nil {
 		return nil, err

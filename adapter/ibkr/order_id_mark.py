@@ -58,11 +58,21 @@ class OrderIDNotSaved(HandoverUnconfirmed):
     def __init__(self, client_order_id, order_id, path, why):
         Exception.__init__(self, (
             "order {0}: IBKR order ID {1} could not be saved as used in {2} ({3}), so nothing was handed to IB Gateway "
-            "in this attempt; the file may or may not hold {1} now. The order is not taken as sent and nothing else is "
-            "sent. With the cause mended and the adapter stopped, settle it with python3 adapter/ibkr/relay.py resolve "
-            "PENDING_FILE {0} --resend in the session the order was committed, or --not-handed-over once IBKR's order "
-            "history shows no order whose orderRef is {0} (docs/manual/ibkr-adapter.md, \"The saved order "
-            "number\")").format(client_order_id, order_id, path, why))
+            "in this attempt. The file may or may not hold {1} now. The order is not taken as sent and nothing else is "
+            "sent. With the cause mended and the adapter stopped, first check IBKR's open orders, executions and "
+            "order history for orderRef {0}. If any check is incomplete or unclear, leave the adapter stopped and ask. "
+            "If IBKR shows the order at all, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE "
+            "{0} --sent --reason \"IBKR shows the order\". "
+            "If there is no trace and the order was committed in today's session (New York date) "
+            "and is still wanted, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE {0} "
+            "--resend --reason \"Order ID save failed and IBKR shows no order\". Add --journal ENGINE_LOG if a fill, "
+            "cancel or refusal released the order. The permission is dated and expires that day. If there is no trace "
+            "and either it is a later day or the order is no longer wanted, run sudo -u ti-trader python3 "
+            "adapter/ibkr/relay.py resolve PENDING_FILE {0} --not-handed-over --reason \"Order ID save failed and "
+            "IBKR shows no order\". If the relay did not record the failed hand-over, --not-handed-over is refused. "
+            "Leave the adapter stopped and ask. After --not-handed-over, or after --sent for an order IBKR shows "
+            "cancelled, expired or with no trace, follow the manual to settle the engine side (docs/manual/ibkr-adapter.md, \"The engine side of an order IBKR will never report on\")."
+        ).format(client_order_id, order_id, path, why))
         self.client_order_id = client_order_id
 
 

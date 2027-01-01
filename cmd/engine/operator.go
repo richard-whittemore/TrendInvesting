@@ -588,7 +588,7 @@ func (b *operatorInbox) refuse(r inboxRecord, why error) {
 }
 
 func (b *operatorInbox) report(format string, args ...any) {
-	_, _ = fmt.Fprintf(b.out, format+"\n", args...)
+	_ = servicePrintf(b.out, format+"\n", args...)
 }
 
 // operatorNotesDir is the engine's own folder for what it notes about the

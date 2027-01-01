@@ -213,10 +213,10 @@ from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pe
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, SOURCE, LOG_INPUT,
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
-                   Outbox, OutboxInvalid, PendingInput,
+                   Outbox, OutboxInvalid, OutboxLockError, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   _classify_run, _engine_safe_id, _is_text, _matches_stream_copy, _same_json, _same_market_data_kind,
-                   _shown_id, _shown_name, _StatedTwice,
+                   _classify_run, _engine_safe_id, _is_text, _matches_stream_copy, _queued_payload_hash_matches,
+                   _same_json, _same_market_data_kind, _shown_id, _shown_name, _StatedTwice,
                    _stated_float, _stated_once, _stated_twice, released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal, RefusedRecord, UnreportableOrder, _exec_base
 from quantities import quantity_scale, shares
@@ -1749,6 +1749,9 @@ class AdapterLoop:
                 matched.add(committed.id)
         try:
             self.outbox.strike_all(list(candidates))
+        except OutboxLockError as err:
+            err.progress = f"The cleanup strike did not run.\n{self._cleanup_line()}"
+            raise
         except OSError as err:
             # A failure after the file is replaced leaves the strike made, and
             # no later turn sees the entries to warn of them, so the stop names
@@ -3225,7 +3228,10 @@ class AdapterLoop:
         and rules versions. Only the five run and send fields may vary,
         and only at the top level. Both envelopes must state them and prove
         the same market-data kind before the rest is compared whole, hash
-        included (ADR 0027, the restart model).
+        included (ADR 0027, the restart model). The drain verifies the
+        queued envelope's payload hash (ADR 0017) once before comparing it
+        with each settlement, whose keys relay._run_ended_text sorted on
+        storage.
 
         The fields _envelope copies from an entry without an envelope are
         compared, each through relay._same_json, type for type: the settled
@@ -3348,10 +3354,13 @@ class AdapterLoop:
                     # point 3; ADR 0027, the restart model;
                     # docs/manual/redelivery.md, "What can go wrong").
                     inputs = [e["input"] for e in settled if e["input"]["id"] == entry["id"]]
-                    if not all(self._is_settled_copy(entry, s) for s in inputs):
+                    hash_ok = not inputs or "envelope" not in entry or _queued_payload_hash_matches(entry["envelope"])
+                    if not hash_ok or not all(self._is_settled_copy(entry, s) for s in inputs):
                         reason = "differs from .run-ended"
                         if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
                             reason = "is no market-data copy"
+                        elif not hash_ok:
+                            reason = "fails its payload hash"
                         check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
                         raise OutboxInvalid("outbox {} {}, kept unsent: {}{}".format(
                             _shown_id(entry["id"]), reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))

@@ -27,6 +27,7 @@ if str(tests_dir) not in sys.path:
 
 from fake_tws import ACCOUNT, contract, execution, order, unsaved
 from test_connection import Harness
+from test_quantities_value import UnexpandableDecimal
 from test_sender import clock_checked
 from test_relay import Restarts, log_group, log_header
 from connection import AccountNotManaged
@@ -625,11 +626,11 @@ class OrderReportJournalTests(unittest.TestCase):
         self.held_path = str(Path(self.dir.name) / "journal.held")
 
     def journal(self, now=lambda: RECEIVED, journalled=(), sink=None, owns_lock=lambda: True, ready=lambda: True,
-                late_fills=None, raise_floor=None):
+                late_fills=None, raise_floor=None, quantity_scale=0):
         inputs = []
         j = OrderReportJournal(ACCOUNT, 11, sink or inputs.append, now=now, commission_wait=COMMISSION_WAIT,
                                held_path=self.held_path, owns_lock=owns_lock, ready=ready, journalled=journalled,
-                               late_fills=late_fills, raise_floor=raise_floor)
+                               late_fills=late_fills, raise_floor=raise_floor, quantity_scale=quantity_scale)
         return j, inputs
 
     def held_cancellation(self, sink=None):
@@ -1332,6 +1333,17 @@ class OrderReportJournalTests(unittest.TestCase):
         with self.assertRaises(UnreportableOrder):
             after.on_record(held(lmt_price=402.0))
         self.assertEqual(len(inputs), 1)
+
+    def test_a_repeated_open_order_with_a_huge_quantity_is_refused_without_expansion(self):
+        for scale in (0, 10000):
+            with self.subTest(scale=scale):
+                j, inputs = self.journal(quantity_scale=scale)
+                j.on_record(self.new_order_7(total_quantity=Decimal("3")))
+                j.on_record(self.status("submitted", client_order_id="tw-2"))
+                j.on_record(self.new_order_7(total_quantity=Decimal("3.0000")))
+                with self.assertRaisesRegex(UnreportableOrder, "changed order"):
+                    j.on_record(self.new_order_7(total_quantity=UnexpandableDecimal("1E+999999999")))
+                self.assertEqual([r.payload["quantity"] for r in inputs], [3 * (scale or 1)])
 
     def filled_order_7(self):
         """Order 7 (tw-1) as journalled by an earlier run: submitted, then filled in full, with no filled status."""

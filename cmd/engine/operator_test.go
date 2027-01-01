@@ -287,7 +287,7 @@ func TestWrongAccountKillSwitchIsDeliveredButRefused(t *testing.T) {
 	var out strings.Builder
 	inbox := directInbox(t, recorder, comp.configurationHash)
 	inbox.strategyVersion, inbox.out = comp.strategyVersion, &out
-	other := writeKillSwitch(t, inbox.dir, "other-account", boostSession(0), true)
+	other := writeKillSwitch(t, inbox.dir, "DU0000002", boostSession(0), true)
 	if _, err := inbox.deliver(t.Context(), engine, event.Envelope{Sequence: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestWrongAccountKillSwitchIsDeliveredButRefused(t *testing.T) {
 			t.Errorf("%s: note %q (%v), want %q", suffix, note, err, want)
 		}
 	}
-	_, after, found := strings.Cut(out.String(), "engine: recorded operator input "+other.ID+" at sequence 2")
+	_, after, found := strings.Cut(out.String(), "engine: recorded operator input operator.kill-switch:<account …02>:"+boostAsOf+" at sequence 2")
 	if !found || !strings.Contains(after, "engine: refused operator record "+other.FileName()+":") {
 		t.Errorf("want the same switch recorded then refused, got:\n%s", out.String())
 	}
