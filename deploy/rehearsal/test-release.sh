@@ -5675,13 +5675,16 @@ done
 
 # Each record reaches disk before its rename and the directory before the
 # next step, including recovery (docs/manual/server.md, "Release state").
-for at in previous.new previous current.new current recovery; do
+# moved.done's entry is flushed with the releases folder before previous is
+# renamed, so a failure there stops unfinished with previous unchanged.
+for at in previous.new moved.done-dir previous current.new current recovery; do
   fresh_server
   expect "prepare $at flush" 0 "$(run v1.0.0)"
-  arg=v1.1.0 cur=v1.0.0 prev=v1.0.0
+  arg=v1.1.0 cur=v1.0.0 prev=v1.0.0 only=
   case $at in
     previous.new) path=releases/previous.new; prev=initial ;;
-    previous) path=releases ;;
+    moved.done-dir) path=releases; prev=initial ;;
+    previous) path=releases only=v1.0.0 ;;
     current.new) path=releases/current.new ;;
     current) path=releases; cur=v1.1.0 ;;
     recovery)
@@ -5689,8 +5692,9 @@ for at in previous.new previous current.new current recovery; do
       rm -r "$TI_PREFIX/releases/.lock"
       arg=--rollback path=releases/current.new ;;
   esac
-  expect "$at flush refused" 1 "$(FAKE_SYNC_FAIL="$path v1.1.0 marked $cur" synced "$arg")"
+  expect "$at flush refused" 1 "$(FAKE_SYNC_PREVIOUS=$only FAKE_SYNC_FAIL="$path v1.1.0 marked $cur" synced "$arg")"
   says "$at flush" "could not record"
+  if test "$at" = moved.done-dir; then says "$at flush" "could not record in $TI_PREFIX/releases/moved.done"; fi
   expect "$at flush: current" "$cur" "$(state current)"
   expect "$at flush: previous" "$prev" "$(state previous)"
   expect "$at flush: unfinished" marked "$(marked)"
@@ -5914,6 +5918,10 @@ for list in unreadable absent; do
   expect "a whole install not flushed at its end, moved.next $list" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
   park_original "a whole install not flushed at its end, moved.next $list"
   if test "$list" = unreadable; then
+    # A moved.done beside it that does not name it stops every install (see
+    # the mismatched and torn cases), so the list here is one whose run left
+    # no record.
+    rm "$TI_PREFIX/releases/moved.done"
     : >"$TI_PREFIX/releases/moved.next"
   else
     mv "$TI_PREFIX/releases/moved.next" "$TI_PREFIX/releases/moved"
@@ -5948,6 +5956,7 @@ run v1.1.0 >/dev/null
 # An auto program replaced by hand is what makes the repeat do anything.
 fake_program "$TI_PREFIX/bin/ti-reporter" "echo ti-reporter own"
 still_auto "an --auto-only repeat not flushed at its end"
+rm "$TI_PREFIX/releases/moved.done"
 : >"$TI_PREFIX/releases/moved.next"
 expect "the printed --auto-only command, moved.next unreadable" 0 "$(run --auto-only v1.1.0)"
 on "the printed --auto-only command, moved.next unreadable" v1.1.0 v1.1.0
@@ -6040,11 +6049,13 @@ done
 # place and its moved.done written, so after a failed install is put back the
 # rollback reads that change's own list, not an older one for the same two
 # builds, and puts back what the same rollback puts back when nothing was cut
-# short. One whose record that it finished fails has removed the older moved
-# first, so that rollback is refused, whichever class each install moved
+# short. One cut short before previous leaves records that name the old pair,
+# so moved stays the list for them and the rollback undoes the older install.
+# One whose record that it finished fails stops unfinished, keeping the mark
+# and any record it left, and the command it prints finishes it
 # (docs/manual/server.md, "Installing by class").
 for change in whole auto; do
-  for cut in none previous current record; do
+  for cut in none before-previous at-current current record; do
     fresh_server
     run v1.0.0 >/dev/null
     if test "$change" = whole; then
@@ -6057,46 +6068,93 @@ for change in whole auto; do
     run --rollback >/dev/null
     own_weekend
     case $cut in
-      none) s=$(run $flag v1.1.0) ;;
-      previous) s=$(FAKE_MV_KILL=$TI_PREFIX/releases/current run $flag v1.1.0 2>/dev/null) ;;
-      current) s=$(FAKE_EXIT_AFTER_MV=$TI_PREFIX/releases/current run $flag v1.1.0 2>/dev/null) ;;
-      record) s=$(FAKE_SYNC_FAIL='releases/moved.done *' synced $flag v1.1.0)
-        expect "a $change change whose record failed" 1 "$s"
-        says "a $change change whose record failed" "could not record in $TI_PREFIX/releases/moved.done that it finished"
-        expect "a $change change whose record failed keeps the mark" marked "$(marked)" ;;
+      none) expect "a $change change" 0 "$(run $flag v1.1.0)" ;;
+      before-previous) expect "a $change change killed before previous" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/previous run $flag v1.1.0 2>/dev/null)" ;;
+      at-current) expect "a $change change killed at current" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/current run $flag v1.1.0 2>/dev/null)" ;;
+      current) expect "a $change change stopped after current" 99 "$(FAKE_EXIT_AFTER_MV=$TI_PREFIX/releases/current run $flag v1.1.0 2>/dev/null)" ;;
+      record) expect "a $change change whose record failed" 1 "$(FAKE_SYNC_FAIL='releases/moved.done *' synced $flag v1.1.0)"
+        says "a $change change whose record failed" "could not record in $TI_PREFIX/releases/moved.done that it finished" ;;
     esac
+    case $cut in
+      none) cur_want=v1.1.0 prev_want=v1.0.0 mark_want=unmarked ;;
+      before-previous | record) cur_want=v1.0.0 prev_want=v1.1.0 mark_want=marked ;;
+      at-current) cur_want=v1.0.0 prev_want=v1.0.0 mark_want=marked ;;
+      current) cur_want=v1.1.0 prev_want=v1.0.0 mark_want=marked ;;
+    esac
+    expect "a $change change cut at $cut: current" "$cur_want" "$(state current)"
+    expect "a $change change cut at $cut: previous" "$prev_want" "$(state previous)"
+    expect "a $change change cut at $cut: the mark" "$mark_want" "$(marked)"
+    if test "$cut" != none && test "$cut" != record && test ! -f "$TI_PREFIX/releases/moved.done"; then
+      fail "a $change change cut at $cut has no moved.done"
+    fi
     rm -rf "$TI_PREFIX/releases/.lock"
     if test -d "$TI_PREFIX/releases/.replaced"; then mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-$change-$cut"; fi
-    expect "a failed install after a $change change cut at $cut" nonzero "$(nonzero "$(run v1.2.0)")"
     if test "$cut" = record; then
-      expect "the rollback after a $change change cut at $cut" nonzero "$(nonzero "$(run --rollback)")"
+      expect "the $change change finished after its record failed" 0 "$(run $flag v1.1.0)"
+      expect "the $change change finished after its record failed: current" v1.1.0 "$(state current)"
+    fi
+    expect "a failed install after a $change change cut at $cut" nonzero "$(nonzero "$(run v1.2.0)")"
+    expect "a failed install after a $change change cut at $cut clears the mark" unmarked "$(marked)"
+    # The older install was the --auto-only v1.1.0 (whole) or the whole v1.1.0
+    # (auto) the first rollback undid, and moved names its programs. After the
+    # auto change the kept v1.1.0 build is the cut run's, which left the
+    # weekend programs on no release it kept a copy of, so that rollback is
+    # refused, changing nothing, rather than widened or read from another list.
+    if test "$cut" = before-previous && test "$change" = auto; then
+      before=$(for p in $programs; do installed "$p"; done)
+      expect "the rollback after an auto change cut before previous" 1 "$(run --rollback)"
+      says "the rollback after an auto change cut before previous" "no copy of it was kept, so it could not be put back; nothing changed"
+      expect "the refused rollback after an auto change cut before previous changes nothing" "$before" "$(for p in $programs; do installed "$p"; done)"
       continue
     fi
     expect "the rollback after a $change change cut at $cut" 0 "$(run --rollback)"
     got=$(for p in $programs; do installed "$p"; done)
-    if test "$cut" = none; then
-      want=$got
-    else
-      expect "the rollback after a $change change cut at $cut puts back what it would uncut" "$want" "$got"
-    fi
+    case $cut in
+      none) want=$got ;;
+      before-previous) on "the rollback after a whole change cut before previous" v1.1.0 v1.0.0 ;;
+      *) expect "the rollback after a $change change cut at $cut puts back what it would uncut" "$want" "$got" ;;
+    esac
   done
 done
-# A moved.done that does not name moved.next makes that list unreadable on
-# every path: a same-tag retry does not take it, even when it reads as a list
-# for the same two builds, so it counts every program and the rollback puts
-# back the weekend programs too (docs/manual/server.md, "Installing by class").
+# A moved.done that is there but is not exactly the SHA-256 of moved.next,
+# whether it names another list or is torn, leaves what the last install moved
+# unknown: an install refuses, changing nothing, and says to stop and ask the
+# owner (docs/manual/server.md, "Release state").
+for form in mismatched torn; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  own_weekend
+  still_auto "--auto-only before a $form moved.done"
+  test -f "$TI_PREFIX/releases/moved.done" || fail "a run that recorded its build records moved.done"
+  if test "$form" = mismatched; then
+    # shellcheck disable=SC2086  # one name per line
+    printf 'v1.0.0 v1.1.0 %d\n%s\n' "$(printf '%s\n' $auto | sed 1d | wc -l)" "$(printf '%s\n' $auto | sort -u | sed 1d)" >"$TI_PREFIX/releases/moved.next"
+  else
+    head -c 32 "$TI_PREFIX/releases/moved.done" >"$work/torn" && cat "$work/torn" >"$TI_PREFIX/releases/moved.done"
+  fi
+  server_files >"$work/before"
+  expect "an --auto-only retry over a $form moved.done" 1 "$(run --auto-only v1.1.0)"
+  says "an --auto-only retry over a $form moved.done" "$TI_PREFIX/releases/moved.done does not name $TI_PREFIX/releases/moved.next, so what the last install moved is not known; nothing installed. Stop and ask the owner"
+  server_files >"$work/after"
+  cmp -s "$work/before" "$work/after" || fail "an --auto-only retry over a $form moved.done changed the server: $(diff "$work/before" "$work/after")"
+done
+# A change of build from a build with no .tags cut short before previous
+# keeps moved, so once a failed install is put back the rollback still undoes
+# only the --auto-only install moved names, never every program
+# (docs/manual/server.md, "Installing by class").
 fresh_server
-run v1.0.0 >/dev/null
-run v1.1.0 >/dev/null
+run --auto-only v1.0.0 >/dev/null
 run --rollback >/dev/null
-own_weekend
-still_auto "--auto-only before a mismatched moved.done"
-test -f "$TI_PREFIX/releases/moved.done" || fail "a run that recorded its build records moved.done"
-# shellcheck disable=SC2086  # one name per line
-printf 'v1.0.0 v1.1.0 %d\n%s\n' "$(printf '%s\n' $auto | sed 1d | wc -l)" "$(printf '%s\n' $auto | sort -u | sed 1d)" >"$TI_PREFIX/releases/moved.next"
-expect "an --auto-only retry over a mismatched moved.done" 0 "$(run --auto-only v1.1.0)"
-expect "the rollback after a mismatched moved.done" 0 "$(run --rollback)"
-on "the rollback after a mismatched moved.done" v1.0.0 v1.0.0
+expect "a change from the first build killed before previous" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/previous run v1.1.0 2>/dev/null)"
+rm -rf "$TI_PREFIX/releases/.lock"
+if test -d "$TI_PREFIX/releases/.replaced"; then mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-first"; fi
+expect "a failed install after the change from the first build" nonzero "$(nonzero "$(run v1.2.0)")"
+expect "a failed install after the change from the first build clears the mark" unmarked "$(marked)"
+test -f "$TI_PREFIX/releases/moved" || fail "a change from the first build cut before previous removed moved"
+expect "the rollback after the change from the first build" 0 "$(run --rollback)"
+on "the rollback after the change from the first build" v1.0.0 hand
 # A moved.done that is a folder or a link is refused before anything changes.
 for form in folder link; do
   fresh_server
