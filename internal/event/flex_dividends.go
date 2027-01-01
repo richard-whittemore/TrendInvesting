@@ -101,15 +101,19 @@ type flexDividendLineRow struct {
 
 // DecodeFlexDividends reads the Flex reader's dividends file, raw, one
 // record a line in the file's order, each checked as the reader writes it
-// (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
-// what the reader never writes: a field stated twice is refused even when
-// both agree, and so are a time not in flexStampLayout, the first second
-// of the year 1, Go's zero time, and an amount outside the length or
-// exponent bounds of checkJSONDecimal. Within those bounds the amount must
-// equal the shortest round-trip decimal of the float64 it decodes to
-// (dividendAmount, DecimalRat, ADR 0019). It reads 1.00 and refuses
-// 0.1000000000000000055. A dividend and its withholding are two records,
-// never netted here (ADR 0019, amended 2026-12-12).
+// (adapter/ibkr/flex.py read_dividends). Both readers refuse these lines: a
+// field stated twice even when both agree, a time not in flexStampLayout,
+// the first second of the year 1, Go's zero time, and an amount outside the
+// length or exponent bounds of checkJSONDecimal (the reader's
+// _ledger_number). Within those bounds the amount must equal the shortest
+// round-trip decimal of the float64 it decodes to (dividendAmount,
+// DecimalRat, ADR 0019). It reads 1.00 and refuses 0.1000000000000000055.
+// A dividend and its withholding are two records, never netted here (ADR
+// 0019, amended 2026-12-12). One difference stays: this reader also refuses
+// a transaction ID with white space at either end (validateDividendTransactionID),
+// which read_dividends' _own_transaction_id takes. The reader never writes
+// one, since _cash_statement refuses such an ID when it parses the
+// statement, so the stricter check here only fails closed.
 // A row's first record is under its own ID, and each
 // restatement after it is numbered in turn, so an ID written twice is refused
 // whether or not its figure changed. The file is refused whole, naming the

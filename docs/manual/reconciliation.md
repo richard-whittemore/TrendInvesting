@@ -741,10 +741,10 @@ when a pending difference is reconsidered. Leave `--dividends` off.
 
 Both decoders reject amounts that lose precision when read. They also
 refuse an amount written with more than 64 bytes or with an exponent
-below −400 or above 400. The Python writer can lose digits before either
-check runs. Before enabling delivery,
-verify the writer preserves statement amounts and check precision against
-the first real dividend row at installation. Neither strategy changes
+below −400 or above 400. The Python writer refuses an amount it cannot
+write exactly, so it no longer loses digits; a record written before that
+check may have. Before enabling delivery, check precision against the
+first real dividend row at installation. Neither strategy changes
 rules version here. The upgrade that first accepts postings will change
 both. Follow [the full Boost installation checks](restart.md#what-the-approval-says)
 for that upgrade (ADR 0019, amended 2026-12-31).
@@ -799,12 +799,22 @@ the cost). A number written with more than 64 bytes or with an exponent
 below −400 or above 400 is refused the same way. The reader never writes a
 number longer than 24 bytes.
 
-**Numbers already in the cash ledger.** The Flex reader checks each
-amount and equity before the transfer, including whole numbers. Each must
-equal the shortest decimal the engine reads back. For example, `1.0050`
-equals `1.005`, but the reader refuses a line stating `1.0049999999999999`.
-It also checks that equity stays finite and above zero. A refusal names
-the line and the transfer ID when it can be read.
+**Numbers already in the Flex files.** The adapter and the engine's file
+decoders apply the same check to each transfer's `amount` and `equity_before`,
+each cost's `amount` and each dividend's `cash_amount`, including restatements.
+A number must fit in 64 bytes, be written with an exponent from −400
+to 400, read as a finite float and equal that float's shortest decimal in
+value (ADR 0019). The exponent bound holds for a zero too: both readers refuse
+`0e-401`. For example, `100` and `1e2`
+both pass, as does `1.0050`. Both readers refuse `1.0049999999999999` and
+`12345678901234567890` because reading them loses digits. They also refuse
+`1e-400`, which would turn a restatement into a reversal to zero.
+
+The Flex reader adds nothing to the affected file. A refused cash or costs
+ledger fails the adapter's cash check after the close. On a fresh run the
+reading is unverified, even if rounding a posting would explain the entire
+difference. For transfers the reader also checks that equity stays finite
+and above zero. A refusal names the line and, when readable, the transfer ID.
 
 **A ledger that is not UTF-8 text (built 2026-12-16).** The Flex reader
 refuses a cash ledger, a costs ledger or a dividends file holding a byte that

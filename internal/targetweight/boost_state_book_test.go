@@ -1,0 +1,1121 @@
+package targetweight
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+)
+
+// The book section on a later Boost input (ADR 0030 §2, the daily and gate
+// bases; docs/manual/engine.md, "The book section"). The figures are
+// synthetic; the holdings are the starting book's (boostApproval).
+
+var bookAt = refusalAt.Add(2 * time.Hour)
+
+// bookSnapshot is a version 4 snapshot id of the starting book's holdings
+// with total cash.
+func bookSnapshot(t *testing.T, h *Handler, id string, seq uint64, asOf time.Time, cash float64) event.Envelope {
+	t.Helper()
+	p := event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID,
+		AsOf: asOf, NetLiquidation: 8530, Currency: "USD",
+		Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}},
+		SettledCash: new(cash), TotalCash: cash}
+	in := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, p)
+	in.Sequence, in.Source = seq, h.cfg.Adapter
+	return in
+}
+
+// editSnapshot re-encodes in after change edits its decoded payload.
+func editSnapshot(t *testing.T, in event.Envelope, change func(*event.AccountCashSnapshotPayload)) event.Envelope {
+	t.Helper()
+	var p event.AccountCashSnapshotPayload
+	if err := json.Unmarshal(in.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	change(&p)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
+	return in
+}
+
+// wantBooks is the daily and gate entries an accepted version 4 snapshot
+// states before its reconciliation, built from the input alone.
+func wantBooks(t *testing.T, in event.Envelope) []event.StateBook {
+	t.Helper()
+	var p event.AccountCashSnapshotPayload
+	if err := json.Unmarshal(in.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	var books []event.StateBook
+	for _, basis := range []string{"daily", "gate"} {
+		b := event.StateBook{Basis: basis, SourceID: new(in.ID), SourceSequence: new(in.Sequence), Cutoff: new(p.AsOf), Currency: new(p.Currency),
+			SnapshotID: new(in.ID), Positions: []event.StatePosition{},
+			InterveningCashlessSnapshotIDs: []string{}, FillsThroughBasis: []event.StateFillReference{}, WindowFills: []event.StateFillReference{}}
+		for _, q := range p.Positions {
+			b.Positions = append(b.Positions, event.StatePosition{InstrumentID: q.InstrumentID, Quantity: q.Quantity, QuantityScale: p.QuantityScale})
+		}
+		if basis == "gate" {
+			b.TotalCashRead, b.TotalCash = true, new(p.TotalCash)
+		}
+		books = append(books, b)
+	}
+	return books
+}
+
+// commitBook applies in through the recorder and returns the state it committed.
+func (r *laterRun) commitBook(t *testing.T, in event.Envelope) (state event.AccountStatePayload, refusal string) {
+	t.Helper()
+	out, err := r.rec.Apply(t.Context(), in)
+	group, ok := r.rec.Committed(in.ID)
+	if !ok || r.rec.Failed() || len(out) == 0 {
+		t.Fatalf("%s did not commit: %v", in.ID, err)
+	}
+	last := group.Decisions[len(group.Decisions)-1]
+	if last.Type != event.AccountStateEventType {
+		t.Fatal("missing final state")
+	}
+	s, err := event.DecodeAccountState(last.Payload, last.SchemaVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.PendingCash, []event.StatePendingCash{}) {
+		t.Fatal("stated pending cash")
+	}
+	return s, group.Refusal
+}
+
+// failBook applies in through the recorder and requires a build error
+// naming want: no commit, no delivery and the durable log unchanged.
+func (r *laterRun) failBook(t *testing.T, in event.Envelope, want string) {
+	t.Helper()
+	before := bytes.Clone(r.log.Bytes())
+	out, err := r.rec.Apply(t.Context(), in)
+	if err == nil || !strings.Contains(err.Error(), "build account state") || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want a build error naming %q, got %v", want, err)
+	}
+	if _, ok := r.rec.Committed(in.ID); ok || !r.rec.Failed() || len(out) != 0 || !bytes.Equal(before, r.log.Bytes()) {
+		t.Fatal("build error committed, delivered or left the recorder usable")
+	}
+}
+
+// swapHandler gives the bound handler another input in place of each
+// named one, while the writer and recorder keep the original: a
+// deliberately wrong composition (ADR 0030 §§1–2).
+type swapHandler struct {
+	*boostOpeningProbe
+	swap map[string]event.Envelope
+	fail error // reported for a swapped input after the handler applied it
+}
+
+func (s *swapHandler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	if other, ok := s.swap[in.ID]; ok {
+		out, err := s.boostOpeningProbe.Apply(ctx, other)
+		if s.fail != nil {
+			err = s.fail
+		}
+		return out, err
+	}
+	return s.boostOpeningProbe.Apply(ctx, in)
+}
+
+type bookMemory struct {
+	Seen             map[string]string
+	LatestSnapshotID string
+	BasisID          string
+	Reading          *float64
+}
+
+func (b *boostBook) memory() bookMemory {
+	m := bookMemory{Seen: b.seen, LatestSnapshotID: b.latestSnapshotID, Reading: b.reading}
+	if b.basis != nil {
+		m.BasisID = b.basis.in.ID
+	}
+	return m
+}
+
+func startBook(t *testing.T, startingBook bool) (laterStart, *laterRun) {
+	t.Helper()
+	fixture := laterStart{mode: event.TradingModeDryRun}
+	if startingBook {
+		fixture.mode = event.TradingModePaper
+	}
+	return fixture, fixture.start(t, nil)
+}
+
+func TestBoostBookState(t *testing.T) {
+	const disagrees = "gate book disagrees with the accepted snapshot"
+	t.Run("unpaired", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cash float64
+			id   string
+		}{{"first", 8530, "s1:account.snapshot"}, {"no_suffix", 8530, "plain"}, {"zero_cash", 0, "s1:account.snapshot"}, {"fractional_cent", 8530.004, "s1:account.snapshot"}} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, r := startBook(t, true)
+				in := bookSnapshot(t, r.Handler, tc.id, 3, bookAt, tc.cash)
+				s, refusal := r.commitBook(t, in)
+				if refusal != "" || !reflect.DeepEqual(s.Book, wantBooks(t, in)) {
+					t.Fatalf("books %+v, want %+v (%s)", s.Book, wantBooks(t, in), refusal)
+				}
+				// The gate entry states the input's dollar figure, never its cents (ADR 0019).
+				if got := *s.Book[1].TotalCash; got != tc.cash || s.Book[1].SettledCash != nil || s.Book[0].TotalCash != nil || s.Book[0].TotalCashRead {
+					t.Fatalf("cash %v, settled %v, daily %v", got, s.Book[1].SettledCash, s.Book[0].TotalCash)
+				}
+				if m := r.book.memory(); m.LatestSnapshotID != in.ID || m.BasisID != in.ID || m.Reading != nil {
+					t.Fatalf("memory %+v", m)
+				}
+			})
+		}
+		t.Run("superseding", func(t *testing.T) {
+			_, r := startBook(t, true)
+			r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+			in := bookSnapshot(t, r.Handler, "s2:account.snapshot", 4, bookAt.Add(time.Hour), 8531)
+			if s, _ := r.commitBook(t, in); !reflect.DeepEqual(s.Book, wantBooks(t, in)) {
+				t.Fatalf("books %+v", s.Book)
+			}
+		})
+		t.Run("gate_fault", func(t *testing.T) {
+			// IBKR's unset marker is finite, so the snapshot is accepted
+			// with a book whose cash is no cent count (docs/manual/ibkr-adapter.md, "The book basis").
+			_, r := startBook(t, true)
+			r.failBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, math.MaxFloat64), "unreadable gate cash")
+		})
+		for _, tc := range []struct {
+			name   string
+			change func(*event.Envelope, *event.AccountCashSnapshotPayload)
+		}{
+			{"anchor", func(in *event.Envelope, _ *event.AccountCashSnapshotPayload) { in.ID = "other:account.snapshot" }},
+			{"cutoff", func(_ *event.Envelope, p *event.AccountCashSnapshotPayload) { p.AsOf = p.AsOf.Add(time.Second) }},
+			{"currency", func(_ *event.Envelope, p *event.AccountCashSnapshotPayload) { p.Currency = "CAD" }},
+			{"holdings", func(_ *event.Envelope, p *event.AccountCashSnapshotPayload) { p.Positions[0].Quantity++ }},
+			{"cents", func(_ *event.Envelope, p *event.AccountCashSnapshotPayload) {
+				p.TotalCash, p.SettledCash = 8530.01, new(8530.01)
+			}},
+		} {
+			name := "gate_disagrees/" + tc.name
+			if tc.name == "cents" {
+				name = "cents_disagree"
+			}
+			t.Run(name, func(t *testing.T) {
+				_, r := startBook(t, true)
+				in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+				id := in.ID
+				handled := editSnapshot(t, in, func(q *event.AccountCashSnapshotPayload) {
+					e := in
+					tc.change(&e, q)
+					id = e.ID
+				})
+				handled.ID = id
+				r.writer.inner = &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: handled}}
+				r.failBook(t, in, disagrees)
+			})
+		}
+		// Each wrong composition below fails closed rather than stating a
+		// book the gate did not adopt (ADR 0030 §§1–2).
+		t.Run("composition", func(t *testing.T) {
+			for _, tc := range []struct{ name, want string }{
+				{"undecodable_writer_input", "cannot unmarshal"},
+				{"no_gate_book", "holds no book"},
+				{"writer_cash_unreadable", "unreadable gate cash"},
+				{"refused_moved_gate", "moved the Boost gate's book"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					_, r := startBook(t, true)
+					in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+					sw := &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: in}}
+					switch tc.name {
+					case "undecodable_writer_input":
+						in = rawSnapshot(t, in, `"currency":"USD"`, `"currency":1`)
+					case "no_gate_book":
+						sw.swap[in.ID] = laterInput(t, r.Handler, "mark")
+					case "writer_cash_unreadable":
+						in = editSnapshot(t, in, func(p *event.AccountCashSnapshotPayload) {
+							p.TotalCash, p.SettledCash = math.MaxFloat64, new(math.MaxFloat64)
+						})
+					case "refused_moved_gate":
+						sw.fail = errors.New("a refusal after the gate adopted the snapshot")
+					}
+					r.writer.inner = sw
+					r.failBook(t, in, tc.want)
+				})
+			}
+		})
+		t.Run("same_cent_residual", func(t *testing.T) {
+			// Documented residual (ADR 0019, cents; docs/manual/engine.md, "The
+			// book section"): a wrong decorator in our own composition that
+			// hands the bound handler 8530.001 while the writer keeps 8530.004
+			// passes every check here, because the gate keeps only the
+			// 853000 cents both round to. The writer-slot identity check
+			// (the writer's handler must be the handler its builder is bound
+			// to) closes it; this pins today's behaviour until then.
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530.004)
+			handled := editSnapshot(t, in, func(p *event.AccountCashSnapshotPayload) { p.TotalCash, p.SettledCash = 8530.001, new(8530.001) })
+			r.writer.inner = &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: handled}}
+			if s, _ := r.commitBook(t, in); *s.Book[1].TotalCash != 8530.004 {
+				t.Fatalf("published %v", *s.Book[1].TotalCash)
+			}
+		})
+	})
+	t.Run("unsupported", func(t *testing.T) {
+		basis := "cannot state the Boost cumulative basis for snapshot "
+		t.Run("v3_after_starting_book", func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := reportOf(t, r.Handler, "s1:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
+				event.AccountPositionsSnapshotPayload{AccountID: r.cfg.AccountID, AsOf: bookAt, Currency: "USD", NetLiquidation: 8530,
+					Positions: []event.AccountPosition{{InstrumentID: "SPY", Quantity: 22}}})
+			in.Sequence, in.Source = 3, r.cfg.Adapter
+			r.failBook(t, in, basis+in.ID)
+		})
+		t.Run("dry_v4", func(t *testing.T) {
+			_, r := startBook(t, false)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			r.failBook(t, in, basis+in.ID)
+		})
+	})
+	t.Run("boundary", testBookBoundary)
+	t.Run("refused_snapshot", testBookRefused)
+	t.Run("holdings", testBookHoldings)
+	t.Run("ambiguous", testBookAmbiguous)
+	t.Run("resume", testBookResume)
+	t.Run("evidence", testBookEvidence)
+	t.Run("refused_after_starting_cash", testBookRefusedAfterStartingCash)
+}
+
+func bookReconciliation(t *testing.T, h *Handler, id string, seq uint64, cash float64) event.Envelope {
+	t.Helper()
+	in := reportOf(t, h, id, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+		event.ReconciliationPayload{AccountID: h.cfg.AccountID, AsOf: laterDepositAt.Add(time.Hour),
+			Trigger: event.ReconciliationTriggerMorning, ReconciliationID: "morning", Currency: "USD", TotalCash: cash,
+			Positions:  []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}},
+			Unreadable: []string{}})
+	in.Sequence, in.Source = seq, h.cfg.Adapter
+	return in
+}
+
+// bookResult takes the handler's own unstamped decision and supplies stub
+// cash only to the book writer. The recorder cannot commit a reconciliation
+// in this build (ADR 0030 §2, the daily basis).
+func bookResult(t *testing.T, r *laterRun, in event.Envelope, class string) (StateResult, event.ReconciliationResultPayload) {
+	t.Helper()
+	out, err := r.Handler.Apply(t.Context(), in)
+	if err != nil || len(out) != 1 || out[0].Type != event.ReconciliationResultEventType {
+		t.Fatalf("want one gate result, got %+v, %v", out, err)
+	}
+	result, err := decodeAt[event.ReconciliationResultPayload](out[0])
+	g, ok := r.gate.BookSnapshot()
+	if err != nil || !ok || result.AnchorID != g.AnchorID || result.InputID != in.ID || result.Classification != class ||
+		result.CashCompared != g.CashSet || g.CashSet && result.Currency != g.Currency || !g.CashSet && result.Currency != "" {
+		t.Fatalf("want %s against %+v, got %+v, %v", class, g, result, err)
+	}
+	var reading event.ReconciliationPayload
+	if err := json.Unmarshal(in.Payload, &reading); err != nil {
+		t.Fatal(err)
+	}
+	r.book.cash = func(e event.Envelope) (float64, error) {
+		if e.ID != in.ID {
+			t.Fatalf("unexpected reading %s", e.ID)
+		}
+		return reading.TotalCash, nil
+	}
+	return StateResult{Input: in, Decisions: out}, result
+}
+
+// writeBookResult checks construction alone, after the gate has acted.
+// A refusal publishes neither book nor pending cash (ADR 0030 §§1–2).
+func writeBookResult(t *testing.T, r *laterRun, res StateResult, want string) []event.StateBook {
+	t.Helper()
+	before, ok := r.gate.BookSnapshot()
+	var p event.AccountStatePayload
+	err := r.book.write(res, boostStateFrame{}, &p)
+	if after, held := r.gate.BookSnapshot(); !ok || !held || !reflect.DeepEqual(before, after) {
+		t.Fatalf("writer changed gate book from %+v to %+v", before, after)
+	}
+	if len(p.PendingCash) != 0 || err != nil && len(p.Book) != 0 {
+		t.Fatalf("partial replacements: %+v / %+v", p.Book, p.PendingCash)
+	}
+	if want == "" && err != nil || want != "" && (err == nil || err.Error() != want) {
+		t.Fatalf("want %q, got %v", want, err)
+	}
+	return p.Book
+}
+
+func testBookBoundary(t *testing.T) {
+	const id = "s1:account.reconciliation"
+	const until = " until slice 1b-6b"
+	startV4 := func(t *testing.T) *laterRun {
+		t.Helper()
+		_, r := startBook(t, true)
+		r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, laterDepositAt.Add(-time.Hour), 8530))
+		return r
+	}
+	for _, class := range []string{event.ReconciliationMatched, event.ReconciliationExplained} {
+		t.Run("qualifying_"+class, func(t *testing.T) {
+			r := startV4(t)
+			seq, cash := uint64(4), 8530.0
+			if class == event.ReconciliationExplained {
+				r.applyLater(t, "cash_movement", seq)
+				seq, cash = seq+1, cash+1000
+			}
+			res, result := bookResult(t, r, bookReconciliation(t, r.Handler, id, seq, cash), class)
+			if class == event.ReconciliationExplained {
+				var explanations []string
+				for _, c := range result.Components {
+					explanations = append(explanations, c.Explanations...)
+				}
+				if !reflect.DeepEqual(explanations, []string{"ibkr-flex:T1"}) {
+					t.Fatalf("transfer explanations %v", explanations)
+				}
+			}
+			writeBookResult(t, r, res, "cannot state the Boost cumulative basis for reconciliation "+id+until)
+		})
+	}
+	t.Run("pending_function_level", func(t *testing.T) {
+		r := startV4(t)
+		// Test-only gate fixture. Flex status cannot pass the Boost writer
+		// yet (ADR 0019, amended 2026-10-21, pending cash reads).
+		h := r.Handler
+		if err := h.gate.ObserveFlexStatus(event.FlexStatusPayload{AccountID: h.cfg.AccountID, State: event.FlexStateRunning, CheckedAt: laterDepositAt}); err != nil {
+			t.Fatal(err)
+		}
+		res, _ := bookResult(t, r, bookReconciliation(t, h, id, 4, 9530), event.ReconciliationPendingCashRead)
+		writeBookResult(t, r, res, "cannot state Boost pending cash for reconciliation "+id+until)
+	})
+	t.Run("settlement_function_level", func(t *testing.T) {
+		for _, kind := range []string{"only", "with_own", "reserved_marker"} {
+			t.Run(kind, func(t *testing.T) {
+				r := startV4(t)
+				inputID := id
+				if kind == "reserved_marker" {
+					inputID += ":pending-cash:earlier"
+				}
+				res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, inputID, 4, 8530), event.ReconciliationMatched)
+				settlement := res.Decisions[0]
+				settlement.ID += ":pending-cash:earlier"
+				switch kind {
+				case "only":
+					res.Decisions = []event.Envelope{settlement}
+				case "with_own":
+					res.Decisions = append(res.Decisions, settlement)
+				}
+				writeBookResult(t, r, res, "reconciliation "+inputID+" carries a settlement, unexpected in this slice")
+			})
+		}
+	})
+	for _, name := range []string{"no_own_result", "duplicate_own", "undecodable", "wrong_input", "unverifiable", "unexplained", "observe_first"} {
+		t.Run(name, func(t *testing.T) {
+			r := startV4(t)
+			res, result := bookResult(t, r, bookReconciliation(t, r.Handler, id, 4, 8530), event.ReconciliationMatched)
+			want := "reconciliation " + id + " has no single own result this slice can state"
+			switch name {
+			case "no_own_result":
+				res.Decisions = nil
+			case "duplicate_own":
+				res.Decisions = append(res.Decisions, res.Decisions[0])
+			case "undecodable":
+				res.Decisions[0].Payload = []byte(`"not a result"`)
+				want = "reconciliation " + id + " has an unreadable own result"
+			case "observe_first":
+				r.book.cash = nil
+				want = "cannot read Boost reconciliation cash in this build"
+			case "wrong_input":
+				result.InputID = "another"
+			case "unverifiable":
+				result.Classification, result.Action = event.ReconciliationUnverifiable, event.ReconciliationActionHalt
+				result.Unverifiable = []string{"unreadable positions"}
+			case "unexplained":
+				result.Classification, result.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
+				result.ScopeCashComponents = []string{event.ReconciliationComponentCash}
+				for i, c := range result.Components {
+					if c.Component == event.ReconciliationComponentCash {
+						result.Components[i].Explained = false
+						result.Components[i].Observed++
+						result.Components[i].Residual = 1
+					}
+				}
+			}
+			// Inject a schema-valid contradiction without moving the gate
+			// or adding an engine.state decision (ADR 0030 §2).
+			if result.InputID != id || result.Classification != event.ReconciliationMatched {
+				if result.InputID == id {
+					want = "reconciliation " + id + " is " + name + ", unexpected with Normal standing"
+				}
+				d := res.Decisions[0]
+				var err error
+				res.Decisions[0], err = r.stamp(d.ID, d.Type, d.SchemaVersion, d.EventTime, res.Input, result)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeBookResult(t, r, res, want)
+		})
+	}
+	// cashless applies and observes an accepted version 3 snapshot.
+	// Function-level construction only. The recorder cannot commit a v3
+	// snapshot or a reconciliation yet (ADR 0030 §2).
+	cashless := func(t *testing.T, r *laterRun, id string, seq uint64, at time.Time) event.Envelope {
+		t.Helper()
+		h := r.Handler
+		s := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
+			event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID, AsOf: at, NetLiquidation: 8530, Currency: "USD",
+				Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}})
+		s.Sequence, s.Source = seq, h.cfg.Adapter
+		if _, err := h.Apply(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.book.observe(StateResult{Input: s}); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	t.Run("non_qualifying_commits_daily", func(t *testing.T) {
+		_, r := startBook(t, true)
+		h := r.Handler
+		cashless(t, r, "old:account.snapshot", 3, bookAt)
+		s := cashless(t, r, "s1:account.snapshot", 4, laterDepositAt)
+		res, result := bookResult(t, r, bookReconciliation(t, h, id, 5, 8530.5), event.ReconciliationMatched)
+		if result.CashCompared || result.Currency != "" {
+			t.Fatalf("v3 result compared cash: %+v", result)
+		}
+		want := wantBooks(t, s)[0]
+		want.ReconciliationInputID, want.TotalCashRead, want.TotalCash = new(id), true, new(8530.5)
+		if got := writeBookResult(t, r, res, ""); !reflect.DeepEqual(got, []event.StateBook{want}) {
+			t.Fatalf("want only the complete daily pair, got %+v", got)
+		}
+		// The superseded mate is current by as_of. It cannot restate
+		// even the already complete daily pair (ADR 0030 §2).
+		late, _ := bookResult(t, r, bookReconciliation(t, h, "old:account.reconciliation", 6, 9999), event.ReconciliationMatched)
+		if got := writeBookResult(t, r, late, ""); len(got) != 0 {
+			t.Fatalf("superseded mate restated %+v", got)
+		}
+	})
+	// A late mate of an older accepted snapshot cannot complete its pair
+	// once a newer refused snapshot is the latest with its pair missing:
+	// restart pairs the latest snapshot, and "a missing pair must remain
+	// visible" (ADR 0030 §2). The refused-snapshot branch of write stops
+	// on the same state when the mate arrives first.
+	t.Run("late_mate_after_refused", func(t *testing.T) {
+		_, r := startBook(t, true)
+		cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+		x := bookSnapshot(t, r.Handler, "s2:account.snapshot", 4, laterDepositAt.Add(30*time.Minute), 9000)
+		writeBookResult(t, r, StateResult{Input: x, Err: errors.New("refused")}, "")
+		res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 5, 8530.5), event.ReconciliationMatched)
+		writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
+	})
+	// The refused snapshot's mate having been seen is no proof its cash is
+	// readable, and restart still reports its pair missing, so the late
+	// mate of the older accepted snapshot stops whether the refused
+	// snapshot's mate arrived before or after it (ADR 0030 §2, "a missing
+	// pair must remain visible").
+	for name, mateFirst := range map[string]bool{"refused_mate_before": true, "refused_mate_after": false} {
+		t.Run("late_mate_after_"+name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+			mate := func(seq uint64) {
+				m, _ := bookResult(t, r, bookReconciliation(t, r.Handler, "s2:account.reconciliation", seq, 9000), event.ReconciliationMatched)
+				writeBookResult(t, r, m, "")
+			}
+			if mateFirst {
+				mate(4)
+			}
+			x := bookSnapshot(t, r.Handler, "s2:account.snapshot", 5, laterDepositAt.Add(30*time.Minute), 9000)
+			writeBookResult(t, r, StateResult{Input: x, Err: errors.New("refused")}, "")
+			if !mateFirst {
+				mate(6)
+			}
+			res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 7, 8530.5), event.ReconciliationMatched)
+			writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
+		})
+	}
+	// Without cash the refusal is conservative: an explained result may
+	// depend on fills, or other explanations, whose window the daily pair
+	// cannot state yet (ADR 0030 §2, "For both comparisons take fills
+	// committed after the basis").
+	t.Run("explained_cashless", func(t *testing.T) {
+		_, r := startBook(t, true)
+		cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+		res, result := bookResult(t, r, bookReconciliation(t, r.Handler, id, 4, 8530.5), event.ReconciliationMatched)
+		result.Classification = event.ReconciliationExplained
+		result.Components[0].Explanations = []string{"fill-1"}
+		d := res.Decisions[0]
+		var err error
+		if res.Decisions[0], err = r.stamp(d.ID, d.Type, d.SchemaVersion, d.EventTime, res.Input, result); err != nil {
+			t.Fatal(err)
+		}
+		writeBookResult(t, r, res, "cannot state the Boost daily basis for reconciliation "+id+": its fill window is not built")
+	})
+	t.Run("stale_mate_composition", func(t *testing.T) {
+		r := startV4(t)
+		s := bookSnapshot(t, r.Handler, "s2:account.snapshot", 4, laterDepositAt.Add(2*time.Hour), 8530)
+		r.commitBook(t, s)
+		// Here the superseded mate also predates the new book. Standing
+		// stops the group before the book writer (ADR 0019, stale readings).
+		r.failBook(t, bookReconciliation(t, r.Handler, id, 5, 8530), "cannot state a Boost incident")
+		if g, ok := r.gate.BookSnapshot(); !ok || g.AnchorID != s.ID || r.gate.StandingSnapshot().State != event.EngineStateHalted {
+			t.Fatal("stale reading did not halt with the latest gate book intact")
+		}
+	})
+	t.Run("resume_composition", func(t *testing.T) {
+		fixture, live := startBook(t, true)
+		s := bookSnapshot(t, live.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+		live.commitBook(t, s)
+		resumed := fixture.start(t, live.log.Bytes())
+		in := bookReconciliation(t, live.Handler, id, 4, 8530)
+		for _, run := range []*laterRun{live, resumed} {
+			n := len(run.rec.Entries())
+			run.failBook(t, in, "unsupported later Boost input "+in.Type)
+			tail := run.rec.Entries()[n:]
+			if len(tail) != 2 || tail[0].Envelope.ID != id || tail[1].Envelope.Type != event.ReconciliationResultEventType || tail[1].Envelope.CausationID != id {
+				t.Fatalf("wrong stamped prefix: %+v", tail)
+			}
+			if m := run.book.memory(); m.BasisID != s.ID || m.Reading != nil {
+				t.Fatalf("composition changed the unpaired snapshot: %+v", m)
+			}
+		}
+		if !reflect.DeepEqual(live.book.memory(), resumed.book.memory()) || !reflect.DeepEqual(live.rec.Entries(), resumed.rec.Entries()) {
+			t.Fatal("resume changed pairing evidence or stamped prefix")
+		}
+	})
+	t.Run("dry_starting_book_commits", func(t *testing.T) {
+		h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+		w.AwaitApproval()
+		a := boostApproval(h, "first_holdings")
+		in := boostApprovalInput(t, h, a)
+		rec, _, out, err := recordBoost(t, h, w, opening, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkOpeningBooks(t, checkBoostStart(t, h, in, out, "accepted"), &a)
+		s := bookSnapshot(t, h, "s1:account.snapshot", 3, bookAt, 8530)
+		state, refusal := (&laterRun{rec: rec}).commitBook(t, s)
+		if refusal != "" || !reflect.DeepEqual(state.Book, wantBooks(t, s)) {
+			t.Fatalf("dry books %+v, refusal %q", state.Book, refusal)
+		}
+	})
+}
+
+// rawSnapshot replaces old with replacement in in's payload bytes.
+func rawSnapshot(t *testing.T, in event.Envelope, old, replacement string) event.Envelope {
+	t.Helper()
+	if !bytes.Contains(in.Payload, []byte(old)) {
+		t.Fatalf("payload %s holds no %s", in.Payload, old)
+	}
+	in.Payload = bytes.Replace(in.Payload, []byte(old), []byte(replacement), 1)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	return in
+}
+
+// An accepted snapshot whose evidence the writer cannot state as read
+// exactly fails closed: nothing is recorded (ADR 0030 §2; ADR 0015, fail
+// closed; ADR 0025, point 3).
+func testBookEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*testing.T, event.Envelope) event.Envelope
+	}{
+		{"cash_underflow", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":1e-400`)
+		}},
+		{"cash_subnormal", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":5e-324`)
+		}},
+		{"cash_lossy", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"total_cash":1234567890123456.785`)
+		}},
+		{"cash_alias", "total cash", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"total_cash":8530`, `"Total_Cash":1e-400`)
+		}},
+		{"cutoff_fraction", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
+			at := bookAt.UTC().Format(time.RFC3339)
+			return rawSnapshot(t, in, `"as_of":"`+at+`"`, `"as_of":"`+strings.TrimSuffix(at, "Z")+`.0000000001Z"`)
+		}},
+		{"cutoff_comma_fraction", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
+			at := bookAt.UTC().Format(time.RFC3339)
+			return rawSnapshot(t, in, `"as_of":"`+at+`"`, `"as_of":"`+strings.TrimSuffix(at, "Z")+`,0000000001Z"`)
+		}},
+		{"cutoff_alias", "as_of", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"as_of":`, `"As_Of":`)
+		}},
+		{"positions_missing", "positions", func(t *testing.T, in event.Envelope) event.Envelope {
+			return editRaw(t, in, func(m map[string]json.RawMessage) { delete(m, "positions") })
+		}},
+		{"positions_null", "positions", func(t *testing.T, in event.Envelope) event.Envelope {
+			return editRaw(t, in, func(m map[string]json.RawMessage) { m["positions"] = json.RawMessage("null") })
+		}},
+		{"lone_surrogate", "surrogate", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"instrument_id":"ABC"`, `"instrument_id":"AB\ud800"`)
+		}},
+		{"invalid_utf8", "UTF-8", func(t *testing.T, in event.Envelope) event.Envelope {
+			return rawSnapshot(t, in, `"instrument_id":"ABC"`, "\"instrument_id\":\"AB\xff\"")
+		}},
+		{"foreign_source", "source", func(t *testing.T, in event.Envelope) event.Envelope {
+			in.Source = "marketdata"
+			return in
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			r.failBook(t, tc.edit(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)), tc.want)
+		})
+	}
+	t.Run("explicit_empty_positions", func(t *testing.T) {
+		_, r := startBook(t, true)
+		in := editSnapshot(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530), func(p *event.AccountCashSnapshotPayload) {
+			p.Positions = []event.AccountPosition{}
+		})
+		if s, _ := r.commitBook(t, in); !reflect.DeepEqual(s.Book, wantBooks(t, in)) {
+			t.Fatalf("books %+v", s.Book)
+		}
+	})
+}
+
+// editRaw re-encodes in after change edits its payload's members.
+func editRaw(t *testing.T, in event.Envelope, change func(map[string]json.RawMessage)) event.Envelope {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(in.Payload, &m); err != nil {
+		t.Fatal(err)
+	}
+	change(m)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Payload, in.PayloadHash = raw, event.HashPayload(raw)
+	return in
+}
+
+// A refused first snapshot after the owner's starting book commits with
+// the starting bases unchanged: the refusal restates nothing, the input
+// itself records it, and a resumed run reproduces the same bytes and
+// memory (ADR 0030 §2; docs/manual/restart.md, "Resuming after a crash").
+func testBookRefusedAfterStartingCash(t *testing.T) {
+	fixture, live := startBook(t, true)
+	x, _ := refusedSnapshot(t, live.Handler, "account", 3)
+	if s, _ := live.commitBook(t, x); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
+		t.Fatalf("books %+v", s.Book)
+	}
+	committed := bytes.Clone(live.log.Bytes())
+	resumed := fixture.start(t, committed)
+	if m := resumed.book.memory(); m.LatestSnapshotID != x.ID || m.BasisID != "" {
+		t.Fatalf("resumed memory %+v", m)
+	}
+	for _, r := range []*laterRun{live, resumed} {
+		mark := laterInput(t, r.Handler, "mark")
+		mark.Sequence = 4
+		if s, _ := r.commitBook(t, mark); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
+			t.Fatalf("a mark restated a book: %+v", s.Book)
+		}
+	}
+	if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
+		t.Fatal("the resumed run committed different bytes")
+	}
+}
+
+// refusedSnapshot is a snapshot the handler refuses for fault, timed after
+// prior's cutoff.
+func refusedSnapshot(t *testing.T, h *Handler, fault string, seq uint64) (in event.Envelope, reason string) {
+	t.Helper()
+	in = bookSnapshot(t, h, "x:account.snapshot", seq, bookAt.Add(time.Hour), 9000)
+	switch fault {
+	case "account":
+		return editSnapshot(t, in, func(p *event.AccountCashSnapshotPayload) { p.AccountID = "other" }), "this run decides"
+	case "version":
+		in.SchemaVersion = event.AccountSnapshotFractionalPositionsVersion
+		return in, "is not one of the versions"
+	case "invalid":
+		return editSnapshot(t, in, func(p *event.AccountCashSnapshotPayload) { p.NetLiquidation = 0 }), "net liquidation"
+	case "undecodable":
+		in.Payload = bytes.Replace(in.Payload, []byte(`"positions":[`), []byte(`"positions":"x","p":[`), 1)
+		in.PayloadHash = event.HashPayload(in.Payload)
+		return in, "cannot unmarshal"
+	case "not_later":
+		return editSnapshot(t, in, func(p *event.AccountCashSnapshotPayload) { p.AsOf = bookAt }), "does not follow the last"
+	case "cash_switch":
+		var p event.AccountCashSnapshotPayload
+		if err := json.Unmarshal(in.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		out := reportOf(t, h, in.ID, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, p.AccountPositionsSnapshotPayload)
+		out.Sequence, out.Source = seq, h.cfg.Adapter
+		return out, "gains or loses its cash only with a fresh run"
+	}
+	t.Fatal(fault)
+	return in, ""
+}
+
+// A refused snapshot commits no book: only the latest snapshot moves
+// (ADR 0030 §2; docs/manual/restart.md, "Resuming after a crash").
+func testBookRefused(t *testing.T) {
+	for _, opening := range []string{"dry", "starting_book"} {
+		for _, prior := range []string{"first", "after_unpaired"} {
+			if prior == "after_unpaired" && opening == "dry" {
+				continue
+			}
+			faults := []string{"account", "version", "invalid", "undecodable"}
+			if prior == "after_unpaired" {
+				faults = append(faults, "not_later", "cash_switch")
+			}
+			for _, fault := range faults {
+				t.Run(opening+"/"+prior+"/"+fault, func(t *testing.T) {
+					_, r := startBook(t, opening == "starting_book")
+					seq := uint64(3)
+					var basis event.Envelope
+					if prior == "after_unpaired" {
+						basis = bookSnapshot(t, r.Handler, "s1:account.snapshot", seq, bookAt, 8530)
+						r.commitBook(t, basis)
+						seq++
+					}
+					gateBefore, hadGate := r.gate.BookSnapshot()
+					snapshotBefore := r.snapshot
+					x, reason := refusedSnapshot(t, r.Handler, fault, seq)
+					s, refusal := r.commitBook(t, x)
+					if !strings.Contains(refusal, reason) || !reflect.DeepEqual(s.Book, []event.StateBook{}) || !reflect.DeepEqual(s.Standing, []event.StateStanding{}) {
+						t.Fatalf("refusal %q, books %+v, standing %+v", refusal, s.Book, s.Standing)
+					}
+					if gate, ok := r.gate.BookSnapshot(); ok != hadGate || !reflect.DeepEqual(gate, gateBefore) || r.snapshot != snapshotBefore {
+						t.Fatal("a refused snapshot moved the gate's book or the handler's snapshot")
+					}
+					if m := r.book.memory(); m.LatestSnapshotID != x.ID || m.BasisID != basis.ID || m.Seen[x.ID] != event.AccountSnapshotEventType {
+						t.Fatalf("memory %+v", m)
+					}
+					mark := laterInput(t, r.Handler, "mark")
+					mark.Sequence = seq + 1
+					if s, _ := r.commitBook(t, mark); !reflect.DeepEqual(s.Book, []event.StateBook{}) {
+						t.Fatal("a mark restated a book")
+					}
+					if opening != "starting_book" {
+						return
+					}
+					// The next accepted snapshot is stated from its own input.
+					next := bookSnapshot(t, r.Handler, "s3:account.snapshot", seq+2, bookAt.Add(2*time.Hour), 8540)
+					if s, _ := r.commitBook(t, next); !reflect.DeepEqual(s.Book, wantBooks(t, next)) {
+						t.Fatalf("successor books %+v", s.Book)
+					}
+				})
+			}
+		}
+	}
+	t.Run("starting_book/wrong_type_mate_after_refused", func(t *testing.T) {
+		_, r := startBook(t, true)
+		r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+		x, _ := refusedSnapshot(t, r.Handler, "account", 4)
+		r.commitBook(t, x)
+		r.failBook(t, wrongTypeMate(t, r.Handler, 5), "pairs with")
+	})
+}
+
+// wrongTypeMate is a cash movement under the refused snapshot's paired
+// reconciliation ID (docs/manual/restart.md, "Resuming after a crash").
+func wrongTypeMate(t *testing.T, h *Handler, seq uint64) event.Envelope {
+	t.Helper()
+	in := laterInput(t, h, "cash_movement")
+	in.ID, in.Sequence = "x:"+event.ReconciliationEventType, seq
+	return in
+}
+
+// A holdings change that moves the standing stops before any writer
+// (ADR 0019, amended 2026-10-21; ADR 0030 §§1, 3).
+func testBookHoldings(t *testing.T) {
+	for _, tc := range []struct {
+		name, class, action, state, reason string
+		first, second                      int64
+	}{
+		{"unexplained", event.ReconciliationUnexplained, event.ReconciliationActionDegrade, event.EngineStateDegraded, event.EngineStateReasonReconciliationUnexplained, 22, 23},
+		{"overflow_halts", event.ReconciliationUnverifiable, event.ReconciliationActionHalt, event.EngineStateHalted, event.EngineStateReasonReconciliationUnverifiable, math.MaxInt64, -math.MaxInt64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, r := startBook(t, true)
+			holdings := func(n int64) func(*event.AccountCashSnapshotPayload) {
+				return func(p *event.AccountCashSnapshotPayload) {
+					p.Positions = []event.AccountPosition{{InstrumentID: r.cfg.Boost.InstrumentID, Quantity: n}}
+				}
+			}
+			s1 := editSnapshot(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530), holdings(tc.first))
+			r.commitBook(t, s1)
+			s2 := editSnapshot(t, bookSnapshot(t, r.Handler, "s2:account.snapshot", 4, bookAt.Add(time.Hour), 8530), holdings(tc.second))
+			r.failBook(t, s2, "cannot state a Boost incident")
+			if gate, ok := r.gate.BookSnapshot(); !ok || gate.AnchorID != s2.ID {
+				t.Fatalf("gate anchor %q", gate.AnchorID)
+			}
+			if len(r.prefix) != 2 || r.prefix[0].Type != event.ReconciliationResultEventType || r.prefix[1].Type != event.EngineStateEventType {
+				t.Fatalf("prefix %+v", r.prefix)
+			}
+			entries := r.rec.Entries()
+			tail := entries[len(entries)-3:]
+			var result event.ReconciliationResultPayload
+			var state event.EngineStatePayload
+			if tail[0].Envelope.ID != s2.ID || json.Unmarshal(tail[1].Envelope.Payload, &result) != nil || json.Unmarshal(tail[2].Envelope.Payload, &state) != nil ||
+				result.Classification != tc.class || result.Action != tc.action || result.InputID != s2.ID || tail[1].Envelope.CausationID != s2.ID ||
+				state.State != tc.state || state.Reason != tc.reason || result.CashCompared {
+				t.Fatalf("stamped prefix %+v / %+v", result, state)
+			}
+			for _, e := range tail {
+				if e.Envelope.Type == event.AccountStateEventType {
+					t.Fatal("stated the incident")
+				}
+			}
+			resumed := fixture.start(t, r.log.Bytes())
+			if gate, _ := resumed.gate.BookSnapshot(); gate.AnchorID != s1.ID || resumed.book.memory().BasisID != s1.ID {
+				t.Fatal("resume did not reproduce the first snapshot's state")
+			}
+		})
+	}
+	t.Run("suppressed_duplicate", func(t *testing.T) {
+		t.Skip("needs a prior classified reconciliation, which the reconciliation boundary supplies (ADR 0030 §2)")
+	})
+}
+
+func testBookAmbiguous(t *testing.T) {
+	t.Run("resume_valid", func(t *testing.T) {
+		fixture, r := startBook(t, true)
+		in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+		bad := in
+		bad.Payload = append([]byte(`{"x":1,"X":2,`), in.Payload[1:]...)
+		bad.PayloadHash = event.HashPayload(bad.Payload)
+		r.failBook(t, bad, "stated more than once")
+		resumed := fixture.start(t, r.log.Bytes())
+		if s, _ := resumed.commitBook(t, in); !reflect.DeepEqual(s.Book, wantBooks(t, in)) {
+			t.Fatalf("books %+v", s.Book)
+		}
+	})
+	// An ambiguous reconciliation is an existing control, refused before
+	// any writer (ADR 0030 §2).
+	t.Run("reconciliation_control", func(t *testing.T) {
+		_, r := startBook(t, true)
+		in := reportOf(t, r.Handler, "s1:"+event.ReconciliationEventType, event.ReconciliationEventType, event.ReconciliationSchemaVersion,
+			event.ReconciliationPayload{AccountID: r.cfg.AccountID, AsOf: bookAt, Trigger: event.ReconciliationTriggerMorning, ReconciliationID: "morning",
+				Positions: []event.AccountPosition{}, Unreadable: []string{}, Currency: "USD", TotalCash: 8530})
+		in.Sequence = 3
+		in.Payload = append([]byte(`{"x":1,"X":2,`), in.Payload[1:]...)
+		in.PayloadHash = event.HashPayload(in.Payload)
+		// The handler refuses it in Apply, a stopping refusal that bypasses
+		// the builder, so the book memory never sees it (ADR 0030 §2).
+		_, err := r.rec.Apply(t.Context(), in)
+		if err == nil || !strings.Contains(err.Error(), "stated more than once") || strings.Contains(err.Error(), "build account state") {
+			t.Fatalf("want the handler's ambiguity refusal, got %v", err)
+		}
+		if _, ok := r.book.memory().Seen[in.ID]; ok {
+			t.Fatal("the builder observed a refused reconciliation")
+		}
+	})
+	// encoding/json matches a key to a tag exactly or by ASCII case and
+	// keeps underscores, so AccountID is an unknown key beside account_id
+	// and is ignored in either order (docs/manual/engine.md, "The book section").
+	for _, order := range []string{"before", "after"} {
+		t.Run("accountid_control/"+order, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			if order == "before" {
+				in.Payload = append([]byte(`{"AccountID":"other",`), in.Payload[1:]...)
+			} else {
+				in.Payload = append(in.Payload[:len(in.Payload)-1], []byte(`,"AccountID":"other"}`)...)
+			}
+			in.PayloadHash = event.HashPayload(in.Payload)
+			if err := event.RefuseAmbiguousPayload(in.Type, in.Payload); err != nil {
+				t.Fatal(err)
+			}
+			s, refusal := r.commitBook(t, in)
+			if refusal != "" || r.snapshot.AccountID != r.cfg.AccountID || !reflect.DeepEqual(s.Book, wantBooks(t, in)) {
+				t.Fatalf("account_id lost: %q, %+v", refusal, s.Book)
+			}
+		})
+	}
+}
+
+// A restart rebuilds the run-local memory from the committed log alone
+// (ADR 0030 §4).
+func testBookResume(t *testing.T) {
+	for _, path := range []string{"after_unpaired", "after_refused", "wrong_type_mate_after_refused"} {
+		t.Run(path, func(t *testing.T) {
+			fixture, live := startBook(t, true)
+			live.commitBook(t, bookSnapshot(t, live.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+			seq, latest := uint64(4), "s1:account.snapshot"
+			if path != "after_unpaired" {
+				x, _ := refusedSnapshot(t, live.Handler, "account", seq)
+				live.commitBook(t, x)
+				seq, latest = seq+1, x.ID
+			}
+			resumed := fixture.start(t, live.log.Bytes())
+			want := bookMemory{LatestSnapshotID: latest, BasisID: "s1:account.snapshot", Seen: map[string]string{
+				"config": event.TargetWeightConfigurationEventType, "approval": event.OperatorRunApprovedEventType, "s1:account.snapshot": event.AccountSnapshotEventType}}
+			if latest != "s1:account.snapshot" {
+				want.Seen[latest] = event.AccountSnapshotEventType
+			}
+			for _, run := range []*laterRun{live, resumed} {
+				if got := run.book.memory(); !reflect.DeepEqual(got, want) {
+					t.Fatalf("memory %+v, want %+v", got, want)
+				}
+			}
+			for _, run := range []*laterRun{live, resumed} {
+				if path == "wrong_type_mate_after_refused" {
+					run.failBook(t, wrongTypeMate(t, run.Handler, seq), "pairs with")
+					continue
+				}
+				run.commitBook(t, bookSnapshot(t, run.Handler, "s3:account.snapshot", seq, bookAt.Add(2*time.Hour), 8540))
+			}
+			if path != "wrong_type_mate_after_refused" && !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
+				t.Fatal("restart changed the successor's bytes")
+			}
+		})
+	}
+}
+
+// Pairing through the bound memory, one production transition per input:
+// the handler applies each snapshot, then observe records it once. The
+// reconciliation's cash is stub evidence, validated and keyed by its exact
+// input ID; the production cash policy belongs to the reconciliation
+// boundary (ADR 0030 §2, the daily basis).
+func TestBoostBookPairing(t *testing.T) {
+	type step struct {
+		in    event.Envelope
+		recon bool
+	}
+	at := func(n int) time.Time { return bookAt.Add(time.Duration(n) * time.Hour) }
+	for _, name := range []string{"v3_daily_gate", "newer_replaces_complete", "refused_after_complete", "interleaved"} {
+		for _, order := range []string{"snapshot_first", "reconciliation_first"} {
+			t.Run(name+"/"+order, func(t *testing.T) {
+				_, r := startBook(t, true)
+				h := r.Handler
+				evidence := map[string]float64{}
+				r.book.cash = func(in event.Envelope) (float64, error) {
+					cash, ok := evidence[in.ID]
+					if !ok || in.Type != event.ReconciliationEventType {
+						t.Fatalf("unexpected cash evidence %s %s", in.Type, in.ID)
+					}
+					return cash, nil
+				}
+				reading := func(id string, cash float64) step {
+					evidence[id] = cash
+					return step{in: event.Envelope{ID: id, Type: event.ReconciliationEventType}, recon: true}
+				}
+				snapshot := func(id string, n int, cash float64) step {
+					return step{in: bookSnapshot(t, h, id, 0, at(n), cash)}
+				}
+				sa, ra := snapshot("a:account.snapshot", 0, 8530), reading("a:"+event.ReconciliationEventType, 8530.5)
+				pair := []step{sa, ra}
+				if order == "reconciliation_first" {
+					pair = []step{ra, sa}
+				}
+				var steps []step
+				switch name {
+				case "v3_daily_gate":
+					var p event.AccountCashSnapshotPayload
+					if err := json.Unmarshal(sa.in.Payload, &p); err != nil {
+						t.Fatal(err)
+					}
+					v3 := reportOf(t, h, sa.in.ID, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, p.AccountPositionsSnapshotPayload)
+					v3.Source = h.cfg.Adapter
+					steps = []step{{in: v3}}
+				case "newer_replaces_complete":
+					steps = append(append(steps, pair...), snapshot("b:account.snapshot", 1, 8600))
+				case "refused_after_complete":
+					x, _ := refusedSnapshot(t, h, "account", 0)
+					steps = append(append(steps, pair...), step{in: x})
+				case "interleaved":
+					rb := reading("b:"+event.ReconciliationEventType, 9999)
+					steps = []step{ra, rb, sa}
+					if order == "snapshot_first" {
+						steps = []step{rb, sa, ra}
+					}
+				}
+				for i, s := range steps {
+					s.in.Sequence = uint64(i + 3)
+					res := StateResult{Opening: r.rec.Entries()[0].Envelope, Input: s.in}
+					if !s.recon {
+						_, res.Err = h.Apply(t.Context(), s.in)
+					}
+					if err := r.book.observe(res); err != nil {
+						t.Fatal(err)
+					}
+					steps[i] = s
+				}
+				daily := boostDailyBook(r.book.basis, r.book.reading)
+				gate, err := boostGateBook(h, r.book.basis)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Expected identities come from the inputs, not the helpers.
+				basis, paired := sa.in, ra.in.ID
+				switch name {
+				case "v3_daily_gate":
+					basis, paired = steps[0].in, ""
+				case "newer_replaces_complete":
+					basis, paired = steps[2].in, ""
+				}
+				var p event.AccountPositionsSnapshotPayload
+				if err := json.Unmarshal(basis.Payload, &p); err != nil {
+					t.Fatal(err)
+				}
+				var seqOf uint64
+				for _, s := range steps {
+					if s.in.ID == basis.ID {
+						seqOf = s.in.Sequence
+					}
+				}
+				for _, b := range []event.StateBook{daily, gate} {
+					if *b.SourceID != basis.ID || *b.SnapshotID != basis.ID || *b.SourceSequence != seqOf || !b.Cutoff.Equal(p.AsOf) {
+						t.Fatalf("%s identity %v/%v/%v/%v, want %s", b.Basis, *b.SourceID, *b.SnapshotID, *b.SourceSequence, *b.Cutoff, basis.ID)
+					}
+				}
+				if gate.ReconciliationInputID != nil || gate.TotalCashRead != (name != "v3_daily_gate") {
+					t.Fatalf("gate %+v", gate)
+				}
+				if paired == "" {
+					if daily.ReconciliationInputID != nil || daily.TotalCashRead || daily.TotalCash != nil {
+						t.Fatalf("daily carried a reading over: %+v", daily)
+					}
+				} else if daily.ReconciliationInputID == nil || *daily.ReconciliationInputID != paired || !daily.TotalCashRead || *daily.TotalCash != 8530.5 {
+					t.Fatalf("daily lost its pair: %+v", daily)
+				}
+				if name == "refused_after_complete" && r.book.latestSnapshotID != steps[2].in.ID {
+					t.Fatalf("latest %q", r.book.latestSnapshotID)
+				}
+				if name == "refused_after_complete" {
+					// The stated daily basis reads the completed pair's cash,
+					// so the refused latest snapshot's missing pair would be
+					// hidden: the writer stops (ADR 0030 §2).
+					res := StateResult{Opening: r.rec.Entries()[0].Envelope, Input: steps[2].in, Err: errors.New("refused")}
+					if err := r.book.write(res, boostStateFrame{}, &event.AccountStatePayload{}); err == nil || !strings.Contains(err.Error(), "missing pair") {
+						t.Fatalf("write after a completed pair = %v", err)
+					}
+				}
+			})
+		}
+	}
+	t.Run("no_cash_reader", func(t *testing.T) {
+		// This build has no reconciliation cash policy, so a reading fails closed.
+		_, r := startBook(t, true)
+		in := event.Envelope{ID: "a:" + event.ReconciliationEventType, Type: event.ReconciliationEventType, Sequence: 3}
+		if err := r.book.observe(StateResult{Input: in}); err == nil || !strings.Contains(err.Error(), "cannot read Boost reconciliation cash") {
+			t.Fatalf("read cash without a policy: %v", err)
+		}
+	})
+	t.Run("unexpected_evidence", func(t *testing.T) {
+		_, r := startBook(t, true)
+		r.book.cash = func(in event.Envelope) (float64, error) { return 0, errors.New("unexpected cash evidence " + in.ID) }
+		in := event.Envelope{ID: "a:" + event.ReconciliationEventType, Type: event.ReconciliationEventType, Sequence: 3}
+		if err := r.book.observe(StateResult{Input: in}); err == nil || !strings.Contains(err.Error(), "unexpected cash evidence") {
+			t.Fatalf("accepted unexpected evidence: %v", err)
+		}
+	})
+	t.Run("pair_of", func(t *testing.T) {
+		if id, ok := boostPairOf("a:account.snapshot"); !ok || id != "a:account.reconciliation" {
+			t.Fatal(id)
+		}
+		if _, ok := boostPairOf("plain"); ok {
+			t.Fatal("paired a suffix-less ID")
+		}
+	})
+}

@@ -28,7 +28,10 @@ type AccountStateWriter interface {
 // missingAccountState checks an opted-in handler's state and marks before
 // append (ADR 0030 §§1, 3). Pass the input followed by the decisions that
 // survived stamping, the validated Apply error, the stamp error and the
-// processing failures in the Apply error. The input and Apply error
+// processing failures in the Apply error. text is the Apply error's
+// message as inspection formatted it, the text the recorder records, so
+// no mark is checked against a later call of Error (ADR 0027 §6,
+// docs/manual/engine.md, "Apply error inspection"). The input and Apply error
 // determine the required outcome. A fatal group on a marked input must end
 // in its only mark and contain no account state. The opening configuration
 // and processing failures on unmarked inputs must contain neither a mark
@@ -44,7 +47,8 @@ type AccountStateWriter interface {
 // mark on an ordinary refusal (ADR 0030 §§2–3).
 // A completed group must have exactly one state, last. Only an ordinary
 // refusal may carry a mark, exactly once before that state (ADR 0030 §§1, 3).
-func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, failures []*event.ProcessingFailedError) error {
+func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, failures []*event.ProcessingFailedError, walk *errorWalk) error {
+	text := walk.text
 	in := group[0].Envelope
 	if !r.writesAccountState {
 		return nil
@@ -63,7 +67,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, 
 		if len(failures) > 0 {
 			failed = failures[0]
 		}
-		return checkFatalGroup(group, failed, applyErr, stampErr)
+		return checkFatalGroup(group, failed, walk, stampErr)
 	}
 	// A trailing state locates the ordinary refusal mark even when a
 	// later stamp failure prevents that state from being final (ADR 0030 §§1, 3).
@@ -75,7 +79,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, 
 	var problems []error
 	ordinaryRefusal := applyErr != nil && event.RecordsRefusal(in.Type)
 	if ordinaryRefusal &&
-		(last == 0 || !ordinaryRefusalMark(in, group[last].Envelope, applyErr, hasState)) {
+		(last == 0 || !ordinaryRefusalMark(in, group[last].Envelope, text, hasState)) {
 		problems = append(problems, fmt.Errorf("journal: event %s at input %d has no valid %s mark. An ordinary refusal needs its own version 1 mark "+
 			"immediately before the final state, with the exact error text from Apply as its reason",
 			in.ID, in.Sequence, event.InputRefusedEventType))
@@ -361,6 +365,35 @@ type errorWalk struct {
 	// ADR 0030 §3, docs/manual/engine.md, "Apply error inspection").
 	met         bool
 	diagnostics []inspectionDiagnostic
+	// text is the inspected error's own message, formatted once by the
+	// walk, so a refusal is recorded without calling Error again (ADR
+	// 0027 §6, docs/manual/engine.md, "Apply error inspection").
+	text string
+	// formatted holds each node's message as the walk formatted it, so a
+	// fatal mark is checked against that text and no method of the
+	// handler's error runs after inspection (ADR 0027 §6, ADR 0030 §3).
+	formatted []formattedNode
+}
+
+type formattedNode struct {
+	node error
+	text string
+}
+
+// formattedText is node's message as the walk formatted it. A node the
+// walk never formatted, or formatted differently at two occurrences,
+// proves no text (ADR 0030 §3).
+func (walk *errorWalk) formattedText(node error) (text string, ok bool) {
+	for _, f := range walk.formatted {
+		if !sameError(f.node, node) {
+			continue
+		}
+		if ok && f.text != text {
+			return "", false
+		}
+		text, ok = f.text, true
+	}
+	return text, ok
 }
 
 // A diagnostic belongs to the error that failed inspection. A size
@@ -396,7 +429,7 @@ func (walk *errorWalk) inspectApplyError(in event.Envelope, err error) (safe err
 func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCommit bool) (safe error, failures []*event.ProcessingFailedError, invalid error) {
 	prior := len(walk.diagnostics)
 	walk.budget = maxApplyErrorNodes + walk.allowance
-	walk.exhausted, walk.occurrences, walk.stop = false, 0, false
+	walk.exhausted, walk.occurrences, walk.stop, walk.text = false, 0, false, ""
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && sameError(node, walk.target) {
 			walk.occurrences++
@@ -545,10 +578,15 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if hasAs {
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
-		if as.As(&divergence) && divergence != nil {
-			walk.stop = true
+		// A match that leaves the target nil names no journal error, so
+		// whether the handler reported a stop is unknown (ADR 0027 §6).
+		matchedDivergence := as.As(&divergence)
+		matchedDurability := as.As(&durability)
+		if matchedDivergence && divergence == nil || matchedDurability && durability == nil {
+			walk.met = true
+			return nil, nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error matches a journal error but supplies none", node))
 		}
-		if as.As(&durability) && durability != nil {
+		if matchedDivergence || matchedDurability {
 			walk.stop = true
 		}
 		var failed *event.ProcessingFailedError
@@ -572,7 +610,11 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			}
 		}
 	}
-	_ = node.Error()
+	text := node.Error()
+	walk.formatted = append(walk.formatted, formattedNode{node, text})
+	if len(path) == 1 {
+		walk.text = text
+	}
 	// Inspect every occurrence, but keep only the first recorder failure
 	// and rebuild wrappers that also carried another copy (ADR 0027 §6).
 	if walk.occurrences > 1 && sameError(node, walk.target) {
@@ -627,19 +669,33 @@ func (walk *errorWalk) unwrapNode(node error) (next []error, err error) {
 // checkFatalGroup requires the final mark's ID, version and reason to
 // match the input and its outcome (ADR 0030 §3). No earlier mark or
 // account state is allowed. If failed is nil, the plain stopping refusal
-// takes its reason from the Apply error. Otherwise pass the first validated
-// failure for its refusal text or, for a counted input, its underlying cause.
+// takes its reason from walk.text, the Apply error as inspection formatted
+// it. Otherwise pass the first validated failure for its refusal text or,
+// for a counted input, its underlying cause, as the walk formatted it: no
+// method of the handler's error is called here, and a node the walk did not
+// format once consistently proves no mark (ADR 0027 §6, ADR 0030 §3).
 // Pass the marked input first and preserve any stamp error. A stamped
 // prefix alone can never satisfy the check.
-func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyErr, stampErr error) error {
+func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, walk *errorWalk, stampErr error) error {
 	in := group[0].Envelope
 	id, version := "input-refused:"+in.ID, event.InputRefusedSchemaVersion
-	reason := applyErr
+	reason, formatted := walk.text, walk.text != ""
 	if failed != nil {
-		reason = failed
+		var cause error = failed
 		if !failed.Refused {
 			id, version = "input-processing-failed:"+in.ID, event.InputProcessingFailedVersion
-			reason = failed.Err
+			cause = failed.Err
+		}
+		reason, formatted = walk.formattedText(cause)
+		// The failure's own message must be the one its cause's inspected
+		// text gives, so a cause that formats differently inside it, or
+		// whose panic fmt printed there, proves no mark (ADR 0030 §3).
+		causeText, causeOK := walk.formattedText(failed.Err)
+		failedText, failedOK := walk.formattedText(failed)
+		rebuilt := *failed
+		rebuilt.Err = errors.New(causeText)
+		if !causeOK || !failedOK || failedText != rebuilt.Error() {
+			formatted = false
 		}
 	}
 	last := len(group) - 1
@@ -658,7 +714,7 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 	if stampErr == nil && last > 0 && mark.Type == event.InputRefusedEventType && mark.SchemaVersion == version && mark.ID == id {
 		var got string
 		got, validationErr = event.RefusalMarkReason(in, mark)
-		if validationErr == nil && reason != nil && got == reason.Error() {
+		if validationErr == nil && formatted && got == reason {
 			return unexpected
 		}
 	}
@@ -677,7 +733,7 @@ func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, applyEr
 // An ordinary refusal keeps its own version 1 mark and reason (ADR 0030 §3).
 // When state is missing, Apply can also carry the builder failure. Identify
 // the surviving mark without comparing its reason to that combined error.
-func ordinaryRefusalMark(in, mark event.Envelope, applyErr error, hasState bool) bool {
+func ordinaryRefusalMark(in, mark event.Envelope, text string, hasState bool) bool {
 	if mark.Type != event.InputRefusedEventType || mark.SchemaVersion != event.InputRefusedSchemaVersion ||
 		mark.ID != "input-refused:"+in.ID {
 		return false
@@ -686,5 +742,5 @@ func ordinaryRefusalMark(in, mark event.Envelope, applyErr error, hasState bool)
 		return true
 	}
 	reason, err := event.RefusalMarkReason(in, mark)
-	return err == nil && reason == applyErr.Error()
+	return err == nil && reason == text
 }

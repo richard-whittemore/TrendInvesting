@@ -555,7 +555,13 @@ the key while the bytes state another, so nothing in it is trusted.
   the same exchange. If the input was instead committed with an error of
   its own (a refusal committed with it, or its deadline passed after it was
   recorded), that error states the sequence the input was recorded at and
-  never says it was not recorded.
+  never says it was not recorded. One committed with incomplete decisions
+  says `was recorded at sequence N with incomplete decisions`, as it does
+  without the overlap, and the service journal names the stop first. Stop
+  the adapter, investigate the incomplete group and keep the files, the
+  service output and the adapter's pending input as evidence. Follow
+  [the stop sentence](restart.md#the-stop-sentence) before any restart: it
+  overrides the rows that point to a fresh run or a resume.
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).
@@ -1192,11 +1198,88 @@ checks that the mark comes from `target-weight` and matches the input's
 event time, recording time, configuration hash and full strategy version.
 A mismatch stops the recorder before commit.
 
+**The book section.** After an accepted starting book, a later Boost
+account snapshot at version 4 that Boost accepts commits a state whose
+`book` replaces two entries, `daily` and `gate`, both stated from that
+snapshot's own input: its ID as source and snapshot, its input number,
+its `as_of` as the cutoff, its currency, and its whole-share holdings
+with their quantity scale. The `gate` entry states the snapshot's total
+cash exactly as the input wrote it, so 8530.004 stays 8530.004, and
+leaves settled cash null. Before stating it, the builder reads back the
+risk gate's book and checks it against the input: the anchor ID, cutoff,
+currency, holdings, quantity scale and the cents the figure rounds to.
+Any difference stops the recorder before commit, and so does IBKR's
+unset marker, which leaves the gate's cash unreadable. The builder also
+stops before commit, recording nothing, for an accepted snapshot whose
+evidence it could not state exactly: a source other than this run's
+adapter (recorded inputs skip the socket's check, so the builder repeats
+it), text the decoder would rewrite (invalid UTF-8 or a lone surrogate
+escape), a missing or null `positions` member (an explicit empty list
+is a valid cash-only book), an `as_of` or `total_cash` member missing
+under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
+an `as_of` with a nonzero fraction of a second, written with `.` or `,`
+(the decoder truncates a fraction finer than a nanosecond, so
+`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
+the figure written (an underflow such as `1e-400`, a subnormal, or a
+decimal a 64-bit float rounds). Explicit zero and fractional cents stay
+valid. The `daily` entry
+has the same source with its reconciliation input ID null and its cash
+unread, because the snapshot's paired reconciliation is not yet stated.
+The cumulative entry is not restated. A newer accepted snapshot replaces
+both entries and never carries an older reading over. Every other later
+input leaves `book` empty.
+
+A snapshot Boost refuses, for another account, an unread version, an
+invalid or undecodable payload, a cutoff no later than the last, or a
+change between cash and no cash, commits a state with an empty `book`,
+in a dry run, right after the owner's starting book, or after an
+accepted snapshot whose daily cash is unread. The builder never decodes
+it. After the starting book the owner's books stay in force, and restart
+still finds the refused snapshot's pair missing from that input itself.
+Only a stated `daily` entry that reads an accepted snapshot's paired
+cash would hide that missing pair, so a refused snapshot then stops the
+recorder before commit instead. It
+remembers only that this is now the latest snapshot, as restart does
+when it looks for the paired cash reading (see
+[restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
+last accepted snapshot stay in force, and a later accepted snapshot is
+stated as above. An input of another type under the latest snapshot's
+paired `account.reconciliation` ID stops the recorder before commit.
+This memory lives only in the run. Replay and resume rebuild it from the
+committed inputs, and a resumed run commits the next snapshot byte for
+byte as the uninterrupted one does.
+
+In direct tests, the Boost book writer stops a reconciliation that would
+change the cumulative basis or pending cash until slice 1b-6b. When the
+gate compares holdings and the result is matched without comparing cash,
+the writer can complete just the `daily` pair. It stops instead on an
+explained result without cash, which may depend on fills or other
+explanations whose window it cannot state yet, and when a newer refused
+snapshot is the latest. Restart reports that snapshot's pair missing even
+when its reconciliation has arrived, so the writer stops whatever order the
+inputs arrive in. In this composition no reconciliation the
+engine applies reaches the writer or commits an account state. A
+reconciliation the handler refuses stops the run and still commits its
+input and refusal mark, with no account state, as the refusal marks
+later in this section describe.
+
+Without an accepted starting book, or for a version 3 snapshot, the
+builder stops before commit with "cannot state the Boost cumulative basis
+for snapshot …: its reconciliation boundary is not built". A dry run with
+an accepted starting book can commit a version 4 snapshot. A snapshot whose
+holdings check degrades or halts the account stops earlier, as any
+incident does, after the result and engine state are stamped; replay
+ends at the previous snapshot. One gap remains: the gate keeps only
+cents, so a wrongly composed writer that handed the strategy a different
+figure rounding to the same cent would still publish the writer's figure.
+Tests pin that behaviour. The planned check that the writer's handler is
+the one its builder is bound to closes it (ADR 0030 §1).
+
 The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, a clearance or any order history.
 Other examples include a session that emits a target, a recovered
 decision, a session calendar, a cost, a Flex status update and a corporate
-action. An engaged switch, a snapshot, a margin reading or an incident
+action. An engaged switch, a snapshot it cannot state, a margin reading or an incident
 still in force also stops the builder. It refuses later inputs with the
 wrong configuration hash or full strategy version, and unmarked inputs
 with repeated or non-ASCII keys at any depth. Only the previously committed
@@ -1752,9 +1835,59 @@ in the recorder's Apply, the outer handler's error and the writer's
 cause alike. The recorder refuses such an input before committing its
 group.
 
-None of these failures releases decisions. The group stays out of the
-durable log unless a decision also fails to stamp and the recorder runs
-without account-state checks. In that case the plain durable recorder
+On resume the recorder holds a group that matches the source until the
+outer handler's error has passed inspection, and only then writes it to
+the new log. The recorder formats the handler's refusal once, while
+inspecting it in Apply, records that text, and never formats the
+handler's error after the write. A recorder with account-state checks
+compares a refusal's mark with that same text. It compares a processing
+failure's mark with the text the failure and its cause gave when first
+inspected, and the failure's text must be the one its cause's text gives.
+No method of the handler's error runs during that check, so an error whose
+text changes or that panics on a later call neither validates other text
+nor panics through Apply: the mark fails its check instead. Apply
+returns none of the group's decisions on resume. A live refusal with
+empty text is refused too, with nothing released or written. Resume
+stops for a person, with nothing of the group written, flushed or
+committed, when the outer error cannot be inspected or reports a
+durability failure or divergence the recorder did not, including
+through a custom `As` method that matches a journal error but supplies
+none, or when the inner handler reported a durability failure or
+divergence. It also stops when the outer error does not carry exactly the
+processing failures the inner error did, in the same order and with the
+same fields (input, type, refused or counted, and cause) and the same
+text for each failure and its cause as when they were inspected, so it
+neither hides, replaces, reorders, repeats, changes nor adds one, even
+through a cause whose message changes in place. It stops, too, when
+either inspection could not read one text for a failure that has a
+cause, as when the error carries the same failure twice and its cause
+reads differently each time: two texts that were never read consistently
+prove nothing, so they never match. It stops when the outer handler refuses an input the inner
+Apply accepted. It stops when the outer error's text is not the refusal
+as inspected, either alone or after a wrapper's `: ` prefix, or when it
+holds fmt's `(PANIC=` diagnostic, as happens when a wrapper such as the
+replay engine's formats a refusal whose method panics there. It also
+stops when inspecting the outer error applies an input, when the handler
+applies the input a second time or from inside its own Apply, or when
+either the inner or the outer refusal's text is empty, which would read as
+a success. An error whose method passes once and panics on a later call
+stops resume the same way. A failed write or flush after that keeps only
+the log's own message.
+
+An Apply made while the group is being written or flushed is refused,
+releases nothing and stops resume, but the group it interrupts is already
+being appended. If that flush succeeds, the group is durable and indexed
+as committed, and the restart that follows reads it. If the flush fails,
+the group is not indexed and its durability is unknown: the bytes
+appended before the flush may survive, so recovering that log may still
+find the complete group (ADR 0027 §4). That recovers the copied bytes
+only: the new log is still an abandoned resume attempt, not the run a
+restart resumes (ADR 0027, amendment of 2026-10-17 on abandoned resume
+attempts).
+
+None of these failures releases decisions. Apart from that write or
+flush case, the group stays out of the durable log unless a decision also
+fails to stamp and the recorder runs without account-state checks. In that case the plain durable recorder
 commits the input and the valid decisions before the bad stamp as
 evidence only (ADR 0027). That commit does not permit a resume.
 

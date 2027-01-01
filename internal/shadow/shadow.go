@@ -239,10 +239,10 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 		}
 		if applyErr != nil || committed.Refusal != "" {
 			run.Refusals++
+			// The recorder commits no refusal without text, so the committed
+			// text is the reason; an empty one never matches production's
+			// (docs/manual/engine.md, "Apply error inspection").
 			reason := committed.Refusal
-			if reason == "" && applyErr != nil {
-				reason = applyErr.Error()
-			}
 			evidenced := refusalEvidenced(committed, marks, g.start, reason, g.entries)
 			if input.Type == event.SessionClosedEventType {
 				run.RefusedCloses = append(run.RefusedCloses, session)

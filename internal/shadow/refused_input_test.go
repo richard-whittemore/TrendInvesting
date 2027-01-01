@@ -124,19 +124,24 @@ func TestARefusalThatDecidedNothingFailsWhatEverIsDeclared(t *testing.T) {
 	}
 }
 
+// The engine's recorder records no refusal without text, so the input is
+// not recorded and the replay stops there (docs/manual/shadow-replay.md,
+// "Reading the result"; docs/manual/engine.md, "Apply error inspection").
 func TestAnInputRefusedWithAnEmptyReasonFails(t *testing.T) {
 	for _, in := range []event.Envelope{markInput(t), fillInput(t)} {
 		t.Run(in.Type, func(t *testing.T) {
 			d := envelope(t, "decision", event.TargetsDecidedEventType, in.EventTime, 0, struct{}{})
-			log := replayRefusal(t, in, []event.Envelope{d}, nil, "")
-			if got := log.Run.UnmatchedRefusedInputs; len(got) != 1 || !strings.Contains(got[0].Detail, "apply event "+in.ID) {
-				t.Errorf("want the application error for an empty refusal, got %+v", got)
+			inputs := sessionInputs(t)
+			inputs[1] = in
+			recovery := recorded(t, inputOutcome{id: in.ID, decisions: []event.Envelope{d}}, inputs)
+			run, err := Replay(t.Context(), recovery, inputOutcome{in.ID, []event.Envelope{d}, errors.New("")}, testVersion)
+			if err != nil || run.Refusals != 0 || run.Stopped == "" || len(run.UnmatchedRefusedInputs) != 0 ||
+				!slices.Equal(run.Sessions, []string{"2026-01-05"}) || len(run.Differences) != 1 ||
+				run.Differences[0].Kind != KindNotRecorded || run.Differences[0].Record != 2 ||
+				!strings.Contains(run.Differences[0].Detail, "refused without a reason") {
+				t.Fatalf("want the input not recorded and the replay stopped there, got %+v, %v", run, err)
 			}
-			report := refusalReport(t, false, log)
-			if len(log.Run.Differences) != 1 || log.Run.Differences[0].Kind != KindMissing ||
-				strings.Contains(log.Run.Differences[0].Detail, "refused") || !strings.Contains(report, `record 2 ("`+in.Type+`" "`+in.ID+`"): "apply event `) {
-				t.Fatalf("want a separate refusal and a missing decision with no refusal suffix:\n%s", report)
-			}
+			refusalReport(t, false, LogReport{Name: "test.log", Strategy: "boost", Account: "joint", RecordedStrategy: "boost", RecordedRules: "1.0.0", Run: run})
 		})
 	}
 }
