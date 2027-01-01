@@ -602,10 +602,18 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     every reconciliation the engine has committed to match, no
     Degraded or Halted record before restarting the timers: a reconnect
     during the warm-up reconciles again (step 12). A failed check ends the
-    block. It does not stop the adapter or the Gateway healer. If the
-    start or any check after it fails, stop here. Don't start anything
-    else and leave the timers stopped. Keep every file and bring it to a
-    person. A person checks that the adapter and its Gateway healer
+    block. If the start itself fails, or any check after it fails, or you
+    press Ctrl-C during the wait, the block runs `sudo systemctl stop
+    ti-adapter-boost` and `sudo systemctl reset-failed ti-adapter-boost`
+    once each, reads the adapter's `ActiveState` once and prints one
+    `STOP: the paper start failed` line with the exit code of each and the
+    state (or `unreadable`). It keeps the failure's exit code (130 for
+    Ctrl-C). It does not stop the Gateway healer and does not say the
+    adapter is stopped: the adapter may still be running, or its healer
+    may start it again. After that line, or any other `STOP`, stop here.
+    Don't start anything else and leave the timers stopped. Keep every
+    file and bring it to a person. A person checks that the adapter and
+    its Gateway healer
     (`ti-gateway-heal@ti-adapter-boost.service.service`) are both stopped
     before anyone leaves ([the server chapter](../manual/server.md)).
 
@@ -636,17 +644,46 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
         sys.exit("STOP: Flex lists a trade at or after the close. Reconcile before proceeding.")
     print("Flex proof covers", day, "through", midnight)
     PY
+    stop_adapter() {
+      trap '' INT PIPE
+      trap - EXIT
+      set +e
+      status=$1
+      test "$status" != 0 || status=1
+      sudo systemctl stop ti-adapter-boost
+      stop_exit=$?
+      sudo systemctl reset-failed ti-adapter-boost
+      reset_exit=$?
+      state=$(systemctl show -p ActiveState --value ti-adapter-boost)
+      read_exit=$?
+      case "$read_exit $state" in
+        "0 active" | "0 inactive" | "0 failed" | "0 activating" | "0 deactivating" | "0 reloading")
+          state="ActiveState=$state" ;;
+        *) state="ActiveState unreadable" ;;
+      esac
+      echo "STOP: the paper start failed (exit $status). stop exit $stop_exit, reset-failed exit $reset_exit, $state (exit $read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person." >&2
+      exit "$status"
+    }
+    trap '' PIPE
+    trap 'stop_adapter "$?"' EXIT
+    trap 'stop_adapter 130' INT
     sudo systemctl start ti-adapter-boost
     invocation=$(systemctl show -p InvocationID --value ti-adapter-boost)
+    test -n "$invocation" || {
+      { echo "STOP: the adapter has no invocation." >&2 || true; }
+      exit 1
+    }
     close="input=marketdata:session-closed:$settled type=market.session.closed answered with"
+    seen=
     for _ in $(seq 60); do
-      seen=$(sudo journalctl _SYSTEMD_INVOCATION_ID="${invocation:?no adapter invocation}" --no-pager -o cat)
+      systemctl is-active --quiet ti-adapter-boost || exit
+      seen=$(sudo journalctl _SYSTEMD_INVOCATION_ID="$invocation" --no-pager -o cat)
       if grep -Fq "$close" <<<"$seen"; then break; fi
       sleep 5
     done
     systemctl is-active ti-adapter-boost
     grep -Fq "$close" <<<"$seen" || {
-      echo "STOP: no $settled close. Check sudo journalctl -u ti-adapter-boost -n 30 and ti-flex@boost midnight coverage." >&2
+      { echo "STOP: no $settled close. Check sudo journalctl -u ti-adapter-boost -n 30 and ti-flex@boost midnight coverage." >&2 || true; }
       exit 1
     }
     grep -E 'adapter starting|connecting host|link connected|account values ended|reconciled|stopped|refused' <<<"$seen"
@@ -673,6 +710,7 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
         sys.exit("STOP: the engine recorded Degraded or Halted. Follow its incident before going on.")
     print("risk.reconciliation.result classification=matched action=continue")
     PY
+    trap - EXIT INT
     )
     ```
 

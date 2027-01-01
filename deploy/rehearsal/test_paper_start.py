@@ -2,10 +2,13 @@
 import hashlib
 import importlib.util
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from datetime import date, timezone
 from pathlib import Path
@@ -30,6 +33,21 @@ def deliver(engine, kind, payload, ident=None, at="2026-10-26T20:00:00Z", source
                  payload=payload, payload_hash=hashlib.sha256(raw.encode()).hexdigest())
     engine.decide(event)
     return event
+
+
+START = "start ti-adapter-boost"
+INVOCATION = "show -p InvocationID --value ti-adapter-boost"
+POLL = "is-active --quiet ti-adapter-boost"
+FINAL = "is-active ti-adapter-boost"
+CLEANUP = ["stop ti-adapter-boost", "reset-failed ti-adapter-boost", "show -p ActiveState --value ti-adapter-boost"]
+HEALER_LINE = (" The adapter may still be running or may be started again by its Gateway healer"
+               " (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person.")
+
+
+def trap_line(status, stop=0, reset=0, state="ActiveState=inactive", read=0):
+    """The one line step 10's failure trap writes to stderr (first-paper-order.md step 10)."""
+    return (f"STOP: the paper start failed (exit {status}). stop exit {stop}, reset-failed exit {reset}, "
+            f"{state} (exit {read}).{HEALER_LINE}")
 
 
 class PaperStartTest(unittest.TestCase):
@@ -157,23 +175,68 @@ class PastedBlocks(unittest.TestCase):
             code = code.replace(server, str(here))
         return code.replace("today=$(TZ=America/New_York date +%F)", "today=2026-10-27")
 
-    def paste(self, *blocks):
-        # systemctl records each call and whether the adapter is active.
-        # journalctl prints journal.txt as the adapter's journal.
+    def script(self, *blocks):
+        # systemctl records each call and keeps the adapter's ActiveState in adapter.state. A file
+        # flag.<name> changes one answer: start-exits (start returns 5), start-fails (the unit is
+        # failed at once), invocation-empty, stop-fails, stop-blocks (stop waits for a release
+        # file), reset-fails, stays-active, stays-failed, and show-fails, show-empty,
+        # show-unknown, show-two-lines, show-active-exit-1 for the ActiveState read, whose odd
+        # answers carry SECRET-STATE. journalctl prints journal.txt as the adapter's journal.
+        # The call logs and the state use an external printf and a read without a fork: after a failed
+        # write to a broken stderr, Bash 3.2 keeps the unwritten text and flushes it with its next write,
+        # in a forked subshell too.
+        # sleep does nothing unless sleep.seconds holds a wait: then one foreground child records
+        # the block subshell's PID (its parent) and its own PID, and sleeps. flag.sleep-unset makes
+        # sleep expand an unset variable inside the armed block.
         stubs = f"""
         root={self.root}
+        stub_flag() {{ test -e "$root/flag.$1"; }}
+        stub_set() {{ env printf '%s\\n' "$1" >"$root/adapter.state"; }}
         systemctl() {{
-          echo "$*" >>"$root/systemctl.calls"
+          local now
+          env printf '%s\\n' "$*" >>"$root/systemctl.calls"
+          now=inactive
+          if test -e "$root/adapter.state"; then read -r now <"$root/adapter.state"; fi
           case "$*" in
-            "start ti-adapter-boost") touch "$root/adapter.active" ;;
-            "stop ti-adapter-boost") rm -f "$root/adapter.active" ;;
-            "show -p InvocationID --value ti-adapter-boost") echo invocation ;;
+            "start ti-adapter-boost")
+              if stub_flag start-exits; then return 5; fi
+              if stub_flag start-fails; then stub_set failed
+              else stub_set active; fi ;;
+            "stop ti-adapter-boost")
+              if stub_flag stop-blocks; then
+                : >"$root/stop.waiting"
+                while ! test -e "$root/release"; do command sleep 0.05; done
+              fi
+              if stub_flag stop-fails; then return 1; fi
+              if stub_flag stays-failed; then stub_set failed
+              elif ! stub_flag stays-active && test "$now" = active; then stub_set inactive; fi ;;
+            "reset-failed ti-adapter-boost")
+              if stub_flag reset-fails; then return 1; fi
+              if test "$now" = failed && ! stub_flag stays-failed; then stub_set inactive; fi ;;
+            "show -p InvocationID --value ti-adapter-boost")
+              if stub_flag invocation-empty; then echo; else echo invocation; fi ;;
+            "show -p ActiveState --value ti-adapter-boost")
+              if stub_flag show-fails; then echo SECRET-STATE; return 1; fi
+              if stub_flag show-empty; then return 0; fi
+              if stub_flag show-unknown; then echo SECRET-STATE; return 0; fi
+              if stub_flag show-two-lines; then printf 'inactive\\nSECRET-STATE\\n'; return 0; fi
+              if stub_flag show-active-exit-1; then echo active; return 1; fi
+              echo "$now" ;;
+            "is-active --quiet ti-adapter-boost")
+              test "$now" = active || return 3 ;;
             "is-active"*ti-adapter-boost)
-              if test -e "$root/adapter.active"; then echo active; else echo inactive; return 3; fi ;;
+              echo "$now"; test "$now" = active || return 3 ;;
           esac
         }}
-        journalctl() {{ cat "$root/journal.txt" 2>/dev/null || true; }}
-        sleep() {{ :; }}
+        journalctl() {{ env printf '%s\\n' "$*" >>"$root/journalctl.calls"; cat "$root/journal.txt" 2>/dev/null || true; }}
+        sleep() {{
+          if stub_flag sleep-unset; then : "$ti_unset_probe"; fi
+          if test -e "$root/sleep.seconds"; then
+            sh -c 'echo "$PPID" >"$1/block.pid.tmp"; echo "$$" >"$1/child.pid.tmp"
+              mv "$1/child.pid.tmp" "$1/child.pid"; mv "$1/block.pid.tmp" "$1/block.pid"; exec sleep "$2"' \\
+              sh "$root" "$(cat "$root/sleep.seconds")"
+          fi
+        }}
         sudo() {{
           case "$1" in
             systemctl) "$@" ;;
@@ -185,7 +248,10 @@ class PastedBlocks(unittest.TestCase):
         }}
         engine_account() {{ echo DUX1234567; }}
         """
-        return subprocess.run(["bash", "-c", "\n".join((stubs, *blocks))], text=True,
+        return "\n".join((stubs, *blocks))
+
+    def paste(self, *blocks, prefix=""):
+        return subprocess.run(["bash", "-c", prefix + self.script(*blocks)], text=True,
                               capture_output=True, timeout=60)
 
     def dry_run(self, mark=True, mode="dry-run"):
@@ -315,7 +381,9 @@ class AdapterBlockTest(PastedBlocks):
         result = self.start()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("classification=matched action=continue", result.stdout)
-        self.assertTrue((self.root / "adapter.active").exists())
+        self.assertEqual(self.state(), "active")
+        self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, FINAL])
+        self.assertNotIn("STOP", result.stderr)
 
     def test_proof_that_does_not_cover_the_session_through_midnight_leaves_the_adapter_stopped(self):
         for name, proof in (("ends before today's midnight", dict(to_date="20261026", fetched="2026-10-26T09:30:00Z")),
@@ -326,7 +394,180 @@ class AdapterBlockTest(PastedBlocks):
                 result = self.start()
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertIn("STOP: check ti-flex@boost and the Flex Trade Confirmation query for", result.stderr)
-                self.assertNotIn("start ti-adapter-boost", self.calls())
+                self.assertEqual(self.calls(), "")
+
+    def state(self):
+        path = self.root / "adapter.state"
+        return path.read_text().strip() if path.exists() else "inactive"
+
+    def fresh(self, *flags, journal=None):
+        """Forget the last subtest's stub state, then set these flags and this journal."""
+        for name in ("systemctl.calls", "journalctl.calls", "adapter.state", "journal.txt", "sleep.seconds",
+                     "block.pid", "child.pid", "stop.waiting", "release"):
+            (self.root / name).unlink(missing_ok=True)
+        for old in self.root.glob("flag.*"):
+            old.unlink()
+        for flag in flags:
+            (self.root / f"flag.{flag}").touch()
+        if journal is not None:
+            (self.root / "journal.txt").write_text(journal)
+
+    def assert_trapped(self, result, status, calls, state="inactive", line=None):
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertEqual(self.calls().splitlines(), calls)
+        self.assertEqual(self.state(), state)
+        self.assertEqual(result.stderr.splitlines()[-1], line or trap_line(status))
+        self.assertEqual(result.stderr.count("STOP: the paper start failed"), 1)
+        self.assertNotIn("classification=matched action=continue", result.stdout)
+
+    def test_failed_readiness_stops_the_adapter(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        broke = [START, INVOCATION, POLL, FINAL, *CLEANUP]
+        cases = {"no close within the wait": ("ibkr adapter starting mode=paper\n", (),
+                                               [START, INVOCATION, *[POLL] * 60, FINAL, *CLEANUP]),
+                 "no queued stream": (stream, (), broke),
+                 "invocation-empty": (self.READY, ("invocation-empty",), [START, INVOCATION, *CLEANUP]),
+                 "unset variable in the wait": ("ibkr adapter starting mode=paper\n", ("sleep-unset",),
+                                                [START, INVOCATION, POLL, *CLEANUP])}
+        for name, (journal, flags, calls) in cases.items():
+            with self.subTest(name=name):
+                self.fresh(*flags, journal=journal)
+                self.assert_trapped(self.start(), 1, calls)
+                if name == "invocation-empty":
+                    self.assertFalse((self.root / "journalctl.calls").exists())
+        with self.subTest(name="final check prints STOP"):
+            self.paper(("unmatched", "degrade"))
+            self.fresh(journal=self.READY)
+            result = self.start()
+            self.assert_trapped(result, 1, broke)
+            self.assertIn("STOP: a committed reconciliation did not match", result.stderr)
+
+    def test_start_that_fails_keeps_its_status(self):
+        for flag, status, calls in (("start-exits", 5, [START, *CLEANUP]),
+                                    ("start-fails", 3, [START, INVOCATION, POLL, *CLEANUP])):
+            with self.subTest(flag=flag):
+                self.fresh(flag, journal=self.READY)
+                self.assert_trapped(self.start(), status, calls)
+
+    def test_cleanup_reports_only_facts(self):
+        calls = [START, INVOCATION, POLL, FINAL, *CLEANUP]
+        unreadable = "ActiveState unreadable"
+        cases = {"stop-fails": ("active", dict(stop=1, state="ActiveState=active")),
+                 "reset-fails": ("inactive", dict(reset=1)),
+                 "stop-fails reset-fails": ("active", dict(stop=1, reset=1, state="ActiveState=active")),
+                 "show-fails": ("inactive", dict(state=unreadable, read=1)),
+                 "show-empty": ("inactive", dict(state=unreadable)),
+                 "show-unknown": ("inactive", dict(state=unreadable)),
+                 "show-two-lines": ("inactive", dict(state=unreadable)),
+                 "show-active-exit-1": ("inactive", dict(state=unreadable, read=1)),
+                 "stays-active": ("active", dict(state="ActiveState=active")),
+                 "stays-failed": ("failed", dict(state="ActiveState=failed"))}
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        for flags, (state, facts) in cases.items():
+            with self.subTest(flags=flags):
+                self.fresh(*flags.split(), journal=stream)
+                result = self.start()
+                self.assert_trapped(result, 1, calls, state, trap_line(1, **facts))
+                for stream_text in (result.stdout, result.stderr):
+                    self.assertNotIn("SECRET-STATE", stream_text)
+                for word in ("stopped", "cleared"):
+                    self.assertNotIn(word, result.stderr.splitlines()[-1])
+
+    def test_cleanup_runs_when_stderr_has_no_reader(self):
+        self.paper()
+        waited = [START, INVOCATION, *[POLL] * 60, FINAL, *CLEANUP]
+        cases = {"no close": ((), 1, waited, "inactive"),
+                 "start-fails": (("start-fails",), 3, [START, INVOCATION, POLL, *CLEANUP], "inactive"),
+                 "stop-fails": (("stop-fails",), 1, waited, "active"),
+                 "start-exits": (("start-exits",), 5, [START, *CLEANUP], "inactive")}
+        for stderr in ("pipe without a reader", "closed descriptor"):
+            for name, (flags, status, calls, state) in cases.items():
+                with self.subTest(stderr=stderr, name=name):
+                    self.fresh(*flags, journal="ibkr adapter starting mode=paper\n")
+                    script = self.script("settled=2026-10-26; next=paper", self.block("adapter"))
+                    if stderr == "closed descriptor":
+                        result = subprocess.run(["bash", "-c", "exec 2>&-\n" + script], text=True,
+                                                stdout=subprocess.PIPE, timeout=60)
+                    else:
+                        read, write = os.pipe()
+                        os.close(read)
+                        try:
+                            result = subprocess.run(["bash", "-c", script], text=True, stdout=subprocess.PIPE,
+                                                    stderr=write, timeout=60)
+                        finally:
+                            os.close(write)
+                    self.assertEqual(result.returncode, status)
+                    self.assertEqual(self.calls().splitlines(), calls)
+                    self.assertEqual(self.state(), state)
+
+    def wait_for(self, proc, name):
+        path = self.root / name
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if path.exists():
+                return path
+            self.assertIsNone(proc.poll(), f"bash ended before {name} appeared")
+            time.sleep(0.02)
+        self.fail(f"{name} never appeared")
+
+    def interrupt(self, pid, proc):
+        """SIGINT to one recorded process. Never -1, 0, a group, this test or the bash it launched."""
+        self.assertGreater(pid, 1)
+        self.assertNotEqual(pid, os.getpid())
+        self.assertNotEqual(pid, proc.pid)
+        os.kill(pid, signal.SIGINT)
+
+    def test_interrupt_during_wait_stops_the_adapter(self):
+        self.paper()
+        script = self.script("settled=2026-10-26; next=paper", self.block("adapter"))
+        for target in ("block subshell", "stub child", "second interrupt during stop"):
+            with self.subTest(target=target):
+                self.fresh(*(("stop-blocks",) if target.startswith("second") else ()),
+                           journal="ibkr adapter starting mode=paper\n")
+                (self.root / "sleep.seconds").write_text("30" if target == "stub child" else "3")
+                out, err = (open(self.root / name, "w+") for name in ("out.txt", "err.txt"))
+                # SIGINT set back to its default in the child: bash cannot trap a signal ignored on entry.
+                proc = subprocess.Popen(["bash", "-c", script], stdout=out, stderr=err, text=True,
+                                        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                try:
+                    self.wait_for(proc, "block.pid")
+                    block = int((self.root / "block.pid").read_text())
+                    if target == "stub child":
+                        child = int((self.root / "child.pid").read_text())
+                        self.assertNotEqual(child, block)
+                        self.interrupt(child, proc)
+                    else:
+                        self.interrupt(block, proc)
+                    if target.startswith("second"):
+                        self.wait_for(proc, "stop.waiting")
+                        self.interrupt(block, proc)
+                        time.sleep(0.3)
+                        self.assertIsNone(proc.poll(), "a second SIGINT abandoned the cleanup")
+                        (self.root / "release").touch()
+                    status = proc.wait(timeout=30)
+                finally:
+                    try:
+                        proc.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.terminate()
+                        proc.wait(timeout=10)
+                    out.close()
+                    err.close()
+                self.assertEqual(status, 130)
+                self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, *CLEANUP])
+                self.assertEqual(self.state(), "inactive")
+                self.assertEqual((self.root / "err.txt").read_text().splitlines()[-1], trap_line(130))
+
+    def test_unset_variables_make_no_systemctl_call(self):
+        self.paper()
+        for values in ("", "settled=2026-10-26", "next=paper"):
+            with self.subTest(values=values):
+                self.fresh(journal=self.READY)
+                result = self.paste(values, self.block("adapter"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls(), "")
+                self.assertEqual(self.state(), "inactive")
 
     def test_failed_readiness_is_a_stop(self):
         self.paper()
