@@ -549,6 +549,37 @@ PR_BLOBS = ("a" * 40, "b" * 40)
 MERGE_BLOBS = ("d" * 40, "e" * 40)
 
 
+DECLARED_REFERENCE = re.compile(r"docs/[A-Za-z0-9._/-]+\.md(?:#[A-Za-z0-9._-]*)?")
+
+
+def declaration_references(files):
+    """Collect every docs path a recorded shadow-replay declaration cites, without its heading
+    (docs/manual/shadow-replay.md; docs/development.md, "What CI runs")."""
+    found = set()
+
+    def walk(value):
+        if isinstance(value, str):
+            if DECLARED_REFERENCE.fullmatch(value):
+                found.add(value.split("#", 1)[0])
+        elif isinstance(value, dict):
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    for path in files:
+        walk(json.loads(Path(path).read_text()))
+    return found
+
+
+def uncovered_declaration_references(files):
+    """A cited document that could still qualify as docs-only would let an edit to it skip the
+    engine shards that replay the declaration (docs/development.md, "What CI runs")."""
+    import changed_paths
+    return {path for path in declaration_references(files) if changed_paths.documentation(path.encode())}
+
+
 def raw_change(path, status=b"M", old=b"100644", new=b"100644", *, blobs=PR_BLOBS):
     """One git diff --raw --no-abbrev -z record (docs/development.md, "What CI runs")."""
     before = b"0" * 40 if old == b"000000" else blobs[0].encode("ascii")
@@ -655,6 +686,18 @@ exit "$STATUS"
                      b"docs/research/golden-cases-2026-10.md"):
             with self.subTest(path=path):
                 self.check_output("false", raw_change(path))
+
+    def test_every_recorded_shadow_declaration_reference_requires_the_full_set(self):
+        with tempfile.TemporaryDirectory() as folder:
+            adr = Path(folder, "9.9.9.json")
+            adr.write_text(json.dumps({"declarations": [{"reference": "docs/adr/0026-x.md#a-rule"}]}))
+            self.assertEqual(uncovered_declaration_references([adr]), {"docs/adr/0026-x.md"})
+        files = sorted((ROOT / "cmd/engine/testdata/shadow-replay-declared").glob("*.json"))
+        expected = ROOT / "cmd/engine/testdata/shadow-replay/expected.json"
+        files += [expected] if expected.exists() else []
+        self.assertTrue(files)
+        self.assertTrue(declaration_references(files))
+        self.assertEqual(uncovered_declaration_references(files), set())
 
     def test_prose_requires_readable_utf8_without_nul_on_each_existing_side(self):
         binary = (ROOT / "internal/maintenance/testdata/markers/closed-embedded-nul.json").read_bytes()

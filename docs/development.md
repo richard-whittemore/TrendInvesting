@@ -289,7 +289,9 @@ The engine cites `AGENTS.md` and `docs/live-trading/plan.md`. Audits read
 the plan, `CONTEXT.md` and `docs/development.md`. The Boost and Momentum
 golden tests cite `docs/research/golden-cases-2026-10.md`. When adding a
 Go or shadow replay reference to another document outside the covered trees, update
-`scripts/ci-jobs/changed_paths.py` and its tests in the same change.
+`scripts/ci-jobs/changed_paths.py` and its tests in the same change. A CI test
+fails when a committed shadow-replay declaration cites a document that
+could still qualify as docs-only.
 
 Other Markdown changes, such as a new ADR or research note, can qualify
 as docs-only. On those runs `go-amd64` still runs the documentation audits
