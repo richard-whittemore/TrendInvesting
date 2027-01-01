@@ -662,7 +662,11 @@ for proof in none "$monday" "$late"; do
   if badout=$(run_block "$(block rehearsed paper-vars)"$'\n'"$(block rehearsed paper-adapter | remap)" 2>&1); then
     fail "B4 accepted an executions proof that does not cover Monday through Tuesday's midnight: $proof"
   fi
-  grep -qF 'STOP: check ti-flex@boost' <<<"$badout" || fail "B4 did not explain the proof $proof: $badout"
+  # The reader's refusal and the coverage check share a prefix. A proof that
+  # the reader accepts must be refused by the coverage check itself.
+  expect='STOP: check ti-flex@boost and the Flex Trade Confirmation query for'
+  test "$proof" != none || expect='STOP: check ti-flex@boost'
+  grep -qF "$expect" <<<"$badout" || fail "B4 did not explain the proof $proof: $badout"
   test "$(systemctl show -p ActiveState --value ti-adapter-boost)" = inactive || fail "B4 started the adapter with the proof $proof"
 done
 rm -f "$flexdir/executions.json"

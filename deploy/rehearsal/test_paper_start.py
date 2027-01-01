@@ -21,6 +21,15 @@ with patch.object(sys, "path", [str(IBKR), str(IBKR / "tests"), *sys.path]):
     from marketdata import nyse_calendar
 
 
+def repeat_last_commit_key(log):
+    """Restate the sequence key of log's last commit. The last copy keeps its hash, so only the reader's
+    engine_log.Repeated marks it (docs/runbooks/durable-log.md)."""
+    raw = log.read_bytes()
+    at = raw.rindex(b'{"commit":{"sequence":')
+    end = raw.index(b",", at)
+    log.write_bytes(raw[:end] + b"," + raw[at + len(b'{"commit":{'):end] + raw[end:])
+
+
 def deliver(engine, kind, payload, ident=None, at="2026-10-26T20:00:00Z", source=None):
     raw = json.dumps(payload, separators=(",", ":"))
     event = dict(id=ident or kind, type=kind, source=source or ("marketdata" if ident else "ibkr"),
@@ -119,19 +128,38 @@ class PaperStartTest(unittest.TestCase):
         self.warmup()
         lines = self.stream.read_text().splitlines()
         event = json.loads(lines[-2])
-        event["payload"]["instrument_id"] = "QQQ"
+        event["payload"]["raw"]["close"] = 581.0
         lines[-2] = json.dumps(event)
         self.stream.write_text("\n".join(lines) + "\n")
         with self.assertRaisesRegex(SystemExit, "warm-up"):
             self.check()
 
-    def test_a_later_reconciliation_that_degrades_is_refused(self):
+    def test_a_degraded_state_after_matched_reconciliations_is_refused(self):
         self.warmup()
         paper = LoggedEngine(self.paper)
-        paper.decisions["again"] = [{"type": "strategy.engine.state", "payload": {"state": "degraded"}}]
+        paper.decisions["again"] = [{"type": "risk.reconciliation.result",
+                                     "payload": {"classification": "matched", "action": "continue"}}]
         deliver(paper, "account.reconciliation", {}, "again", source="ibkr")
-        with self.assertRaisesRegex(SystemExit, "reconcil|degraded|halted"):
+        paper.decisions["state"] = [{"type": "strategy.engine.state", "payload": {"state": "degraded"}}]
+        deliver(paper, "account.flex-status", {}, "state", source="ibkr")
+        with self.assertRaisesRegex(SystemExit, "degraded or halted during warm-up"):
             self.check()
+
+    def test_a_committed_line_that_states_a_key_twice_is_refused(self):
+        for name in ("dry", "paper"):
+            with self.subTest(name=name):
+                self.paper.unlink(missing_ok=True)
+                self.dry.write_bytes(self.committed + self.mark)
+                self.warmup()
+                self.check()
+                if name == "dry":
+                    self.dry.write_bytes(self.committed)
+                    repeat_last_commit_key(self.dry)
+                    self.dry.write_bytes(self.dry.read_bytes() + self.mark)
+                else:
+                    repeat_last_commit_key(self.paper)
+                with self.assertRaisesRegex(SystemExit, f"of the {name} run states a key twice"):
+                    self.check()
 
 
 class PastedBlocks(unittest.TestCase):
@@ -154,15 +182,27 @@ class PastedBlocks(unittest.TestCase):
         return code.replace("today=$(TZ=America/New_York date +%F)", "today=2026-10-27")
 
     def paste(self, *blocks):
-        # systemctl records each call and whether the adapter is active;
+        # systemctl records each call and whether the adapter is active or
+        # failed. Stopping a failed adapter leaves it failed; only reset-failed
+        # clears it, which is what vetoes the Gateway healer
+        # (docs/manual/server.md).
         # journalctl prints journal.txt as the adapter's journal.
         stubs = f"""
         root={self.root}
         systemctl() {{
           echo "$*" >>"$root/systemctl.calls"
           case "$*" in
-            "start ti-adapter-boost") touch "$root/adapter.active" ;;
+            "start ti-adapter-boost")
+              if test -e "$root/start-fails"; then touch "$root/adapter.failed"; else touch "$root/adapter.active"; fi ;;
             "stop ti-adapter-boost") rm -f "$root/adapter.active" ;;
+            "reset-failed ti-adapter-boost")
+              if test -e "$root/reset-fails"; then return 1; fi
+              rm -f "$root/adapter.failed" ;;
+            "show -p ActiveState --value ti-adapter-boost")
+              if test -e "$root/show-fails"; then return 1
+              elif test -e "$root/adapter.active"; then echo active
+              elif test -e "$root/adapter.failed"; then echo failed
+              else echo inactive; fi ;;
             "show -p InvocationID --value ti-adapter-boost") echo invocation ;;
             "is-active"*ti-adapter-boost)
               if test -e "$root/adapter.active"; then echo active; else echo inactive; return 3; fi ;;
@@ -184,11 +224,13 @@ class PastedBlocks(unittest.TestCase):
         return subprocess.run(["bash", "-c", "\n".join((stubs, *blocks))], text=True,
                               capture_output=True, timeout=60)
 
-    def dry_run(self, mark=True):
+    def dry_run(self, mark=True, mode="dry-run", repeated=False):
         """A dry run's log named by run.env, as a clean stop leaves it (ADR 0027, "The marker") or not."""
         log = self.root / "dry.log"
-        engine = LoggedEngine(log, configuration={"mode": "dry-run"})
+        engine = LoggedEngine(log, configuration={"mode": mode})
         deliver(engine, "account.snapshot", {})
+        if repeated:
+            repeat_last_commit_key(log)
         if mark:
             sequence = engine.next_sequence - 1
             log.write_bytes(log.read_bytes() + ('{"stopped":{"sequence":%d,"record_hash":"%s"}}'
@@ -226,6 +268,18 @@ class OwnerBlocksTest(PastedBlocks):
                 log.write_bytes(unmarked + tail)
                 result = self.paste(self.block("stop") + "\nprintf 'latest=%s\\n' \"$latest\"")
                 self.assertRegex(result.stderr, r"STOP: (dry\.log does not end in a clean stop|.*cannot be read)")
+                self.assertIn("latest=\n", result.stdout)
+
+    def test_stop_refuses_a_predecessor_that_is_not_an_unambiguous_dry_run(self):
+        for name, kwargs, message in (("paper mode", dict(mode="paper"), "dry.log is not a dry run's log"),
+                                      ("repeated commit key", dict(repeated=True),
+                                       "dry.log has a committed line that states a key twice")):
+            with self.subTest(name=name):
+                (self.root / "dry.log").unlink(missing_ok=True)
+                self.dry_run(**kwargs)
+                result = self.paste(self.block("stop") + "\nprintf 'latest=%s\\n' \"$latest\"")
+                self.assertIn("STOP: " + message, result.stderr)
+                self.assertNotIn("stopped cleanly", result.stderr)
                 self.assertIn("latest=\n", result.stdout)
 
     def test_missing_run_file_only_allows_the_never_run_case(self):
@@ -275,8 +329,9 @@ class AdapterBlockTest(PastedBlocks):
             "fetched_at": fetched, "from_date": from_date, "query": "trades", "section": "TradeConfirms",
             "state": "read", "to_date": to_date}))
 
-    def paper(self, *later):
-        """The paper run's log: its first reading matched, then each later (classification, action) reading."""
+    def paper(self, *later, degraded=False, repeated=False):
+        """The paper run's log: its first reading matched, then each later (classification, action) reading,
+        then a Degraded state if degraded, with its last commit's key restated if repeated."""
         matched = {"type": "risk.reconciliation.result", "payload": {"classification": "matched", "action": "continue"}}
         engine = LoggedEngine(self.root / "paper.log", configuration={"mode": "paper"},
                               decisions={"account.reconciliation": [matched]})
@@ -285,6 +340,11 @@ class AdapterBlockTest(PastedBlocks):
             engine.decisions[f"again-{n}"] = [{"type": "risk.reconciliation.result",
                                               "payload": {"classification": classification, "action": action}}]
             deliver(engine, "account.reconciliation", {}, f"again-{n}", source="ibkr")
+        if degraded:
+            engine.decisions["state"] = [{"type": "strategy.engine.state", "payload": {"state": "degraded"}}]
+            deliver(engine, "account.flex-status", {}, "state", source="ibkr")
+        if repeated:
+            repeat_last_commit_key(self.root / "paper.log")
 
     def start(self):
         return self.paste("settled=2026-10-26; next=paper", self.block("adapter"))
@@ -309,7 +369,7 @@ class AdapterBlockTest(PastedBlocks):
                 self.proof(**proof)
                 result = self.start()
                 self.assertNotEqual(result.returncode, 0, result.stderr)
-                self.assertIn("STOP: check ti-flex@boost", result.stderr)
+                self.assertIn("STOP: check ti-flex@boost and the Flex Trade Confirmation query for", result.stderr)
                 self.assertNotIn("start ti-adapter-boost", self.calls())
 
     def test_failed_readiness_stops_the_adapter(self):
@@ -323,7 +383,31 @@ class AdapterBlockTest(PastedBlocks):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertIn("stop ti-adapter-boost", self.calls())
                 self.assertFalse((self.root / "adapter.active").exists())
+                self.assertIn("stop ti-adapter-boost\nreset-failed ti-adapter-boost\n", self.calls())
+                self.assertNotIn("may still run", result.stderr)
                 (self.root / "systemctl.calls").unlink(missing_ok=True)
+
+    def test_failed_readiness_vetoes_the_healer_and_checks_the_adapter_is_inactive(self):
+        self.paper()
+        (self.root / "journal.txt").write_text("ibkr adapter starting mode=paper\n")
+        (self.root / "start-fails").touch()
+        cases = {"failed, awaiting the healer": ((), None),
+                 "reset-failed refused": (("reset-fails",), "ActiveState=failed"),
+                 "state unreadable": (("show-fails",), "ActiveState=unreadable")}
+        for name, (flags, message) in cases.items():
+            with self.subTest(name=name):
+                for flag in flags:
+                    (self.root / flag).touch()
+                result = self.start()
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("stop ti-adapter-boost\nreset-failed ti-adapter-boost\n", self.calls())
+                if message is None:
+                    self.assertFalse((self.root / "adapter.failed").exists(), "the healer could still restart it")
+                    self.assertNotIn("may still run", result.stderr)
+                else:
+                    self.assertIn("STOP: ti-adapter-boost may still run (" + message, result.stderr)
+                for path in (*flags, "adapter.failed", "systemctl.calls"):
+                    (self.root / path).unlink(missing_ok=True)
 
     def test_a_later_reconciliation_that_did_not_match_stops_the_adapter(self):
         self.paper(("unmatched", "degrade"))
@@ -332,4 +416,20 @@ class AdapterBlockTest(PastedBlocks):
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("STOP:", result.stderr)
         self.assertNotIn("classification=matched action=continue", result.stdout)
+        self.assertFalse((self.root / "adapter.active").exists())
+
+    def test_a_degraded_state_after_matched_reconciliations_stops_the_adapter(self):
+        self.paper(("matched", "continue"), degraded=True)
+        (self.root / "journal.txt").write_text(self.READY)
+        result = self.start()
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("STOP: the engine recorded Degraded or Halted", result.stderr)
+        self.assertFalse((self.root / "adapter.active").exists())
+
+    def test_a_committed_line_that_states_a_key_twice_stops_the_adapter(self):
+        self.paper(repeated=True)
+        (self.root / "journal.txt").write_text(self.READY)
+        result = self.start()
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("STOP: a committed line states a key twice", result.stderr)
         self.assertFalse((self.root / "adapter.active").exists())
