@@ -290,8 +290,9 @@ func (m manualInstance) checkApprovals(t *testing.T) {
 			err := m.run(t, dir, lookup+a.script)
 			if a.refused && a.fresh {
 				request := fmt.Sprintf("previous run of account %q", m.name)
-				// Service output masks account IDs (AGENTS.md rule 6), so the
-				// refusal names the log's account in its masked form only.
+				// Service output masks account IDs (docs/manual/operator.md,
+				// "Checking the switch"), so the refusal names the log's account in
+				// its masked form only.
 				logAccount := fmt.Sprintf("names account %q", shadow.MaskService(m.account))
 				if err == nil || !strings.Contains(err.Error(), request) || !strings.Contains(err.Error(), logAccount) {
 					t.Fatalf("want previous account mismatch, got %v", err)
