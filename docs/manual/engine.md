@@ -1272,6 +1272,14 @@ at 3 returns the same reply. The next fresh request starts at 6. Replay
 rebuilds the state links and standing from the flushed log. Redelivery
 applies none of the three inputs again. Interleaved Boost accounts and a
 synthetic Momentum control each produce the same log as when run alone.
+A dry Momentum run with the same two records queued on disk behaves the
+same way: its mark sent at 5 gets a reply at 7, and the switch replaces
+`standing` with its input ID. A second switch set to off, queued after
+the mark, replaces it again. After a crash, the delivery marker keeps the
+switch from being delivered again, and each fresh or resumed run applies
+and states each input once.
+An engaging switch queued the same way stops the recorder before commit,
+and the record stays in the inbox.
 
 **Paper order reports.** The first status the handler applies to a buy
 sets the venue ID and the acknowledgement's input ID and time. A
@@ -1591,9 +1599,32 @@ lists are empty and Momentum has no rebalance, outcome or buy budget.
 The builder checks the run identity and payload keys again. It requires
 an empty order history, including ended orders, and no rebalance,
 snapshot, universe, close history, retraction, unavailable mark or sell
-fill. The gate must still match a fresh Normal gate. Even a switch set
-to off, a book or a pending sell on another instrument stops the build.
-Any other input reaching the builder stops before commit. For example,
+fill. The builder keeps, in order, each kill switch and Flex cash
+movement it has stated. On every later input it builds a fresh Normal
+gate, replays those inputs through the same gate calls the handler
+makes, and requires the handler's whole gate to match it exactly. So a
+book, a pending sell on another instrument, or any gate change the
+builder did not state stops the build. A switch set to off is stated:
+its state's standing replacement is the fresh gate's standing naming the
+switch's input ID, and later states replace the standing again only when
+that ID changes. A stale switch (one stating an earlier time than the
+last applied) or a switch for another account keeps the handler's
+unmarked error. The builder requires that error to be the one the
+replayed gate gives for the same input, and the state has no standing
+replacement. A switch that engages needs sale evidence, so it stops the
+build, even when the handler refused it as stale or foreign. A Flex
+cash movement must apply without error; its state has empty
+replacements, and the transfer remains evidence for reconciliation
+(ADR 0019). The build also stops when the movement's amount or equity
+before is not written as the exact decimal the engine reads, or when it
+names a Flex transaction an earlier movement under another ID already
+stated: the gate knows a transfer by its ID alone, so that deposit
+would be counted twice. A test reconciles the handler's gate
+afterwards, with the book and the broker reading both at Momentum's own
+quantity scale, and the transfer explains the cash change, fresh or
+resumed. Switches and transfers, like market data, leave the handler's
+decisions, refusals and state as they are without the writer. A resumed
+run rebuilds the builder's list from the log. Any other input reaching the builder stops before commit. For example,
 a second calendar at input 3 leaves the log at `account-state:2`.
 
 The startup tests below use a synthetic writer for inherited sales,
