@@ -329,9 +329,13 @@ only when both diffs are nonempty and every path in both qualifies.
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
   with a `"docs"` component. It ignores paths embedded in longer messages
-  and the temporary ADR fixtures in `shadow_test.go`. An unresolved
-  repository path fails the test. So does a `"docs"` literal outside a
-  join the test can resolve, including a join with a nested call.
+  and the temporary ADR fixtures in `shadow_test.go`. The test fails
+  closed: an unresolved repository path fails it. A standalone docs path
+  must be assigned or returned whole, a composite-literal element or a
+  `strings.Contains` argument. A join must be assigned or returned whole
+  from `root` or `"..", ".."`. Anything else fails the test: a `"docs"`
+  literal outside such a join, a prefix before a `docs` component, a
+  wrapping call such as `filepath.Dir`, or concatenation, `+=` or slicing.
 
 On a ready pull request, missing or invalid SHAs, an unverified merge or
 parent list, an unavailable base script, a blob read error, an ambiguous

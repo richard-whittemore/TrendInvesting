@@ -675,27 +675,50 @@ exit "$STATUS"
 
     def engine_doc_paths(self, filename, text):
         """Pin standalone quoted paths and inline references (docs/development.md, "What CI runs")."""
+        go_token = re.compile(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
+
         def check_expression(start, end, *, joined=False):
-            # Count only Go syntax before the path. A nested join, concatenation or
-            # slice can change the file read (docs/development.md, "What CI runs").
-            code = re.sub(r"""//[^\n]*|/\*.*?\*/|`[^`]*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
-                          "", text[:start], flags=re.S)
+            # Fail closed: a docs path counts only where the file read is the path
+            # itself (docs/development.md, "What CI runs").
+            code = go_token.sub("", text[:start])
             message = f"{filename}: unresolved documentation expression"
             if joined:
                 self.assertEqual(code.count("("), code.count(")"), f"{filename}: nested documentation join")
                 self.assertRegex(code, r'(?:\A|(?<!\+)=|\breturn)\s*\Z', message)
             else:
-                self.assertNotRegex(code, r'\+=?[\s(]*\Z', message)
+                opened = []
+                for bracket in re.finditer(r"[(){}\[\]]", code):
+                    if bracket.group() in "({[":
+                        opened.append(bracket)
+                    elif opened:
+                        opened.pop()
+                inner = opened[-1] if opened else None
+                direct = re.search(r'(?:\A|(?<![-+*/%&|^<>!=:])=|:=|\breturn)\s*\Z', code)
+                element = inner and inner.group() == "{" and re.search(r'[{,]\s*\Z', code)
+                checked = (inner and inner.group() == "(" and re.search(r',\s*\Z', code)
+                           and re.search(r'\bstrings\.Contains\($', code[:inner.end()]))
+                self.assertTrue(direct or element or checked, message)
             self.assertRegex(text[end:], r'^[ \t)]*(?://|[\n,;{}]|\Z)', message)
 
-        literal = re.compile(r'["`](?:(?:\.\.?|<root>)/)*(docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
+        # A whole Go string literal that is a docs path must be read as written;
+        # references embedded in longer literals are only recorded.
+        whole = re.compile(r'(?:(?:\.\.?|<root>)/)*(docs(?:/[^#\n]*\.md|/[^#\s]*)?|[\w.-]+\.md(?=#))(?:#.*)?', re.S)
+        embedded = re.compile(r'["`](docs/[^"`#\n]+\.md|docs/[^"`#\s]*|[\w.-]+\.md(?=#))(?=[#"`])')
         names = set()
-        for match in literal.finditer(text):
-            if text[match.end()] != "#":
-                check_expression(match.start(), match.end() + 1)
-            names.add(match.group(1))
-        # Only a separate "docs" component has a checked root (docs/development.md, "What CI runs").
-        self.assertNotRegex(text, r'["`][^"`\s]*/docs["`]', f"{filename}: unresolved documentation root")
+        for token in go_token.finditer(text):
+            value = token.group()[1:-1]
+            if token.group()[0] not in "\"`" or value == "docs":
+                continue
+            path = whole.fullmatch(value)
+            if path and path.group(1) == "docs":
+                self.fail(f"{filename}: unresolved documentation root {token.group()}")
+            if path:
+                check_expression(token.start(), token.end())
+                names.add(path.group(1))
+                continue
+            # Only a separate "docs" component has a checked root (docs/development.md, "What CI runs").
+            self.assertNotRegex(value, r'/docs(?:/|\Z)', f"{filename}: unresolved documentation root")
+            names.update(match.group(1) for match in embedded.finditer(value))
         # Match a simple Join first so a docs literal in any unsupported expression
         # (including a nested call) cannot disappear from the inventory.
         docs = r'"docs"|`docs`'
@@ -734,7 +757,11 @@ exit "$STATUS"
     def test_engine_doc_paths_include_relative_and_joined_paths_but_not_message_text(self):
         for text in ('"../../docs/manual/engine.md"', '`../../docs/manual/engine.md`',
                      '"<root>/docs/manual/engine.md"', 'filepath.Join("..", "..", "docs", "manual", "engine.md")',
-                     'filepath.Join(root, "docs", "manual", "engine.md")', '"engine.md#heading"'):
+                     'filepath.Join(root, "docs", "manual", "engine.md")', '"engine.md#heading"',
+                     'path := "../../docs/manual/engine.md"', 'return "../../docs/manual/engine.md"',
+                     'strings.Contains(err.Error(), "docs/manual/engine.md")',
+                     'range []string{"step 2", "docs/manual/engine.md", "-mode"}',
+                     '`{"reference":"docs/manual/engine.md#heading"}`'):
             with self.subTest(text=text):
                 self.assertEqual(self.engine_doc_paths("example.go", text), {b"docs/manual/engine.md"})
         self.assertEqual(self.engine_doc_paths("example.go", '"See docs/manual/restart.md"'), set())
@@ -763,16 +790,23 @@ exit "$STATUS"
                      'filepath.Join(\n    "archive", /* ) */\n    filepath.Join(root, "docs", "manual", "engine.md"),\n)',
                      'filepath.Join(root, "docs", manual, "restart.md")',
                      'filepath.Join("docs" + suffix, "docs", "manual", "engine.md")',
-                     'other.Join(root, "docs", "manual", "restart.md")', '`docs`'):
+                     'other.Join(root, "docs", "manual", "restart.md")', '`docs`',
+                     'root + "/docs/manual/restart.md"', 'filepath.Join(root, "/docs/manual", "restart.md")',
+                     'filepath.Join(filepath.Dir("../../docs/manual/engine.md"), "restart.md")',
+                     'filepath.Join("../../docs/manual/engine.md", "..", "restart.md")',
+                     'os.ReadDir(filepath.Dir("../../docs/manual/engine.md"))',
+                     'strings.Replace("../../docs/manual/engine.md", "engine", "restart", 1)'):
             with self.subTest(expr=expr), self.assertRaises(AssertionError):
                 self.engine_doc_paths("example.go", source + "var path = " + expr)
 
     def test_modified_engine_doc_paths_fail_the_inventory(self):
-        for path in ('filepath.Join(root, "docs", "manual", "engine.md")', '"../../docs/manual/engine.md"'):
-            for expr in (path + " + suffix", "prefix +\n    " + path, path + "[:n]", path + " /* trim */ [n:]",
-                         f"prefix + ({path})", f"({path})[:n]"):
+        for path in ('filepath.Join(root, "docs", "manual", "engine.md")', '"../../docs/manual/engine.md"',
+                     '"../../docs/manual/engine.md#intro"'):
+            for expr in ("var path = " + path + " + suffix", "var path = prefix +\n    " + path,
+                         "var path = " + path + "[:n]", "var path = " + path + " /* trim */ [n:]",
+                         f"var path = prefix + ({path})", f"var path = ({path})[:n]", "path += " + path):
                 with self.subTest(expr=expr), self.assertRaises(AssertionError):
-                    self.engine_doc_paths("example.go", "var path = " + expr)
+                    self.engine_doc_paths("example.go", expr)
 
     def test_every_recorded_shadow_reference_requires_the_full_set(self):
         import changed_paths
