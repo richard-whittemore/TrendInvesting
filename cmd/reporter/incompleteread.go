@@ -31,10 +31,10 @@ import (
 // deploy/systemd/ti-reporter@.service passes), so a record whose folder names
 // another instance, or that is not under adapters/, is not read. Those checks
 // read the path's words, so a path that is not already plain (filepath.Clean
-// changes it: a "..", a "." or a doubled separator) is refused before them;
-// otherwise the checks would judge the cleaned path while the read and the
-// folder's stat follow the real one, and a missing record there would forget
-// an open episode.
+// changes it: a "..", a ".", a doubled or trailing separator) is refused
+// before them; otherwise the checks and the folder's stat would judge the
+// cleaned folder while the read follows the path as given, and a missing
+// record there would forget an open episode.
 func incompleteReadAlerts(path, instance string, now time.Time) (alerts []report.Alert, forget []string) {
 	unreadable := func(reason string) ([]report.Alert, []string) {
 		return []report.Alert{report.IncompleteReadUnreadableAlert(instance, reason, now)}, nil

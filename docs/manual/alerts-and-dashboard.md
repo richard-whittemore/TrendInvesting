@@ -430,8 +430,8 @@ account.
   unreachable folder, or a record in another account's folder, which is not
   read ("belongs to <x>, not <y>"), or in a folder named for the account but
   not under `adapters/` ("is not in the adapter's folder"), or at a path
-  that is not plain, with a `..`, a `.` or a doubled `/` in it ("is not a
-  plain path"); none of these forgets what was paged, so
+  that is not plain, one that cleaning would change, such as a removable
+  `..` or `.`, a doubled `/` or a trailing `/` ("is not a plain path"); none of these forgets what was paged, so
   an open episode is not cleared by a fault. The adapter's folder
   belongs to `ti-trader`, the reporter's user, and the reporter unit's
   `ProtectSystem=strict` keeps it read-only, so no access was added for it.
