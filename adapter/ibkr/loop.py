@@ -213,7 +213,7 @@ from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pe
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, SOURCE, LOG_INPUT,
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
-                   Outbox, OutboxInvalid, PendingInput,
+                   Outbox, OutboxInvalid, OutboxLockError, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, is_fill, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    _classify_run, _engine_safe_id, _is_text, _matches_stream_copy, _same_json, _same_market_data_kind,
                    _shown_id, _shown_name, _StatedTwice,
@@ -1748,6 +1748,9 @@ class AdapterLoop:
                 matched.add(committed.id)
         try:
             self.outbox.strike_all(list(candidates))
+        except OutboxLockError as err:
+            err.progress = f"The cleanup strike did not run.\n{self._cleanup_line()}"
+            raise
         except OSError as err:
             # A failure after the file is replaced leaves the strike made, and
             # no later turn sees the entries to warn of them, so the stop names

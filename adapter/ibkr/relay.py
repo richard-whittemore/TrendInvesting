@@ -3737,9 +3737,10 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
 
     Take the pending lock exclusively and engine lock shared without
     waiting, then wait for the exclusive outbox lock. Hold all three from
-    the queue read through the strike. An unsafe outbox lock refuses
-    before creating or withdrawing evidence. The command makes no broker
-    query. Each pass considers the ended log and lifecycle reports and
+    the queue read through the strike. An unsafe outbox lock or a malformed
+    queued retirement stops the command before it creates or withdraws
+    evidence. The command makes no broker query. Each pass considers
+    the ended log and lifecycle reports and
     fills recorded and still queued at outbox acquisition, regardless of
     event time. A producer waiting behind this command records too late
     for this pass (docs/manual/redelivery.md).
@@ -3952,6 +3953,12 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
     # an ended run never sent").
     with outbox._locked(held, ended):
         queued = outbox.load()
+        retirements, malformed = _queued_retirements(queued)
+        if malformed:
+            raise ResolveRefused(
+                f"outbox entry {_shown_id(malformed[0]['id'])} is not a retirement as the relay queues one. "
+                "Nothing was settled, withdrawn or struck. Keep the files intact and leave the adapter stopped "
+                "for a person to check IBKR and the saved records.")
         reported |= {e["payload"].get("client_order_id") for e in queued
                      if e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE) and isinstance(e["payload"], dict)}
         marks = pending.handovers()
@@ -4002,7 +4009,7 @@ def _settle_ended_run(pending, inspected, decisions_inspected, engine_log_path, 
         why_not = dict(refused)
         withdrawn = [(cid, why_not.get(cid, "its order is no longer one the ended run's records show never sent"))
                      for cid in mine if cid not in still]
-        struck = {cid: _retirements_of(queued, cid) for cid in still}
+        struck = {cid: _retirements_of(retirements, cid) for cid in still}
         # Even with no decisions to record, a withdrawal can rewrite the file (ADR 0019).
         _engine_lock_intact(ended, engine_log_path)
         # The decision first: a stop before the file leaves an order settled
@@ -4040,9 +4047,12 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
     often the ended log, of run run, released cid.
     """
     decided = last.get("decision") if last is not None else None
+    # A finding can survive a missing mark. Only an outstanding hand-over
+    # mark permits --sent (docs/manual/redelivery.md, "Who runs the commands").
+    action = ("leave the adapter stopped and have a person check IBKR and the saved records"
+              if mark in (None, SENT) else "mark it sent with relay.py resolve --sent once checked")
     if mark == AT_BROKER or decided == DECIDE_AT_BROKER:
-        return ("the relay found IBKR showing it (at-broker), so it was sent; mark it sent with relay.py resolve "
-                "--sent once checked"), None
+        return f"the relay found IBKR showing it (at-broker), so it was sent; {action}", None
     if mark == HANDING_OVER or resend_date(mark) is not None:
         return "it is marked {!r}, so it may have reached IBKR".format(mark), None
     if times > 1:
@@ -4060,8 +4070,7 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
     if cid in reported:
         if claims_never_sent:
             return ("IBKR reported on it (the ended log or the outbox holds a venue's report) though the adapter's "
-                    "records show it never sent, so it was sent; mark it sent with relay.py resolve --sent once "
-                    "checked"), None
+                    f"records show it never sent, so it was sent; {action}"), None
         return "", None
     if cid in retired:
         return "", None

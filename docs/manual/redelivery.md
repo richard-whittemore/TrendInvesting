@@ -114,10 +114,20 @@ Re-delivery closes that gap:
   when it names the input and the run it was made in: one an earlier
   build recorded without its input or its run is never evidence, so its
   order is listed not settled with that reason and its sale stays
-  attempted (check IBKR and sell by hand if the sale is still needed). A retirement of it still queued for the ended run's engine
-  does not stop it being settled: it is struck off. For each order a committed
-  reply released to be sent that the adapter's records show never sent, it
-  writes one settlement line to `PENDING_FILE.never-sent`: the log, the
+  attempted (check IBKR and sell by hand if the sale is still needed).
+
+  The command checks every outbox entry named or typed as a retirement.
+  Its entry ID must name the same order as its payload, with or without
+  an input ID after the order ID. If any retirement is malformed, the
+  whole command stops before it records a decision, creates or withdraws
+  a settlement, changes a mark or removes a queued entry. Existing
+  settlement lines can still count. Leave the adapter stopped and the
+  files intact. Have a person check IBKR and the saved records before
+  retrying or approving a fresh run.
+
+  When a committed reply released an order for sending and the adapter's
+  records show it was never sent, the command writes one settlement line
+  to `PENDING_FILE.never-sent`. The line includes the log, the
   run, the input that released it, the adapter's evidence (`unmarked`,
   `refused` or `never-sent`) and the retirement it amounts to, retired by
   you with your reason. It then marks the order never sent, so no adapter
@@ -164,9 +174,10 @@ Re-delivery closes that gap:
   defeats a never-sent claim even for an earlier input whose marks
   were cleared. The command withdraws any such line for this log,
   preserves the decisions, marks, report and queued retirements for that
-  order, and judges other orders separately. If the order has no mark,
-  `--sent` cannot resolve it. Keep the adapter stopped and have a person
-  check IBKR and the records. Never add a mark by hand.
+  order, and judges other orders separately. If the order has no hand-over
+  mark, even after an interrupted settlement, `--sent` cannot resolve it.
+  Leave the adapter stopped and have a person check IBKR and the saved
+  records. Never add a mark by hand.
 
   The command takes three locks in order. It takes `PENDING_FILE.lock`
   exclusively and shares the instance's `engine.lock`, both without
@@ -226,7 +237,8 @@ Re-delivery closes that gap:
   it only once you have found the order there.
 
   If you find an order it settled at IBKR (open, cancelled or traded), it
-  was sent. With the adapter stopped, mark it sent with
+  was sent. If the order is marked `never-sent` or `at-broker`, keep the
+  adapter stopped and mark it sent with
   `sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE CLIENT_ORDER_ID --sent --reason "what IBKR shows"`.
   Then run `settle-ended-run` again, which
   now refuses that order and withdraws its line (it prints "settlement

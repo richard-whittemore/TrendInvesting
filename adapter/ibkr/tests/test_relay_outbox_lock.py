@@ -195,6 +195,11 @@ class OutboxLockTests(unittest.TestCase):
         self.assertEqual(done.withdrawn, done.refused if withdrawal else ())
         self.assertNotIn(A, done.settled + done.kept + done.sent)
 
+    def check_unmarked_guidance(self, message):
+        self.assertNotIn("--sent", message)
+        self.assertIn("leave the adapter stopped", message)
+        self.assertIn("have a person check IBKR and the saved records", message)
+
     def test_report_before_lock_defeats_new_or_existing_settlement(self):
         for index in (0, 1):
             for prior in (False, True):
@@ -217,6 +222,10 @@ class OutboxLockTests(unittest.TestCase):
                                     self.assertEqual(self.f.settle_ended_run(), 0)
                                 self.assertIn("order " + A + " not settled: IBKR reported on it", output.getvalue())
                                 self.assertEqual("settlement withdrawn" in output.getvalue(), prior)
+                                if prior:
+                                    self.assertIn("resolve --sent", output.getvalue())
+                                else:
+                                    self.check_unmarked_guidance(output.getvalue())
                             else:
                                 done = self.settle()
                                 self.refused_report(done, prior)
@@ -231,6 +240,23 @@ class OutboxLockTests(unittest.TestCase):
                         self.assertEqual(saved, other)
                         self.assertEqual(line["retirement"]["client_order_id"], B)
 
+    def test_conflicting_retirement_stops_new_and_prior_settlement(self):
+        for prior in (False, True):
+            for suffix in ("", ":" + INPUT):
+                with self.subTest(prior=prior, suffix=suffix):
+                    self.fixture(pair=True)
+                    if prior:
+                        self.assertEqual(self.settle().settled, (A, B))
+                    retirement, _ = self.queue(A)
+                    conflict = dict(retirement, id=relay.RETIRED_ID + B + suffix)
+                    self.box.extend([report(0), conflict])
+                    before = self.evidence()
+                    with self.assertRaises(relay.ResolveRefused) as refused:
+                        self.settle()
+                    self.assertIn(conflict["id"], str(refused.exception))
+                    self.assertIn("leave the adapter stopped", str(refused.exception))
+                    self.assertEqual(self.evidence(), before)
+
     def test_report_before_lock_defeats_earlier_decision_alone(self):
         for index in (0, 1):
             with self.subTest(index=index):
@@ -241,6 +267,7 @@ class OutboxLockTests(unittest.TestCase):
                 with self.inject(index) as snapshot:
                     done = self.settle()
                 self.refused_report(done, False)
+                self.check_unmarked_guidance(done.refused[0][1])
                 self.assertEqual(self.box.load_texts(), snapshot)
                 self.assertEqual((p.decisions(), p.handovers(), p.never_sent()), (history, {}, []))
 
@@ -292,8 +319,20 @@ class OutboxLockTests(unittest.TestCase):
         with self.inject(1) as snapshot:
             done = self.settle()
         self.refused_report(done, True)
+        self.check_unmarked_guidance(done.refused[0][1])
         self.assertEqual((p.decisions(), p.handovers(), p.never_sent()), (decisions, {}, []))
         self.assertEqual(self.box.load_texts(), snapshot)
+
+    def test_broker_finding_before_mark_requires_person(self):
+        self.fixture()
+        with mock.patch.object(self.pending, "mark", side_effect=OSError("handover interrupted")), \
+                self.assertRaisesRegex(OSError, "handover interrupted"):
+            relay._record_found_at_broker(self.pending, A, INPUT, fixtures.RECEIVED, fixtures.SESSION)
+        self.assertEqual(self.pending.handovers(), {})
+        [(cid, reason)] = self.settle().refused
+        self.assertEqual(cid, A)
+        self.assertIn("at-broker", reason)
+        self.check_unmarked_guidance(reason)
 
     @contextlib.contextmanager
     def unsafe(self, case, *, running=None):
@@ -695,6 +734,25 @@ class OutboxLockTests(unittest.TestCase):
                         loop._drop_unsent(at_start=True)
                 margin.assert_not_called()
                 urgent.assert_not_called()
+
+    def test_cleanup_lock_failure_keeps_pending_warning_on_page(self):
+        import test_cleanup_commit_check as cleanup
+        import test_outbox_guard as guard
+        site = self.site(cleanup.CleanupTests)
+        entries = site.recorded()
+        loop = site.loop
+        self.box = loop.outbox
+        self.box.extend(entries)
+        loop.pending.save(site.engine.committed[entries[0]["id"]][0])
+        before = site.evidence()
+        with self.stopped() as caught:
+            loop.step()
+        self.assertEqual(site.evidence(), before)
+        self.assertEqual(caught.exception.__cause__.errno, errno.ENOLCK)
+        last = str(caught.exception).splitlines()[-1]
+        self.assertTrue(last.startswith("Outbox cleanup stopped: "), last)
+        self.assertIn(guard.CHECK_PENDING + " before anything restarts.", last[:guard.PAGE_REASON])
+        self.assertIn(guard.STOP, last)
 
     def test_delivery_lock_failure_preserves_staging_and_counts(self):
         import delivery
