@@ -1576,6 +1576,27 @@ class PendingInput:
         entries = []
         for n, line in lines:
             entry = _handover_json(line, "{} line {}".format(self.run_ended_path, n))
+            # Judged by the fixed cap before anything compares or encodes the
+            # line, so the cut-off is never the interpreter's (_json_fault).
+            if _json_fault(entry, _RUN_ENDED_DEPTH):
+                raise HandoverRecordInvalid("{} line {} nests values more than {} levels deep".format(
+                    self.run_ended_path, n, _RUN_ENDED_DEPTH))
+
+            def set_aside_entry(text, n=n):
+                # Each quoted text is read, judged by the cap and only then
+                # compared as an entry, on that same decoded value: one that
+                # does not read, or states a name twice, is not an entry.
+                if not isinstance(text, str):
+                    return False
+                try:
+                    quoted = _strict_loads(text)
+                except (ValueError, RecursionError):
+                    return False
+                if _json_fault(quoted, _JSON_DEPTH):
+                    raise HandoverRecordInvalid("{} line {} names a set-aside text nested more than {} levels "
+                                                "deep".format(self.run_ended_path, n, _JSON_DEPTH))
+                return _is_outbox_entry(quoted)
+
             try:
                 # Comparing copies as JSON (_same_json) encodes them again,
                 # and json reads deeper nesting than it writes: a line too
@@ -1588,7 +1609,7 @@ class PendingInput:
                     not isinstance(entry, dict)
                     or tuple(sorted(entry)) not in (RUN_ENDED_FIELDS, RUN_ENDED_SET_ASIDE_FIELDS)
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
-                                                     and all(_is_entry_text(t) for t in entry["set_aside"]))
+                                                     and all(set_aside_entry(t) for t in entry["set_aside"]))
                     or not isinstance(entry["input"], dict) or not _is_text(entry["input"].get("id"))
                     or not isinstance(entry["input"].get("type", ""), str) or entry["refused"] != RUN_ENDED
                     or not all(_is_text(entry[k]) for k in ("at", "reason", "session_date"))
@@ -3042,6 +3063,26 @@ def _set_aside_notice(text, set_aside_path):
                                                         e["payload"].get("client_order_id")))
 
 
+def _refuse_unshowable(texts, set_aside_path):
+    """Format the notice of each (where, text) in texts, or ResolveRefused naming where for one that cannot be shown.
+
+    resolve --run-ended prints each set-aside notice (_set_aside_notice)
+    only after it returns, when the strike and the clear have run, so each
+    is formatted before the first write: one whose value is too deeply
+    nested to format refuses the command, changing nothing, and is named by
+    its place, never printed (docs/manual/redelivery.md, "Who runs the
+    commands"; fail closed, AGENTS.md rule 5).
+    """
+    for where, text in texts:
+        try:
+            _set_aside_notice(text, set_aside_path)
+        except RecursionError:
+            raise ResolveRefused(
+                "{} holds a set-aside text that cannot be shown: it is too deeply nested to print; this command "
+                "changed nothing: check it against the engine's logs and the adapter's folder before "
+                "starting".format(where)) from None
+
+
 def _effective_user():
     return os.geteuid()
 
@@ -3422,6 +3463,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "the pending file {} holds {}, not an input object: it is not as the adapter writes it; this "
                 "command changed nothing: check it against the engine's logs and the adapter's folder before "
                 "starting".format(pending.path, _json_type(waiting)))
+        # Judged by the fixed cap before anything compares, formats or
+        # encodes it, and never printed (_json_fault).
+        if waiting is not None and _json_fault(waiting, _JSON_DEPTH):
+            raise ResolveRefused(
+                "the pending file {} nests values more than {} levels deep: it is not as the adapter writes it; "
+                "this command changed nothing: check it against the engine's logs and the adapter's folder before "
+                "starting".format(pending.path, _JSON_DEPTH))
         def refuse_unsafe(where):
             raise ResolveRefused(
                 "{} has an ID the engine would read changed, so which input it settles cannot be known. Stop for a "
@@ -3445,9 +3493,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
             # settlements are the input's is known only if no ID aliases
             # another in the engine.
             refuse_unsafe_lines()
-            named = [t for e in pending.run_ended() if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
+            named = [("{} line {}".format(pending.run_ended_path, n), t) for n, e in pending.run_ended(numbered=True)
+                     if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
             if named:
-                return named
+                _refuse_unshowable(named, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX)
+                return [t for _, t in named]
             raise ResolveRefused("no input awaits its reply in {}, so there is nothing to settle".format(pending.path))
         def shown(ident):
             # As in EarlierRunInput, only generated report IDs are safe to show whole (ADR 0028).
@@ -3541,7 +3591,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 "adapter records it before it saves the input, so the pending file is not as the adapter writes "
                 "it; check it against the engine's logs and IBKR before starting".format(input_id, pending.run_path))
         outbox = Outbox(pending.path + OUTBOX_SUFFIX)
-        settled = pending.run_ended()
+        numbered = pending.run_ended(numbered=True)
+        settled = [e for _, e in numbered]
         recorded = {e["input"]["id"] for e in settled} | {o["id"] for e in settled for o in e["outbox"]}
         previous = [e for e in settled if e["input"]["id"] == input_id]
         if input_id in recorded and (not previous or any(not _same_json(waiting, e["input"]) for e in previous)):
@@ -3575,7 +3626,18 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # any is struck: one that is not refuses the whole settlement, with
         # nothing struck or recorded (_queued_retirements; fail closed,
         # AGENTS.md).
-        texts = outbox.load_texts()
+        # An outbox the reader's own stream check cannot finish (nested past
+        # the recursion limit) is refused by path, never a traceback.
+        texts = _owner_read(outbox.load_texts, outbox.path)
+        # Each entry is judged by the fixed cap before any is compared,
+        # formatted or encoded, and named by its place, so no damaged value
+        # is echoed (_json_fault).
+        for number, (entry, _) in enumerate(texts, 1):
+            if _json_fault(entry, _JSON_DEPTH):
+                raise ResolveRefused(
+                    "{} element {} nests values more than {} levels deep: it is not as the adapter records an "
+                    "entry; this command changed nothing: check it against the engine's logs and the adapter's "
+                    "folder before starting".format(outbox.path, number, _JSON_DEPTH))
         # A queued ID is compared with the settled ones and may be written
         # into the settlement, so one Go would read changed refuses the
         # whole command first, as a settled one does (refuse_unsafe_lines).
@@ -3693,6 +3755,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("this command changed nothing: {} would hold a value too deeply nested to "
                                      "encode or read; check it against the engine's logs and the adapter's folder "
                                      "before starting".format(target)) from None
+        # Every notice this command will print is formatted once before the
+        # first write, so none first fails after one (_refuse_unshowable).
+        _refuse_unshowable(
+            [("{} line {}".format(pending.run_ended_path, n), t) for n, e in numbered
+             if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
+            + [("{} element {}".format(outbox.path, number), t) for number, (_, t) in enumerate(texts, 1)
+               if t in unnamed], outbox.set_aside_path)
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
@@ -5004,6 +5073,36 @@ def _finite_copy_numbers(entry):
     return True
 
 
+# The deepest nesting of objects and arrays resolve --run-ended judges in a
+# pending input, a queued outbox entry or a quoted set-aside text, the top
+# level counted as 1, as the market-data recorder bounds its rows
+# (adapter/marketdata/record.py, STREAM_DEPTH). A saved .run-ended line
+# holds the input at level 2 and each struck entry at level 3, so it is
+# allowed two more. A fixed cap, not the interpreter's recursion limit,
+# decides what is refused, so every comparison, format and encode that
+# follows stays well inside the stack (docs/manual/redelivery.md, "Who runs
+# the commands"; fail closed, AGENTS.md rule 5).
+_JSON_DEPTH = 64
+_RUN_ENDED_DEPTH = _JSON_DEPTH + 2
+
+
+def _json_fault(value, limit):
+    """Whether the decoded JSON value nests objects and arrays more than limit levels deep, the top level 1.
+
+    Walked with an explicit stack, as _finite_copy_numbers walks, never by
+    recursion, so the walk itself never meets the recursion limit. It judges
+    depth only.
+    """
+    remaining = [(value, 1)]
+    while remaining:
+        item, depth = remaining.pop()
+        if isinstance(item, (dict, list)):
+            if depth > limit:
+                return True
+            remaining.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return False
+
+
 def _refuse_folded_envelopes(path, entries):
     """OutboxInvalid naming the first of entries (element N, from 1) whose envelope names fold (_envelope_fault)."""
     for n, entry in enumerate(entries, 1):
@@ -5032,7 +5131,9 @@ def _is_entry_text(text):
     if not isinstance(text, str):
         return False
     try:
-        return _is_outbox_entry(_strict_loads(text))
+        entry = _strict_loads(text)
+        # Past the cap it is not an entry, and is never compared as one.
+        return not _json_fault(entry, _JSON_DEPTH) and _is_outbox_entry(entry)
     except (ValueError, RecursionError):  # _StatedTwice included: a text stating a name twice is not an entry
         # Nested too deeply to read is not an entry either, so its line is
         # refused by number, never a traceback (fail closed, AGENTS.md).

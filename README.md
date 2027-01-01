@@ -498,7 +498,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
   not, a FIFO or a folder), and a settlement too deeply nested to write or
-  read back. The run record must give a nonempty run ID without leading
+  read back. Depth is judged by a fixed cap, never Python's own limit: a
+  pending input, queued outbox entry or quoted set-aside text nested more
+  than 64 levels deep, or a `.run-ended` line more than 66, refuses by
+  name before any write, as do an outbox it cannot read and a set-aside
+  text too deeply nested to print. The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
