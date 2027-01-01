@@ -110,7 +110,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   successful dry bar or an approval. An accepted starting book supplies
   both cash comparisons, even on a fresh run with a previous log. The
   gate still has no snapshot. Both Boost and Momentum stop before commit
-  if the decoder would have to rewrite a starting instrument ID.
+  if the decoder would have to rewrite a starting instrument ID or the ID
+  already contains the replacement character (`U+FFFD`).
   The dry bar or accepted approval must match the run's configuration
   hash and full strategy version, including the build. The Boost builder
   refuses repeated or non-ASCII keys at any depth in the dry bar or a
