@@ -278,11 +278,37 @@ default setup.
 | Full suite additions | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine` and `marketdata-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
 On docs-only pull requests, CI skips `go-arm64` even when its tests read
-the changed documents. The same documentation audits run in `go-amd64`
+the changed documents. Documentation audits run in `go-amd64`
 through `make check-main-ci` and `rest-test`. They include the manual and
 reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
 (`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
 deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
+The CI tests scan string literals in tracked Go files, including helpers,
+for README names, Markdown suffixes and `docs` path components. They also
+look for `ReadDir`, `Readdir`, `Readdirnames`, `Walk`, `WalkDir` and `Glob`.
+In `cmd/engine` the separate inventory below checks documentation paths.
+For engine files the reader check refuses new uses of these operations and of
+`listing`, `listFolder`, `inboxFiles`, `listShadowFolder` and
+`committedLogsMatchSums`. It compares lines by file and function, including
+selected directory assignments such as `dir := filepath.Dir(opts.logPath)`
+in `refusedResume`. It also rejects string literals ending in a path
+component that is a nonempty proper prefix of `README`.
+
+Like `rest-test`, the check lists packages without `-race`, removes the
+sharded package, then enables `-race` for the remaining packages. Each
+candidate reader file and every tracked `_test.go` file in its directory
+must appear in that Linux amd64 build. This catches an arm64-only test
+file even if it calls a shared helper in the same package. The check also requires the
+`TestMarginAlarmSilence` test declaration and its `fs.WalkDir` call in
+`internal/manualaudit/margin_alarm_test.go`. It checks that a ready
+docs-only run reaches `rest-test` through `go-amd64`, rejects additional
+`GO_TEST_SHARDS` assignments (including target-specific overrides) and
+restricts test selection flags.
+
+These checks use source patterns and Go's file lists. Review changes to
+computed names, directory arguments and callers, especially across
+packages. The patterns cannot trace arbitrary values or establish which
+code a test executes at run time.
 
 The changed-paths step in `rule-surface-append-only` uses that job's full
 checkout. It checks that both event SHAs are 40 lowercase hexadecimal
@@ -328,14 +354,31 @@ only when both diffs are nonempty and every path in both qualifies.
   `cmd/engine/testdata/shadow-replay/expected.json` when present. In
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
-  with a `"docs"` component. It ignores paths embedded in longer messages
-  and the temporary ADR fixtures in `shadow_test.go`. The test fails
-  closed: an unresolved repository path fails it. A standalone docs path
-  must be assigned or returned whole, a composite-literal element or a
-  `strings.Contains` argument. A join must be assigned or returned whole
-  from `root` or `"..", ".."`. Anything else fails the test: a `"docs"`
-  literal outside such a join, a prefix before a `docs` component, a
-  wrapping call such as `filepath.Dir`, or concatenation, `+=` or slicing.
+  with a `"docs"` component after `"..", ".."`. It refuses standalone
+  Markdown paths outside `docs/` such as `../../CONTEXT.md`, variable
+  join roots, `#` in recognized filesystem paths, ambiguous byte escapes
+  and escaped join components. It treats prose mentioning a docs path
+  separately from a standalone path. Inline references may name a heading.
+  The scanner rejects JSON escapes and unfinished quoted `docs` references,
+  even in a bound prefix. It pins the existing declaration assembly,
+  including the `bound` helper and its uses, and temporary ADR fixtures
+  to their specific call sites.
+
+  The scanner accepts direct `os.ReadFile` and `os.Open` arguments. For a
+  simple assignment it refuses earlier occurrences of the name in code,
+  requires at least one later use and checks that every use is such an
+  argument. For bindings that could be package variables or constants,
+  the name must also be absent from code in other engine files. The
+  scanner does not distinguish Go scopes.
+  A string slice or array must be ranged over directly with a single
+  direct read in the loop. Message checks may use the second argument of
+  `strings.Contains` (including two basename comparisons in
+  `processing_failed_test.go`), the refusal loops in `cli_help_approval_test.go` and
+  `durable_test.go`, or the runbook returned by `firstRunRunbook` for the
+  approval refusal. For `os`, `filepath` and `strings` receivers the scanner
+  checks the usual import spelling and rejects signs of shadowing or a
+  qualified receiver. Other returns and calls such as `filepath.Dir(path)`
+  after a recognized binding fail the inventory test.
 
 On a ready pull request, missing or invalid SHAs, an unverified merge or
 parent list, an unavailable base script, a blob read error, an ambiguous
@@ -788,18 +831,25 @@ including the `test.` aliases that Go supports. It rejects the following.
   binary. This includes package-specific flags and `-test.paniconexit0`.
 - `-exec` and `-toolexec`, which can bypass test execution.
 - `-C`, which would run `go test` in another directory than the one listed.
-- `-c` unless explicitly set to false. Enabling it compiles the tests
-  without running them.
+- `-c` and `-n` unless explicitly set to false. Enabling `-c` only compiles
+  the tests. Enabling `-n` only prints the commands that Go would run.
 - Explicit boolean values outside Go's `strconv.ParseBool` spellings
   (`1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`).
 - `-run` and `-list`, which replace the shard's selection, and any `-count`
   that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
   and digit separators are allowed. Surrounding whitespace is refused.
+- In CI modes (`--select rest` and `--select K`), any caller-supplied
+  `-skip` or `-test.skip`, `-overlay`, and `-short` or `-test.short` unless
+  explicitly set to false. A skip pattern or `-short` (which skips tests
+  that check `testing.Short()`) can suppress assigned tests without
+  changing the list that `go test -list` reports. An overlay can replace
+  checked-in test files, dropping their tests from both the listing and
+  the run.
 
 On the command line, a flag that requires a value and has no `=` takes the
-next argument even if it looks like a flag. Callers can choose a `-skip`
-pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
-listing drops every spelling of `-json` and `-v`.
+next argument even if it looks like a flag. Local runs (`--select all`, the
+default) still accept `-short`, `-overlay` and a `-skip` pattern, so `-skip --` and `-skip -c` keep
+their literal patterns. The listing drops every spelling of `-json` and `-v`.
 
 For a single engine shard (`--select K`), the runner injects `-json` to
 collect timings from the same invocation that writes coverage. This runs
@@ -824,7 +874,10 @@ cmd/go applies `GOFLAGS` to `go env` itself and command-line flags
 override it, so a saved `-u` or `-w` cannot change the go env file. Each flag must include
 any required value with `=`, as in `-p=2`. The runner also rejects `-json`
 and `-v` there, even when set to false, because the listing inherits the
-environment.
+environment. Every subsequent `go list` and `go test` inherits the validated
+`GOFLAGS` value. For an empty configuration the runner sets it to a single
+space, which supplies no flags and prevents Go from reading a changed value
+from the go env file.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
 (supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is
@@ -844,10 +897,11 @@ share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). That process also
 links the race and coverage test binary and writes the profile, so its wall
-time is longer than the `cmd/engine` package time Go reports. A selected
-shard's `go test` always starts with `-count=1`, because CI restores Go's
-build cache, test results included, and a cached result would pass the
-shard and its budget without running its tests. It comes before the
+time is longer than the `cmd/engine` package time Go reports. In CI modes
+(a selected shard and `--select rest`), `go test` always starts with
+`-count=1`, because CI restores Go's build cache, test results included,
+and a cached result would pass the job, or a shard and its budget, without
+running its tests. It comes before the
 caller's flags, so no caller flag can take it as its value, and a `-count`
 the caller passes on the command line comes later and wins. A count set
 only through `GOFLAGS` is overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.
@@ -866,11 +920,11 @@ Use the partition from another successful shard's `engine-K.json` to find the
 slow shard's tests. Remeasure them and the largest recorded tests with the
 commands below. Update `scripts/go-test-shards/engine-times.json` in the
 same pull request and check the new shard times on both architectures.
-The file holds fitted CI weights (below), so enter a remeasured or newly
-added test as 3.68 + 0.386 × its local seconds; that is only approximate
-beside the fitted entries. After merging any, check every shard's CI wall
-time on both architectures against the budget; if the shards drift apart,
-refit the whole file (below).
+The file holds per-test CI seconds (below), so enter a remeasured or newly
+added test from the `times` of a CI manifest (`record_times.py
+--manifests`, below), or approximate it until the next refit. After merging
+any, check every shard's CI wall time on both architectures against the
+budget; if the shards drift apart, refit the whole file (below).
 If one test dominates a shard, split it into independent top-level tests.
 Subtests always run with their parent.
 
@@ -948,16 +1002,28 @@ detector, as the full refresh below measures.
 )
 ```
 
-After a successful run, the recorder prints raw local seconds. Enter each
-as 3.68 + 0.386 × its seconds, as above, and merge them into
+After a successful run, the recorder prints raw local seconds. These are
+not CI seconds, so treat them only as an approximation: merge them into
 `engine-times.json` in name order, keeping the other entries and two
-decimal places. That mapping is approximate for a new entry: the fit's
-inputs were the base file's weights, already rescaled to CI, and local
-`-race` seconds for a few newer tests, not raw local seconds without the
-race detector. It only ranks a new test until the next refresh refits the
-file.
+decimal places, and replace them with CI times at the next refit.
 
-The current file's weights are fitted CI seconds. Local measurements used
+The current file holds, for each test, the largest per-test CI seconds seen
+in CI runs `53072825341`, `53079857318` and `53080998941`, on both amd64
+and arm64, as `record_times.py --manifests` records them. It covers 523
+tests. On it the runner predicts 549.8 seconds (about 9.2 minutes) for
+each of the five shards. 124 tests weigh 0.00 because their CI time
+rounds to zero; adding one does not change a shard's load, so the runner
+puts all of them in the same shard. These are predictions from three runs,
+not bounds, and they sum test times while the budget times the whole
+`go test -run` process (above). CI times vary between runs, so check the
+shard times of later runs. Much more growth needs another shard or faster
+tests. When a shard goes over, refit from per-test CI measurements as
+above. Do not rescale single shards.
+
+**History: the earlier fitted weights.** Before it held measured CI
+seconds, the file held weights fitted from shard times, each 3.68 + 0.386 ×
+a base weight, mostly local seconds. The rest of this history describes
+that earlier file, not the current one. Local measurements used
 `GOMAXPROCS=3 GOFLAGS=-p=2` without `-race` and in-process Unix socket
 pairs because the measurement sandbox prohibited binding socket paths.
 They were first rescaled from CI run `52932866356` (2026-12-31 UTC), which
@@ -972,8 +1038,8 @@ seconds but shard 4 took over 12 minutes. Multiplying a test's weight
 cannot fix a shard of many short tests, because under the race detector
 each test costs a few seconds of its own however short it is locally.
 
-The weights are now fitted from both of the last two runs together. These
-are their `cmd/engine` package times in seconds.
+The weights were then fitted from both of the last two runs together. These
+were their `cmd/engine` package times in seconds.
 
 | Run | Architecture | Shard 1 | Shard 2 | Shard 3 | Shard 4 | Shard 5 |
 |---|---|---:|---:|---:|---:|---:|
@@ -985,23 +1051,22 @@ are their `cmd/engine` package times in seconds.
 Run `52950303798`'s partition is from its `engine-1.json`. The manifest of
 run `52944744618` had expired, so its partition was recomputed with the
 runner's own `partition()` from the weights that run used and the later
-run's listing, less the five tests added to `main` after it; that gives
-192, 77, 78, 79 and 79 tests, as the run reported. The model is:
+run's listing, less the five tests added to `main` after it; that gave
+192, 77, 78, 79 and 79 tests, as the run reported. The model was:
 
 > shard seconds ≈ a × (sum of its tests' base weights) + b × (its number of tests)
 
-The base weights are the ones run `52944744618` used, the last before the
-per-shard rescale; the five newer tests use their local `-race` seconds.
+The base weights were the ones run `52944744618` used, the last before the
+per-shard rescale; the five newer tests used their local `-race` seconds.
 `TestAmbiguousPayloadInStateLog`, the one test weighted far above the rest,
-gets a term of its own. Each of the ten shards counts once, at the larger
+got a term of its own. Each of the ten shards counted once, at the larger
 of its two architectures' times, in an ordinary least-squares fit with no
-constant. The fit gives a = 0.386, b = 3.68 seconds per test and 72.9
+constant. The fit gave a = 0.386, b = 3.68 seconds per test and 72.9
 seconds for `TestAmbiguousPayloadInStateLog`, within the 90.0 seconds left
 for it in run `52950303798`'s shard 1 after the model's estimate of that
-shard's other 61 tests. Each test's new weight is a × its base weight + b,
-and `TestAmbiguousPayloadInStateLog` weighs 72.92, all to two decimal
-places. A maintainer can recover the base weights from the file as about
-(weight − 3.68) ÷ 0.386.
+shard's other 61 tests. Each test's new weight was a × its base weight + b,
+and `TestAmbiguousPayloadInStateLog` weighed 72.92, all to two decimal
+places. The base weights were therefore about (weight − 3.68) ÷ 0.386.
 
 | Run | Shard | Tests | Observed | Fitted | Residual |
 |---|---:|---:|---:|---:|---:|
@@ -1016,27 +1081,21 @@ places. A maintainer can recover the base weights from the file as about
 | `52950303798` | 4 | 200 | 909.8 | 888.5 | +21.3 |
 | `52950303798` | 5 | 83 | 604.8 | 449.4 | +155.4 |
 
-The model explains both failures, the 192-test and the 200-test shard.
+The model explained both failures, the 192-test and the 200-test shard.
 Run `52950303798`'s shard 2 ran far faster than any model of these weights
-predicts; it is kept in the fit. On the 510-test listing the fit used, the
-partition has 101 to 103 tests per shard and predicts 506 to 510 seconds
-(8.5 minutes) for each. Tests added since, missing from the file, get the
-runner's fallback weight, which adds a few seconds to some shards. These are
-point estimates, not bounds: the fit's residuals run from −291.5 to +155.4
-seconds, and a shard 155.4 seconds over its prediction would take about
-665 seconds, about 55 seconds under the 12-minute warning line (about
-50 with the unmeasured tests' fallback weight). They are
-also Go's `cmd/engine` package times, as are the fit's inputs, while the
-budget times the whole `go test -run` process (above), so leave headroom
-below the line. Refitting with any one of the ten shards left out keeps
-every shard's prediction well under that line. CI times vary between runs,
-so check the shard times of later runs. Much more growth needs another
-shard or faster tests. When a shard goes over, refit from per-test CI
-measurements as above. Do not rescale single shards.
+predicted; it was kept in the fit. On the 510-test listing the fit used, the
+partition had 101 to 103 tests per shard and predicted 506 to 510 seconds
+(8.5 minutes) for each. Those were point estimates, not bounds: the fit's
+residuals ran from −291.5 to +155.4 seconds. They were also Go's
+`cmd/engine` package times, as were the fit's inputs, while the budget
+times the whole `go test -run` process. Refitting with any one of the ten
+shards left out kept every shard's prediction well under the 12-minute
+warning line.
 
-If per-test CI measurements are unavailable, the following procedure
-reproduces the local refresh and fit. Run the package without the race detector
-so it fits in one invocation. Replace the file only if both commands succeed.
+**Refitting without CI measurements.** If per-test CI measurements are
+unavailable, the following procedure reproduces the local refresh and the
+earlier fit. Run the package without the race detector so it fits in one
+invocation. Replace the file only if both commands succeed.
 
 ```bash
 (
@@ -1077,12 +1136,9 @@ package, or one where a test finished twice (`-count` above 1).
 The weights rank tests by relative cost. Check CI's shard times to see
 whether that ranking holds under `-race`. The runner never splits a test, so
 one that dominates its shard is split into separate top-level tests. Until
-the next full refresh, the new entries share the recorded weight less one b in
-proportion to their measured times (for an ordinary fitted test that is
-a × its old base weight; a separately fitted test such as `TestAmbiguousPayloadInStateLog`
-above uses its recorded weight, not the formula), and each
-adds b, so a test split k ways weighs (k − 1) × b more in total and no
-entry is negative.
+the next refit, enter the new entries with their CI times from a manifest,
+or share the old entry's weight among them in proportion to their measured
+times, so no entry is negative.
 
 Each shard runs in its own `go test -run '^(...)$'` process. Local runs
 start one `go test` of every other package alongside the shards.
