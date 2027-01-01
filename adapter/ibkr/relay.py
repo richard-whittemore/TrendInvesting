@@ -4904,14 +4904,29 @@ def _valid_owner_stream(envelope):
             and isinstance(envelope["payload"], dict) and engine_log.stream_payload_hash_matches(envelope))
 
 
+def _queued_payload_hash_matches(envelope):
+    """Verify the payload in the queued envelope's key order (ADR 0017, docs/manual/redelivery.md).
+
+    Settlement storage sorts keys, so only the queued copy retains the order
+    the adapter would send. A missing hash or a non-finite number fails closed.
+    """
+    if "payload_hash" not in envelope:
+        return False
+    try:
+        return engine_log.stream_payload_hash_matches(envelope)
+    except ValueError:
+        return False
+
+
 def _matches_stream_copy(queued, other, *, warm_up):
     """Compare stream envelopes of the same supported kind (ADR 0015, docs/manual/redelivery.md).
 
     The owner (warm_up=False) validates both envelopes' metadata and payload
     hashes and compares every field except sequence and recorded_at.
-    The drain (warm_up=True, ADR 0027) checks only that sequence is an
-    integer and the four run and send fields are nonempty text, exempting
-    all five from comparison across runs.
+    The drain (warm_up=True, ADR 0027) verifies the queued hash once
+    before comparing settlements. Here it requires an integer sequence
+    and four nonempty run and send text fields, exempting all five from
+    comparison across runs.
     """
     if not _same_market_data_kind(queued, other):
         return False

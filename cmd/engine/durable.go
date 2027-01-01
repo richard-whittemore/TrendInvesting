@@ -289,7 +289,7 @@ func resumeRun(ctx context.Context, wireEngine *replay.Engine, recorder *journal
 // approval's report states the adapter's next sequence instead, so one
 // line states it.
 func reportResume(out io.Writer, path string, recovery journal.Recovery, approvalFollows bool) error {
-	if _, err := fmt.Fprintf(out, "resumed %d record(s) from %s\n", len(recovery.Entries), path); err != nil {
+	if err := servicePrintf(out, "resumed %d record(s) from %s\n", len(recovery.Entries), path); err != nil {
 		return fmt.Errorf("engine: report the resume: %w", err)
 	}
 	last := recovery.Entries[0].Envelope.Sequence
@@ -299,14 +299,14 @@ func reportResume(out io.Writer, path string, recovery journal.Recovery, approva
 		}
 	}
 	if !approvalFollows {
-		if _, err := fmt.Fprintf(out, "the adapter's next input carries sequence %d\n", last+1); err != nil {
+		if err := servicePrintf(out, "the adapter's next input carries sequence %d\n", last+1); err != nil {
 			return fmt.Errorf("engine: report the resume: %w", err)
 		}
 	}
 	if recovery.Torn == nil {
 		return nil
 	}
-	if _, err := fmt.Fprintf(out, "left out a torn tail of %d byte(s) at byte %d of %s: an input whose write a crash interrupted; none of its decisions was released, so the adapter sends it again\n",
+	if err := servicePrintf(out, "left out a torn tail of %d byte(s) at byte %d of %s: an input whose write a crash interrupted; none of its decisions was released, so the adapter sends it again\n",
 		recovery.Torn.Length, recovery.Torn.Offset, path); err != nil {
 		return fmt.Errorf("engine: report the resume: %w", err)
 	}
