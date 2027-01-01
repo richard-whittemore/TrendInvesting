@@ -1234,6 +1234,14 @@ at 3 returns the same reply. The next fresh request starts at 6. Replay
 rebuilds the state links and standing from the flushed log. Redelivery
 applies none of the three inputs again. Interleaved Boost accounts and a
 synthetic Momentum control each produce the same log as when run alone.
+A dry Momentum run with the same two records queued on disk behaves the
+same way: its mark sent at 5 gets a reply at 7, and the switch replaces
+`standing` with its input ID. A second switch set to off, queued after
+the mark, replaces it again. After a crash, the delivery marker keeps the
+switch from being delivered again, and each fresh or resumed run applies
+and states each input once.
+An engaging switch queued the same way stops the recorder before commit,
+and the record stays in the inbox.
 
 **Paper order reports.** The first status the handler applies to a buy
 sets the venue ID and the acknowledgement's input ID and time. A

@@ -194,6 +194,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   at Momentum's quantity scale is explained by the transfer, fresh or
   resumed. An engaging switch and other later inputs stop the builder
   before commit.
+  In the engine, a dry Momentum run takes that switch and transfer from
+  disk before a mark. After a crash, the delivery marker keeps the switch
+  from being delivered again, and each run applies and states each input
+  once.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
