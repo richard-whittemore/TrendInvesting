@@ -329,15 +329,16 @@ func pushoverUnrecorded(a report.Alert) string {
 // periodic firing, if it gets the lock, handles failed units normally through
 // the record (trading units and resolve-only jobs it samples still failed); if
 // it also cannot get the lock, it pages unrecorded only the trading units it
-// samples failed.
-func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy, note string) error {
-	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), at)
+// samples failed. readAt dates the failure in the text. Only delivery
+// uses deliverAt, read after the lock attempt.
+func pageUnrecorded(unit, run, journalctl string, secrets []string, senders []sender, readAt, deliverAt time.Time, every time.Duration, policy *pagingPolicy, note string) error {
+	a := report.UnitFailedAlert(hostName(), unit, run, unitReason(journalctl, unit, run, secrets), readAt)
 	a.Body += note
 	if a.PublicBody != "" {
 		a.PublicBody += note
 	}
 	unrecorded := func() error { return nil }
-	return deliverClassified(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, at, every, unrecorded, policy.classified(true), true, nil)
+	return deliverClassified(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, deliverAt, every, unrecorded, policy.classified(true), true, nil)
 }
 
 // notifyUnitFailed is `reporter notify-unit-failed <unit>`, run by the
@@ -451,7 +452,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		// The lock could not be got within unitLockWait, or the record could
 		// not be read under it: the page goes unrecorded and that error fails
 		// the hook after it.
-		err = errors.Join(err, pageUnrecorded(unit, run, *journalctl, secrets, senders, now(), *repeat, policy, locked.note()))
+		err = errors.Join(err, pageUnrecorded(unit, run, *journalctl, secrets, senders, at, now(), *repeat, policy, locked.note()))
 	}
 	if heldOnly {
 		// A held failure is delivered by a later reporter firing, which
@@ -692,9 +693,10 @@ func latestRun(u *unitState, key string) time.Time {
 	return latest
 }
 
-// remindedKey is when channel was last reminded of the episode keyed key, or,
-// before its first reminder, when the hook delivered its page after the wait
-// for the run's late line (pageRun): the next reminder's baseline.
+// remindedKey names the channel's reminder baseline for this episode.
+// The hook and periodic firing record any page delivery later than the
+// failure reading here. Each reminder replaces that time (ADR 0019,
+// "Alerting"; alerts-and-dashboard.md, "Paging invariant").
 func remindedKey(channel, key string) string { return channelKey("reminded:"+channel, key) }
 
 // noteLaterRun records run, a later failed run of the episode begun by
@@ -715,25 +717,30 @@ func noteLaterRun(u *unitState, unit, episode, run string, at time.Time) {
 	u.repeats[runsKey(key)] = nextCount(u.repeats[runsKey(key)])
 }
 
-// remindRun counts run, a later failed run of the episode begun by episode
-// (none when run is empty), and reminds each channel that took the episode's page an
-// unitReminderInterval or more since its page or its last reminder: "still
-// failing since <time>", with ", N failed runs" once two or more runs are
-// known, under the episode's key. A channel
-// whose reminder fails is retried at the next firing that finds the unit
-// still failed.
+// remindRun counts a later failed run, if named, and reminds each channel
+// due since its page or last reminder (ADR 0019, "Alerting";
+// alerts-and-dashboard.md, "Paging invariant"). Only readAt orders failed
+// runs. The clock under the lock controls routing and reminder eligibility.
+// A failed reminder stays due for the next firing that finds the unit failed.
 func remindRun(u *unitState, unit, episode, run string, senders []sender, readAt time.Time, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, episode)
 	noteLaterRun(u, unit, episode, run, readAt)
-	// Only the failure reading orders runs. Route the reminder after the
-	// page and its cancellations (alerts-and-dashboard.md, "Maintenance windows").
 	at := u.now(readAt)
 	interval := unitReminderInterval
 	var policyErr error
 	if policy != nil {
 		a := report.Alert{Key: key, Kind: report.KindUnitFailed, Repeat: true}
-		senders, a, interval, _, policyErr = policy.route(senders, a, u.sent, at, interval)
-		if !a.Repeat {
+		all := senders
+		var quiet bool
+		senders, _, interval, quiet, policyErr = policy.route(all, a, u.sent, at, interval)
+		if quiet {
+			// Delivery may have crossed into the window. Save new requests
+			// before trying them, even if the window ends before the next
+			// firing (alerts-and-dashboard.md, "Paging invariant").
+			if fresh := newCancellations(u.seen, key); len(fresh) > 0 {
+				policyErr = errors.Join(policyErr, u.record())
+				policyErr = errors.Join(policyErr, retryOnly(all, key, u.seen, fresh, u.now(at)))
+			}
 			return errors.Join(policyErr, u.record())
 		}
 	}
@@ -796,79 +803,80 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, readAt
 	return errors.Join(append(errs, u.record())...)
 }
 
-// pageRun pages the failed run of unit on each channel that has not taken it.
-// at is when the failure was read (for the hook, under the record's lock,
-// before its wait): it orders the page against a firing's sample of systemd.
-// The hook's own run is routed and delivered at the clock after its wait for
-// the run's late line. A firing routes after the lock wait. Each channel's
-// delivery after a wait starts its reminder interval (docs/manual/server.md,
-// "A failed unit"; alerts-and-dashboard.md, "Paging invariant").
-func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
+// pageRun pages each eligible channel that has yet to take the failed run
+// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+// readAt orders failed runs against a firing's systemd sample. The clock
+// under the lock controls routing after cancellations and journal reads,
+// including the hook's late line (docs/manual/server.md, "A failed unit").
+// Any delivery later than the failure reading, by the hook or a firing,
+// sets that channel's first reminder baseline.
+func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, readAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
-	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
-	base, all := a, senders
-	deliverAt := at
+	base := report.UnitFailedAlert(hostName(), unit, invocation, "", readAt)
+	all := senders
+	deliverAt := readAt
 	if u.settleRun == "" {
-		deliverAt = u.now(at)
+		deliverAt = u.now(readAt)
 	}
 	var policyErr error
 	if policy != nil {
 		// The first observation starts the escalation delay, even if the
 		// lock wait spans its deadline (alerts-and-dashboard.md, "Paging invariant").
 		if observed := channelKey("observed", key); !policy.bypass && u.sent[observed].IsZero() {
-			u.sent[observed] = at
+			u.sent[observed] = readAt
 		}
-		senders, a, every, policyErr = policy.routeAndCancel(senders, a, u.seen, u.sent, deliverAt, every)
+		senders, _, _, policyErr = policy.routeAndCancel(all, base, u.seen, u.sent, deliverAt, every)
 		policyErr = errors.Join(policyErr, u.record())
+	}
+	// Cancellations and journal reads can span a window boundary or an
+	// escalation deadline. Recheck against the original channels and alert
+	// before skipping a page or delivering it. Save new requests before
+	// delivery and try them afterwards, once per receipt (ADR 0019,
+	// "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+	var cancelAfter map[string]bool
+	interval := every
+	recheck := func(a report.Alert) report.Alert {
+		deliverAt = u.now(readAt)
+		var routeErr error
+		var quiet bool
+		senders, a, interval, quiet, routeErr = policy.route(all, a, u.sent, deliverAt, every)
+		policyErr = errors.Join(policyErr, routeErr)
+		if quiet {
+			cancelAfter = newCancellations(u.seen, key)
+			policyErr = errors.Join(policyErr, u.record())
+		}
+		return a
+	}
+	finish := func(pageErr error) error {
+		if len(cancelAfter) > 0 {
+			policyErr = errors.Join(policyErr, retryOnly(all, key, u.seen, cancelAfter, u.now(deliverAt)))
+		}
+		return errors.Join(policyErr, pageErr, u.record())
 	}
 	if allTook(senders, key, u.seen) {
-		return errors.Join(policyErr, u.record())
+		recheck(base)
+		if allTook(senders, key, u.seen) {
+			return finish(nil)
+		}
 	}
 	var reason string
-	var cancelAfter map[string]bool
 	if u.settleRun != "" && u.settleRun == invocation && u.clock != nil {
-		// The hook's own run, about to be paged: with its observation and
-		// route saved first, so a hook stopped during the wait leaves the
-		// failure known to the next firing, the run's own late line is
-		// waited for under the lock, so no firing begins the episode
-		// meanwhile, and the route is decided again after the wait, so a
-		// deadline passed during it is kept. A quiet window that decision
-		// finds requests the cancellation of the episode's operational
-		// emergencies, saved before the page, so one this hook cannot make
-		// is retried by the next firing even after the window ends; the
-		// requests new since the route before the wait are tried once after
-		// the page, and one already tried there is not tried again, so the
-		// page's budget holds one cancellation at most (docs/manual/server.md,
-		// "A failed unit"; alerts-and-dashboard.md, "Paging invariant"; ADR
-		// 0019, "Alerting": delivery state is durable).
+		// Save before waiting for the hook's late line so a stopped hook
+		// leaves the observation for the next firing (docs/manual/server.md,
+		// "A failed unit"; ADR 0019, "Alerting").
 		policyErr = errors.Join(policyErr, u.record())
 		reason = settledReason(journalctl, unit, invocation, secrets)
-		if deliverAt = u.clock(); policy != nil {
-			var routeErr error
-			var quiet bool
-			senders, a, every, quiet, routeErr = policy.route(all, base, u.sent, deliverAt, every)
-			policyErr = errors.Join(policyErr, routeErr)
-			if quiet {
-				cancelAfter = newCancellations(u.seen, key)
-				policyErr = errors.Join(policyErr, u.record())
-			}
-		}
 	} else {
 		reason = unitReason(journalctl, unit, invocation, secrets)
 	}
-	full := report.UnitFailedAlert(hostName(), unit, invocation, reason, at)
-	a.Body = strings.Replace(a.Body, base.Body, full.Body, 1)
-	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
+	a := recheck(report.UnitFailedAlert(hostName(), unit, invocation, reason, readAt))
 	a = withUnitRecordUnsaved(u, a)
-	// Each channel's taking is stamped with the failure's reading (at),
+	// Each channel's taking is stamped with the failure's reading (readAt),
 	// never the delivery's time after a wait, which deliver keeps only for a
 	// repeating alert: a firing resolves no page stamped at or after its own
 	// sample of systemd, so a sample taken during the wait still resolves it.
-	// A page delivered after the wait also records, as the channel's
-	// reminder baseline (remindedKey), the clock read when that
-	// channel's delivery is recorded, so each channel's first reminder is a
-	// full unitReminderInterval after its own delivery, not after the
-	// reading or an earlier channel's delivery.
+	// Read the reminder baseline as each delivery is recorded so a slow
+	// channel gets its full interval (remindedKey).
 	// A channel that had taken it before is sent nothing here and gets no
 	// time: one without a time keeps an earlier episode's incident and is
 	// still to be reminded (remindRun).
@@ -877,10 +885,10 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		var now time.Time
 		for _, s := range senders {
 			if ck := channelKey(s.name(), key); u.seen[ck] && !before[ck] && u.sent[ck].IsZero() {
-				u.sent[ck] = at
-				if deliverAt.After(at) {
+				u.sent[ck] = readAt
+				if deliverAt.After(readAt) {
 					if now.IsZero() {
-						now = u.clock()
+						now = u.now(deliverAt)
 					}
 					u.sent[remindedKey(s.name(), key)] = now
 				}
@@ -890,11 +898,8 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	}
 	// No paging policy here: it has already routed this page above, and its
 	// senders, text and interval are the ones passed on.
-	err := deliverClassified(senders, a, u.seen, u.sent, u.repeats, deliverAt, every, record, nil, policy.nearAt(deliverAt), nil)
-	if len(cancelAfter) > 0 {
-		policyErr = errors.Join(policyErr, retryOnly(all, key, u.seen, cancelAfter, deliverAt))
-	}
-	return errors.Join(policyErr, err, u.record())
+	err := deliverClassified(senders, a, u.seen, u.sent, u.repeats, deliverAt, interval, record, nil, policy.nearAt(deliverAt), nil)
+	return finish(err)
 }
 
 // newCancellations requests the cancellation of the operational receipts of
@@ -1315,6 +1320,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					softErrs = append(softErrs, fmt.Errorf("%s: %s: %w", unit, op, other))
 				}
 			}
+			readAt := at
 			if resolves {
 				now, err := current(unit)
 				if err != nil {
@@ -1322,6 +1328,12 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 					continue
 				}
 				sample = now
+				// Only this answer observes the job's failure. Time spent on
+				// earlier units cannot count toward its escalation delay
+				// (alerts-and-dashboard.md, "Paging invariant").
+				if sample.failed {
+					readAt = u.now(at)
+				}
 				if !sample.failed && sample.state != "inactive" && sample.state != "active" {
 					// A retry in flight (activating): the failure is not over.
 					continue
@@ -1333,7 +1345,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			// "Maintenance windows": a capital-safety unit failure is never
 			// held).
 			decided := func() bool {
-				return near || sessionNear(at) || sessionNear(clock())
+				return near || sessionNear(at) || (resolves && sessionNear(readAt)) || sessionNear(clock())
 			}
 			// The page's sample time: none for a resolve-only unit, which is
 			// asked under the lock (failedRun).
@@ -1441,7 +1453,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				}
 				decided := decided()
 				if hold := holdFor(unitFailure(unit), decided, window); !hold.IsZero() {
-					holdAlert(u.sent, hold, at, report.UnitFailedKey(unit, sample.invocation))
+					holdAlert(u.sent, hold, readAt, report.UnitFailedKey(unit, sample.invocation))
 					changed = true
 					continue
 				}
@@ -1462,7 +1474,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				default:
-					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, pageSampledAt, every, routed))
+					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, readAt, pageSampledAt, every, routed))
 				}
 				continue
 			}
@@ -1549,7 +1561,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 			if sample.invocation == "" {
 				sample.invocation = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
 			}
-			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, journalctl, secrets, senders, clock(), every, policy, locked.note()))
+			hardErrs = append(hardErrs, pageUnrecorded(unit, sample.invocation, journalctl, secrets, senders, at, clock(), every, policy, locked.note()))
 		}
 	}
 	return errors.Join(softErrs...), errors.Join(append(hardErrs, err)...)
@@ -1727,9 +1739,10 @@ func allTook(senders []sender, key string, seen map[string]bool) bool {
 // failure's episode open, so the unit's next failure would be taken for the
 // same episode and not paged. The failed firing is paged by its own failure
 // hook, and a later firing that gets the lock resolves (ADR 0019, "Alerting":
-// a duplicate is better than a missed failure).
-func clearUnit(path, unit, current string, senders []sender, setAside []channelFault, at time.Time) error {
-	return withUnitStateWait(path, at, unitLockWait, func(u *unitState) error {
+// a duplicate is better than a missed failure). The firing's clock checks
+// receipt expiry under the lock (alerts-and-dashboard.md, "Paging invariant").
+func clearUnit(path, unit, current string, senders []sender, setAside []channelFault, at time.Time, clock func() time.Time) error {
+	return withUnitStateClock(path, at, unitLockWait, clock, func(u *unitState) error {
 		var failures []error
 		// The unit's own held failures are seen well: handled, not forgotten, so
 		// a delayed hook for one of those runs is silent.

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,7 +109,9 @@ func TestUnitStepRecoverySkipsReceiptThatExpiredDuringLockWait(t *testing.T) {
 	ck := channelKey("pushover", key)
 	took := at.Add(-pushoverExpire - receiptMargin)
 	receipt := channelKey(receiptChannel("pushover", "synthetic", took)+":"+string(report.Operational), key)
-	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
+	// Only the initial prune touches the unsampled job's receipt.
+	other := channelKey(receiptChannel("pushover", "other", took)+":"+string(report.Operational), report.UnitFailedKey("ti-data.service", firstRun))
+	if err := saveState(path, map[string]bool{ck: true, receipt: true, other: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	release := heldLock(t, path)
@@ -129,5 +133,310 @@ func TestUnitStepRecoverySkipsReceiptThatExpiredDuringLockWait(t *testing.T) {
 	}
 	if seen[ck] || seen[receipt] || seen["cancel:"+receipt] {
 		t.Error("recovery left an open page or pending cancellation")
+	}
+	if seen[other] {
+		t.Error("post-lock prune left the unsampled job's expired receipt")
+	}
+}
+
+// The job's receipt is live at the initial prune but expires while
+// systemd answers (alerts-and-dashboard.md, "Paging invariant").
+func TestUnitStepRecoverySkipsReceiptThatExpiredAfterPrune(t *testing.T) {
+	const job = "ti-data.service"
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	at := lockSaturday
+	took := at.Add(-pushoverExpire - receiptMargin)
+	key := report.UnitFailedKey(job, firstRun)
+	ck := channelKey("pushover", key)
+	receipt := channelKey(receiptChannel("pushover", "synthetic", took)+":"+string(report.Operational), key)
+	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := at
+	current := func(string) (unitSample, error) {
+		now = at.Add(time.Second)
+		return unitSample{state: "inactive", invocation: secondRun}, nil
+	}
+	transport := &pagingReceiptTransport{}
+	phone := &pushoverSender{url: "https://synthetic.test/1/messages.json", client: &http.Client{Transport: transport}}
+	soft, hard := unitStep(path, nil, []string{job}, nil, at, "", nil,
+		[]sender{phone}, nil, at, func() time.Time { return now }, false, time.Hour, nil, current, nil, nil)
+	if soft != nil || hard != nil {
+		t.Fatalf("unit step: soft %v, hard %v", soft, hard)
+	}
+	if len(transport.paths) != 0 {
+		t.Errorf("resolve sent %v for a receipt that expired after pruning", transport.paths)
+	}
+	seen, _, _, _, err := loadUnitRecord(path)
+	if err != nil || seen[ck] || seen[receipt] || seen["cancel:"+receipt] {
+		t.Errorf("recovery did not clear the expired receipt and page: %v", err)
+	}
+}
+
+// An engine failure becomes capital-safety at 05:30 ET even if the journal
+// read began earlier (alerts-and-dashboard.md, "Paging invariant").
+func TestPeriodicUnitPageRechecksSessionAfterJournal(t *testing.T) {
+	boundary := time.Date(2026, 10, 30, 5, 30, 0, 0, newYork)
+	at := boundary.Add(-time.Second)
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	systemd := newStandInSystemd(t)
+	clock := func() time.Time {
+		if systemd.calls() == "" {
+			return at
+		}
+		return boundary
+	}
+	ntfy := &policyRecorder{channel: "ntfy"}
+	phone := &incidentReceiptSender{policyRecorder: policyRecorder{channel: "pushover"}}
+	samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
+	soft, hard := unitStep(path, []string{lockUnit}, nil, samples, at, systemd.journalctl(), nil,
+		[]sender{ntfy, phone}, nil, at, clock, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil || hard != nil {
+		t.Fatalf("unit step: soft %v, hard %v", soft, hard)
+	}
+	if len(ntfy.alerts) != 1 || len(phone.alerts) != 1 {
+		t.Fatalf("pages after session boundary: ntfy %d, Pushover %d, want one each", len(ntfy.alerts), len(phone.alerts))
+	}
+	seen, sent, _, _, err := loadUnitRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := report.UnitFailedKey(lockUnit, firstRun)
+	for _, channel := range []string{"observed", "ntfy", "pushover"} {
+		if got := sent[channelKey(channel, key)]; !got.Equal(at) {
+			t.Errorf("%s stamp = %v, want reading %v", channel, got, at)
+		}
+	}
+	receipt := channelKey(receiptChannel("pushover", "synthetic-1", boundary)+":"+string(report.CapitalSafety), key)
+	if !seen[receipt] || !sent[remindedKey("pushover", key)].Equal(boundary) {
+		t.Error("missing capital-safety receipt or reminder baseline at delivery")
+	}
+}
+
+// seedUnitEmergencies saves two operational emergencies of one episode.
+// Only the first has a pending cancellation (alerts-and-dashboard.md,
+// "Paging invariant").
+func seedUnitEmergencies(t *testing.T, path, unit string, took time.Time) (old, fresh string) {
+	t.Helper()
+	key := report.UnitFailedKey(unit, firstRun)
+	ck := channelKey("pushover", key)
+	old = channelKey(receiptChannel("pushover", "pending", took)+":"+string(report.Operational), key)
+	fresh = channelKey(receiptChannel("pushover", "fresh", took)+":"+string(report.Operational), key)
+	seen := map[string]bool{ck: true, old: true, "cancel:" + old: true, fresh: true}
+	if err := saveState(path, seen, map[string]time.Time{ck: took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	return old, fresh
+}
+
+// Whether the journal reads or ntfy delivery cross into a quiet window,
+// cancel each operational emergency once and retain failed requests past
+// the window (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+func TestPeriodicUnitQuietWindowEntry(t *testing.T) {
+	for _, during := range []string{"journal", "ntfy before reminder"} {
+		t.Run(during, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "unit-failures.json")
+			systemd := newStandInSystemd(t)
+			start := lockSaturday.Add(11*time.Hour + 40*time.Minute)
+			at := start.Add(-time.Second)
+			schedule, err := report.ParseIBKRSchedule([]byte(`{"windows":[{"days":["daily"],"start":"23:40","end":"23:45","zone":"America/New_York"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy := &pagingPolicy{schedule: schedule}
+			old, fresh := seedUnitEmergencies(t, path, lockUnit, at.Add(-time.Minute))
+			ntfy := &policyRecorder{channel: "ntfy"}
+			phone := &incidentReceiptSender{policyRecorder: policyRecorder{channel: "pushover"}, fail: true}
+			clock := func() time.Time {
+				if (during == "journal" && systemd.calls() != "") || len(ntfy.alerts) > 0 {
+					return start
+				}
+				return at
+			}
+			samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
+			step := func(readAt time.Time, clock func() time.Time) error {
+				t.Helper()
+				soft, hard := unitStep(path, []string{lockUnit}, nil, samples, readAt, systemd.journalctl(), nil,
+					[]sender{ntfy, phone}, nil, readAt, clock, false, time.Hour, nil, nil, nil, policy)
+				if soft != nil {
+					t.Fatal(soft)
+				}
+				return hard
+			}
+			if err := step(at, clock); err == nil {
+				t.Fatal("missing cancellation failure")
+			}
+			if len(ntfy.alerts) != 1 || strings.HasPrefix(ntfy.alerts[0].Body, "scheduled IBKR interruption.") != (during == "journal") {
+				t.Error("ntfy page missing or quiet-window marking disagrees with delivery time")
+			}
+			if !slices.Equal(phone.cancelled, []string{"pending", "fresh"}) {
+				t.Errorf("cancelled %v, want pending then fresh once each", phone.cancelled)
+			}
+			seen, _, _, _, err := loadUnitRecord(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !seen["cancel:"+fresh] || !seen["cancel:"+old] {
+				t.Fatal("failed requests missing after entry")
+			}
+			phone.fail, phone.cancelled = false, nil
+			if err := step(start.Add(5*time.Minute), nil); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(phone.cancelled)
+			if !slices.Equal(phone.cancelled, []string{"fresh", "pending"}) {
+				t.Errorf("retried after window: %v, want both requests", phone.cancelled)
+			}
+			seen, _, _, _, err = loadUnitRecord(path)
+			if err != nil || seen[fresh] || seen[old] || seen["cancel:"+fresh] || seen["cancel:"+old] {
+				t.Errorf("retried receipts not cleared: %v", err)
+			}
+		})
+	}
+}
+
+// The reporter's own recovery can be the firing's only unit lock wait.
+// An expired receipt must not fail the firing (ADR 0019, "Alerting").
+func TestUnitSelfRecoverySkipsReceiptThatExpiredDuringLockWait(t *testing.T) {
+	const self = "ti-reporter@boost.service"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "unit-failures.json")
+	at := lockSaturday
+	took := at.Add(-pushoverExpire - receiptMargin)
+	key := report.UnitFailedKey(self, firstRun)
+	ck := channelKey("pushover", key)
+	receipt := channelKey(receiptChannel("pushover", "expired", took)+":"+string(report.Operational), key)
+	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	release := heldLock(t, path)
+	fakeUnitLockClock(t, at, func(time.Time) { release() })
+	transport := &pagingReceiptTransport{fail: true}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "pushover", "-self-unit", self}
+	if err := run(args, withPushover, unitLockNow, io.Discard, &http.Client{Transport: transport}); err != nil {
+		t.Fatalf("self-recovery failed: %v, requests %v", err, transport.paths)
+	}
+	if !unitLockNow().After(at) || slices.Contains(transport.paths, "/1/receipts/expired/cancel.json") {
+		t.Errorf("expected a lock wait and no expired cancellation, got %v at %v", transport.paths, unitLockNow())
+	}
+	seen, _, _, _, err := loadUnitRecord(path)
+	if err != nil || seen[ck] || seen[receipt] || seen["cancel:"+receipt] {
+		t.Errorf("self-recovery did not clear the page and receipt: %v", err)
+	}
+}
+
+// The lock timeout does not establish that the unit is still failed.
+// The fallback names the sample but routes as near even off-session
+// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+func TestUnitUnrecordedPageKeepsFailureReading(t *testing.T) {
+	at := lockSaturday
+	path, _ := lockCase(t, "held")
+	fakeUnitLockClock(t, at, func(time.Time) {})
+	var routedAt time.Time
+	clock := func() time.Time {
+		routedAt = unitLockNow()
+		return routedAt
+	}
+	phone := &policyRecorder{channel: "pushover"}
+	samples := map[string]unitSample{lockUnit: {failed: true, state: "failed", invocation: firstRun}}
+	soft, hard := unitStep(path, []string{lockUnit}, nil, samples, at, newStandInSystemd(t).journalctl(), nil,
+		[]sender{phone}, nil, at, clock, false, time.Hour, nil, nil, nil, &pagingPolicy{session: true})
+	if soft != nil || hard == nil || len(phone.alerts) != 1 {
+		t.Fatalf("want lock failure and one page, got soft %v, hard %v, pages %d", soft, hard, len(phone.alerts))
+	}
+	if !routedAt.Equal(at.Add(unitLockWait)) {
+		t.Errorf("fallback clock = %v, want end of lock wait", routedAt)
+	}
+	a := phone.alerts[0]
+	want := "is failed as of " + at.UTC().Format(time.RFC3339)
+	if !a.At.Equal(at) || !strings.Contains(a.Body, want) || !strings.Contains(a.PublicBody, want) {
+		t.Errorf("unrecorded page timestamp = %v, want failure reading %v in both texts", a.At, at)
+	}
+}
+
+// The trading failure was sampled before the lock. The data failure is
+// first observed only when systemd answers under it, so the escalation
+// delays start separately (alerts-and-dashboard.md, "Paging invariant").
+func TestUnitResolveOnlyEscalatesFromItsOwnReading(t *testing.T) {
+	const job = "ti-data.service"
+	const delay = 30 * time.Second
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	systemd := newStandInSystemd(t)
+	at := lockSaturday
+	jobAt := at.Add(40 * time.Second)
+	now := at
+	clock := func() time.Time { return now }
+	failed := unitSample{failed: true, state: "failed", invocation: firstRun}
+	current := func(string) (unitSample, error) {
+		now = jobAt
+		return failed, nil
+	}
+	phone := &policyRecorder{channel: "pushover"}
+	ntfy := &policyRecorder{channel: "ntfy"}
+	policy := &pagingPolicy{after: delay}
+	step := func(readAt time.Time) {
+		t.Helper()
+		soft, hard := unitStep(path, []string{lockUnit}, []string{job}, map[string]unitSample{lockUnit: failed},
+			readAt, systemd.journalctl(), nil, []sender{ntfy, phone}, nil, readAt, clock, false, time.Hour, nil, current, nil, policy)
+		if soft != nil || hard != nil {
+			t.Fatalf("unit step: soft %v, hard %v", soft, hard)
+		}
+	}
+	step(at)
+	if len(phone.alerts) != 0 || len(ntfy.alerts) != 2 {
+		t.Errorf("first observation: ntfy %d, Pushover %d, want 2 and 0", len(ntfy.alerts), len(phone.alerts))
+	}
+	_, sent, _, _, err := loadUnitRecord(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for unit, want := range map[string]time.Time{lockUnit: at, job: jobAt} {
+		key := report.UnitFailedKey(unit, firstRun)
+		for _, ch := range []string{"observed", "escalation", "ntfy"} {
+			if got := sent[channelKey(ch, key)]; !got.Equal(want) {
+				t.Errorf("%s %s = %v, want %v", unit, ch, got, want)
+			}
+		}
+	}
+	current = currentIs(failed)
+	now = jobAt.Add(delay - time.Second)
+	step(now)
+	if len(phone.alerts) != 1 || phone.alerts[0].Key != report.UnitFailedKey(lockUnit, firstRun) {
+		t.Fatal("only the trading failure should have escalated")
+	}
+	now = jobAt.Add(delay)
+	step(now)
+	if len(phone.alerts) != 2 || phone.alerts[1].Key != report.UnitFailedKey(job, firstRun) {
+		t.Error("data failure did not escalate at its own deadline")
+	}
+}
+
+// A data job has no reminder to catch a quiet window that opens during
+// a pending cancellation (alerts-and-dashboard.md, "Paging invariant").
+func TestPeriodicUnitQuietWindowDuringCancellationWithoutAnotherPage(t *testing.T) {
+	const job = "ti-data.service"
+	path := filepath.Join(t.TempDir(), "unit-failures.json")
+	start := lockSaturday.Add(11*time.Hour + 40*time.Minute)
+	at := start.Add(-time.Second)
+	policy, err := loadPagingPolicy(withSettings(quietWindowAt(t, t.TempDir()), withPushover))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUnitEmergencies(t, path, job, at.Add(-time.Minute))
+	phone := &incidentReceiptSender{policyRecorder: policyRecorder{channel: "pushover"}}
+	clock := func() time.Time {
+		if len(phone.cancelled) > 0 {
+			return start
+		}
+		return at
+	}
+	failed := unitSample{failed: true, state: "failed", invocation: firstRun}
+	soft, hard := unitStep(path, nil, []string{job}, nil, at, "", nil, []sender{phone}, nil,
+		at, clock, false, time.Hour, nil, currentIs(failed), nil, policy)
+	if soft != nil || hard != nil {
+		t.Fatalf("unit step: soft %v, hard %v", soft, hard)
+	}
+	if len(phone.alerts) != 0 || !slices.Equal(phone.cancelled, []string{"pending", "fresh"}) {
+		t.Errorf("got %d pages, cancellations %v, want no page and both cancellations", len(phone.alerts), phone.cancelled)
 	}
 }
