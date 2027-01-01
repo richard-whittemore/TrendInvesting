@@ -4415,6 +4415,8 @@ def run_chain(path):
         if name == "" and isinstance(payload.get("starting_book"), dict) and not payload.get(
                 "previous_log_final_hash"):
             return  # a first run's approval: no run before it
+        # A NUL byte names no file: refuse it here, named, before any path
+        # call meets it (AGENTS.md: fail closed).
         if not _is_log_name(name):
             raise ResolveRefused("the Run approval in {} names previous_log {!r}, not a log file name in its "
                                  "directory".format(current, name))
@@ -4854,7 +4856,13 @@ def _is_run(value):
 
 
 def _is_log_name(name):
-    """A log name must be a bare file name (docs/manual/redelivery.md, "Who runs the commands")."""
+    """Whether name is a bare log file name: text, no folder part, not . or .., and no NUL byte.
+
+    A NUL byte names no file, so it is refused before any path call meets it
+    (AGENTS.md: fail closed). Both a Run approval's previous_log and a .run
+    record's log must pass (ADR 0027 section 6; docs/manual/redelivery.md,
+    "Who runs the commands").
+    """
     return _is_text(name) and os.path.basename(name) == name and name not in (".", "..") and "\x00" not in name
 
 
