@@ -11,6 +11,7 @@ the key to that host.
 import collections.abc
 import contextlib
 import datetime as dt
+import hashlib
 import http.client
 import json
 import logging
@@ -287,6 +288,17 @@ def _cursor(path, url):
     return cursors[0]
 
 
+def _repeated_cursor(seen, cursor):
+    """Keep only a 32-byte digest per decoded cursor (manual, Market data, Recording)."""
+    if cursor is None:
+        return False
+    digest = hashlib.sha256(cursor.encode()).digest()
+    if digest in seen:
+        return True
+    seen.add(digest)
+    return False
+
+
 def check_page(path, body):
     """Validate one Massive page before following or recording it (manual, Market data, Recording)."""
     endpoint = _endpoint(path)
@@ -374,19 +386,21 @@ def iter_page_rows(path, pages, adjusted=None):
     elif not isinstance(pages, collections.abc.Iterator):
         raise MarketDataError("missing pages from {}".format(endpoint))
     end = object()
-    page, seen = next(pages, end), set()
+    page, count, seen = next(pages, end), 1, set()
     if page is end:
         raise MarketDataError("missing pages from {}".format(endpoint))
     while page is not end:
-        following = next(pages, end)
         cursor = check_page(path, page)
-        if (cursor is None) != (following is end) or cursor in seen:
+        if cursor is not None and count >= MAX_PAGES:
+            raise MarketDataError("pagination of {} exceeded {} pages".format(endpoint, MAX_PAGES))
+        following = next(pages, end)
+        if (cursor is None) != (following is end) or _repeated_cursor(seen, cursor):
             raise MarketDataError("invalid pagination from {}".format(endpoint))
-        seen.add(cursor)
         if adjusted is not None and page.get("adjusted") is not adjusted:
             raise MarketDataError("unexpected adjustment from {}".format(endpoint))
         yield from page.get("results", [])
         page = following
+        count += 1
 
 
 class Client:
@@ -478,10 +492,8 @@ class Client:
             if count >= MAX_PAGES:
                 raise MarketDataError("pagination of {} exceeded {} pages".format(endpoint, MAX_PAGES))
             url = page["next_url"]
-            cursor = _cursor(path, url)
-            if cursor in seen:
+            if _repeated_cursor(seen, _cursor(path, url)):
                 raise MarketDataError("pagination of {} repeated a cursor".format(endpoint))
-            seen.add(cursor)
             page, size = self._fetch(url)
             count += 1
             total += size
