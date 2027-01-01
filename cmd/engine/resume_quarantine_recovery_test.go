@@ -131,7 +131,12 @@ func TestAnIRARecoveryFreshRunGoesOnBesideTheSetAsideContinuation(t *testing.T) 
 func TestAnIRAResumeOfTheRecoveryFreshRunIsRefusedWhileTheSetAsideContinuationStays(t *testing.T) {
 	s := recoveryAfterRefusal(t, "momentum")
 	resume := crashFreshRun(t, recoveryFreshRun(t, s))
-	refusedResume(t, resume, []string{unprovenText, filepath.Join(s.dir, "quarantine", "run-2.log"), "a log of another start", "no IRA resume goes on", "move every entry to an evidence folder outside the state directory"}, []string{continuedText})
+	refusedResume(t, resume, []string{
+		unprovenText, filepath.Join(s.dir, "quarantine", "run-2.log"), "a log of another start", "no IRA resume goes on",
+		`: move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine"), then start a fresh run from a reconciled baseline`,
+		"an entry left there gets that run's own crash resume refused too.",
+		"move every entry to an evidence folder outside the state directory",
+	}, []string{continuedText})
 }
 
 // modeSetAside is newSetAside's state directory for a run of strategy in

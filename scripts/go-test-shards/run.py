@@ -64,7 +64,7 @@ TEST_VALUE_FLAGS = {
     "timeout", "trace",
 }
 VALUE_FLAGS = TEST_VALUE_FLAGS | {"test." + name for name in TEST_VALUE_FLAGS} | {
-    "C", "asmflags", "buildmode", "compiler", "covermode", "coverpkg", "debug-actiongraph",
+    "asmflags", "buildmode", "compiler", "covermode", "coverpkg", "debug-actiongraph",
     "debug-runtime-trace", "debug-trace", "exec", "gccgoflags", "gcflags", "installsuffix",
     "ldflags", "mod", "modfile", "o", "overlay", "p", "pgo", "pkgdir", "tags", "toolexec", "vet",
 }
@@ -78,6 +78,8 @@ BOOL_FLAGS = TEST_BOOL_FLAGS | {"test." + name for name in TEST_BOOL_FLAGS} | {
 # Go's strconv.ParseBool accepts only these spellings.
 TRUE_VALUES = {"1", "t", "T", "TRUE", "true", "True"}
 FALSE_VALUES = {"0", "f", "F", "FALSE", "false", "False"}
+# The bytes cmd/internal/quoted.Split separates GOFLAGS words on.
+GO_SPACES = " \t\n\r"
 
 
 class ShardError(Exception):
@@ -103,7 +105,7 @@ def validate_flags(flags, output_flags=None):
     (docs/development.md, "Sharded Go tests"). A separate value belongs to its
     flag even when it looks like another flag or the separator. Reject package
     arguments, malformed or unknown flags, missing values, invalid booleans,
-    -args, a second separator, enabled -c, -exec, -toolexec, -run, -list and
+    -args, -C, a second separator, enabled -c, -exec, -toolexec, -run, -list and
     counts outside the positive Go int range. Keep the caller's -skip. Drop
     -json and -v from discovery, so neither is allowed in GOFLAGS. When
     supplied, output_flags records the last effective value of -json, -v
@@ -121,6 +123,8 @@ def validate_flags(flags, output_flags=None):
             raise ShardError(f"{token}: not a flag go test would parse; pass only flags")
         if name == "args":
             raise ShardError(f"{token} would send the runner's flags to the test binary")
+        if name == "C":
+            raise ShardError(f"{token} would run go test in another directory than the one listed")
         if name in ("exec", "toolexec"):
             raise ShardError(f"{token} could bypass test execution")
         if name in ("run", "test.run", "list", "test.list"):
@@ -149,6 +153,26 @@ def validate_flags(flags, output_flags=None):
             output_flags["bench"] = value
         listing.extend(token)
     return listing
+
+
+def check_goflags(value, output_flags):
+    """Check a GOFLAGS value word by word (docs/development.md, "Sharded Go
+    tests"). cmd/go splits it with cmd/internal/quoted.Split, whose only
+    separators are space, tab, newline and carriage return; any other
+    whitespace or control character is refused rather than split on, and
+    a quoted word fails as a non-flag. Discovery inherits the environment,
+    so it cannot drop output flags there."""
+    for char in value:
+        if char not in GO_SPACES and (char.isspace() or not char.isprintable()):
+            raise ShardError(f"GOFLAGS: {value!r} holds {char!r}, which cmd/go does not split on")
+    for token in re.split(f"[{GO_SPACES}]+", value):
+        if not token:
+            continue
+        try:
+            if not validate_flags([token], output_flags):
+                raise ShardError(f"{token} would change the test listing")
+        except ShardError as e:
+            raise ShardError(f"GOFLAGS: {e}") from e
 
 
 def parse_list(output):
@@ -565,16 +589,10 @@ def main(argv):
         if not a.select.isdecimal() or not 1 <= int(a.select) <= a.shards:
             raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
         selected = int(a.select)
-    output_flags = {}
-    # Each GOFLAGS word is a complete flag (cmd/go/internal/base/goflags.go).
-    # Discovery inherits the environment, so it cannot drop output flags there.
-    for token in os.environ.get("GOFLAGS", "").split():
-        try:
-            if not validate_flags([token], output_flags):
-                raise ShardError(f"{token} would change the test listing")
-        except ShardError as e:
-            raise ShardError(f"GOFLAGS: {e}") from e
-    list_flags = validate_flags(flags, output_flags)
+    # Fail before any go command on what is already known; the effective
+    # GOFLAGS, then the command line, set the output flags below.
+    check_goflags(os.environ.get("GOFLAGS", ""), {})
+    validate_flags(flags)
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action
@@ -583,6 +601,14 @@ def main(argv):
     for number in SIGNALS:
         signal.signal(number, interrupted)
 
+    # cmd/go also reads GOFLAGS from the go env file `go env -w` writes; go env
+    # prints the effective value (docs/development.md, "Sharded Go tests").
+    # cmd/go applies GOFLAGS to go env itself, and command-line flags override
+    # GOFLAGS, so go env's own flags are set off here and the lookup only reads.
+    output_flags = {}
+    lookup = ["env", "-u=false", "-w=false", "-json=false", "-changed=false", "GOFLAGS"]
+    check_goflags(go(lookup).removesuffix("\n"), output_flags)
+    list_flags = validate_flags(flags, output_flags)
     listing = go(["list", "./..."]).split()
     sharded = go(["list", a.shard_package]).strip()
     if sharded not in listing:

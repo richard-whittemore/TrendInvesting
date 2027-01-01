@@ -244,17 +244,25 @@ func (g *wireGuard) committedLocked(ctx context.Context, engine *replay.Engine, 
 		// Delivery failures already carry their reply. If the wire refused
 		// a later frame during apply (ADR 0014), report only earlier
 		// confirmed sequences on a recording failure (ADR 0027 §§4–5).
-		// On any other failure after operator or Flex records, an input
-		// committed (a committed refusal, a deadline passed after the
-		// commit) states the sequence it was recorded at, since durable
-		// means possibly sent (ADR 0027 §4); one not committed states the
-		// operator or Flex sequence, as with no stop armed.
+		// An input committed with incomplete decisions says so, as with no
+		// stop armed. On any other failure after operator or Flex records,
+		// an input committed (a committed refusal, a deadline passed after
+		// the commit) states the sequence it was recorded at, since durable
+		// means possibly sent (ADR 0027 §4); only here, since with no stop
+		// armed such an input gets its reply instead. One not committed
+		// states the operator or Flex sequence, as it does with no stop
+		// armed.
 		if err == nil {
 			err = cause
 		} else if failed := unconfirmed(err); failed != nil && !errors.As(err, new(*recordingFailed)) {
 			err = failed
 			if at != input.Sequence {
 				err = &transport.SequencedError{Sequence: at - 1, Err: err}
+			}
+		} else if recorded, ok := recorder.Committed(input.ID); failed == nil && ok && recorder.Failed() && !errors.As(err, new(*transport.SequencedError)) {
+			err = fmt.Errorf("engine: %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", input.ID, recorded.Input.Sequence, err)
+			if at != input.Sequence {
+				err = &transport.SequencedError{Sequence: recorded.Input.Sequence, Err: err}
 			}
 		} else if failed == nil && at != input.Sequence && !errors.As(err, new(*transport.SequencedError)) {
 			if recorded, ok := recorder.Committed(input.ID); ok {
