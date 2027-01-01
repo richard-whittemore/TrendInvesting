@@ -288,9 +288,16 @@ func flexPolicyStep(t *testing.T, path string, p *pagingPolicy, at time.Time, ch
 		t.Fatal(err)
 	}
 	save := func() error { return saveState(path, seen, sent, repeats, baselines) }
-	errs := p.flexTokenStep("boost", "ledger", channels, nil, seen, sent, repeats, at, save)
+	var closes issueCloses
+	errs := p.flexTokenStep("boost", "ledger", channels, nil, &closes, seen, sent, repeats, at, save)
 	if err := save(); err != nil {
 		t.Fatal(err)
+	}
+	if len(closes.keys) > 0 {
+		errs = append(errs, closes.close(channels, seen, sent, repeats)...)
+		if err := save(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return errs
 }
