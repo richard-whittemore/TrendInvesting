@@ -30,7 +30,7 @@ func requireApprovalRefusal(t *testing.T, path, want string) {
 
 // A configuration alone gets resume advice before the operator checks
 // its hash. No approval is written (ADR 0027, docs/manual/restart.md,
-// "A previous run of another account").
+// "Starting a fresh run").
 func TestApproveCutShortStartBeforeHashCheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cut.log")
 	cfg := validOpening(t, event.TargetWeightStrategyBoost, "joint")
