@@ -1132,6 +1132,8 @@ def _check_settlement_ownership(path, numbered):
         texts.update(aside)
 
 
+# Only the relay may omit sent_to. Owner commands must pass run_of_for_owner's
+# result, even None (docs/manual/redelivery.md, "Who runs the commands").
 _NOT_INSPECTED = object()
 
 
@@ -1426,12 +1428,22 @@ class PendingInput:
         _read_for_owner opens without waiting and checks the identity and
         regular-file mode before reading, even if a FIFO took the file's
         place (docs/manual/redelivery.md, "Who runs the commands"). As in
-        run_of, an absent record is None.
+        run_of, an absent record is None. A present record must name a
+        valid run before the owner can compare it or record a decision.
         """
         inspected = _owner_stat(self.run_path)
         if inspected is None:
             return None
-        return self._read_for_owner(self.run_path, "run record", inspected, self._read_run)
+        record = self._read_for_owner(self.run_path, "run record", inspected, self._read_run)
+        if not _is_run(record["run"]):
+            if record["run"]:
+                reason = f"{self.run_path} records a run with leading or trailing whitespace, not a run's identifier"
+            else:
+                reason = "input {} has no record of the run it was sent to ({} names an empty run)".format(
+                    _shown_id(record["input_id"]), self.run_path)
+            raise ResolveRefused(
+                f"{reason}: this command changed nothing. Check the engine's logs and IBKR before starting")
+        return record
 
     def _read_run(self, f):
         """The record f holds, exactly as record_run writes it, else HandoverRecordInvalid (fail closed, AGENTS.md)."""
@@ -2410,7 +2422,10 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     HANDING_OVER or a resend permission (a SENT mark cannot be undone),
     an unknown decision, an empty reason, a resend of
     an order already allowed one, and a resend of an order not committed in
-    today's session. A resend permission can only be withdrawn, by marking
+    today's session. Before any mark or decision, PendingInput.run_of_for_owner
+    refuses a .run record that is not a regular file (a link, dangling or
+    not, a FIFO or a folder), has changed since inspection or names an
+    empty or whitespace-padded run. A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's
     session is _order_session(input), exactly as on exchange: the recorded
     New York date if no later than the next NYSE session after the event's
@@ -2993,8 +3008,11 @@ def retire(pending, client_order_id, by, reason, now=None, today=None):
     or as root, while an adapter holds the pending file, no input awaiting
     its reply, any order but the one the relay recorded it is refusing for
     that input, a refusal that is not of a shape IBKR can never accept, and
-    an order the record marks. now defaults to the time now, today to today
-    in New York.
+    an order the record marks. Before queuing the retirement,
+    PendingInput.run_of_for_owner refuses a .run record that is not a
+    regular file (a link, dangling or not, a FIFO or a folder), has changed
+    since inspection or names an empty or whitespace-padded run.
+    now defaults to the time now, today to today in New York.
     """
     if not reason or not reason.strip():
         raise ResolveRefused("a reason is required: it is journalled with the retirement")
@@ -3216,9 +3234,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     (earlier_run: that run is asked for its reply again, never settled),
     an input with no record of the run it was sent to (the settlement
     would name no run, which run_ended refuses), and a .run record that is
-    not a regular file (a link, dangling or not, a FIFO or a folder), read
-    only as the file inspected (PendingInput.run_of_for_owner). If a line
-    already settles the waiting input as a report, the command refuses
+    not a regular file (a link, dangling or not, a FIFO or a folder), has
+    changed since inspection or names an empty or whitespace-padded run
+    (PendingInput.run_of_for_owner). If a line already settles the
+    waiting input as a report, the command refuses
     before checking the run or touching the outbox, stricter than rule 3:
     every retry of a report already settled refuses (ADR 0025, note of
     2026-12-31; AGENTS.md rule 5; docs/manual/redelivery.md, "An interrupted
@@ -3530,7 +3549,7 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     can no longer be told, so its log still records the attempt. With the
     adapter stopped and the run whose durable log is engine_log_path ended,
     this reads every input that log commits, the input awaiting its reply
-    (which must have been sent to that run: PendingInput.run_of,
+    (which must have been sent to that run: PendingInput.run_of_for_owner,
     run_identity) and every earlier one, and writes PendingInput.never_sent_path
     (the file `operator approve -never-sent` reads, internal/restart
     ReadSettlements) whole again: one line for each order a committed reply
@@ -3586,7 +3605,11 @@ def settle_ended_run(pending, engine_log_path, by, reason, now=None):
     (no input awaiting its reply and no decision recorded), and, with no
     input awaiting its reply, a log whose run is not the run the adapter's
     decisions last record (PendingInput.record_decision), which is the run
-    that ended (fail closed, AGENTS.md). The two lock checks cannot detect
+    that ended (fail closed, AGENTS.md). Before any settlement write,
+    even with no input waiting, PendingInput.run_of_for_owner refuses a
+    .run record that is not a regular file (a link, dangling or not, a
+    FIFO or a folder), has changed since inspection or names an empty
+    or whitespace-padded run. The two lock checks cannot detect
     a replacement before open or after the last check. now, the clock the
     settlement is stamped from, defaults to the time now.
     """

@@ -445,10 +445,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the checks on past settlements. The command
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
-  pending input whose `type` is not a string or whose run record names
-  an empty run, a run record (`PENDING_FILE.run`) that is not a regular
-  file (a link, dangling or not, a FIFO or a folder), and a settlement too
-  deeply nested to write or read back. Only a missing pending file
+  pending input whose `type` is not a string, a run record
+  (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
+  not, a FIFO or a folder) or whose run ID is empty or has leading or
+  trailing whitespace, and a settlement too deeply nested to write or
+  read back. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots

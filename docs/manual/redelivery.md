@@ -341,6 +341,13 @@ gives "the run record ... changed". Only if the FIFO reuses the inspected
 inode on the same device does the message say "is not a regular file
 (a FIFO or a device?)".
 
+The commands also refuse an empty run ID, one made up entirely of
+whitespace or one with leading or trailing whitespace. They never trim
+the ID or treat a damaged record as missing. A regular record for a
+different input cannot supply the run for a decision. With an input
+waiting, `settle-ended-run` needs a matching record. Once the input
+is cleared, it checks the ended run against the recorded decisions.
+
 A run-record refusal leaves the pending input and all records intact.
 The command makes no mark, records no decision or settlement and neither
 queues nor strikes an outbox entry. It may have created an empty

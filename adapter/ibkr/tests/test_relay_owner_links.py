@@ -600,6 +600,16 @@ class OwnerLinkTests(unittest.TestCase):
                          {"input_id": "session:0", "log": "earlier.log", "run": "earlier"})
         self.assertEqual(self.pending.run_of_for_owner(), self.pending.run_of())
 
+    def test_run_ended_refuses_a_padded_current_run_before_clearing_the_input(self):
+        original, journal = self.earlier_input_and_fresh_log()
+        self.pending.record_run(original["id"], relay.run_identity(journal) + " ", "fresh.log")
+        Path(self.pending.lock_path).touch()
+        before = self.entries()
+        with self.assertRaisesRegex(relay.ResolveRefused, "not a run's identifier") as caught:
+            relay.resolve_run_ended(self.pending, original["id"], "run ended", journal, today=self.today)
+        self.assertIn(self.pending.run_path, str(caught.exception))
+        self.assertEqual(self.entries(), before)
+
     def queued_retirement(self):
         original, journal = self.earlier_input_and_fresh_log()
         order = json.loads((test_relay.TESTDATA / "paper_released.json").read_text())
@@ -1014,7 +1024,8 @@ class RunEndedPendingReadTests(unittest.TestCase):
         record = json.loads(Path(pending.run_path).read_bytes())
         record["run"] = ""
         Path(pending.run_path).write_text(json.dumps(record), encoding="utf-8")
-        assert_refused_with_no_write(self, args, pending.run_path, "no record of the run it was sent to")
+        line = assert_refused_with_no_write(self, args, pending.run_path, "no record of the run it was sent to")
+        self.assertIn("this command changed nothing", line)
 
     def test_run_ended_refuses_a_settlement_it_cannot_read_back(self):
         # The settlement's line is read back as run_ended reads it before
@@ -1069,8 +1080,9 @@ class OwnerRunTests(unittest.TestCase):
     """Every owner decision uses the inspected run under lock (docs/manual/redelivery.md, "Who runs the commands")."""
 
     entries = OwnerLinkTests.entries
-    commands = ("sent", "resend", "never-sent", "not-handed-over", "sent from never-sent",
-                "retire", "settle-ended-run", "settle after clear")
+    new_decisions = ("sent", "resend", "never-sent", "not-handed-over", "sent from never-sent",
+                     "retire", "settle-ended-run", "settle after clear")
+    commands = new_decisions + ("sent retry",)
 
     def prepare(self, command, *, lock=True):
         site = test_loop.LoopTests("setUp")
@@ -1097,6 +1109,17 @@ class OwnerRunTests(unittest.TestCase):
             pending.record_refusal("session:1", cid, "no contract ID", order=test_loop.released_order()["payload"])
         elif command == "sent from never-sent":
             pending.mark(cid, relay.NEVER_SENT)
+        elif command == "sent retry":
+            # --sent stopped after the decision, before striking the retirement (ADR 0026, "The adapter").
+            relay.retire_order(pending, test_loop.released_order()["payload"], "session over", "its session is over",
+                               "adapter", test_relay.RETIRED_AT, test_loop.SESSION, "session:1")
+            with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("stopped before strike")):
+                with self.assertRaisesRegex(OSError, "stopped before strike"):
+                    relay.resolve(pending, cid, "sent", "checked IBKR", today=test_loop.SESSION)
+            self.assertEqual(pending.handovers()[cid], relay.AT_BROKER)
+            self.assertTrue(relay._last_decided(pending, cid, "sent", "session:1"))
+            [queued] = relay.Outbox(pending.path + relay.OUTBOX_SUFFIX).load()
+            self.assertEqual(queued["id"], relay.RETIRED_ID + cid)
         elif command != "settle-ended-run":
             pending.mark(cid, relay.HANDING_OVER)
             if command == "not-handed-over":
@@ -1112,12 +1135,24 @@ class OwnerRunTests(unittest.TestCase):
             return lambda: relay.settle_ended_run(pending, self.journal, "owner", "run ended")
         if command == "retire":
             return lambda: relay.retire(pending, cid, "owner", "no contract ID", today=test_loop.SESSION)
-        decision = "sent" if command == "sent from never-sent" else command
+        decision = "sent" if command in ("sent from never-sent", "sent retry") else command
         return lambda: relay.resolve(pending, cid, decision, "checked IBKR", today=test_loop.SESSION)
 
     def ensure_run(self):
         if not self.path.exists():
             self.pending.record_run("session:1", self.run_id, "engine.log")
+
+    def refusal_without_writes(self, invoke, expected):
+        with mock.patch.object(relay.Outbox, "append_once", autospec=True,
+                               side_effect=relay.Outbox.append_once) as append, \
+                mock.patch.object(relay.Outbox, "strike_all", autospec=True,
+                                  side_effect=relay.Outbox.strike_all) as strike, \
+                self.assertRaises(relay.ResolveRefused) as caught:
+            invoke()
+        append.assert_not_called()
+        strike.assert_not_called()
+        self.assertEqual(self.entries(), expected)
+        return caught.exception
 
     def refused(self, invoke, kind, expected):
         def timed_out(signum, frame):
@@ -1127,32 +1162,38 @@ class OwnerRunTests(unittest.TestCase):
         previous = signal.signal(signal.SIGALRM, timed_out)
         try:
             signal.alarm(5)
-            with mock.patch.object(relay.Outbox, "append_once", autospec=True,
-                                   side_effect=relay.Outbox.append_once) as append, \
-                    mock.patch.object(pending, "run_of", wraps=pending.run_of) as plain, \
+            with mock.patch.object(pending, "run_of", wraps=pending.run_of) as plain, \
                     mock.patch.object(pending, "run_of_for_owner", wraps=pending.run_of_for_owner) as owner, \
                     mock.patch.object(pending, "_read_run", wraps=pending._read_run) as read, \
                     mock.patch("builtins.open", wraps=open) as opened, \
                     mock.patch.object(os, "open", wraps=os.open) as descriptors:
-                with self.assertRaises(relay.ResolveRefused) as caught:
-                    invoke()
+                error = self.refusal_without_writes(invoke, expected)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
         if kind == "changed":
-            message = str(caught.exception)
+            message = str(error)
             self.assertIn(pending.run_path, message)
             self.assertIn("the run record <path> changed", message.replace(pending.run_path, "<path>"))
         else:
-            assert_run_refusal(self, caught.exception, pending.run_path, kind)
+            assert_run_refusal(self, error, pending.run_path, kind)
         if kind in ("link", "folder", "FIFO"):
             for call in opened.call_args_list + descriptors.call_args_list:
                 self.assertNotIn(call.args[0], (pending.run_path, self.path))
         read.assert_not_called()
         plain.assert_not_called()
         owner.assert_called_once_with()
-        append.assert_not_called()
-        self.assertEqual(self.entries(), expected)
+
+    def test_refuse_malformed_run_id_before_writing(self):
+        for command in self.commands:
+            for run in ("", " \t", " padded", "padded "):
+                with self.subTest(command=command, run=run):
+                    invoke = self.prepare(command)
+                    self.pending.record_run("session:1", run, "engine.log")
+                    reason = "no record of the run it was sent to" if not run else "not a run's identifier"
+                    error = self.refusal_without_writes(invoke, self.entries())
+                    self.assertIn(self.pending.run_path, str(error))
+                    self.assertIn(reason, str(error))
 
     def test_refuse_nonregular_run_without_opening_it(self):
         for command in self.commands:
@@ -1174,7 +1215,8 @@ class OwnerRunTests(unittest.TestCase):
 
     def test_dangling_run_keeps_the_new_lock_across_retry(self):
         real_open = os.open
-        for command in self.commands:
+        # An interrupted --sent has already created its lock, which is never removed.
+        for command in self.new_decisions:
             with self.subTest(command=command):
                 invoke = self.prepare(command, lock=False)
                 self.path.unlink(missing_ok=True)
@@ -1247,12 +1289,14 @@ class OwnerRunTests(unittest.TestCase):
                     self.refused(invoke, "FIFO or a device?", self.entries())
 
     def test_owner_reads_run_once_under_lock_before_writing(self):
-        for command in self.commands:
-            for absent in (True, False):
-                with self.subTest(command=command, absent=absent):
+        for command in self.new_decisions:
+            for record in ("absent", "matching", "other input"):
+                with self.subTest(command=command, record=record):
                     invoke = self.prepare(command)
-                    if absent:
+                    if record == "absent":
                         self.path.unlink(missing_ok=True)
+                    elif record == "other input":
+                        self.pending.record_run("session:2", "other-run", "other.log")
                     else:
                         self.ensure_run()
                     pending = self.pending
@@ -1266,16 +1310,17 @@ class OwnerRunTests(unittest.TestCase):
                                 relay.fcntl.flock(other, relay.fcntl.LOCK_EX | relay.fcntl.LOCK_NB)
                         self.assertEqual(self.entries(), before)
                         result = read()
-                        if absent:
+                        if record == "absent":
                             self.assertIsNone(result)
+                        elif record == "other input":
+                            self.assertEqual(result["run"], "other-run")
                         return result
 
                     with mock.patch.object(pending, "run_of_for_owner", side_effect=under_lock) as owner, \
                             mock.patch.object(pending, "run_of", wraps=pending.run_of) as plain:
-                        if absent and command == "settle-ended-run":
-                            with self.assertRaisesRegex(relay.ResolveRefused, "was not sent to the run"):
-                                invoke()
-                            self.assertEqual(self.entries(), before)
+                        if record != "matching" and command == "settle-ended-run":
+                            error = self.refusal_without_writes(invoke, before)
+                            self.assertRegex(str(error), "was not sent to the run.*nothing for it")
                         else:
                             invoke()
                             after = pending.decisions()
@@ -1286,7 +1331,9 @@ class OwnerRunTests(unittest.TestCase):
                             if command.startswith("settle"):
                                 self.assertEqual(decision["decision"], "never-sent")
                                 self.assertEqual(decision["log"], "engine.log")
-                            if absent and not command.startswith("settle"):
+                                [settlement] = pending.never_sent()
+                                self.assertEqual(settlement["run"], self.run_id)
+                            if record != "matching" and not command.startswith("settle"):
                                 self.assertNotIn("run", decision)
                             else:
                                 self.assertEqual(decision["run"], self.run_id)
