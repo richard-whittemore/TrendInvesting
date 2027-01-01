@@ -2039,10 +2039,11 @@ def _covered_to(statement, coverage):
 @contextmanager
 def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
     """Hold coverage back on any refusal that discards the batch, even a coverage gap (ADR 0019, 2027-01-01).
-    Check malformed rows separately: they have no Posting, and XML order need not be posting order."""
+    A ledger that cannot be written (OSError) is such a refusal. Check malformed rows separately: they have no
+    Posting, and XML order need not be posting order."""
     try:
         yield
-    except StatementRefused as refused:
+    except (StatementRefused, OSError) as refused:
         if coverage is None:
             raise
         postings, failures = rows
@@ -2128,13 +2129,13 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
                 raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
             _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             cost_records, costs_before, restatements = new_costs(statement, costs, approved_at)
-        # A restatement is written with the reading's other costs and the reading goes on: one restated every
-        # reading still advances the period.
-        for transaction_id in costs_before:
-            say("flex: cost {} is dated before the first run's approval day, so it is not written".format(
-                transaction_id))
-        if restatements or cost_records:
-            _append(costs_file, costs, restatements + cost_records)
+            # A restatement is written with the reading's other costs and the reading goes on: one restated every
+            # reading still advances the period.
+            for transaction_id in costs_before:
+                say("flex: cost {} is dated before the first run's approval day, so it is not written".format(
+                    transaction_id))
+            if restatements or cost_records:
+                _append(costs_file, costs, restatements + cost_records)
         covered_to = _covered_to(statement, coverage)
         _write_whole(coverage_path, json.dumps({"from_date": statement.from_date, "covered_to": covered_to},
                                                sort_keys=True) + "\n")
@@ -2282,8 +2283,8 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
                 raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
             _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
-        if records or restatements:
-            _append(dividends_file, dividends, restatements + records)
+            if records or restatements:
+                _append(dividends_file, dividends, restatements + records)
         covered_to = _covered_to(statement, coverage)
         _write_whole(coverage_path, json.dumps({"from_date": statement.from_date, "covered_to": covered_to},
                                                sort_keys=True) + "\n")

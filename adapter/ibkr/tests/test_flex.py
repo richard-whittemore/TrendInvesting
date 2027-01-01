@@ -1789,6 +1789,24 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual([r["id"] for r in self.costs()][-1], "ibkr-flex:900000120")
         self.assertEqual(len(self.costs()), 5)
 
+    def test_a_cost_the_ledger_cannot_take_sets_the_costs_aside_and_holds_coverage_back(self):
+        self.read(FakeFlex())
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        before = self.costs_ledger.read_bytes()
+        later = fixture("statement.xml").replace(
+            b'<CashTransaction accountId="DU0000001" currency="USD" type="Other Fees"',
+            b'<CashTransaction accountId="DU0000001" currency="USD" type="Other Fees" dateTime="20270114" '
+            b'amount="-2.50" transactionID="900000120" levelOfDetail="DETAIL"/>\n'
+            b'<CashTransaction accountId="DU0000001" currency="USD" type="Other Fees"')
+        full = unittest.mock.patch.object(flex, "_append", side_effect=OSError(errno.ENOSPC, "No space left"))
+        with full:
+            self.assertFalse(self.read(FakeFlex(statements=(later,))))
+        self.assertEqual(self.costs_status()["state"], "set-aside")
+        self.assertIn("No space left", self.costs_status()["reason"])
+        self.assertEqual(self.costs_ledger.read_bytes(), before, "nothing written")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270113", "the cost is read again")
+        self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
+
     def costs_status(self):
         return json.loads(Path(str(self.costs_ledger) + flex.STATUS_SUFFIX).read_text())
 
@@ -3550,8 +3568,11 @@ class DividendTests(ReadOnceHarness):
         self.assertTrue(self.read_dividends(self.with_dividends(
             ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
         kept = self.dividends_file.read_bytes()
+        coverage = Path(str(self.dividends_file) + flex.COVERAGE_SUFFIX)
+        kept_coverage = coverage.read_bytes()
         for kind in ("Dividends", "Payment In Lieu Of Dividends"):
             with self.subTest(kind=kind):
+                coverage.write_bytes(kept_coverage)  # each kind must hold coverage back itself
                 self.assertFalse(self.read_dividends(self.with_dividends(
                     ("900000301", "Dividends", "20270113", "100.00", "SPY"),
                     ("900000307", kind, "20270114", "12.00", ""))), self.out.getvalue())
@@ -3560,6 +3581,22 @@ class DividendTests(ReadOnceHarness):
                 self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
                 self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113")
                 self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
+
+    def test_a_dividend_the_file_cannot_take_sets_the_dividends_aside_and_holds_coverage_back(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
+        kept = self.dividends_file.read_bytes()
+        full = unittest.mock.patch.object(flex, "_append", side_effect=OSError(errno.ENOSPC, "No space left"))
+        with full:
+            self.assertFalse(self.read_dividends(self.with_dividends(
+                ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+                ("900000308", "Dividends", "20270114", "12.00", "SPY"))), self.out.getvalue())
+        self.assertEqual(self.dividends_status()["state"], "set-aside")
+        self.assertIn("No space left", self.dividends_status()["reason"])
+        self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113", "the dividend is read again")
+        self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
 
     def test_the_cli_switch_is_off_unless_asked_for(self):
         from cli import _parser as parser
