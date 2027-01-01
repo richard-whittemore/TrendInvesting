@@ -2034,8 +2034,9 @@ the day before its earliest discarded posting, by New York date. This
 includes valid new or changed rows discarded with the refusal. A later
 statement must start no later than the day after the reduced bound or
 the existing coverage gap check refuses it. The check tests the period.
-It does not catch a later statement that omits the refused row
-(see the owner question S1/R1).
+It does not catch a later statement that omits the refused row.
+Catching that would need the reader to remember the refused
+transaction IDs, which is left to a later owner decision.
 
 If the day is unknown, has no representable predecessor or the reader
 cannot save the reduced coverage, it removes stale coverage and refuses

@@ -1913,7 +1913,7 @@ class ReadOnceTests(ReadOnceHarness):
         with self.assertRaises(flex.StatementRefused) as caught:
             flex.new_costs(flex.parse_statement(xml, ACCOUNT), {}, datetime(2027, 1, 12, tzinfo=flex.NEW_YORK))
         self.assertIsInstance(caught.exception, flex.AmountRefused)
-        self.assertEqual((caught.exception.day, caught.exception.transaction_id), (date(2027, 1, 16), "900000120"))
+        self.assertIn("900000120", str(caught.exception))
 
     def test_a_pre_approval_new_cost_is_not_held_but_a_restatement_to_before_approval_is(self):
         self.assertTrue(self.read(FakeFlex()))
@@ -2069,6 +2069,19 @@ class ReadOnceTests(ReadOnceHarness):
         self.assert_set_aside(xml, "900000107")
         self.assertIsNone(self.coverage(self.costs_ledger))
         self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270112", state="coverage-gap")
+
+    def test_a_cost_whose_posting_day_cannot_be_read_requires_a_first_reading_again(self):
+        # Fail closed: a dateTime that is present but not a date removes the coverage, as a missing one does.
+        for when in (b"2027-01-13", b"20271313", b"20270113;250000"):
+            with self.subTest(when=when):
+                self.setUp()
+                self.assertTrue(self.read(FakeFlex()))
+                xml = self.restated_statement().replace(b'dateTime="20270113" amount="-11"',
+                                                        b'dateTime="' + when + b'" amount="-11"')
+                self.assert_set_aside(xml, "900000107")
+                self.assertIsNone(self.coverage(self.costs_ledger))
+                self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270112",
+                                            state="coverage-gap")
 
     def test_an_unrepresentable_time_after_a_bad_amount_still_refuses_the_statement(self):
         self.assertTrue(self.read(FakeFlex()))
@@ -3434,7 +3447,7 @@ class DividendTests(ReadOnceHarness):
         with self.assertRaises(flex.StatementRefused) as caught:
             flex.new_dividends(flex.parse_statement(xml, ACCOUNT), {}, datetime(2027, 1, 12, tzinfo=flex.NEW_YORK))
         self.assertIsInstance(caught.exception, flex.AmountRefused)
-        self.assertEqual((caught.exception.day, caught.exception.transaction_id), (date(2027, 1, 16), "900000301"))
+        self.assertIn("900000301", str(caught.exception))
 
     def test_a_dividend_the_file_cannot_hold_exactly_sets_the_dividends_aside_alone(self):
         for ibkr_type in ("Dividends", "Withholding Tax"):

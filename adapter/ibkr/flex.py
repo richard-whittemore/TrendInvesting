@@ -76,8 +76,8 @@ IBKR"). One reading:
    costs and said once; the latest value counts. A restatement to nothing is a
    reversal, written as a restatement of amount 0 (only a restatement may
    be 0). A new or restated cost whose amount its JSON number cannot hold
-   exactly (underflowing to 0, or more places than a float carries;
-   _exactly_written) sets the costs aside, no cost written. Restatements
+   exactly (underflowing to 0, too large for a float, or more places than a
+   float carries; _exactly_written) sets the costs aside, no cost written. Restatements
    are found by comparing amounts exactly, never as floats. The costs
    keep their own status file
    ("running" when their step starts, as the cash status) and their own
@@ -367,7 +367,9 @@ TOKEN_EXPIRED = "token expired: generate a new one with that account's paper log
 NEW_YORK = ZoneInfo("America/New_York")
 FLEX_DATE = re.compile(r"([0-9]{4})([0-9]{2})([0-9]{2})(?:;([0-9]{2})([0-9]{2})([0-9]{2}))?")
 FLEX_DAY = re.compile(r"[0-9]{8}")
-# Decimal alone accepts spaces, underscores and non-ASCII digits, even in a reversal (ADR 0019, 2027-01-01).
+# An amount is ASCII digits with an optional sign, decimal point and exponent; Decimal alone accepts spaces,
+# underscores and non-ASCII digits, even in a reversal (docs/manual/reconciliation.md, "Amounts are kept exact";
+# ADR 0019, 2027-01-01).
 FLEX_AMOUNT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
 
 # The kinds of posting, from IBKR's Cash Transactions type. TRANSFER goes to the cash ledger, COST_KINDS to the
@@ -454,11 +456,6 @@ class _LateStart(CoverageGap):
 
 class AmountRefused(StatementRefused):
     """A cost or dividend amount the reader cannot write exactly (ADR 0019, 2027-01-01)."""
-
-    def __init__(self, message, posting):
-        super().__init__(message)
-        self.day = posting.as_of.astimezone(NEW_YORK).date()
-        self.transaction_id = posting.transaction_id
 
 
 class AmbiguousTransfer(StatementRefused):
@@ -1560,8 +1557,7 @@ def _checked_cost(posting, restates=None):
     if not _exactly_written(posting.amount):
         raise AmountRefused("cost {} is stated as {} {}, which is not a cost this reader can write exactly "
                             "as a JSON number. Nothing is written for it{}".format(
-                                posting.transaction_id, posting.amount, posting.currency, _recorded_said(record)),
-                            posting)
+                                posting.transaction_id, posting.amount, posting.currency, _recorded_said(record)))
     if not _cost_as_written(record["payload"], restates is not None):
         raise StatementRefused("cost {} is stated as {} {}, which is not a cost this reader can write (a finite "
                                "amount its JSON number holds exactly, non-zero unless a restatement, and a "
@@ -2229,7 +2225,7 @@ def _dividend_record(posting, restates=None):
         raise AmountRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
                             "write exactly as a JSON number. No dividend is written{}".format(
                                 posting.kind, posting.transaction_id, posting.amount, posting.currency,
-                                posting.symbol, _recorded_said(record)), posting)
+                                posting.symbol, _recorded_said(record)))
     if restates is None and posting.kind == DIVIDEND and not posting.symbol.strip():
         raise StatementRefused("dividend {} names no symbol, so the statement is not as required (its query "
                                "must export Symbol); no dividend is written".format(posting.transaction_id))
