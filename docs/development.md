@@ -278,11 +278,37 @@ default setup.
 | Full suite additions | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine` and `marketdata-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
 On docs-only pull requests, CI skips `go-arm64` even when its tests read
-the changed documents. The same documentation audits run in `go-amd64`
+the changed documents. Documentation audits run in `go-amd64`
 through `make check-main-ci` and `rest-test`. They include the manual and
 reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
 (`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
 deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
+The CI tests scan string literals in tracked Go files, including helpers,
+for README names, Markdown suffixes and `docs` path components. They also
+look for `ReadDir`, `Readdir`, `Readdirnames`, `Walk`, `WalkDir` and `Glob`.
+In `cmd/engine` the separate inventory below checks documentation paths.
+For engine files the reader check refuses new uses of these operations and of
+`listing`, `listFolder`, `inboxFiles`, `listShadowFolder` and
+`committedLogsMatchSums`. It compares lines by file and function, including
+selected directory assignments such as `dir := filepath.Dir(opts.logPath)`
+in `refusedResume`. It also rejects string literals ending in a path
+component that is a nonempty proper prefix of `README`.
+
+Like `rest-test`, the check lists packages without `-race`, removes the
+sharded package, then enables `-race` for the remaining packages. Each
+candidate reader file and every tracked `_test.go` file in its directory
+must appear in that Linux amd64 build. This catches an arm64-only test
+file even if it calls a shared helper in the same package. The check also requires the
+`TestMarginAlarmSilence` test declaration and its `fs.WalkDir` call in
+`internal/manualaudit/margin_alarm_test.go`. It checks that a ready
+docs-only run reaches `rest-test` through `go-amd64`, rejects additional
+`GO_TEST_SHARDS` assignments (including target-specific overrides) and
+restricts test selection flags.
+
+These checks use source patterns and Go's file lists. Review changes to
+computed names, directory arguments and callers, especially across
+packages. The patterns cannot trace arbitrary values or establish which
+code a test executes at run time.
 
 The changed-paths step in `rule-surface-append-only` uses that job's full
 checkout. It checks that both event SHAs are 40 lowercase hexadecimal
@@ -328,14 +354,31 @@ only when both diffs are nonempty and every path in both qualifies.
   `cmd/engine/testdata/shadow-replay/expected.json` when present. In
   `cmd/engine/*.go` it checks inline declarations, standalone quoted
   docs paths (including relative paths) and simple `filepath.Join` calls
-  with a `"docs"` component. It ignores paths embedded in longer messages
-  and the temporary ADR fixtures in `shadow_test.go`. The test fails
-  closed: an unresolved repository path fails it. A standalone docs path
-  must be assigned or returned whole, a composite-literal element or a
-  `strings.Contains` argument. A join must be assigned or returned whole
-  from `root` or `"..", ".."`. Anything else fails the test: a `"docs"`
-  literal outside such a join, a prefix before a `docs` component, a
-  wrapping call such as `filepath.Dir`, or concatenation, `+=` or slicing.
+  with a `"docs"` component after `"..", ".."`. It refuses standalone
+  Markdown paths outside `docs/` such as `../../CONTEXT.md`, variable
+  join roots, `#` in recognized filesystem paths, ambiguous byte escapes
+  and escaped join components. It treats prose mentioning a docs path
+  separately from a standalone path. Inline references may name a heading.
+  The scanner rejects JSON escapes and unfinished quoted `docs` references,
+  even in a bound prefix. It pins the existing declaration assembly,
+  including the `bound` helper and its uses, and temporary ADR fixtures
+  to their specific call sites.
+
+  The scanner accepts direct `os.ReadFile` and `os.Open` arguments. For a
+  simple assignment it refuses earlier occurrences of the name in code,
+  requires at least one later use and checks that every use is such an
+  argument. For bindings that could be package variables or constants,
+  the name must also be absent from code in other engine files. The
+  scanner does not distinguish Go scopes.
+  A string slice or array must be ranged over directly with a single
+  direct read in the loop. Message checks may use the second argument of
+  `strings.Contains` (including two basename comparisons in
+  `processing_failed_test.go`), the refusal loops in `cli_help_approval_test.go` and
+  `durable_test.go`, or the runbook returned by `firstRunRunbook` for the
+  approval refusal. For `os`, `filepath` and `strings` receivers the scanner
+  checks the usual import spelling and rejects signs of shadowing or a
+  qualified receiver. Other returns and calls such as `filepath.Dir(path)`
+  after a recognized binding fail the inventory test.
 
 On a ready pull request, missing or invalid SHAs, an unverified merge or
 parent list, an unavailable base script, a blob read error, an ambiguous
@@ -836,18 +879,19 @@ environment. Every subsequent `go list` and `go test` inherits the validated
 space, which supplies no flags and prevents Go from reading a changed value
 from the go env file.
 
-The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
-(supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is
-temporary: it was 14 (supervisor decision 2026-12-31 12:35Z), and the
-rebalance fitted from CI times (below) puts it back to 14. If the tests
-pass but take more than 12 minutes, GitHub Actions shows a warning
-annotation on the run page and the check stays green. Over 16 minutes, the
-annotation is an error and the check fails. The runner keeps the plain message on stderr and appends
-it to the step summary when `GITHUB_STEP_SUMMARY` is set. A summary write
-error is logged without changing the result.
-The 20-minute `go test` timeout is unchanged. The fail
-line is to come down to 12 minutes once the rebalance holds for three runs
-on `main`. The budget applies only to a single shard (`--select K`), as run
+The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**.
+On 2027-01-01, the fail line returned to 14 minutes after the refit from CI times.
+
+If the tests pass in more than 12 minutes but no more than 14 minutes,
+GitHub Actions shows a warning on the run page and the check stays green.
+Over 14 minutes, the annotation is an error and the check fails. The runner
+keeps the plain message on stderr and appends it to the step summary when
+`GITHUB_STEP_SUMMARY` is set. A summary write error is logged without
+changing the result.
+The 20-minute `go test` timeout is unchanged. A later change may lower
+the fail line to 12 minutes, once the times refitted from CI hold on three
+runs on `main`. That change also has to set a new warn line below 12, or
+the warning band disappears. Until it lands, the budget is warn 12 / fail 14. The budget applies only to a single shard (`--select K`), as run
 on both CI architectures for full runs.
 Local `make test` and `make check` use `--select all`, where the shards
 share processors and the budget does not apply.
@@ -863,14 +907,13 @@ caller's flags, so no caller flag can take it as its value, and a `-count`
 the caller passes on the command line comes later and wins. A count set
 only through `GOFLAGS` is overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.
 With or without `--times`, and with a timing file of `{}`, the same lines
-apply. If a passing shard took more than 12 minutes, the runner prints a
-warning and writes the profile and manifest as usual. If it took more
-than 16 minutes, the runner fails before writing them. Both messages give
-the time rounded up to a tenth of a minute.
+apply. When the runner warns, it writes the profile and manifest as usual.
+If a passing shard took more than 14 minutes, the runner fails before writing
+either file. Both messages round the time up to a tenth of a minute.
 
 ```text
-warning: shard 3 took 12.6m (warn above 12m, fail above 16m): rebalance engine-times.json or split the slow test
-FAIL: shard 3 took 16.2m (warn above 12m, fail above 16m): rebalance engine-times.json or split the slow test
+warning: shard 3 took 12.6m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+FAIL: shard 3 took 14.1m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
 ```
 
 Use the partition from another successful shard's `engine-K.json` to find the
@@ -1083,8 +1126,7 @@ and verify the new partition.
 4. Write each test's weight as a × its base weight + b and the separate
    test's fitted seconds, to two decimal places in name order. Check the
    runner's predicted partition, then rerun CI and check each shard's wall
-   time on both architectures against a warn 12 / fail 14 budget, and put
-   the fail line back to 14.
+   time on both architectures against the warn 12 / fail 14 budget.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already
