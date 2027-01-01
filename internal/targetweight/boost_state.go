@@ -38,6 +38,8 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 			h.boostStateFills,
 			h.boostStateSale,
 			b.write,
+			// After the book, so its diagnostics come first (ADR 0030 §2).
+			staged.observe,
 		}
 		in := r.Input
 		p := event.AccountStatePayload{

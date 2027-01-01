@@ -144,7 +144,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   later, even if the refused snapshot's reconciliation arrived. Otherwise
   a refused snapshot leaves the previous books in force. No applied
   reconciliation commits an account state yet. A handler refusal still
-  stops the run with its input and refusal mark.
+  stops the run with its input and refusal mark. On every later input
+  the gate's account observation must match the stated snapshot's cutoff
+  and holdings (none before one), and the writer re-checks each mark's
+  outcome, error and text against the last stated mark; the handler's
+  mark must equal the stated one. Anything else stops before commit.
   The Boost test writer records an ordinary paper buy or sell at the
   deciding close, including the shares reserved for a sell. A dry buy
   ends by synthetic cancellation in the same group. The next stated input,
