@@ -106,6 +106,31 @@ class ConcurrentRefusalTest(unittest.TestCase):
                 if case in ("listing", "wait"):
                     self.assertFalse(directory.exists())
 
+    def test_a_cleared_refusal_missing_from_a_later_listing_stops_publication(self):
+        job, manifest = self.job("new")
+        warm_up(job)
+        before = manifest.read_bytes()
+        record.write(job.data, refusal())
+        sectors.record_sectors(job.data, DAY, get=changed_pages, now=lambda: FIRING)
+        get = job.fx_get
+
+        def lose_evidence(url):
+            # The early check saw a cleared refusal. Only older labels remain at assembly.
+            for name in (REFUSAL, "sectors-iwv_2026-11-27.json", "sectors-nasdaq_2026-11-27.json"):
+                (job.data / name).rename(job.root / name)
+            return get(url)
+
+        job.fx_get = lose_evidence
+        with mock.patch.object(tidata, "_write_manifest", wraps=tidata._write_manifest) as write:
+            result = job.main(FIRING)
+        self.assertTrue((job.root / REFUSAL).is_file(), result)
+        self.assert_stopped(result)
+        self.assertIn("stop every data timer", result[2].splitlines()[-1][:300])
+        self.assertIn("bring it to the owner", result[2])
+        write.assert_not_called()
+        self.assertFalse(job.path(DAY).exists())
+        self.assertEqual(manifest.read_bytes(), before)
+
     def test_a_refusal_during_envelope_consumption_stops_in_the_temporary_file_check(self):
         for first in (True, False):
             for cleared in (False, True):

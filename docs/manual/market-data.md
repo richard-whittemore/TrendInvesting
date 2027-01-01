@@ -1626,8 +1626,9 @@ fails the service.
    linking a new stream. It also checks before waiting for missing bars
    or labels. A refusal first seen at any of these later checks stops
    this firing even if a good pair has arrived too. The next firing can
-   use the new labels. Recordings and any empty first manifest already
-   written stay in place.
+   use the new labels. If a refusal disappears from a later listing,
+   the job stops even if that refusal had already cleared. Recordings
+   and any empty first manifest already written stay in place.
 
    The job asks the ECB for exchange rates for dividends paid
    in another currency ("Dividend currencies", below). A failed download
@@ -1861,7 +1862,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - **“every IRA firing is held”** names each standing
   `sector-refusal_<D>.json` and the next trading session's close in New
   York. The source answered but none of its unambiguous labels mapped.
-  Keep the record and show the owner the message.
+  If this firing's own download was refused, **stop every data timer**
+  (`ti-data.timer` and each `ti-data@*.timer`), keep the recordings and
+  show the owner the error. This applies even if the refusal was saved
+  or has since cleared. The standalone `marketdata sectors` command gives
+  the same instruction. A later firing that only finds an existing hold
+  needs no additional timer shutdown.
   “Already stands” means the first refusal still blocks recovery. “Is already
   recorded” means a verified pair or an owner decision already cleared the
   first refusal. The new failed download still stops this firing.
@@ -1884,12 +1890,15 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the 08:00 deadline for publishing without a universe (ADR 0026, note
   of 2026-12-31).
 
-  - **Before the close shown**, let the next firing retry or run
-    `sudo systemctl start ti-data@trad-ira`. Both of D's label files must
-    verify and together supply at least one unambiguous mapped label.
-    A recorded refusal alone needs no timer shutdown. The standalone
-    `marketdata sectors` command still tells you to stop every data timer
-    if it refuses a download. Keep any labels already recorded.
+  - **Before the close shown**, retry while D's labels are still available.
+    If the **first warm-up** stopped before publishing a stream, the owner
+    repeats the original warm-up command above with the same `--backfill-from`
+    date. Keep any empty first manifest. Without a stream, the timer and
+    an ordinary service start both stop before trying the download.
+    If the run already has a stream, the owner can run
+    `sudo systemctl start ti-data@trad-ira` or let the next firing retry
+    if the timer is running. Both of D's label files must verify and
+    together supply at least one unambiguous mapped label.
   - **At or after that close**, bring the evidence to the owner if the
     refusal still stands. The job accepts a `sector-decision_<D>.json`
     bound to the refusal's digest, with a reason and a decision time
@@ -1908,17 +1917,22 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 
   **Between instances**, another job can record a refusal after the
   last check but before the stream link or manifest rename. That one
-  publication can get through. The job still lists a linked stream.
+  publication can get through. After a successful stream write the job
+  updates the manifest without another refusal check. Recovery of an
+  earlier unlisted stream waits while a refusal stands.
   The next firing stops if the refusal still stands. Keep the published
   file unchanged.
+- **“sector refusal missing from a later listing”** means a refusal the
+  job saw or recorded is now missing. The next firing may have no record
+  to stop it. Stop every data timer, leave the evidence unchanged and
+  show the owner the missing filename.
 - **“the refusal could not be recorded”** means the job stopped before
   installing the record. Stop every data timer, keep the message, fix
   the disk fault and show the owner. If the recordings folder cannot
   be listed or a refusal or decision cannot be checked, stop every data
   timer, leave all files unchanged and show the owner the named path.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
-  is installed. Stop every data timer and keep the message: the page
-  names the refused vocabulary first. Follow
+  is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a
   failed directory sync check that the record reads and fix the disk.
   After a cleanup failure remove only the named temporary file once the

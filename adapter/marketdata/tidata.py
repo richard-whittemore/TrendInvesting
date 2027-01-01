@@ -1198,25 +1198,38 @@ def _sector_dates(data, first, last):
 
 
 def _refuse_standing(data, now, seen=None, download=None):
-    """Keep the first listing for this firing. Even a newly cleared refusal can mean we assembled
-    a stream from older labels before the good pair arrived (ADR 0026, note of 2026-12-31)."""
+    """Require the same refusal names throughout a firing. Cleared records are write-once evidence,
+    and a new pair may have arrived after assembly used older labels (ADR 0026, note of 2026-12-31)."""
+    expected = seen or set()
+    remedy = detail = ""
+    if download:
+        name, remedy, detail = download
+        expected = expected | {name}
     try:
         names, standing = sectors.standing_refusals(data, now=now)
     except sectors.RefusedRecording as e:
-        raise Refused("{}; {}".format(e, _owner_stop("keep the sector evidence as it is"))) from None
+        remedy = remedy or _owner_stop("keep the sector evidence as it is")
+        raise Refused("{}; {}{}".format(remedy, e, detail)) from None
+    holds = []
+    for name in sorted(standing):
+        day = sectors.recording_day(name, "sector-refusal")
+        holds.append("{} ({} New York)".format(name, sectors._window(day)[1].strftime("%Y-%m-%d %H:%M")))
+    held = ". Held sessions: " + ", ".join(holds) if holds else ""
+    missing = expected - names
+    if missing:
+        remedy = remedy or _owner_stop("keep the sector evidence as it is")
+        raise Refused("{}; sector refusal missing from a later listing: {}{}{}".format(
+            remedy, ", ".join(sorted(missing)), held, detail))
     if standing:
-        holds = []
-        for name in sorted(standing):
-            day = sectors.recording_day(name, "sector-refusal")
-            holds.append("{} ({} New York)".format(name, sectors._window(day)[1].strftime("%Y-%m-%d %H:%M")))
-        raise Refused("{}every IRA firing is held by {}. Retry the download before the next close shown "
-                      "for each session (both recordings must verify with at least one mapped label), or ask "
-                      "the owner to record a decision accepting earlier labels at or after that close "
-                      '(docs/manual/market-data.md, "A job for the IRAs")'.format(
-                          download + "; " if download else "", ", ".join(holds)))
+        retry = ("every IRA firing is held. Retry the download before the next close shown for each session, "
+                 "or ask the owner to record a decision accepting earlier labels at or after that close. "
+                 "For a retry to clear the hold, both recordings must verify with at least one mapped label")
+        if remedy:
+            retry = remedy + "; " + retry
+        raise Refused(retry + held + (detail or ' (docs/manual/market-data.md, "A job for the IRAs")'))
     if download:
         # The refusal may already have cleared, but the download itself still failed.
-        raise Refused(download)
+        raise Refused(remedy + detail)
     if seen is not None and names - seen:
         raise Refused("sector refusal recorded during this firing: {}; retry with the verified recordings".format(
             ", ".join(sorted(names - seen))))
@@ -1226,8 +1239,8 @@ def _refuse_standing(data, now, seen=None, download=None):
 def _record_sectors(data, session, sectors_get, now, settle, warn):
     """The session's sector labels, before any request to Massive, so a morning whose Massive requests fail
     still records the labels a later catch-up's universe needs (the sources serve only the latest session's
-    files). Return a recorded vocabulary refusal for the check before publication. An install fault still
-    needs the emergency stop (ADR 0026, note of 2026-12-31)."""
+    files). Return a recorded refusal's expected name, remedy and diagnostic for the check before
+    publication (ADR 0026, note of 2026-12-31)."""
     for _ in range(3):
         try:
             sectors.record_sectors(data, session, get=sectors_get, now=now, settle=settle)
@@ -1237,13 +1250,14 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
         except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
             raise
         except sectors.VocabularyRefusal as e:
+            # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
+            remedy = ("the sector recording of {} is refused: stop every data timer; "
+                      "keep the recordings and show the owner the error".format(session))
+            detail = '; {} (docs/manual/market-data.md, "A job for the IRAs")'.format(e)
             # The writer chains a sync or cleanup failure even when the name is already visible.
             if isinstance(e, sectors.RecordedRefusal) and e.__cause__ is None:
-                return "the sector recording of {} is refused: {}".format(session, e)
-            # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
-            raise Refused("the sector recording of {} is refused: stop every data timer; {}; "
-                          "keep the recordings and show the owner the error "
-                          '(docs/manual/market-data.md, "A job for the IRAs")'.format(session, e)) from None
+                return "sector-refusal_{}.json".format(session), remedy, detail
+            raise Refused(remedy + detail) from None
         except sectors.RefusedRecording as e:
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
             # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job
@@ -2017,8 +2031,9 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
 
     def check(file):
-        # Another instance may still record a refusal before the link. Once linked, always list the
-        # published file in the manifest (ADR 0026, note of 2026-12-31; ADR 0027).
+        # Another instance can still record a refusal before the link. After write_stream succeeds,
+        # this firing updates the manifest without another refusal check. Recovery of an earlier
+        # unlisted file waits in _published while a refusal stands (ADR 0026, note of 2026-12-31; ADR 0027).
         check_refusals()
         # The adapter takes any file of that name it finds. Check the actual omissions before the link too
         # (ADR 0027).
