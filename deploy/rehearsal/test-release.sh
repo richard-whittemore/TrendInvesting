@@ -1831,7 +1831,9 @@ if ignored=$(/bin/bash -c '
   says "interrupted rollback" "no previous build to roll back to"
   for sig in HUP INT TERM; do
     says "release shell at pid removal" "sent $sig during lock removal"
-    says "release shell between lock removals" "trap -- '' SIG$sig"
+    # POSIX mode prints the name without SIG.
+    grep -Eq "^trap -- '' (SIG)?$sig\$" "$work/out" \
+      || fail "release shell between lock removals does not ignore $sig: $(cat "$work/out")"
   done
   test ! -e "$TI_PREFIX/releases/.lock" || fail "stops at pid removal left the release lock behind"
 
@@ -1863,7 +1865,7 @@ STUB
   done
   test ! -e "$TI_PREFIX/releases/.lock" || fail "lock removal left the release lock behind"
 elif test "$?" -eq 2; then
-  echo "SKIP: release shell and removal command stop checks ($ignored ignored on entry)" >&2
+  echo "SKIP: release shell and removal command stop checks ($ignored ignored on entry; the section will exit 1)" >&2
   skipped=$((skipped + 2))
 else
   fail "could not probe the release shell's entry signal dispositions"
@@ -6646,8 +6648,10 @@ fi
 
 if ! "$matched"; then echo "test-release: unknown section $wanted" >&2; exit 2; fi
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
+# A skipped case is not a pass: a required run must not go green with the
+# stop protection unchecked (docs/manual/server.md, "Installing a build").
 if test "$skipped" -ne 0; then
-  echo "test-release: $skipped case(s) skipped"
-else
-  echo "test-release: ok"
+  echo "test-release: $skipped case(s) skipped; rerun with HUP, INT and TERM at their defaults" >&2
+  exit 1
 fi
+echo "test-release: ok"
