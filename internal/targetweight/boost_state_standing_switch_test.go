@@ -368,7 +368,8 @@ type switchDecisionProbe struct {
 
 func (p *switchDecisionProbe) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	out, err := p.boostOpeningProbe.Apply(ctx, in)
-	p.prefix = append(out, p.decision)
+	out = append(out, p.decision)
+	p.prefix = out
 	return p.prefix, err
 }
 
