@@ -516,8 +516,10 @@ refuses with **“… .outbox cannot be read as JSON: …”**. Before writing,
 including on retries and reprints, it formats each set-aside notice and
 checks that it encodes as UTF-8. The masked notice must also encode
 without replacement for both standard output and standard error, and
-neither may be closed (the refusal then says there is no stdout, or no
-stderr, to print it to).
+neither may be missing or closed (the refusal then says there is no
+stdout, or no stderr, to print it to) or take no text ("stdout takes no
+text"). When one stream is missing, the refusal prints on the other; when
+both are, only the exit status 1 shows it.
 If any check fails, **“… holds a
 set-aside text that cannot be shown”** names the `.run-ended` line or
 outbox element. For each of these refusals the command prints one

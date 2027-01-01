@@ -3070,31 +3070,35 @@ def _refuse_unshowable(texts, set_aside_path):
     only after it returns, when the strike and the clear have run, so each
     is checked for UTF-8 and for both output encodings before the first
     write. An OutboxLockError sends the masked notice to stderr instead
-    of stdout. A closed stream (None) cannot show it either, so it is
-    refused the same way.
+    of stdout. A stream that is missing (None) or closed, or that takes
+    no text (no encoding), cannot show it either, so it is refused the
+    same way.
     Name only the location on refusal (docs/manual/redelivery.md, "Who
     runs the commands"; fail closed, AGENTS.md rule 5).
     """
     for where, text in texts:
-        closed = None
+        unfit = None
         try:
             notice = _set_aside_notice(text, set_aside_path)
             encoding = "UTF-8"
             notice.encode(encoding)
             masked = mask_account_numbers(notice)
             for name, stream in (("stdout", sys.stdout), ("stderr", sys.stderr)):
-                if stream is None:
-                    closed = name
+                if stream is None or getattr(stream, "closed", False):
+                    unfit = f"there is no {name} to print it to"
                     break
-                encoding = getattr(stream, "encoding", None) or "UTF-8"
+                if not hasattr(stream, "encoding"):
+                    unfit = f"{name} takes no text"
+                    break
+                encoding = stream.encoding or "UTF-8"
                 masked.encode(encoding, errors="strict")
         except (RecursionError, UnicodeEncodeError) as err:
             reason = ("it is too deeply nested to print" if isinstance(err, RecursionError)
                       else f"the notice cannot be encoded as {encoding}")
         else:
-            if closed is None:
+            if unfit is None:
                 continue
-            reason = f"there is no {closed} to print it to"
+            reason = unfit
         raise ResolveRefused(
             "{} holds a set-aside text that cannot be shown: {}; this command changed nothing: check it "
             "against the engine's logs and the adapter's folder before starting".format(where, reason)) from None
