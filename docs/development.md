@@ -882,20 +882,18 @@ environment. Every subsequent `go list` and `go test` inherits the validated
 space, which supplies no flags and prevents Go from reading a changed value
 from the go env file.
 
-The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**.
-On 2027-01-01, the fail line returned to 14 minutes after the refit from CI times.
+The wall-time budget for a single `cmd/engine` shard is **warn 10 / fail 12**.
+On 2027-01-01, after the refitted CI times held on `main`, the fail line
+dropped to 12 minutes and the warn line to 10.
 
-If the tests pass in more than 12 minutes but no more than 14 minutes,
+If the tests pass in more than 10 minutes but no more than 12 minutes,
 GitHub Actions shows a warning on the run page and the check stays green.
-Over 14 minutes, the annotation is an error and the check fails. The runner
+Over 12 minutes, the annotation is an error and the check fails. The runner
 keeps the plain message on stderr and appends it to the step summary when
 `GITHUB_STEP_SUMMARY` is set. A summary write error is logged without
 changing the result.
-The 20-minute `go test` timeout is unchanged. A later change may lower
-the fail line to 12 minutes, once the times refitted from CI hold on three
-runs on `main`. That change also has to set a new warn line below 12, or
-the warning band disappears. Until it lands, the budget is warn 12 / fail 14. The budget applies only to a single shard (`--select K`), as run
-on both CI architectures for full runs.
+The 20-minute `go test` timeout is unchanged. The budget applies only to
+a single shard (`--select K`), as run on both CI architectures for full runs.
 Local `make test` and `make check` use `--select all`, where the shards
 share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
@@ -911,12 +909,12 @@ the caller passes on the command line comes later and wins. A count set
 only through `GOFLAGS` is overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.
 With or without `--times`, and with a timing file of `{}`, the same lines
 apply. When the runner warns, it writes the profile and manifest as usual.
-If a passing shard took more than 14 minutes, the runner fails before writing
+If a passing shard took more than 12 minutes, the runner fails before writing
 either file. Both messages round the time up to a tenth of a minute.
 
 ```text
-warning: shard 3 took 12.6m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
-FAIL: shard 3 took 14.1m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+warning: shard 3 took 10.6m (warn above 10m, fail above 12m): rebalance engine-times.json or split the slow test
+FAIL: shard 3 took 12.1m (warn above 10m, fail above 12m): rebalance engine-times.json or split the slow test
 ```
 
 Use the partition from another successful shard's `engine-K.json` to find the
@@ -1093,7 +1091,7 @@ residuals ran from −291.5 to +155.4 seconds. They were also Go's
 `cmd/engine` package times, as were the fit's inputs, while the budget
 times the whole `go test -run` process. Refitting with any one of the ten
 shards left out kept every shard's prediction well under the 12-minute
-warning line.
+warning line in use then.
 
 **Refitting without CI measurements.** If per-test CI measurements are
 unavailable, the following procedure reproduces the local refresh and the
@@ -1129,7 +1127,7 @@ and verify the new partition.
 4. Write each test's weight as a × its base weight + b and the separate
    test's fitted seconds, to two decimal places in name order. Check the
    runner's predicted partition, then rerun CI and check each shard's wall
-   time on both architectures against the warn 12 / fail 14 budget.
+   time on both architectures against the warn 10 / fail 12 budget.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already
