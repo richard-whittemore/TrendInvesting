@@ -15,6 +15,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
 type orderFixture struct {
@@ -1527,6 +1528,21 @@ func TestBoostOrderSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		failOrder(t, r, in, "gate account observation has no accepted Boost snapshot", nil)
+	})
+	// A book the gate took with no accepted snapshot is not the stated
+	// gate book, null before the first snapshot (ADR 0030 §2).
+	t.Run("observation/book_before_snapshot", func(t *testing.T) {
+		r := paperBuy.approved(t, "first_holdings")
+		in := boostOpeningBar(t, r.Handler, "SPY")
+		in.Sequence = 3
+		if _, held := r.gate.BookSnapshot(); held {
+			t.Fatal("the gate holds a book before the first snapshot")
+		}
+		b := reconcile.Book{AnchorID: "forged", AsOf: refusalAt, Positions: map[string]int64{"SPY": 1}, Currency: "USD"}
+		if err := r.gate.SetBook(b); err != nil {
+			t.Fatal(err)
+		}
+		failOrder(t, r, in, "gate book has no accepted Boost snapshot", nil)
 	})
 	t.Run("observation/book_first", func(t *testing.T) {
 		r := paperBuy.start(t)

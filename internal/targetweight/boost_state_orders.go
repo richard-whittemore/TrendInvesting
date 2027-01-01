@@ -203,15 +203,19 @@ func (l *boostOrders) checkMarkOutcome(r StateResult) error {
 	return nil
 }
 
-// observe ties the gate's account observation, the snapshot
-// PendingSells nets for, to the stated snapshot on every input: none
-// before one, and the stated cutoff and holdings after, with the gate
-// book's own diagnostics first (ADR 0030 §2, the gate basis; ADR 0026
-// D7-F). An observation the stated snapshot does not explain, such as a
+// observe ties the gate's book and account observation, the snapshot
+// PendingSells nets for, to the stated snapshot on every input: neither
+// before one, since the stated gate book is null until the gate takes a
+// snapshot, and the stated cutoff and holdings after, with the gate book's
+// own diagnostics first (ADR 0030 §2, the gate basis; ADR 0026 D7-F). A
+// book or observation the stated snapshot does not explain, such as a
 // refused snapshot the gate observed, is a build error.
 func (l *boostOrders) observe(StateResult, boostStateFrame, *event.AccountStatePayload) error {
 	asOf, held, observed := l.h.gate.AccountObservation()
 	if l.snapshot == nil {
+		if _, book := l.h.gate.BookSnapshot(); book {
+			return errors.New("gate book has no accepted Boost snapshot")
+		}
 		if observed {
 			return errors.New("gate account observation has no accepted Boost snapshot")
 		}
