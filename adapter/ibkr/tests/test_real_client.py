@@ -6,7 +6,6 @@ forwarding is wired to the adapter's callback names, including both
 signatures IBKR has shipped for EWrapper.error.
 """
 import importlib
-import re
 import sys
 import threading
 import time
@@ -23,6 +22,7 @@ for p in (tests_dir, adapter_dir):
 from tws import Inbox
 from datetime import date
 from decimal import Decimal
+from handover_message import assert_handover_message
 from test_connection import config
 from thread_guard import fail_on_thread_exceptions
 from relay import HandoverUnconfirmed
@@ -940,25 +940,15 @@ class PlacingOrdersTests(unittest.TestCase):
         client._client.conn = None
         self.assertFalse(client.is_connected())
 
-    def test_a_socket_closed_before_placeorder_calls_for_a_history_check_before_resend(self):
+    def test_a_socket_closed_before_placeorder_requires_broker_checks_before_any_decision(self):
         client = self.client(paper_config())
         client._client.conn.socket = None
         with self.assertRaises(HandoverUnconfirmed) as caught:
             client.place_order(7, *request_shape(paper_request()))
         message = str(caught.exception)
-        self.assertIn("nothing was handed to IB Gateway", message)
         self.assertNotIn("is not known", message)
         self.assertIs(caught.exception.handed_over, False)
-        self.assertNotIn("--never-sent", message)
-        with self.subTest(check="history first"):
-            self.assertLess(message.index("IBKR's order history"), message.index("--resend"))
-            self.assertLess(message.index("orderRef is tw-paper-1"), message.index("--resend"))
-        commands = re.findall(r'python3 adapter/ibkr/relay\.py resolve PENDING_FILE tw-paper-1 (\S+) '
-                              r'--reason "[^"]*[^"\s][^"]*"', message)
-        self.assertCountEqual(commands, ["--resend", "--not-handed-over", "--sent"])
-        self.assertEqual(message.count("relay.py resolve"), len(commands))
-        self.assertIn("permission is dated", message)
-        self.assertNotIn("\n", message)
+        assert_handover_message(self, message, "tw-paper-1")
 
     def test_an_order_whose_socket_closed_during_placeorder_is_unconfirmed_never_taken_as_sent(self):
         client = self.client(paper_config())

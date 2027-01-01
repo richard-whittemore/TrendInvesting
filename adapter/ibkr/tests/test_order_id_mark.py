@@ -5,7 +5,6 @@ per client ID (orders.order_key).
 """
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -19,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import order_id_mark
+from handover_message import assert_handover_message
 from order_id_mark import MARK_SUFFIX, OrderIDMark, OrderIDMarkInvalid, OrderIDNotSaved
 from relay import HandoverStalled, HandoverUnconfirmed, resolve
 from sender import MAX_ORDER_ID, PaperSender, SendRefused, make_sender
@@ -153,18 +153,9 @@ class MarkTests(unittest.TestCase):
                 self.assertIsInstance(stopped.exception, HandoverUnconfirmed)
                 self.assertIs(stopped.exception.handed_over, False)
                 text = str(stopped.exception)
-                for said in (self.path, "No space left on device", "tag-1", "nothing was handed to IB Gateway",
-                             "may or may not"):
+                for said in (self.path, "No space left on device", "tag-1", "may or may not"):
                     self.assertIn(said, text)
-                with self.subTest(check="history first"):
-                    self.assertLess(text.index("IBKR's order history"), text.index("--resend"))
-                    self.assertLess(text.index("orderRef is tag-1"), text.index("--resend"))
-                commands = re.findall(r'python3 adapter/ibkr/relay\.py resolve PENDING_FILE tag-1 (\S+) '
-                                      r'--reason "[^"]*[^"\s][^"]*"', text)
-                self.assertCountEqual(commands, ["--resend", "--not-handed-over", "--sent"])
-                self.assertEqual(text.count("relay.py resolve"), len(commands))
-                self.assertIn("permission is dated", text)
-                self.assertNotIn("\n", text)
+                assert_handover_message(self, text, "tag-1")
 
     def test_a_journalled_id_that_cannot_be_saved_refuses_the_start(self):
         mark = self.loaded()

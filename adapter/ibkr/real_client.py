@@ -70,11 +70,14 @@ class HandoverNotConfirmed(HandoverUnconfirmed):
 
     Never taken as sent and never sent again by itself: the relay's mark
     stays "about to send", and the adapter stops for a person. Closed
-    before placeOrder ("before"), nothing was handed to IB Gateway, so
-    IBKR cannot have the order: handed_over is False, which the relay
-    records beside its mark, and the owner settles it with a resend in the
-    session it was committed, or, on any day, as not handed over once
-    IBKR's order history shows nothing under its tag (relay.resolve).
+    before placeOrder ("before"), nothing was handed to IB Gateway in
+    this attempt (handed_over False). An earlier attempt may have reached
+    IBKR. First check open orders, executions and order history by orderRef.
+    If any check is incomplete or unclear, leave the adapter stopped and ask.
+    Use --sent if IBKR shows the order. With no trace, use --resend only
+    in the session it was committed and only if still wanted. Otherwise,
+    with no trace, use --not-handed-over if the relay recorded the failed
+    hand-over (relay.resolve, docs/manual/ibkr-adapter.md).
     Closed during it ("during"), the order may or may not have reached
     IBKR (handed_over None), and a person checks IBKR as for any hand-over
     a stop interrupted.
@@ -84,7 +87,10 @@ class HandoverNotConfirmed(HandoverUnconfirmed):
         if when == "before":
             text = ("order {0}: IB Gateway's socket was closed before placeOrder, so nothing was handed to IB "
                     "Gateway in this attempt. The order is not taken as sent and nothing else is sent. With the "
-                    "adapter stopped, first check IBKR's order history for an order whose orderRef is {0}. "
+                    "adapter stopped, first check IBKR's open orders, executions and order history for orderRef {0}. "
+                    "If any check is incomplete or unclear, leave the adapter stopped and ask. "
+                    "If IBKR shows the order at all, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve "
+                    "PENDING_FILE {0} --sent --reason \"IBKR shows the order\". "
                     "If there is no trace and the order was committed in today's session (New York date) and is "
                     "still wanted, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE {0} "
                     "--resend --reason \"Socket closed before placeOrder and IBKR shows no order\". Add --journal "
@@ -92,9 +98,10 @@ class HandoverNotConfirmed(HandoverUnconfirmed):
                     "must be back that day or the adapter stops again. If there is no trace and either it is a later day "
                     "or the order is no longer wanted, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve "
                     "PENDING_FILE {0} --not-handed-over --reason \"Socket closed before placeOrder and IBKR shows no "
-                    "order\". If IBKR shows the order at all, run sudo -u ti-trader python3 adapter/ibkr/relay.py "
-                    "resolve PENDING_FILE {0} --sent --reason \"IBKR shows the order\" "
-                    "(docs/manual/paper-trading.md)")
+                    "order\". If the relay did not record the failed hand-over, --not-handed-over is refused. "
+                    "Leave the adapter stopped and ask. After --not-handed-over or --sent, follow the manual to settle "
+                    "the engine side (docs/manual/ibkr-adapter.md, \"The engine side of an order IBKR will never "
+                    "report on\").")
         else:
             text = ("order {0}: IB Gateway's socket was closed {1} placeOrder, so whether IBKR has the order is "
                     "not known; it is not taken as sent, it is not sent again and nothing else is sent: check "
