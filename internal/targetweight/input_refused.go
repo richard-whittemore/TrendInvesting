@@ -47,7 +47,8 @@ import (
 // An approval this call accepts, h.approved going from false to true with a
 // nil error, is noted in the account-state writer's evidence slot if ctx
 // carries one, so a builder can tell which handler accepted it in this call
-// (ADR 0030 §§1–2). The note emits nothing and changes no output.
+// (ADR 0030 §§1–2). Applied lifecycle reports and clearances also leave
+// their ID and payload hash in that slot. The notes change no output.
 func (h *Handler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	h.counted = false
 	if event.RecordsRefusal(in.Type) {
@@ -62,6 +63,9 @@ func (h *Handler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelop
 	out, err := h.apply(in)
 	if err == nil && !wasApproved && h.approved {
 		noteAcceptance(ctx, h)
+	}
+	if err == nil && (in.Type == event.OrderLifecycleEventType || in.Type == event.RebalanceClearedEventType) {
+		noteApplied(ctx, h, in)
 	}
 	if err == nil || !event.RecordsRefusal(in.Type) {
 		return out, err

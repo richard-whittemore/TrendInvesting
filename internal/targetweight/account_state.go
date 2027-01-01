@@ -34,11 +34,10 @@ type StateResult struct {
 	Decisions           []event.Envelope
 	Err                 error
 	ApprovalDisposition string
-	// evidence lists each Handler that accepted an approval during this
-	// writer call to the inner Apply, in order, and ends when the call
-	// returns. Only the writer sets it, so a builder can tell its bound
-	// handler's acceptance in this call from a nil error, which alone
-	// cannot (ADR 0030 §1).
+	// Only the writer supplies evidence of which handlers accepted an
+	// approval or applied a lifecycle report or clearance, in call order.
+	// A nil error alone cannot prove the bound handler applied the input.
+	// The evidence expires when the writer returns (ADR 0030 §1).
 	evidence *acceptance
 }
 
@@ -51,8 +50,32 @@ type StateResult struct {
 // one input at a time, so the slot is single-threaded by contract and has
 // no mutex.
 type acceptance struct {
-	by    []*Handler
-	ended bool
+	by      []*Handler
+	applied []appliedInput
+	ended   bool
+}
+
+type appliedInput struct {
+	handler  *Handler
+	id, hash string
+}
+
+// proves binds the applied bytes to this input and handler. A decorator
+// could substitute bytes without updating the envelope hash (ADR 0030 §1).
+func (ev *acceptance) proves(h *Handler, in event.Envelope) bool {
+	return ev != nil && !ev.ended && len(ev.applied) == 1 &&
+		ev.applied[0] == (appliedInput{h, in.ID, in.PayloadHash}) && in.PayloadHash == event.HashPayload(in.Payload)
+}
+
+// noteApplied preserves evidence for times the handler need not retain
+// after a lifecycle report or clearance (ADR 0030 §§1–2).
+func noteApplied(ctx context.Context, h *Handler, in event.Envelope) {
+	if ctx == nil {
+		return
+	}
+	if ev, ok := ctx.Value(acceptanceKey{}).(*acceptance); ok {
+		ev.applied = append(ev.applied, appliedInput{h, in.ID, event.HashPayload(in.Payload)})
+	}
 }
 
 // only reports whether h alone accepted an approval in the writer call ev
@@ -118,8 +141,7 @@ func (w *stateWriter) Apply(ctx context.Context, in event.Envelope) ([]event.Env
 	// The inner handler gets bytes of its own, as the recorder gives the
 	// writer, so no decorator editing its argument in place can change what
 	// the builder states (ADR 0030 §1; journal's cloneEnvelope rule, ADR 0017).
-	// A fresh slot per call names the handlers that accepted an approval in
-	// this call. A nil ctx carries no slot, so an accepted opening is refused.
+	// A nil ctx carries no slot, so an accepted opening is refused.
 	handed := in
 	handed.Payload = bytes.Clone(in.Payload)
 	ev := &acceptance{}
