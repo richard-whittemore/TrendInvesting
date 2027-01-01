@@ -769,11 +769,14 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, readAt
 		}
 	}
 	if since.IsZero() {
-		since = at
+		since = readAt
 	}
 	errs := []error{policyErr}
 	if len(due) > 0 {
-		a := withUnitRecordUnsaved(u, report.UnitStillFailedAlert(hostName(), unit, episode, since, runs, at))
+		// The reminder states the failure as of its reading; the clock under
+		// the lock only decides when it is due (alerts-and-dashboard.md,
+		// "Paging invariant").
+		a := withUnitRecordUnsaved(u, report.UnitStillFailedAlert(hostName(), unit, episode, since, runs, readAt))
 		for _, s := range echoes {
 			_ = s.send(a, 0)
 		}
@@ -825,8 +828,17 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		if observed := channelKey("observed", key); !policy.bypass && u.sent[observed].IsZero() {
 			u.sent[observed] = readAt
 		}
-		senders, _, _, policyErr = policy.routeAndCancel(all, base, u.seen, u.sent, deliverAt, every)
+		// A quiet window's cancellation requests are saved before they are
+		// tried, so a reporter stopped during one leaves it for the next
+		// firing (ADR 0019, "Alerting": delivery state is durable).
+		var quiet bool
+		senders, _, _, quiet, policyErr = policy.route(all, base, u.sent, deliverAt, every)
+		if quiet {
+			queueReceiptCancellations(u.seen, key, true)
+		}
 		policyErr = errors.Join(policyErr, u.record())
+		_, cancelErr := retryReceiptCancellations(all, key, u.seen, deliverAt, false)
+		policyErr = errors.Join(policyErr, cancelErr)
 	}
 	// Cancellations and journal reads can span a window boundary or an
 	// escalation deadline. Recheck against the original channels and alert
