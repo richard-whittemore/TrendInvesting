@@ -1,16 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // The instance selects the configuration and inbox. Only its installed
@@ -35,6 +42,7 @@ func TestManualOperatorCommands(t *testing.T) {
 			}
 			m.checkSwitches(t)
 			m.checkApprovals(t)
+			m.checkFailedLookups(t)
 		})
 	}
 }
@@ -45,38 +53,54 @@ type manualInstance struct {
 
 func (m manualInstance) checkSwitches(t *testing.T) {
 	for _, chapter := range []string{"states-and-kill-switch", "operator"} {
-		var engage string
-		if chapter == "operator" {
-			// "The kill switch" gives the IRA as a change to the first line.
-			engage = strings.Replace(manualCommand(t, chapter, "instance=boost\n"), "instance=boost", "instance="+m.name, 1)
-		} else {
-			engage = manualCommand(t, chapter, "instance="+m.name+"\n")
-		}
+		engage := m.engageCommand(t, chapter)
 		release := strings.NewReplacer("-state engaged", "-state released", "emergency stop", "checks complete").Replace(engage)
-		wrong := strings.Replace(engage, `-account "$account"`, `-account "$instance"`, 1)
+		wrong := func(script string) string {
+			return strings.Replace(script, `-account "$account"`, `-account "$instance"`, 1)
+		}
+		// A switch dated an hour back sets the gate up, so the one under
+		// test never shares its ID.
+		earlier := strings.Replace(engage, "-detail", "-at "+time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)+" -detail", 1)
 		for _, action := range []struct {
-			name, script     string
-			engaged, refused bool
+			name, before, script string
+			engaged, refused     bool
 		}{
-			{"engage", engage, true, false},
-			{"release", release, false, false},
-			{"wrong-account", wrong, true, true},
+			{"engage", "", engage, true, false},
+			{"release", earlier, release, false, false},
+			{"wrong-account", "", wrong(engage), false, true},
+			{"wrong-account-release", earlier, wrong(release), true, true},
 		} {
 			t.Run(chapter+"/"+action.name, func(t *testing.T) {
-				r := m.switchRecord(t, action.script)
-				var p event.KillSwitchPayload
-				if err := json.Unmarshal(r.Payload, &p); err != nil || r.Type != event.KillSwitchEventType || p.Engaged != action.engaged {
-					t.Fatalf("unexpected switch %s: %s (%v)", r.Type, r.Payload, err)
-				}
-
 				comp, err := compose(m.config, "test-build", boostSession(0))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := comp.handler.Apply(t.Context(), comp.configEnvelope); err != nil {
+				buffer := &memoryLog{}
+				log, err := journal.CreateLog(buffer, logHeader(comp))
+				if err != nil {
 					t.Fatal(err)
 				}
-				_, err = comp.handler.Apply(t.Context(), r.Envelope(2, comp.strategyVersion, comp.configurationHash))
+				engine, err := replay.New(journal.NewDurableRecorder(comp.handler, log, journal.DefaultMaxRecords))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := engine.Apply(t.Context(), comp.configEnvelope); err != nil {
+					t.Fatal(err)
+				}
+				sequence := uint64(2)
+				if action.before != "" {
+					if _, err := engine.Apply(t.Context(), m.switchRecord(t, action.before).Envelope(sequence, comp.strategyVersion, comp.configurationHash)); err != nil {
+						t.Fatal(err)
+					}
+					sequence++
+				}
+
+				r := m.switchRecord(t, action.script)
+				var p event.KillSwitchPayload
+				if err := json.Unmarshal(r.Payload, &p); err != nil || r.Type != event.KillSwitchEventType || p.Engaged != strings.Contains(action.script, "-state engaged") {
+					t.Fatalf("unexpected switch %s: %s (%v)", r.Type, r.Payload, err)
+				}
+				_, err = engine.Apply(t.Context(), r.Envelope(sequence, comp.strategyVersion, comp.configurationHash))
 				if action.refused {
 					want := fmt.Sprintf("kill switch for account %q; this gate is %q", m.name, m.account)
 					if err == nil || !strings.Contains(err.Error(), want) {
@@ -85,9 +109,28 @@ func (m manualInstance) checkSwitches(t *testing.T) {
 				} else if err != nil || r.AccountID != m.account {
 					t.Fatalf("switch for %q, want %q accepted: %v", r.AccountID, m.account, err)
 				}
+
+				recovered, err := journal.RecoverLog(bytes.NewReader(buffer.Bytes()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				end, err := restart.ReadEndState(recovered.Entries, m.account, "run.log")
+				if err != nil || end.KillSwitchEngaged != action.engaged {
+					t.Fatalf("switch engaged %t (%v), want %t", end.KillSwitchEngaged, err, action.engaged)
+				}
 			})
 		}
 	}
+}
+
+// engageCommand is the chapter's engagement for this instance. Operator's
+// "The kill switch" gives the IRA as a change to the first line.
+func (m manualInstance) engageCommand(t *testing.T, chapter string) string {
+	t.Helper()
+	if chapter == "operator" {
+		return strings.Replace(manualCommand(t, chapter, "instance=boost\n"), "instance=boost", "instance="+m.name, 1)
+	}
+	return manualCommand(t, chapter, "instance="+m.name+"\n")
 }
 
 // Each example has its own inbox and gate since two switch records in
@@ -114,15 +157,7 @@ func (m manualInstance) switchRecord(t *testing.T, script string) operator.Recor
 }
 
 func (m manualInstance) checkApprovals(t *testing.T) {
-	lookup := manualCommand(t, "operator", "engine_account()")
-	first := manualCommand(t, "operator", "sudo -u ti-trader operator approve -first-run")
-	fresh := manualCommand(t, "operator", "sudo -u ti-trader operator approve -log")
-	// "An account's first run" gives the IRA substitutions in prose.
-	if m.name == "trad-ira" {
-		first = strings.Replace(first, "-state-dir /var/lib/trend-investing/engines/boost", "-strategy momentum", 1)
-		first = strings.ReplaceAll(first, "boost", m.name)
-		fresh = strings.ReplaceAll(fresh, "boost", m.name)
-	}
+	lookup, first, fresh := m.approvalCommands(t)
 	wrong := func(script string) string {
 		return strings.Replace(script, `"$(engine_account `+m.name+`)"`, m.name, 1)
 	}
@@ -162,6 +197,10 @@ func (m manualInstance) checkApprovals(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), request) || !strings.Contains(err.Error(), logAccount) {
 					t.Fatalf("want previous account mismatch, got %v", err)
 				}
+				// "An approval": nothing is written for a refused one.
+				if _, err := os.Stat(opts.approvalPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("refused approval left %s: %v", opts.approvalPath, err)
+				}
 				return
 			}
 			if err != nil {
@@ -182,6 +221,107 @@ func (m manualInstance) checkApprovals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// approvalCommands returns operator.md's account lookup and its first-run
+// and fresh-run approvals for this instance. The IRA's are Boost's changed
+// as the chapter's prose says ("An approval", "An account's first run"), so
+// a wrong IRA instruction there fails the rehearsal.
+func (m manualInstance) approvalCommands(t *testing.T) (lookup, first, fresh string) {
+	t.Helper()
+	lookup = manualCommand(t, "operator", "engine_account()")
+	first = manualCommand(t, "operator", "sudo -u ti-trader operator approve -first-run")
+	fresh = manualCommand(t, "operator", "sudo -u ti-trader operator approve -log")
+	if m.name == "boost" {
+		return lookup, first, fresh
+	}
+	chapter := string(readFile(t, "../../docs/manual/operator.md"))
+	throughout := manualProse(t, chapter, "For the Traditional IRA replace `([^`]+)` with `([^`]+)` throughout")
+	fresh = strings.ReplaceAll(fresh, throughout[1], throughout[2])
+	ira := manualProse(t, chapter, "For an IRA, add\\s+`([^`]+)`[^.]*?leave out\\s+`([^`]+)`[\\s\\S]*?use\\s+`([^`]+)`\\s+and put the same instance in\\s+`-out`\\s+\\(`engines/([^/`]+)/")
+	first = regexp.MustCompile(`\s`+regexp.QuoteMeta(ira[2])+` \S+`).ReplaceAllString(first, "")
+	first = strings.Replace(first, "-first-run", "-first-run "+ira[1], 1)
+	first = regexp.MustCompile(`-account "[^"]*"`).ReplaceAllLiteralString(first, ira[3])
+	first = regexp.MustCompile(`(-out \S*/engines/)[^/]+/`).ReplaceAllString(first, "${1}"+ira[4]+"/")
+	return lookup, first, fresh
+}
+
+// A failed account lookup stops the manual's command before anything is
+// written, never falling back to the instance name (operator.md, "Reading
+// the account"; states-and-kill-switch.md, "The kill switch").
+func (m manualInstance) checkFailedLookups(t *testing.T) {
+	var raw map[string]any
+	if err := json.Unmarshal(readFile(t, m.config), &raw); err != nil {
+		t.Fatal(err)
+	}
+	noAccount := func(edit func(map[string]any)) string {
+		c := map[string]any{}
+		for k, v := range raw {
+			c[k] = v
+		}
+		edit(c)
+		return writeJSON(t, m.name+".config", c)
+	}
+	lookup, first, fresh := m.approvalCommands(t)
+	for name, config := range map[string]string{
+		"missing-config":   filepath.Join(t.TempDir(), m.name+".config"),
+		"empty-account":    noAccount(func(c map[string]any) { c["account_id"] = "" }),
+		"no-account-field": noAccount(func(c map[string]any) { delete(c, "account_id") }),
+	} {
+		t.Run("lookup-fails/"+name, func(t *testing.T) {
+			broken := m
+			broken.config = config
+			for _, chapter := range []string{"states-and-kill-switch", "operator"} {
+				dir := manualStateDir(t, m.name)
+				inbox := filepath.Join(dir, "operator")
+				if err := os.Mkdir(inbox, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				err := broken.run(t, dir, m.engageCommand(t, chapter))
+				if files, _ := os.ReadDir(inbox); err == nil || len(files) != 0 {
+					t.Fatalf("%s: switch with a failed lookup wrote %v (%v)", chapter, files, err)
+				}
+			}
+
+			// The fresh run's previous log is written with the good
+			// configuration, so only the lookup can refuse.
+			dir := manualStateDir(t, m.name)
+			opts := options{
+				configPath: m.config, mode: modePaper, build: "test-build", asOf: boostAsOf,
+				approvalPath: filepath.Join(dir, "first-run-approval.json"),
+			}
+			if err := m.run(t, dir, lookup+first); err != nil {
+				t.Fatal(err)
+			}
+			previous, err := readApproval(opts.approvalPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordedApprovalLog(t, filepath.Join(dir, "previous.log"), opts, previous, func(*event.Envelope) {})
+			if err := os.Remove(opts.approvalPath); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct{ script, out string }{
+				{first, opts.approvalPath},
+				{fresh, filepath.Join(dir, "approval-next.json")},
+			} {
+				err := broken.run(t, dir, lookup+c.script)
+				if _, statErr := os.Stat(c.out); err == nil || !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("approval with a failed lookup: %v, %s: %v", err, c.out, statErr)
+				}
+			}
+		})
+	}
+}
+
+// manualProse returns the submatches of pattern in the chapter's text.
+func manualProse(t *testing.T, chapter, pattern string) []string {
+	t.Helper()
+	match := regexp.MustCompile(pattern).FindStringSubmatch(chapter)
+	if match == nil {
+		t.Fatalf("the manual has no instruction matching %q", pattern)
+	}
+	return match
 }
 
 func manualCommand(t *testing.T, chapter, start string) string {
@@ -235,7 +375,8 @@ sudo() {
 }
 `
 	cmd := exec.Command("/bin/sh", "-c", sudo+script)
-	cmd.Dir = dir
+	// Outside both instance roots, so a relative path in the manual misses.
+	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=", "python=" + python, "operator=" + m.binary, "configs=" + filepath.Dir(m.config), "states=" + filepath.Dir(dir)}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("manual command: %w\n%s", err, out)
