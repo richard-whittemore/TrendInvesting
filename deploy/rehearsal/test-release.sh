@@ -23,6 +23,25 @@ section() {
   matched=true
 }
 
+# The stop-protection checks need HUP, INT and TERM at their defaults, and
+# bash cannot undo a signal ignored on entry (CI and nohup start it that way).
+# Re-exec once through python3, which can (docs/manual/server.md, "Installing
+# a build"). Without python3 the checks skip and the section fails closed.
+if test -z "${TEST_RELEASE_SIGNALS_RESET:-}" && command -v python3 >/dev/null; then
+  for sig in HUP INT TERM; do
+    trap : "$sig"
+    if [[ $(trap -p "$sig") != *:* ]]; then
+      TEST_RELEASE_SIGNALS_RESET=1 exec python3 -I -c '
+import os, signal, sys
+for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(s, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])
+' /bin/bash "$0" ${1+"$@"}
+    fi
+    trap - "$sig"
+  done
+fi
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 script=$repo/deploy/release.sh
