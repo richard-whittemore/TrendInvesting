@@ -55,10 +55,17 @@ outside restart windows; adapter 1100/2110 evidence must first persist for
 three continuous hours without restoration. Reset waits are noticed immediately. Near a session,
 operational incidents page after that existing grace. A duration such as `30m`
 keeps the delay behaviour outside session-near: its clock starts at first
-observation, before grace. `0` keeps immediate delivery after detection grace,
+observation, before grace.
+`0` keeps immediate delivery after detection grace,
 subject to scheduled windows. Recovery before eligibility sends no Pushover
 message. An incident is open while the reporter still observes its cause;
 manually closing a GitHub issue is not proof of recovery.
+
+For a failed unit, the reporter skips the Pushover delay on each firing
+when it cannot save the escalation start and cannot reconstruct it from
+the saved record. This can happen if a quiet window is removed early.
+The default `session` restriction, scheduled IBKR quiet windows and
+maintenance holds still apply.
 
 The reporter reads the adapter's `/etc/trend-investing/ibkr-maintenance.json`.
 A missing file means no windows. Outside session-near, an operational incident

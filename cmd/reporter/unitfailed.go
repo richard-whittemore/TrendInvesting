@@ -823,9 +823,11 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	}
 	var policyErr error
 	if policy != nil {
+		observed, escalation := channelKey("observed", key), channelKey("escalation", key)
+		loadedObserved, loadedEscalation := u.sent[observed], u.sent[escalation]
 		// The first observation starts the escalation delay, even if the
 		// lock wait spans its deadline (alerts-and-dashboard.md, "Paging invariant").
-		if observed := channelKey("observed", key); !policy.bypass && u.sent[observed].IsZero() {
+		if !policy.bypass && loadedObserved.IsZero() {
 			u.sent[observed] = readAt
 		}
 		// A quiet window's cancellation requests are saved before they are
@@ -838,8 +840,39 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		if quiet {
 			queueReceiptCancellations(u.seen, key, true)
 		}
+		// A hook, a reopened run or a released guard can set observed
+		// before pageRun. When starting a delay from that value, check
+		// the locked record before the save can replace it. Only a saved
+		// observation can reproduce the start (alerts-and-dashboard.md,
+		// "Paging invariant").
+		if policy.after > 0 && loadedEscalation.IsZero() && !loadedObserved.IsZero() && !u.sent[escalation].IsZero() {
+			_, saved, _, _, err := loadUnitRecord(u.path)
+			// An unreadable record counts as unsaved, which only pages
+			// sooner; it adds no error to a firing whose save succeeds.
+			if err != nil || !saved[observed].Equal(loadedObserved) {
+				loadedObserved = time.Time{}
+			}
+		}
 		if saveErr := u.record(); saveErr != nil {
 			policyErr = errors.Join(policyErr, saveErr)
+			// A removed window resets a future start to now on every
+			// firing. A closed window's end, in contrast, is reproducible.
+			// Waive only this page's delay (alerts-and-dashboard.md,
+			// "Paging invariant").
+			// Route starts from the saved observation when no escalation
+			// start was saved, so a future one (a backward clock step) is
+			// reset the same way.
+			savedStart := loadedEscalation
+			if savedStart.IsZero() {
+				savedStart = loadedObserved
+			}
+			lostStart := savedStart.IsZero()
+			resetFuture := savedStart.After(deliverAt) && u.sent[escalation].Before(savedStart)
+			if policy.after > 0 && (lostStart || resetFuture) {
+				immediate := *policy
+				immediate.after = 0
+				policy = &immediate
+			}
 		} else {
 			_, cancelErr := retryReceiptCancellations(all, key, u.seen, deliverAt, false)
 			policyErr = errors.Join(policyErr, cancelErr)
