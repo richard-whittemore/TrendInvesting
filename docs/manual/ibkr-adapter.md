@@ -497,9 +497,12 @@ summary is no longer used.
   unsent margin reading or urgent snapshot, retries the pending input or
   sends anything, the adapter checks the pending input and every outbox
   entry again. Some checks of the pending file run only at startup: for a
-  change between reads, for field names that differ only in case, and, in
+  change between reads; the engine's field-name check (names it would
+  match regardless of case, or could read differently) on the input's
+  top-level names, and in a financial input at every depth; and, in
   pending financial inputs, for repeated fields and numbers that cannot be
-  held exactly. A zero is allowed while running. The pending input's ID,
+  held exactly. A judged margin field stated in another case is refused
+  while running too. A zero is allowed while running. The pending input's ID,
   event type and payload shape, and a broker snapshot's unreadable list
   and placeholders, are checked exactly as at start. A genuine fresh zero
   Excess Liquidity must still reach the engine and count as urgent ([the
