@@ -51,28 +51,103 @@ func TestUnitFailureEscalationStart(t *testing.T) {
 		})
 	}
 
-	t.Run("saved", func(t *testing.T) {
+	t.Run("unsaved hook observation", func(t *testing.T) {
+		dir := t.TempDir()
+		settings := map[string]string{
+			"TI_ESCALATE_AFTER":        delay.String(),
+			"TI_REPORTER_CONFIG":       filepath.Join(dir, "reporter.env"),
+			"TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "schedule.json"),
+			"MONITOR_UNIT":             lockUnit,
+			"MONITOR_INVOCATION_ID":    firstRun,
+		}
+		r := &relay{sent: map[string][]string{}}
+		writeErr := errors.New("disk full")
+		failStateWrites(t, writeErr)
+		err := notifyAt(t, r, dir, newStandInSystemd(t), withSettings(settings, withPushover), lockSaturday, lockUnit,
+			"-channel", "pushover", "-maintenance", filepath.Join(dir, "maintenance.json"))
+		if got := len(r.to("api.pushover.net")); !errors.Is(err, writeErr) || got != 1 {
+			t.Errorf("hook: err=%v Pushover=%d, want the failed save and one page", err, got)
+		}
+	})
+
+	newPage := func(t *testing.T, policy *pagingPolicy, senders ...sender) func(time.Time) error {
 		path := filepath.Join(t.TempDir(), "unit-failures.json")
-		ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
-		policy := &pagingPolicy{after: delay}
-		page := func(at time.Time) error {
+		return func(at time.Time) error {
 			return withUnitState(path, at, func(u *unitState) error {
-				return pageRun(u, lockUnit, firstRun, journal, nil, []sender{ntfy, phone}, at, time.Hour, policy)
+				return pageRun(u, lockUnit, firstRun, journal, nil, senders, at, time.Hour, policy)
 			})
 		}
-		if err := page(lockSaturday); err != nil {
-			t.Fatal(err)
+	}
+
+	t.Run("removed window", func(t *testing.T) {
+		phone := &policyRecorder{channel: "pushover"}
+		policy := &pagingPolicy{after: delay, schedule: quiet}
+		page := newPage(t, policy, phone)
+		if err := page(lockSaturday); err != nil || len(phone.alerts) != 0 {
+			t.Fatalf("inside window: err=%v Pushover=%d, want no error or page", err, len(phone.alerts))
+		}
+		// Both firings reload the old 14:00 end. Neither can save the
+		// earlier start determined when the window disappeared.
+		policy.schedule = report.IBKRSchedule{}
+		writeErr := errors.New("disk full")
+		failStateWrites(t, writeErr)
+		removed := lockSaturday.Add(time.Minute)
+		for _, elapsed := range []time.Duration{0, delay + time.Minute} {
+			phone.alerts = nil
+			if err := page(removed.Add(elapsed)); !errors.Is(err, writeErr) || len(phone.alerts) != 1 {
+				t.Errorf("at +%v after removal: err=%v Pushover=%d, want the failed save and one page", elapsed, err, len(phone.alerts))
+			}
+		}
+	})
+
+	t.Run("saved observation", func(t *testing.T) {
+		phone := &failingOnce{policyRecorder: policyRecorder{channel: "pushover"}}
+		page := newPage(t, &pagingPolicy{after: delay}, phone)
+		// The capital-safety route saves only the observation. After
+		// 16:00 the retry can still count from that observation.
+		start := tuesday(15, 59)
+		if err := page(start); err == nil || !phone.failed {
+			t.Fatalf("near session: err=%v, want a failed Pushover attempt", err)
 		}
 		writeErr := errors.New("disk full")
 		failStateWrites(t, writeErr)
-		if err := page(lockSaturday.Add(delay - time.Second)); !errors.Is(err, writeErr) {
-			t.Fatal(err)
+		if err := page(start.Add(delay - time.Second)); !errors.Is(err, writeErr) || len(phone.alerts) != 0 {
+			t.Errorf("before the deadline: err=%v Pushover=%d, want the failed save and no page", err, len(phone.alerts))
 		}
-		if len(ntfy.alerts) != 1 || len(phone.alerts) != 0 {
-			t.Errorf("before the deadline: ntfy=%d Pushover=%d, want 1 and 0", len(ntfy.alerts), len(phone.alerts))
-		}
-		if err := page(lockSaturday.Add(delay)); !errors.Is(err, writeErr) || len(phone.alerts) != 1 {
+		phone.alerts = nil
+		if err := page(start.Add(delay)); !errors.Is(err, writeErr) || len(phone.alerts) != 1 {
 			t.Errorf("at the deadline: err=%v Pushover=%d, want the failed save and one page", err, len(phone.alerts))
 		}
 	})
+
+	// A missed window advances the saved start to its scheduled end
+	// on every reload (alerts-and-dashboard.md, "Paging invariant").
+	for _, tc := range []struct {
+		name     string
+		schedule report.IBKRSchedule
+		start    time.Time
+		due      time.Time
+	}{
+		{"saved", report.IBKRSchedule{}, lockSaturday, lockSaturday.Add(delay)},
+		{"closed window", quiet, lockSaturday.Add(-2 * time.Hour), quiet.WindowEnd(lockSaturday).Add(delay)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ntfy, phone := &policyRecorder{channel: "ntfy"}, &policyRecorder{channel: "pushover"}
+			page := newPage(t, &pagingPolicy{after: delay, schedule: tc.schedule}, ntfy, phone)
+			if err := page(tc.start); err != nil {
+				t.Fatal(err)
+			}
+			writeErr := errors.New("disk full")
+			failStateWrites(t, writeErr)
+			if err := page(tc.due.Add(-time.Second)); !errors.Is(err, writeErr) {
+				t.Fatal(err)
+			}
+			if len(ntfy.alerts) != 1 || len(phone.alerts) != 0 {
+				t.Errorf("before the deadline: ntfy=%d Pushover=%d, want 1 and 0", len(ntfy.alerts), len(phone.alerts))
+			}
+			if err := page(tc.due); !errors.Is(err, writeErr) || len(phone.alerts) != 1 {
+				t.Errorf("at the deadline: err=%v Pushover=%d, want the failed save and one page", err, len(phone.alerts))
+			}
+		})
+	}
 }
