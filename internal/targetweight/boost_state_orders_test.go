@@ -17,6 +17,11 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 )
 
+// committedBuyStrategy is the strategy history after the fixture's one
+// decided close: latch off before and after, 0.98 in force (ADR 0026, the
+// target is the invested fraction unlatched; docs/manual/boost.md).
+var committedBuyStrategy = boostStrategy{inForce: 0.98, inForceSet: true}
+
 type orderFixture struct {
 	mode string
 	held int64
@@ -979,7 +984,7 @@ func testOrderDisagreement(t *testing.T) {
 		r.release(second)
 		r.watch = &watched{order: second}
 		r.verdicts.Release(second.ClientOrderID)
-		l := boostOrders{h: r.Handler, entries: []boostOrder{{release: first}, {release: second}}}
+		l := boostOrders{h: r.Handler, entries: []boostOrder{{release: first}, {release: second}}, strategy: committedBuyStrategy}
 		if err := l.check(); err != nil {
 			t.Fatal(err)
 		}
@@ -1346,9 +1351,16 @@ func TestBoostOrderSnapshot(t *testing.T) {
 				}
 				return
 			}
-			failOrder(t, r, orderClose(t, r), "expected one target", nil)
+			// A cutoff before or after the close withholds one target, which
+			// the builder states with no release (ADR 0030 §§1–2).
+			in := orderClose(t, r)
+			s, reason := r.commitBook(t, in)
+			group, _ := r.rec.Committed(in.ID)
+			if reason != "" || len(s.Orders) != 0 || len(r.released) != 0 || len(group.Decisions) != 2 {
+				t.Fatalf("stale close: %s", reason)
+			}
 			var target event.TargetsDecidedPayload
-			if len(r.prefix) != 1 || json.Unmarshal(r.prefix[0].Payload, &target) != nil || target.WithheldReason != event.WithheldStaleAccountSnapshot {
+			if json.Unmarshal(group.Decisions[0].Payload, &target) != nil || json.Unmarshal(r.prefix[0].Payload, &target) != nil || target.WithheldReason != event.WithheldStaleAccountSnapshot {
 				t.Fatal("expected handler to withhold for snapshot cutoff")
 			}
 		})

@@ -152,9 +152,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. Applied sell statuses, rejection history,
-  deciding closes without a release, dry sells and live releases still
-  stop construction.
+  sell reservation in force. A deciding close whose snapshot is missing
+  or not as of the close states its one withheld target and moves only
+  the latch, when no paper order is stated and no missing-bar session is
+  pending. Every deciding close is checked against the stated prior latch
+  and target in force. Applied sell statuses, rejection history, other
+  deciding closes without a release, a stale close behind a paper order,
+  a pending gap, dry sells and live releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
   If a close
   advances the session and then fails, or the builder cannot state the

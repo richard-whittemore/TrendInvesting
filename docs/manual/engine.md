@@ -1415,8 +1415,18 @@ The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, an applied retirement,
 a second release while an order is open, a safety sale, a dry sell or a
 live release. A deciding close without a release also stops construction,
-including a withheld target, a target requiring no order or a refused
-plan. Other examples include a recovered decision, a session calendar,
+including a target requiring no order or a refused plan. The one
+exception is a target withheld because the account snapshot is missing or
+not as of the close: with no paper order stated and no missing-bar
+session pending, the builder states it and moves only the latch. The
+target must name the run, the close, the exact withheld text the handler
+gives for that snapshot, the stated prior latch and target in force, and
+no gap sessions. A stale close behind a paper buy or sell reservation, or
+after a missing-bar session that no bar has since cleared, still stops
+construction, and so does any deciding close whose prior latch or target
+in force disagrees with the states before it. After every input the
+handler's latch, target in force and pending gap must match that stated
+history. Other examples include a recovered decision, a session calendar,
 a cost, a Flex status update and a corporate action. An engaged switch,
 a snapshot it cannot state, a margin reading or an incident still in
 force also stops the builder. It refuses later inputs with the

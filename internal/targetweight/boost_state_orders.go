@@ -26,6 +26,7 @@ type boostOrders struct {
 	snapshot *boostBasis
 	entries  []boostOrder
 	cleared  []string // client IDs in clearance order
+	strategy boostStrategy
 }
 
 type boostOrder struct {
@@ -45,6 +46,9 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	p.Orders = []event.StateOrder{}
 	p.WorkingSells = []event.StateWorkingSell{}
 	in := r.Input
+	if f.opening {
+		l.seedStrategy()
+	}
 	before := l.entries
 	var staged, needEvidence bool
 	if f.report == nil && (in.Type == event.OrderLifecycleEventType || in.Type == event.RebalanceClearedEventType) {
@@ -201,10 +205,22 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 		if l.bar != nil && l.bar.InstrumentID == id && l.bar.PeriodEnd.Equal(at) && !slices.Contains(closeInput.InstrumentIDs, id) {
 			return nil, errors.New("quiet session does not name the stated Boost bar")
 		}
+		// Any close with a bar clears a pending gap; a close without one
+		// leaves it pending (ADR 0026 point 5: a quiet session with a bar
+		// between a gap and the first decision after it skips the gap).
+		l.strategy.gap = l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at)
 		return nil, nil
 	}
 	if !slices.Contains(closeInput.InstrumentIDs, id) || l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at) {
 		return nil, errors.New("session does not match the stated Boost bar")
+	}
+	// A stale close emits one withheld target. Other sequences keep the
+	// release reader, so stated identities are still checked first (ADR 0030 §4).
+	if (l.snapshot == nil || !l.snapshot.p.AsOf.Equal(at)) && (len(r.Decisions) == 1 || len(l.entries) == 0) {
+		if err := l.readStale(r, at); err != nil {
+			return nil, fmt.Errorf("cannot state Boost decisions for %s: %w", r.Input.Type, err)
+		}
+		return nil, nil
 	}
 	o, err := l.readRelease(r, at)
 	if err != nil {
@@ -256,7 +272,7 @@ func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, erro
 	if t.Boost.Close != l.bar.Adjusted.Close {
 		return entry, errors.New("target disagrees with the adjusted close")
 	}
-	if err := checkBoostTargetHistory(t.Boost); err != nil {
+	if err := l.checkPrior(t.Boost); err != nil {
 		return entry, err
 	}
 	tag := decisionID(h.cfg.AccountID, at)
@@ -323,6 +339,9 @@ func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, erro
 		entry.state.SyntheticEndID = new(d[3].ID)
 		entry.state.End = &event.StateOrderEnd{CauseID: d[3].ID, Status: end.Status, EndedAt: end.OccurredAt}
 	}
+	// Only now is the decided target proved (ADR 0026, latch and target
+	// recorded before and after).
+	l.strategy.latched, l.strategy.inForce, l.strategy.inForceSet = h.latched, t.Targets[0].Weight, true
 	return entry, nil
 }
 
@@ -396,6 +415,9 @@ func orderDecision[T interface {
 // (ADR 0026 point 2, ADR 0030 §2).
 func (l *boostOrders) check() error {
 	h := l.h
+	if err := l.checkStrategy(); err != nil {
+		return err
+	}
 	if len(h.released) != len(l.entries) {
 		return errors.New("released Boost orders disagree with stated history")
 	}

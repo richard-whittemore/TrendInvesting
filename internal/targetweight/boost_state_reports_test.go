@@ -885,7 +885,7 @@ func testReportPair(t *testing.T, kind string) {
 	}
 	l := boostOrders{h: r.Handler, snapshot: &basis, entries: []boostOrder{
 		{release: prior, state: old}, {release: r.released[current.ClientOrderID], state: current},
-	}}
+	}, strategy: committedBuyStrategy}
 	in := venueInput(t, r, current, "report", "canceled", "B", reportAt)
 	var want reportStep
 	switch kind {
@@ -968,12 +968,13 @@ func testReportInterleaved(t *testing.T) {
 }
 
 // A bar alone leaves the snapshot stale. The withheld target already
-// carries the history, but the missing plan and release stop construction
-// before the target history check (Handler.applySession, ADR 0030 §2).
+// carries the history, but a stale close behind a paper buy stops
+// construction before the target history check: the gate cannot yet show
+// it still holds that buy (Handler.applySession, ADR 0030 §2).
 func (s reportRun) failNextClose(t *testing.T, history string) {
 	t.Helper()
 	s.apply(t, reportStep{in: laterInput(t, s.r.Handler, "bar")})
-	s.fail(t, reportClose(t, s.r), "expected one target, plan and release", func(_ *laterRun, x *StateResult) {
+	s.fail(t, reportClose(t, s.r), "cannot state a stale Boost decision behind a paper buy", func(_ *laterRun, x *StateResult) {
 		var p event.TargetsDecidedPayload
 		if x.Err != nil || len(x.Decisions) != 1 || json.Unmarshal(x.Decisions[0].Payload, &p) != nil || p.WithheldReason != event.WithheldStaleAccountSnapshot {
 			t.Fatal("expected a single stale-snapshot target")
