@@ -1190,6 +1190,8 @@ class OwnerRunTests(unittest.TestCase):
                 with self.subTest(command=command, run=run):
                     invoke = self.prepare(command)
                     self.pending.record_run("session:1", run, "engine.log")
+                    # The relay's own reader keeps the record as written: the check is the owner's alone.
+                    self.assertEqual(self.pending.run_of()["run"], run)
                     reason = "no record of the run it was sent to" if not run else "not a run's identifier"
                     error = self.refusal_without_writes(invoke, self.entries())
                     self.assertIn(self.pending.run_path, str(error))
@@ -1290,13 +1292,15 @@ class OwnerRunTests(unittest.TestCase):
 
     def test_owner_reads_run_once_under_lock_before_writing(self):
         for command in self.new_decisions:
-            for record in ("absent", "matching", "other input"):
+            for record in ("absent", "matching", "other input", "other input, same run"):
                 with self.subTest(command=command, record=record):
                     invoke = self.prepare(command)
                     if record == "absent":
                         self.path.unlink(missing_ok=True)
                     elif record == "other input":
                         self.pending.record_run("session:2", "other-run", "other.log")
+                    elif record == "other input, same run":
+                        self.pending.record_run("session:2", self.run_id, "engine.log")
                     else:
                         self.ensure_run()
                     pending = self.pending
@@ -1314,6 +1318,8 @@ class OwnerRunTests(unittest.TestCase):
                             self.assertIsNone(result)
                         elif record == "other input":
                             self.assertEqual(result["run"], "other-run")
+                        elif record == "other input, same run":
+                            self.assertEqual(result["input_id"], "session:2")
                         return result
 
                     with mock.patch.object(pending, "run_of_for_owner", side_effect=under_lock) as owner, \
