@@ -528,7 +528,14 @@ func stateBefore(opts options, named string, latest journal.Recovery) (journal.R
 }
 
 // checkResumesLatest refuses a -resume that names a log other than the
-// latest in the directory of -log.
+// latest in the directory of -log. The abandoned-start and abandoned-attempt
+// refusals match -resume exactly (sameExactPath), as the latest-run check
+// does: on a file system that keeps case apart, an abandoned log whose name
+// differs from the crashed latest run's only in case never refuses the
+// exact latest, whose resume that refusal's own step advises. A spelling
+// that matches an abandoned log only with case folded falls through to the
+// latest-run check, which refuses every spelling but the exact latest (fail
+// closed, ADR 0027, the restart model).
 func checkResumesLatest(opts options) error {
 	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	latest, found, err := latestLog(opts)
@@ -537,7 +544,7 @@ func checkResumesLatest(opts options) error {
 	}
 	prefix, _ := filepath.Split(opts.logPath)
 	for _, start := range found.EmptyStarts {
-		if !samePath(opts.resumePath, prefix+start) {
+		if !sameExactPath(opts.resumePath, prefix+start) {
 			continue
 		}
 		step := fmt.Sprintf("start the fresh run again, with its -as-of and -approval naming the latest run, %q; only if %q itself crashed, resume that log instead", latest, latest)
@@ -557,7 +564,7 @@ func checkResumesLatest(opts options) error {
 			opts.resumePath, start, step)
 	}
 	for attempt, source := range found.Abandoned {
-		if samePath(opts.resumePath, prefix+attempt) {
+		if sameExactPath(opts.resumePath, prefix+attempt) {
 			step := fmt.Sprintf("resume the latest run, %q,", latest)
 			if found.LatestStopped {
 				step = fmt.Sprintf("start a fresh run with -approval naming the latest run, %q, which was stopped cleanly and is not resumed,", latest)

@@ -688,11 +688,14 @@ func samePath(a, b string) bool {
 
 // sameExactPath reports whether a and b name one file with names spelled
 // exactly alike, letter case included, in directories that are one on disk
-// (samePath). It is for a check whose match accepts: the latest run is the
-// name the case-sensitive listing of logs gives, so a spelling that matches
-// only with case folded names another log on a case-sensitive file system
-// (ADR 0027, the restart model). samePath, which folds case, stays for the
-// checks whose match refuses, the cautious side on either kind of disk.
+// (samePath). It is for matching -resume against the logs the
+// case-sensitive listing names: the latest run, and the abandoned starts
+// and attempts refused before it, since a spelling that matches only with
+// case folded names another log on a case-sensitive file system, and the
+// latest-run check still refuses every spelling but the exact latest (ADR
+// 0027, the restart model). samePath, which folds case, stays for the
+// checks that two paths the engine writes are not one file, the cautious
+// side on either kind of disk.
 func sameExactPath(a, b string) bool {
 	_, nameA := journal.SplitAsSpelled(a)
 	_, nameB := journal.SplitAsSpelled(b)

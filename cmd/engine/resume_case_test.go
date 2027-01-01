@@ -171,3 +171,107 @@ func TestACutShortResumeSpelledExactlyStillResumesWithItsApproval(t *testing.T) 
 		t.Fatalf("the exact resume of the cut-short run: %v", err)
 	}
 }
+
+// crashedBesideAbandoned records a Boost run as dir/latest and leaves it
+// crashed, then installs dir/abandoned, modified later, as the first groups
+// committed groups of it: with none, an abandoned start; with some, a resume
+// of it abandoned partway (ADR 0027 §6). Neither is a run, so dir/latest is
+// still the latest run (ADR 0027, the restart model).
+func crashedBesideAbandoned(t *testing.T, dir, latest, abandoned string, groups int) {
+	t.Helper()
+	first, cfg := boostOptions(t, dir), boostConfiguration(t, boostConfigPath)
+	first.logPath, first.outPath = filepath.Join(dir, latest), filepath.Join(dir, latest+".journal")
+	stop := startEngine(t, first)
+	feed := newBoostFeed(t, first.socketPath, cfg, "test-build", 2)
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("the first run: %v", err)
+	}
+	asCrashed(t, first.logPath)
+	committedPrefix(t, first.logPath, dir, abandoned, groups, time.Now().Add(time.Hour))
+}
+
+// TestTheExactLatestResumesBesideAnAbandonedLogNamedAlikeButForCase: the
+// abandoned-start and abandoned-attempt refusals match -resume exactly, as
+// the latest-run check does, so on a file system that keeps case apart a
+// -resume naming the crashed latest run exactly is not refused for an
+// abandoned log whose name differs from it only in case; that refusal's
+// own step, to resume the latest run, would otherwise send the operator
+// back to the same refusal (ADR 0027, the restart model;
+// docs/manual/restart.md).
+func TestTheExactLatestResumesBesideAnAbandonedLogNamedAlikeButForCase(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		groups int
+	}{
+		{"abandoned start", 0},
+		{"abandoned attempt", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if foldsCase(t, dir) {
+				t.Skip("the temp file system folds case, so two logs whose names differ only in case cannot both exist")
+			}
+			crashedBesideAbandoned(t, dir, "a.log", "A.log", tc.groups)
+			again := nextRun(t, dir, "3")
+			again.resumePath = filepath.Join(dir, "a.log")
+			if err := startEngine(t, again)(); err != nil {
+				t.Fatalf("a resume naming the latest run exactly beside the %s A.log: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+// TestAnAbandonedLogNamedExactlyIsStillRefusedWithItsOwnStep: beside a
+// crashed latest run whose name differs only in case, a -resume naming the
+// abandoned start or abandoned attempt exactly is still refused with the
+// refusal for that log (ADR 0027, the restart model; ADR 0027 §6).
+func TestAnAbandonedLogNamedExactlyIsStillRefusedWithItsOwnStep(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		groups int
+		want   []string
+	}{
+		{"abandoned start", 0, []string{"holds no committed record", `naming the latest run, "a.log"`}},
+		{"abandoned attempt", 3, []string{"a resume of a.log abandoned partway", `resume the latest run, "a.log"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if foldsCase(t, dir) {
+				t.Skip("the temp file system folds case, so two logs whose names differ only in case cannot both exist")
+			}
+			crashedBesideAbandoned(t, dir, "a.log", "A.log", tc.groups)
+			again := nextRun(t, dir, "3")
+			again.resumePath = filepath.Join(dir, "A.log")
+			refusedLeavingNothing(t, again, tc.want...)
+		})
+	}
+}
+
+// TestAWrongCaseSpellingOfAnAbandonedLogGetsTheLatestRunRefusal: a -resume
+// spelling an abandoned start or abandoned attempt in another letter case
+// matches no log exactly, so it falls through to the latest-run check,
+// which is exact, and is refused there naming the latest run on either
+// kind of file system: every spelling but the exact latest is refused
+// (fail closed, ADR 0027, the restart model; docs/manual/restart.md).
+func TestAWrongCaseSpellingOfAnAbandonedLogGetsTheLatestRunRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		groups int
+	}{
+		{"abandoned start", 0},
+		{"abandoned attempt", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			crashedBesideAbandoned(t, dir, "run-1.log", "run-2.log", tc.groups)
+			again := nextRun(t, dir, "3")
+			again.resumePath = filepath.Join(dir, "RUN-2.log")
+			refusedLeavingNothing(t, again, `is "run-1.log"`, "resume that log")
+			if got := refusal(t, again); strings.Contains(got, "holds no committed record") || strings.Contains(got, "abandoned partway") {
+				t.Errorf("refusal %q gives the abandoned log's step for a spelling that matches it only with case folded", got)
+			}
+		})
+	}
+}
