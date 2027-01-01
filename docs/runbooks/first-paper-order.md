@@ -341,9 +341,28 @@ next start.
 On the server, paste one block at a time in the same Bash login. Stop on
 any failure or unexpected output. The example switches on Tuesday morning,
 2026-10-27, after a dry run named `run-2026-10-25b`. Replace the example
-names, dates and book with your own. A line beginning `~` is a pattern.
+names and dates with your own. A line beginning `~` is a pattern.
 `deploy/rehearse.sh` runs steps 4–12 against the fake Gateway. Steps 1–3
-and checking the actual account are yours.
+and checking the actual account are yours. The rehearsal supplies a
+synthetic executions proof in place of the owner's Flex setup.
+
+**Prepare Flex before the switch.** Keep the dry run's Flex reader
+enabled. If it is not set up, create the Activity cash query, Trade
+Confirmation query and token ([reconciliation](../manual/reconciliation.md),
+"What you set up once", steps 1, 2 and 4). Use `sudo ti-secrets edit secrets.env`
+to fill in `TI_IBKR_FLEX_TOKEN=`, `TI_IBKR_FLEX_QUERY_ID=` (cash) and
+`TI_IBKR_FLEX_TRADES_QUERY_ID=` (Trade Confirmation).
+
+The reader needs an engine log. With a dry run, get today's proof before
+step 4. For a never-run account do this after step 7. Enable the weekday
+timer with `sudo systemctl enable --now ti-flex@boost.timer`. On a weekend
+or holiday, or if today's reading is missing, run
+`sudo systemctl start ti-flex@boost` yourself. Check
+`sudo journalctl -u ti-flex@boost -n 20` and
+`sudo cat /var/lib/trend-investing/flex/boost/executions.json`.
+Require `state` of `read` and coverage from the last settled session
+through the midnight that began **today in New York**. Friday morning's
+proof cannot cover Saturday's midnight. Step 10 checks this again.
 
 1. The Gateway is running and logged in (A3).
 2. **Close the Gateway's ports to your other tailnet devices.** Read-only holds only in dry-run. Once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001–4004 to tailnet devices now, before the next step turns the Read-Only API off. The steps, the policy to paste and the checks are in `docs/manual/server.md`, "Closing the Gateway's ports to your other devices"; do not go on to step 3 until its checks pass.
@@ -364,24 +383,37 @@ and checking the actual account are yours.
 
    <!-- rehearsed: paper-stop -->
    ```sh
-   ( set -euo pipefail
-   sudo systemctl stop ti-adapter-boost
-   sudo systemctl stop ti-engine@boost
-   sudo systemctl stop ti-data.timer ti-reporter@boost.timer
-   sudo cat /var/lib/trend-investing/engines/boost/run.env
-   sudo ls /var/lib/trend-investing/engines/boost/
+   latest=$(
+     set -euo pipefail
+     dir=/var/lib/trend-investing/engines/boost
+     sudo systemctl stop ti-adapter-boost >&2
+     sudo systemctl stop ti-engine@boost >&2
+     sudo systemctl stop ti-data.timer ti-reporter@boost.timer >&2
+     sudo ls -1A "$dir/" >&2
+     logs=$(sudo find "$dir" -maxdepth 1 -name '*.log' -print -quit)
+     if test -z "$logs"; then
+       echo "No earlier log. Confirm this account has never run before using -first-run." >&2
+     else
+       run=$(sudo sed -n 's/^TI_RUN=//p' "$dir/run.env")
+       sudo test -s "$dir/${run:?missing TI_RUN}.log" || { echo "STOP: check TI_RUN against the logs" >&2; exit 1; }
+       echo "TI_RUN=$run" >&2
+       printf '%s\n' "$run"
+     fi
    )
    ```
 
    <!-- expect: paper-stop -->
    ```text
-   TI_RUN=run-2026-10-25b
    run-2026-10-25b.journal
    run-2026-10-25b.log
+   TI_RUN=run-2026-10-25b
    ```
 
-   The `TI_RUN` that `run.env` still names is the dry run's latest run,
-   the log the next step approves. The reporter's outside heartbeat stops
+   Check that `TI_RUN` names the last dry run you stopped and that its log
+   and journal are listed. The block saves that name in `latest` for step 5,
+   even after step 6 replaces `run.env`. If there is no log, proceed only
+   if you know this account has never run. Otherwise stop and locate the
+   missing evidence. The reporter's outside heartbeat stops
    with its timer, and Healthchecks pages you after about 20 minutes, so
    keep going to step 11. The paper settings of A5 (`boost.config`,
    `boost.env` and `boost.json`) are read only when the engine or the
@@ -404,16 +436,18 @@ and checking the actual account are yours.
 
    <!-- rehearsed: paper-vars -->
    ```sh
-   next=run-paper-2026-10-27
+   unset cash positions
+   next='run-paper-2026-10-27'
    asof=2026-10-28T20:00:00Z
    settled=2026-10-26
    ```
 
-   Replace `100000.00` with the cash you just checked and `-positions ""`
-   with `-positions SPY=<shares>` for a holding, listing every holding as
-   in [dry-run step 2](first-dry-run-day.md#2-approve-the-first-run-with-its-starting-book).
-   Keep `""` only when there are no holdings. Check that the account in A5
-   matches the engine's configuration. Define
+   Now type `cash=<TotalCashValue>` and `positions=SPY=<shares>` in this
+   shell, replacing the placeholders with the figures you just checked.
+   List every holding, separated by commas, as in
+   [dry-run step 2](first-dry-run-day.md#2-approve-the-first-run-with-its-starting-book).
+   Type `positions=none` only if you confirmed there are no holdings.
+   Check that the account in A5 matches the engine's configuration. Define
    [`engine_account`](../manual/operator.md#reading-the-account) in this shell
    before running the approval block. If this account has never run
    and the folder has no log, use the first-run exception below instead.
@@ -421,13 +455,13 @@ and checking the actual account are yours.
    <!-- rehearsed: paper-approve -->
    ```sh
    ( set -euo pipefail
-   : "${next:?set next first}"
+   : "${latest:?verify the last dry run in step 4}" "${next:?set next first}"
+   : "${cash:?set cash to the checked USD TotalCashValue}" "${positions:?set positions to checked holdings or none}"
+   if test "$positions" = none; then positions=''; fi
    dir=/var/lib/trend-investing/engines/boost
-   latest=$(sudo sed -n 's/^TI_RUN=//p' "$dir/run.env")
    account=$(engine_account boost)
-   cash=100000.00
-   sudo -u ti-trader operator approve -log "$dir/${latest:?missing TI_RUN}.log" \
-     -account "$account" -by owner -positions "" -cash "$cash" -currency USD \
+   sudo -u ti-trader operator approve -log "$dir/$latest.log" \
+     -account "$account" -by owner -positions "$positions" -cash "$cash" -currency USD \
      -out "$dir/approval-$next.json"
    )
    ```
@@ -472,12 +506,12 @@ and checking the actual account are yours.
    start and name the close of the first session to decide. Choose a session after today so that
    the warm-up in step 8 covers only earlier sessions. The last line must
    name the file step 5 wrote,
-   `TI_RESTART_ARGS=-approval /var/lib/trend-investing/engines/boost/approval-<next>.json`.
+   `TI_RESTART_ARGS=-approval /var/lib/trend-investing/engines/boost/approval-$next.json`.
    The new `TI_RUN` is the paper run's identity: its log, its journal and
    its own stream folder are named after it.
 7. **Start the engine** with [dry-run step 4](first-dry-run-day.md#4-start-the-engine).
    Expect "recorded the owner's approval of a fresh run after
-   `<latest>.log`" with the log from step 4 or, if step 5
+   `$latest.log`" with the log from step 4 or, if step 5
    used `-first-run`, "recorded the owner's approval of the account's
    first run". In either case, confirm the unit is active and the engine
    reports `listening on /run/ti-engine-boost/engine.sock` before going
@@ -515,31 +549,79 @@ and checking the actual account are yours.
    boost-2026-10-26.jsonl
    ```
 
-10. **Start the adapter as soon as the warm-up has finished.** It needs
-    the engine's socket and durable log. Check this start's journal for
-    your run name, position count and last close. If the wait expires or
-    the last line is missing, stop here and read
-    `sudo journalctl -u ti-adapter-boost -n 30`.
+10. **Check the executions proof, then start the adapter.** The adapter
+    can wait for proof until 09:00 New York. Start its five-minute
+    readiness check only with proof in hand. If the proof check fails,
+    leave the adapter stopped, correct the Flex setup above and repeat
+    this step after a successful reading. If there was a trade after the
+    close, stop and [reconcile](reconciliation.md). Check this start's
+    journal for your run name, position count and last close. Require the
+    engine's committed reconciliation to match before restarting the timers.
 
     <!-- rehearsed: paper-adapter -->
     ```sh
     ( set -euo pipefail
-    : "${settled:?set settled first}"
+    : "${settled:?set settled first}" "${next:?set next first}"
+    today=$(TZ=America/New_York date +%F)
+    sudo -u ti-trader python3 -I - "$settled" "$today" <<'PY'
+    import json
+    import sys
+    from datetime import date, datetime
+    sys.path.insert(0, "/opt/trend-investing/adapter/adapter/ibkr")
+    import flex
+
+    day = date.fromisoformat(sys.argv[1])
+    midnight = datetime.fromisoformat(sys.argv[2]).replace(tzinfo=flex.NEW_YORK)
+    close = flex.nyse_calendar.session_close(day)
+    with open("/etc/trend-investing/engines/boost.config") as config:
+        account = json.load(config)["account_id"]
+    try:
+        proof = flex.read_executions("/var/lib/trend-investing/flex/boost/executions.json", account)
+    except flex.StatementRefused as err:
+        sys.exit(f"STOP: check ti-flex@boost and the account. {err}")
+    if (not proof or proof.state != flex.PROOF_READ or proof.from_day > day or proof.covered_until < midnight):
+        sys.exit(f"STOP: check ti-flex@boost and the Flex Trade Confirmation query for {day} through {midnight}")
+    if any(at >= close for _, at in proof.executions):
+        sys.exit("STOP: Flex lists a trade at or after the close. Reconcile before proceeding.")
+    print("Flex proof covers", day, "through", midnight)
+    PY
     sudo systemctl start ti-adapter-boost
     invocation=$(systemctl show -p InvocationID --value ti-adapter-boost)
+    close="input=marketdata:session-closed:$settled type=market.session.closed answered with"
     for _ in $(seq 60); do
       seen=$(sudo journalctl _SYSTEMD_INVOCATION_ID="${invocation:?no adapter invocation}" --no-pager -o cat)
-      if grep -Fq "input=marketdata:session-closed:$settled type=market.session.closed answered with" <<<"$seen"; then break; fi
+      if grep -Fq "$close" <<<"$seen"; then break; fi
       sleep 5
     done
     systemctl is-active ti-adapter-boost
-    grep -E 'adapter starting|connecting host|link connected|account values ended|reconciled|stream queued|type=account.reconciliation|stopped|refused' <<<"$seen"
-    grep -F "input=marketdata:session-closed:$settled type=market.session.closed answered with" <<<"$seen"
+    grep -Fq "$close" <<<"$seen" || {
+      echo "STOP: no $settled close. Check sudo journalctl -u ti-adapter-boost -n 30 and ti-flex@boost midnight coverage." >&2
+      exit 1
+    }
+    grep -E 'adapter starting|connecting host|link connected|account values ended|reconciled|stopped|refused' <<<"$seen"
+    grep -F "ibkr stream queued run=$next " <<<"$seen"
+    grep -F 'type=account.reconciliation answered with 1 decisions risk.reconciliation.result' <<<"$seen"
+    grep -F "$close" <<<"$seen"
+    sudo -u ti-trader python3 -I - "/var/lib/trend-investing/engines/boost/$next.log" <<'PY'
+    import sys
+    sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
+    import engine_log
+
+    log = engine_log.read(sys.argv[1])
+    readings = [g for g in log.groups if g[0][2]["type"] == "account.reconciliation"]
+    if log.chain_break is not None or not readings:
+        sys.exit("STOP: damaged log or missing committed reconciliation")
+    results = [d["payload"] for _, _, d in readings[0][1:] if d["type"] == "risk.reconciliation.result"]
+    if [(r["classification"], r["action"]) for r in results] != [("matched", "continue")]:
+        sys.exit("STOP: first reconciliation did not match. Check the approved book against IBKR.")
+    print("risk.reconciliation.result classification=matched action=continue")
+    PY
     )
     ```
 
     <!-- expect: paper-adapter -->
     ```text
+    Flex proof covers 2026-10-26 through 2026-10-27 00:00:00-04:00
     active
     ~ ibkr adapter starting mode=paper client_id=11 sending=on
     ~ ibkr connecting host=127.0.0.1 port=4002 client_id=11
@@ -549,6 +631,7 @@ and checking the actual account are yours.
     ~ ibkr stream queued run=run-paper-2026-10-27 files=boost-2026-10-26.jsonl inputs=[0-9]+
     ~ type=account.reconciliation answered with 1 decisions risk.reconciliation.result
     ~ input=marketdata:session-closed:2026-10-26 type=market.session.closed answered with
+    risk.reconciliation.result classification=matched action=continue
     ```
 
 11. **Start the two timers again.** The data job now follows the new
@@ -577,29 +660,13 @@ and checking the actual account are yours.
     holds an account snapshot, sends IBKR's positions and cash for the
     engine to reconcile against its book. On a fresh start look for the
     `type=account.reconciliation` reply in step 10 and a
-    `risk.reconciliation.result` of `continue` in the engine's log.
+    `risk.reconciliation.result` of `matched` and `continue` from the engine's log.
     On reconnect the adapter logs `ibkr reconciliation recorded for the engine`.
 
 **After a crash, resume instead.** None of steps 4 to 11 is for an engine
 that crashed while paper runs: keep `TI_AS_OF`, write no approval, and run
 no warm-up for the new name; follow `docs/runbooks/durable-log.md`,
 "Resume after a crash".
-
-**Turn on the Flex reader before the first morning**: without it there is
-no executions proof and every session delivered the next morning is
-withheld at 09:00 (`stale-account-snapshot`). If the dry run turned it on
-(`docs/runbooks/first-dry-run-day.md`, "Monday after the close"), it stays
-on and reads the new run by `run.env`. If not: create the Activity cash
-query, the Trade Confirmation query and the Flex token
-(`docs/manual/reconciliation.md`, "What you set up once", steps 1, 2 and
-4), then fill in the three lines with `sudo ti-secrets edit secrets.env`:
-`TI_IBKR_FLEX_TOKEN=`, `TI_IBKR_FLEX_QUERY_ID=` (the cash query) and
-`TI_IBKR_FLEX_TRADES_QUERY_ID=` (the Trade Confirmation query). Once the
-engine has started (the reader needs its `run.env`), run `sudo systemctl
-start ti-flex@boost`, check that `sudo journalctl -u ti-flex@boost -n 20`
-says it read and that `sudo cat
-/var/lib/trend-investing/flex/boost/executions.json` shows `"state":
-"read"`, then `sudo systemctl enable --now ti-flex@boost.timer`.
 
 **Each morning from then on.** The first session the paper run decides
 arrives in its own file the morning after it, from 06:05, and is delivered
@@ -1071,9 +1138,14 @@ If unsure, stop for a person.
     as B4 step 5 says and give it with `-approval`.
   - **A first run's approval after an earlier run** ("is a first run's,
     but ... holds an earlier run"): the dry run's logs are in the folder,
-    so the paper run is a fresh run. Approve the latest log with
-    `operator approve -log`, as B4 step 5 says, under a new `-out` name,
-    and give that file with `-approval`.
+    so the paper run is a fresh run. Step 6 already changed `run.env` to
+    the refused name. Confirm no log was created for it. Check the earlier
+    log named in the engine's refusal against step 4's `$latest.log` and
+    `sudo ls -1A /var/lib/trend-investing/engines/boost/`. If you lost the
+    shell, set `latest` to that verified earlier name without `.log`.
+    Stop if the names disagree or you cannot identify the last dry run.
+    Keep the refused approval. Repeat B4 from step 5 with a new `next`
+    (an unused approval path), checking the book in IBKR again.
   - **A repeated start** (the `TI_AS_OF` and configuration an earlier log in
     the folder already opens with): pick a new `TI_AS_OF`, or, if the latest
     log holds nothing past its configuration, resume that log instead

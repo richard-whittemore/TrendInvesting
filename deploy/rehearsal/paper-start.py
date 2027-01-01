@@ -1,10 +1,11 @@
 """Check Boost's switch from dry-run to paper against the fake Gateway (first-paper-order.md B4, ADR 0027)."""
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "adapter"))
-from marketdata import engine_log
+from marketdata import engine_log, nyse_calendar
 
 
 def require(ok, message):
@@ -16,10 +17,13 @@ def check(dry, approval, paper, stream):
     approved = json.loads(approval.read_text())
     require(approved["previous_log"] == dry.name, "the approval must name the latest dry run " + dry.name)
     prior = engine_log.read(dry)
-    # ADR 0027's clean stop is the unterminated mark after the final commit.
-    stopped = json.loads(dry.read_bytes().rsplit(b"\n", 1)[-1])
+    # ADR 0027, "The marker". read() omits pending records. The only complete
+    # line after the last committed record must be its commit.
+    raw = dry.read_bytes()
     last = {"sequence": len(prior.record_hashes), "record_hash": prior.final_hash}
-    require(prior.chain_break is None and stopped == {"stopped": last},
+    mark = json.dumps({"stopped": last}, separators=(",", ":")).encode()
+    require(prior.chain_break is None and prior.groups and raw.count(b"\n") == prior.groups[-1][-1][0] + 1
+            and raw.endswith(b"\n" + mark),
             "the dry run did not stop cleanly at its last commit")
     require(prior.groups[0][0][2]["payload"]["mode"] == "dry-run" and
             approved["previous_log_final_hash"] == prior.final_hash, "the approval must cover the final dry-run hash")
@@ -51,9 +55,12 @@ def check(dry, approval, paper, stream):
             "the first reading did not reconcile as of the close")
 
     warm = [json.loads(line) for line in stream.read_text().splitlines()]
-    require(warm and warm[0]["id"] == "marketdata:bar:SPY:2025-01-02"
-            and warm[-1]["id"] == "marketdata:session-closed:2026-10-26" and
-            all(i["correlation_id"] == paper.stem and i["configuration_hash"] == log.header["configuration_hash"]
+    # The stand-in serves SPY for every NYSE session. Boost writes its bar
+    # then its close (docs/manual/market-data.md, "The one-time warm-up").
+    sessions = nyse_calendar.sessions(date(2025, 1, 2), date(2026, 10, 26))
+    expected = [f"marketdata:{kind}:{day}" for day in sessions for kind in ("bar:SPY", "session-closed")]
+    require([i["id"] for i in warm] == expected, "the warm-up must have every SPY bar and session close in order")
+    require(all(i["correlation_id"] == paper.stem and i["configuration_hash"] == log.header["configuration_hash"]
                 and i["strategy_version"] == log.header["strategy_version"] for i in warm),
             "the warm-up must cover the last settled session under the paper run's identity")
     delivered = [i for i in inputs if i["source"] == "marketdata"]

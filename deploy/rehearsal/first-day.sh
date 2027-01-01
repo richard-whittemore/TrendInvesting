@@ -84,11 +84,19 @@ step() {
   local cmds want line status=0 rest found newrest o pat mode
   cmds=$(block rehearsed "$1" | remap)
   test -n "$cmds" || fail "the runbook has no command block 'rehearsed: $1'"
+  # B4's owner checks the book after setting the dates. Only the fake
+  # Gateway has these holdings and cash (gateway-adapter.py).
+  if test "$1" = paper-approve; then
+    cmds="$(block rehearsed engine-account)
+latest=$predecessor
+cash=100000.00
+positions=none
+$cmds"
+  fi
   # The run names are set once in the owner's shell and read by
   # its later blocks; each block here is a shell of its own, so they are set
   # again in front of it.
   if test -n "$withvars"; then cmds=$(block rehearsed "$withvars" | remap)$'\n'$cmds; fi
-  if test "$1" = paper-approve; then cmds=$(block rehearsed engine-account)$'\n'$cmds; fi
   want=$(block expect "${3:-$1}" | sed -e "${4:-$remap_expr}")
   test -n "$want" || fail "the runbook has no expected output block 'expect: ${3:-$1}'"
   out=$(run_block "$cmds" 2>&1) || status=$?
@@ -249,6 +257,10 @@ TI_REHEARSAL_ANY_ARCH=1 /deploy/provision.sh adapter >/dev/null || fail "provisi
 test -f /opt/trend-investing/adapter/adapter/ibkr/cli.py || fail "provision.sh adapter did not install the adapter's code"
 step preflight
 pass "step 0: the preflight reports the server as the owner described it, and the adapter's code is installed by provision.sh adapter"
+
+# Only this empty state permits B4's never-run exception (ADR 0027).
+out=$(run_block "$(block rehearsed paper-stop)" 2>&1) || fail "B4 failed before the first run: $out"
+grep -qF 'No earlier log' <<<"$out" || fail "B4 did not identify the never-run account"
 
 # --- Steps 1 to 4: the account in the configuration, the first run's
 # approval, the run file, then the engine, started by its own unit.
@@ -566,12 +578,25 @@ for _ in $(seq 120); do grep -q 'session-closed:2026-10-26' "$engines/$dry.log" 
 grep -q 'session-closed:2026-10-26' "$engines/$dry.log" || fail "the recovered dry run did not receive Monday's file"
 systemctl start ti-data.timer ti-reporter@boost.timer
 clock_at "2026-10-27 08:15"
+# Before B4 stops anything, protect both runs' immutable evidence and the
+# running log's existing bytes. A clean stop appends a mark and writes the
+# end-of-run journal (ADR 0027, "The marker", and docs/runbooks/durable-log.md).
+halted=run-2026-10-25
+sha256sum "$engines/$halted".{log,journal} "$engines"/*approval*.json "$engines/incident-look-$dry.json" \
+  "$streams/$halted"/*.jsonl "$streams/$dry"/*.jsonl >"$probe/dry.sha256"
+dry_bytes=$(wc -c <"$engines/$dry.log")
+dry_prefix() { head -c "$dry_bytes" "$engines/$dry.log" | sha256sum; }
+dry_prefix >"$probe/dry-prefix.sha256"
 step paper-stop
+predecessor=$(sed -n 's/^TI_RUN=//p' <<<"$out")
+test "$predecessor" = "$dry" || fail "B4 named the wrong dry run"
 for unit in ti-adapter-boost ti-engine@boost ti-data.timer ti-reporter@boost.timer; do
   test "$(systemctl show -p ActiveState --value "$unit")" = inactive || fail "$unit is not stopped"
 done
 test -s "$engines/$dry.journal" || fail "the dry run left no journal"
-sha256sum "$engines"/run-2026-10-25{,b}.log "$engines/$dry.journal" "$engines"/*approval*.json "$streams/$dry"/*.jsonl >"$probe/dry.sha256"
+dry_prefix | cmp - "$probe/dry-prefix.sha256" || fail "paper-stop changed the running log's prefix"
+sha256sum "$engines/$dry".{log,journal} >>"$probe/dry.sha256"
+sha256sum --check --quiet "$probe/dry.sha256" || fail "paper-stop changed dry-run evidence"
 approval="$engines/approval-$paper.json"
 for path in "$approval" "$engines/$paper.log" "$streams/$paper"; do
   test ! -e "$path" || fail "paper start would reuse $path"
@@ -596,7 +621,18 @@ remap_expr='s/10800/900/;s/sleep 30/sleep 1/'
 step recover-warmup-wait 0 recover-warmup-wait "$example"
 remap_expr='s/^$//'
 step paper-stream
+# The login shell reads the host date, unlike the units on clock_at's
+# Tuesday. Check the same B4 block without proof, then with Tuesday's proof.
+remap_expr='s/^today=.*/today=2026-10-27/'
+mv "$flexdir/executions.json" "$probe/tuesday-proof.json"
+if badout=$(run_block "$(block rehearsed paper-vars)"$'\n'"$(block rehearsed paper-adapter | remap)" 2>&1); then
+  fail "B4 accepted a missing executions proof"
+fi
+grep -qF 'STOP: check ti-flex@boost' <<<"$badout" || fail "B4 did not explain the missing proof: $badout"
+test "$(systemctl show -p ActiveState --value ti-adapter-boost)" = inactive || fail "B4 started the adapter without proof"
+mv "$probe/tuesday-proof.json" "$flexdir/executions.json"
 step paper-adapter
+remap_expr='s/^$//'
 step paper-timers
 withvars=
 python3 /deploy/rehearsal/paper-start.py "$engines/$dry.log" "$approval" "$engines/$paper.log" \
