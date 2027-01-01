@@ -525,7 +525,9 @@ summary is no longer used.
   nothing. Some refuse earlier, also changing nothing, for example with
   no input waiting or a journal they cannot use. A second adapter using
   the same pending file refuses to start ("is held by another adapter or
-  by relay.py resolve"). No other program adds to the outbox. Its own
+  by relay.py resolve"). No other program adds to the outbox while the
+  adapter runs: `retire` adds a retirement entry only while it is
+  stopped, and refuses while the lock is held. The outbox's own
   lock (`PENDING_FILE.outbox.lock`) only keeps one change from overwriting
   another. It cannot keep another writer out between the check and cleanup.
   Editing, replacing or removing the pending file, the outbox or the lock
