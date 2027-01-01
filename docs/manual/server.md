@@ -2272,7 +2272,12 @@ makes the adapter inactive, so the healer stands down with `owner-stopped`.
 Stopping an already failed adapter does not clear its failed state and is not
 this veto. The healer requires the same failed invocation at every re-check,
 including after a weekend window wait and immediately before starting the adapter.
-`reset-failed` is the only supported account-specific veto.
+`reset-failed` is the only supported account-specific veto. It cannot reach a
+healer that has already passed its last adapter check: that healer can still
+start the adapter after the veto, so an inactive adapter straight after
+`reset-failed` does not prove it stays stopped. After a veto, check by hand
+that the adapter and its healer (`ti-gateway-heal@<adapter>.service`) both
+read `inactive` before you leave.
 
 **What the checks cannot close.** Before each mutation, the healer reads the
 Gateway's status and confirms the unchanged invocation, reads the counter and

@@ -932,7 +932,7 @@ make check          # format check, vet, staticcheck, golangci-lint, the comment
                     # one clock), research-test, deploy-test and tests of the check,
                     # mutation and release scripts
 make mutation       # mutation testing of the order path (slow; weekly in CI, not in check)
-deploy/rehearse.sh  # the first dry-run day and a synthetic IRA month in two containers
+deploy/rehearse.sh  # the first dry-run day, the switch to paper on a fake Gateway and a synthetic IRA month
 ```
 
 Run the rehearsal before merging changes to provisioning or the rehearsal
