@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"time"
@@ -18,6 +19,8 @@ import (
 type boostOrders struct {
 	h        *Handler
 	bar      *event.CompletedBarAdjustedPayload
+	mark     *event.MarkRecordedPayload
+	markAt   uint32
 	snapshot *boostBasis
 	entries  []boostOrder
 }
@@ -31,6 +34,8 @@ type boostOrder struct {
 	state     event.StateOrder
 }
 
+// write states orders and working sells on a staged copy that the caller
+// adopts only when every section succeeds (ADR 0030 §§1–2).
 func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountStatePayload) error {
 	p.Report = f.report
 	p.Orders = []event.StateOrder{}
@@ -40,7 +45,7 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	// acknowledgement, including for a synthetically ended order (ADR 0030 §2).
 	for i, e := range l.entries {
 		if in.Type == event.AccountSnapshotEventType && e.state.Side == event.OrderSideSell && e.state.End == nil {
-			return errors.New("cannot change a stated Boost sell reservation until slice 1b-3c")
+			return errors.New("cannot change a stated Boost sell reservation (ADR 0030 §2)")
 		}
 		if e.state.Delivery == "committed" {
 			if len(p.Orders) == 0 {
@@ -51,49 +56,19 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 			p.Orders = append(p.Orders, e.state)
 		}
 	}
-	// A deciding close always emits at least a target, even when
-	// withheld (ADR 0026 points 1–2). Losing the entire group cannot
-	// turn that close into a quiet one.
-	deciding := in.Type == event.SessionClosedEventType && r.Err == nil && l.h.counted &&
-		!l.h.lastPeriod.Before(l.h.decideFrom) && l.h.lastPeriod.After(l.h.quietUntil)
-	if deciding || len(r.Decisions) > 0 && !event.RecordsRefusal(in.Type) {
-		if in.Type != event.SessionClosedEventType {
-			return fmt.Errorf("cannot state Boost decisions for %s", in.Type)
-		}
-		o, err := l.readRelease(r)
-		if err != nil {
-			return fmt.Errorf("cannot state Boost decisions for %s: %w", in.Type, err)
-		}
-		l.entries = append(slices.Clip(l.entries), o)
+	o, err := l.readInput(r)
+	if err != nil {
+		return err
+	}
+	if o != nil {
+		l.entries = append(slices.Clip(l.entries), *o)
 		p.Orders = append(p.Orders, o.state)
 		if o.release.Side == event.OrderSideSell {
 			p.WorkingSells = []event.StateWorkingSell{{InstrumentID: o.release.InstrumentID, Quantity: new(o.release.Quantity),
 				QuantityScale: o.release.QuantityScale, ListingIDs: []string{}, ClientOrderIDs: []string{o.release.ClientOrderID},
 				SnapshotID: new(l.snapshot.in.ID)}}
 		}
-	}
-	if r.Err == nil {
-		switch in.Type {
-		case event.CompletedBarEventType:
-			bar, err := decodeInput[event.CompletedBarAdjustedPayload](in, event.CompletedBarAdjustedVersion)
-			if err != nil {
-				return err
-			}
-			l.bar = &bar
-		case event.SessionClosedEventType:
-			l.bar = nil
-		case event.AccountSnapshotEventType:
-			// The book section refuses a foreign or unreadable snapshot in
-			// this same build (ADR 0025 point 3). Keep no valuation for it.
-			l.snapshot = nil
-			if in.Source == l.h.cfg.Adapter {
-				if basis, err := readBoostBasis(in); err == nil {
-					l.snapshot = &basis
-				}
-			}
-		}
-	}
-	if len(l.entries) > 0 && !deciding {
+	} else if len(l.entries) > 0 {
 		if err := l.checkSnapshot(time.Time{}); err != nil {
 			return err
 		}
@@ -101,40 +76,120 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	return l.check()
 }
 
+// readInput retains accepted evidence and returns the new release, if any.
+// Replay bypasses the socket source check in cmd/engine/adapter_identity.go
+// (ADR 0025 point 3), so verify the source even during warm-up.
+func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
+	in := r.Input
+	if len(r.Decisions) > 0 && !event.RecordsRefusal(in.Type) && (in.Type != event.SessionClosedEventType || r.Err != nil) {
+		return nil, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
+	}
+	kind := in.Type
+	if r.Err != nil {
+		// A failed input retains no evidence and releases nothing
+		// (ADR 0030 §2).
+		kind = ""
+	}
+	switch kind {
+	case event.CompletedBarEventType:
+		if in.Source != "marketdata" {
+			return nil, errors.New("the Boost bar source must be marketdata")
+		}
+		bar, err := decodeInput[event.CompletedBarAdjustedPayload](in, event.CompletedBarAdjustedVersion)
+		if err != nil {
+			return nil, err
+		}
+		if !reflect.DeepEqual(l.h.bar, &bar) {
+			return nil, errors.New("recorded Boost bar disagrees with the handler's accepted bar")
+		}
+		l.bar = &bar
+	case event.MarkRecordedEventType:
+		if in.Source != l.h.cfg.Adapter {
+			return nil, errors.New("the Boost mark source must be the configured adapter")
+		}
+		mark, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
+		if err != nil {
+			return nil, err
+		}
+		if in.SchemaVersion != l.h.markAt || !reflect.DeepEqual(l.h.mark, &mark) {
+			return nil, errors.New("recorded Boost mark disagrees with the handler's accepted mark or schema version")
+		}
+		l.mark, l.markAt = &mark, in.SchemaVersion
+	case event.SessionClosedEventType:
+		o, err := l.readSession(r)
+		if err != nil {
+			return nil, fmt.Errorf("cannot state Boost decisions for %s: %w", in.Type, err)
+		}
+		l.bar = nil
+		return o, nil
+	case event.AccountSnapshotEventType:
+		// The book section refuses a foreign or unreadable snapshot in
+		// this same build (ADR 0025 point 3). Keep no valuation for it.
+		l.snapshot = nil
+		if in.Source == l.h.cfg.Adapter {
+			if basis, err := readBoostBasis(in); err == nil {
+				l.snapshot = &basis
+			}
+		}
+	}
+	return nil, nil
+}
+
 // checkSnapshot ties the valuation to the accepted input and gate book.
-// Only a new release needs a particular cutoff (ADR 0030 §2).
+// Handler.applySession withholds a target for a snapshot before or after
+// the deciding close (WithheldStaleAccountSnapshot, ADR 0030 §§1–2).
 func (l *boostOrders) checkSnapshot(at time.Time) error {
 	if l.snapshot == nil || !at.IsZero() && !l.snapshot.p.AsOf.Equal(at) || !reflect.DeepEqual(l.h.snapshot, &l.snapshot.p.AccountPositionsSnapshotPayload) {
 		return errors.New("accepted snapshot disagrees with the close or handler valuation (holdings and net liquidation)")
 	}
-	g, ok := l.h.gate.BookSnapshot()
-	if !ok || g.AnchorID != l.snapshot.in.ID || g.QuantityScale != l.snapshot.p.QuantityScale {
-		return errors.New("snapshot anchor or scale disagrees with gate")
+	if _, err := boostGateBook(l.h, l.snapshot); err != nil {
+		return fmt.Errorf("snapshot anchor or book mismatch: %w", err)
 	}
 	return nil
 }
 
+// readSession requires a counted close before distinguishing a quiet
+// session from one that must emit a target (Handler.applySession,
+// ADR 0026 points 1–2, ADR 0030 §1).
+func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
+	if r.Input.Source != "marketdata" {
+		return nil, errors.New("the Boost session source must be marketdata")
+	}
+	closeInput, err := decodeInput[event.SessionClosedPayload](r.Input, event.SessionClosedSchemaVersion)
+	if err != nil {
+		return nil, err
+	}
+	at, h := closeInput.PeriodEnd, l.h
+	if !h.counted || !at.Equal(h.lastPeriod) {
+		return nil, errors.New("session does not match the handler's counted close")
+	}
+	if at.Before(h.decideFrom) || !at.After(h.quietUntil) {
+		if len(r.Decisions) != 0 {
+			return nil, errors.New("unexpected Boost decisions for a quiet session")
+		}
+		return nil, nil
+	}
+	id := h.cfg.Boost.InstrumentID
+	if !slices.Contains(closeInput.InstrumentIDs, id) || l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at) {
+		return nil, errors.New("session does not match the stated Boost bar")
+	}
+	o, err := l.readRelease(r, at)
+	return &o, err
+}
+
 // readRelease binds the only ordinary Boost decision sequence to the close,
 // stated valuation and handler's target (ADR 0026 points 1–4, ADR 0030 §2).
-func (l *boostOrders) readRelease(r StateResult) (boostOrder, error) {
+func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, error) {
 	h, in, d := l.h, r.Input, r.Decisions
+	id := h.cfg.Boost.InstrumentID
 	var entry boostOrder
-	closeInput, err := decodeInput[event.SessionClosedPayload](in, event.SessionClosedSchemaVersion)
-	if err != nil {
-		return entry, err
-	}
-	at, id := closeInput.PeriodEnd, h.cfg.Boost.InstrumentID
-	if in.Source != "marketdata" || r.Err != nil || !h.counted || !at.Equal(h.lastPeriod) || !slices.Contains(closeInput.InstrumentIDs, id) ||
-		l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at) {
-		return entry, errors.New("session does not match the counted close and stated bar")
-	}
 	want := 3
 	noVenue := ""
 	if h.cfg.Mode == event.TradingModeDryRun {
 		want = 4
 		noVenue = event.TradingModeDryRun
 	}
-	if len(d) != want && noVenue != "" {
+	if len(d) == 3 && noVenue != "" {
 		return entry, errors.New("expected a synthetic end after the dry release")
 	}
 	if len(d) != want {
@@ -162,6 +217,12 @@ func (l *boostOrders) readRelease(r StateResult) (boostOrder, error) {
 	if err != nil {
 		return entry, err
 	}
+	if t.Boost.Close != l.bar.Adjusted.Close {
+		return entry, errors.New("target disagrees with the adjusted close")
+	}
+	if err := checkBoostTargetHistory(t.Boost); err != nil {
+		return entry, err
+	}
 	tag := decisionID(h.cfg.AccountID, at)
 	if d[0].ID != tag || t.AccountID != h.cfg.AccountID || t.StrategyID != h.cfg.StrategyID || t.Outcome != event.TargetsOutcomeDecided ||
 		!t.DecisionTime.Equal(at) || !t.SessionPeriodEnd.Equal(at) || t.Boost.InstrumentID != id || t.Boost.LatchedAfter != h.latched ||
@@ -176,6 +237,11 @@ func (l *boostOrders) readRelease(r StateResult) (boostOrder, error) {
 		return entry, err
 	}
 	snap := l.snapshot.p
+	// The adapter values the account in dollars (docs/manual/ibkr-adapter.md,
+	// "How the balances are read"). An unpaired book alone is no valuation.
+	if snap.Currency != "USD" {
+		return entry, errors.New("the Boost release requires a USD account snapshot")
+	}
 	cid := orderplan.ClientOrderID(tag, id, plan.Side)
 	if d[1].ID != "order-planned:"+cid || d[1].SchemaVersion != event.OrderPlannedSchemaVersion || plan.Sale != (event.SaleFigures{}) ||
 		plan.AccountID != t.AccountID || plan.Tag != tag || plan.InstrumentID != id || plan.ClientOrderID != cid || plan.Phase != plan.Side ||
@@ -192,8 +258,11 @@ func (l *boostOrders) readRelease(r StateResult) (boostOrder, error) {
 		o.Mode != h.cfg.Mode || o.Send != (o.Mode != event.TradingModeDryRun) || !reflect.DeepEqual(o, h.released[cid]) {
 		return entry, errors.New("release disagrees with plan, mode or released order")
 	}
+	if !l.matchesBandMark(o.Figures, at) {
+		return entry, errors.New("release figures disagree with the reference price or band mark")
+	}
 	if o.Mode == event.TradingModeLive {
-		return entry, errors.New("cannot state a live Boost release in this slice")
+		return entry, errors.New("cannot state a live Boost release (ADR 0030 §2)")
 	}
 	if !o.Send && o.Side == event.OrderSideSell {
 		return entry, errors.New("cannot state a dry Boost sell reservation")
@@ -219,6 +288,45 @@ func (l *boostOrders) readRelease(r StateResult) (boostOrder, error) {
 		entry.state.End = &event.StateOrderEnd{CauseID: d[3].ID, Status: end.Status, EndedAt: end.OccurredAt}
 	}
 	return entry, nil
+}
+
+// matchesBandMark checks the gate's reference price and deviation against
+// the mark available at this close (Handler.applySession, risklimit.Gate.figures,
+// ADR 0026 point 3). An exempt sell can have no current mark.
+func (l *boostOrders) matchesBandMark(f event.RiskFigures, at time.Time) bool {
+	if f.ReferencePrice != l.bar.Raw.Close {
+		return false
+	}
+	if l.mark == nil || l.mark.AsOf.Before(at) {
+		return !f.MarkSet && f.MarkSource == "" && f.Mark == 0 && f.MarkDeviation == 0
+	}
+	price, source := bandMark(*l.mark, l.markAt)
+	return f.MarkSet && f.Mark == price && f.MarkSource == source && f.MarkDeviation == math.Abs(f.ReferencePrice-price)/price
+}
+
+// checkBoostTargetHistory refuses recovery evidence that the stated
+// releases alone cannot explain (ADR 0026 point 5, ADR 0030 §2).
+func checkBoostTargetHistory(b event.BoostFigures) error {
+	switch {
+	case len(b.NamedOrders) != 0:
+		return errors.New("the Boost target lists named orders without venue evidence")
+	case len(b.ClearedOrders) != 0:
+		return errors.New("the Boost target lists cleared orders without clearance evidence")
+	case len(b.RetiredOrders) != 0:
+		return errors.New("the Boost target lists retired orders without retirement evidence")
+	case len(b.WorkingOrders) != 0:
+		return errors.New("the Boost target lists working orders without acceptance evidence")
+	case b.VenueRejections != 0 || len(b.RejectedInARow) != 0 || b.UndecidedBeforeRejection != 0 ||
+		b.RejectionsWhileStopped != 0 || len(b.RejectedWhileStopped) != 0:
+		return errors.New("the Boost target counts rejected orders without rejection evidence")
+	case b.ReplanWithheld != (event.BoostReplan{}):
+		return errors.New("the Boost target records a withheld replan without rejection evidence")
+	case b.ReplanPending || b.Replan != (event.BoostReplan{}):
+		return errors.New("the Boost target records a replan without a prior refusal or venue end")
+	case b.RestoredSale != nil:
+		return errors.New("the Boost target records a restored sale without incident evidence")
+	}
+	return nil
 }
 
 // orderDecision checks the exact encoding emitted by Handler.stamp before
@@ -247,6 +355,8 @@ func orderDecision[T interface {
 	return p, nil
 }
 
+// check compares stated releases with the handler and gate, assuming no
+// sent order has ended while the writer states no venue end (ADR 0030 §2).
 func (l *boostOrders) check() error {
 	h := l.h
 	if len(h.released) != len(l.entries) {
@@ -273,13 +383,17 @@ func (l *boostOrders) check() error {
 			continue
 		}
 		if o.Side == event.OrderSideSell {
+			remaining, ok := h.gate.UnlistedPendingSell(o.ClientOrderID, o.InstrumentID)
+			if !ok || remaining != o.Quantity {
+				return fmt.Errorf("pending Boost sell disagrees with stated release %s", o.ClientOrderID)
+			}
 			pending += o.Quantity
 		}
 		watch = &watched{order: o}
 		undecided = append(undecided, undecidedOrder{id: o.ClientOrderID})
 	}
-	// PendingSells corroborates only the aggregate. Contributor identity
-	// comes from the stated releases (ADR 0030 §2, working sells).
+	// Check the aggregate too, so an extra reservation cannot go unstated
+	// (ADR 0030 §2, working sells).
 	if h.gate.PendingSells(h.cfg.Boost.InstrumentID) != pending {
 		return errors.New("pending Boost sells disagree with stated releases")
 	}

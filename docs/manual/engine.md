@@ -1165,6 +1165,11 @@ a later bar and a mark leave every replacement list empty unless an
 order's delivery changes. A second bar before the close keeps its
 original error and gets a state with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+For every successful close, even during warm-up, the handler must have
+counted the recorded period. A quiet close must have no other decisions.
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. The recorded bars and marks must match what the handler accepted,
+including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
@@ -1172,19 +1177,22 @@ by the failed close still pending.
 
 **Orders at the close.** In the Boost test writer, an ordinary paper
 release follows exactly one decided target and one limit order plan.
-The writer checks the counted market-data close, latch and target weight,
-the raw bar close and configured price band, and the plan and release
-against the accepted account snapshot at that close. It checks the
-snapshot's holdings and net liquidation against the handler and its
-ID and quantity scale against the gate's book. A different release,
-missing evidence or an extra decision stops construction.
+The writer checks the target's adjusted close, latch and weight, the
+plan's raw close and price band, and the release's reference price and
+mark figures. The target may claim only the order history the writer
+can account for. A release requires a USD account snapshot as of that
+close. The writer checks holdings and net liquidation against the handler.
+At release and on later inputs it checks the snapshot ID, cutoff, currency,
+positions, quantity scale and cash against the gate's book. Missing or
+conflicting evidence or an extra decision stops construction.
 
 The new `orders` entry names the close and release. It starts open,
 unfilled, watched and awaiting a verdict. An exit sell also replaces
 `working_sells` with the reserved shares, contributing client order ID
-and snapshot ID. The gate confirms the total quantity. The writer checks
-the contributor against the handler's release history. An empty later
-list leaves the reservation in force.
+and snapshot ID. The writer checks the contributor against the handler's
+release history and checks both its remaining quantity and the total
+reservation against the gate. An empty later list leaves the reservation
+in force.
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.

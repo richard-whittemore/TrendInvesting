@@ -2,6 +2,7 @@ package targetweight
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,13 +60,13 @@ func (f orderFixture) start(t *testing.T) *laterRun {
 	return f.startValuation(t, 10000)
 }
 
-func (f orderFixture) startValuation(t *testing.T, nl float64) *laterRun {
+func (f orderFixture) approved(t *testing.T, kind string) *laterRun {
 	t.Helper()
 	r, config := f.recorder(t)
 	if _, err := r.rec.Apply(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}
-	a := boostApproval(r.Handler, "first_holdings")
+	a := boostApproval(r.Handler, kind)
 	a.StartingBook.Positions = []event.AccountPosition{{InstrumentID: "SPY", Quantity: f.held}}
 	a.StartingBook.TotalCash = float64(10000 - 100*f.held)
 	in := boostApprovalInput(t, r.Handler, a)
@@ -74,17 +75,20 @@ func (f orderFixture) startValuation(t *testing.T, nl float64) *laterRun {
 		t.Fatal(err)
 	}
 	checkBoostStart(t, r.Handler, in, out, "accepted")
+	return r
+}
+
+func (f orderFixture) startValuation(t *testing.T, nl float64) *laterRun {
+	t.Helper()
+	r := f.approved(t, "first_holdings")
 	bar := boostOpeningBar(t, r.Handler, "SPY")
-	bar.Sequence, bar.Source = 3, "marketdata"
+	bar.Sequence = 3
 	snap := f.snapshot(t, r)
 	if nl != 10000 {
 		swapped := editSnapshot(t, snap, func(p *event.AccountCashSnapshotPayload) { p.NetLiquidation = nl })
 		r.writer.inner = &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{snap.ID: swapped}}
 	}
-	mark := reportOf(t, r.Handler, "mark", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion,
-		event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: refusalAt, Source: event.AdapterIBKR})
-	mark.Sequence = 5
-	for _, input := range []event.Envelope{bar, snap, mark} {
+	for _, input := range []event.Envelope{bar, snap, orderMark(t, r)} {
 		if _, reason := r.commitBook(t, input); reason != "" {
 			t.Fatalf("%s: %s", input.ID, reason)
 		}
@@ -100,9 +104,17 @@ func (f orderFixture) snapshot(t *testing.T, r *laterRun) event.Envelope {
 	})
 }
 
+func orderMark(t *testing.T, r *laterRun) event.Envelope {
+	t.Helper()
+	mark := reportOf(t, r.Handler, "mark", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion,
+		event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: refusalAt, Source: event.AdapterIBKR})
+	mark.Sequence, mark.Source = 5, r.cfg.Adapter
+	return mark
+}
+
 func orderClose(t *testing.T, r *laterRun) event.Envelope {
 	in := laterInput(t, r.Handler, "session")
-	in.Sequence, in.Source = 6, "marketdata"
+	in.Sequence = 6
 	return in
 }
 
@@ -419,7 +431,7 @@ func testDryOrders(t *testing.T) {
 		want string
 	}{
 		{"sell_refused", orderFixture{event.TradingModeDryRun, 120}, "dry Boost sell"},
-		{"live_refused", orderFixture{event.TradingModeLive, 50}, "cannot state a live Boost release in this slice"},
+		{"live_refused", orderFixture{event.TradingModeLive, 50}, "cannot state a live Boost release (ADR 0030 §2)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := tc.f.start(t)
@@ -427,6 +439,14 @@ func testDryOrders(t *testing.T) {
 			if len(r.released) != 1 {
 				t.Fatal("expected a real handler release")
 			}
+		})
+	}
+	for _, n := range []int{0, 1, 2, 5} {
+		t.Run(fmt.Sprintf("wrong_count_%d", n), func(t *testing.T) {
+			r := dryBuy.start(t)
+			failOrder(t, r, orderClose(t, r), "expected one target, plan and release", func(_ *laterRun, s *StateResult) {
+				s.Decisions = append(s.Decisions, s.Decisions[0])[:n]
+			})
 		})
 	}
 	t.Run("synthetic_missing", func(t *testing.T) {
@@ -472,7 +492,6 @@ func (f orderFixture) deliver(t *testing.T, r *laterRun, kind string) {
 	in.Sequence = 7
 	if kind == "session" {
 		in.ID = "session:again"
-		in.Source = "marketdata"
 	}
 	s, reason := r.commitBook(t, in)
 	group, _ := r.rec.Committed(in.ID)
@@ -773,9 +792,9 @@ func testUnsupportedOrders(t *testing.T) {
 	for _, kind := range strings.Fields("ambiguous_lifecycle ambiguous_fill refused_broker deep_payload counted_retirement_failure") {
 		t.Run(kind, func(t *testing.T) { testOrderStop(t, kind) })
 	}
-	const status = "cannot state a Boost order status after a release until slice 1b-3b"
-	const clearance = "cannot state a Boost clearance until slice 1b-3b"
-	const reservation = "cannot change a stated Boost sell reservation until slice 1b-3c"
+	const status = "cannot state a Boost order status after a release (ADR 0030 §2)"
+	const clearance = "cannot state a Boost clearance (ADR 0030 §2)"
+	const reservation = "cannot change a stated Boost sell reservation (ADR 0030 §2)"
 	for _, tc := range []struct{ kind, want string }{
 		{"fill", "working"}, {"retirement", "retired"}, {"refused_fill", "unsupported later Boost input"},
 		{"lifecycle_refused_after_release", status}, {"lifecycle_submitted", status}, {"lifecycle_invalid", status}, {"lifecycle_cancel_pending", status},
@@ -822,11 +841,11 @@ func testOrderDisagreement(t *testing.T) {
 		anchor_after_release valuation_after_release released_extra released_missing released_differs
 		watch_missing watch_other watch_status watch_time watch_venue watch_after_rejection undecided_extra
 		undecided_missing undecided_duplicate undecided_venue named cleared named_cleared pending
-		pending_same_quantity_wrong_order filled mark_duplicate mark_missing reused_client_id reused_release_id
+		pending_same_quantity_wrong_order pending_gate_only pending_split filled mark_duplicate mark_missing reused_client_id reused_release_id
 		reused_synthetic_id`) {
 		t.Run(kind, func(t *testing.T) {
 			f := paperBuy
-			if kind == "pending_same_quantity_wrong_order" {
+			if strings.HasPrefix(kind, "pending_") {
 				f = paperSell
 			}
 			if kind == "reused_synthetic_id" {
@@ -849,8 +868,11 @@ func testOrderDisagreement(t *testing.T) {
 					input = "lifecycle_refused_after_release"
 					want = "cannot state a Boost order status after a release"
 				}
-				if kind == "pending_same_quantity_wrong_order" {
+				switch kind {
+				case "pending_same_quantity_wrong_order":
 					want = "released Boost orders disagree"
+				case "pending_gate_only", "pending_split":
+					want = "pending Boost sell disagrees with stated release"
 				}
 				in := orderReport(t, r, input)
 				failOrder(t, r, in, want, func(r *laterRun, s *StateResult) {
@@ -899,12 +921,22 @@ func testOrderDisagreement(t *testing.T) {
 							t.Fatal("expected refused report to name order")
 						}
 						r.named = nil
-					case "pending", "pending_same_quantity_wrong_order":
+					case "pending", "pending_same_quantity_wrong_order", "pending_gate_only", "pending_split":
 						o.ClientOrderID, o.Side, o.Quantity = "tw-phantom", event.OrderSideSell, 22
-						if kind == "pending_same_quantity_wrong_order" {
+						if kind != "pending" {
 							r.gate = f.start(t).gate
+						}
+						if kind == "pending_same_quantity_wrong_order" {
 							delete(r.released, cid)
 							r.release(o)
+						}
+						if kind == "pending_split" {
+							part := o
+							part.ClientOrderID, part.Quantity = cid, 10
+							if err := r.gate.RestoreReleased(part, nil, time.Time{}, ""); err != nil {
+								t.Fatal(err)
+							}
+							o.Quantity -= part.Quantity
 						}
 						if err := r.gate.RestoreReleased(o, nil, time.Time{}, ""); err != nil {
 							t.Fatal(err)
@@ -935,7 +967,7 @@ func testOrderDisagreement(t *testing.T) {
 		r := paperBuy.start(t)
 		in := laterInput(t, r.Handler, "refused_lifecycle")
 		in.Sequence = 6
-		failOrder(t, r, in, "applied Boost order status", func(_ *laterRun, s *StateResult) { s.Err = nil; s.Decisions = nil })
+		failOrder(t, r, in, "cannot state an applied Boost order status (ADR 0030 §2)", func(_ *laterRun, s *StateResult) { s.Err = nil; s.Decisions = nil })
 	})
 	t.Run("bar_payload", func(t *testing.T) {
 		r := paperBuy.committed(t)
@@ -1098,4 +1130,351 @@ func laterDecisions(t *testing.T, r *laterRun, s *StateResult, reuse string) []e
 		x.PayloadHash = event.HashPayload(x.Payload)
 	}
 	return d
+}
+
+func TestBoostOrderMarketInputs(t *testing.T) {
+	t.Run("dry_opening_source", func(t *testing.T) {
+		h, w := boostOpening(t, false)
+		in := boostOpeningBar(t, h, "SPY")
+		in.Source = "other"
+		if out, err := w.Apply(t.Context(), in); err == nil || !strings.Contains(err.Error(), "source") || len(out) != 0 || h.bar == nil {
+			t.Fatalf("foreign opening bar: %d decisions, %v", len(out), err)
+		}
+	})
+	for _, kind := range []string{"bar", "mark", "session"} {
+		t.Run("source/"+kind, func(t *testing.T) {
+			f := laterStart{mode: event.TradingModePaper}
+			if kind == "session" {
+				f.mode = event.TradingModeDryRun // quiet close
+			}
+			r := f.start(t, nil)
+			prefix := bytes.Clone(r.log.Bytes())
+			for _, run := range []*laterRun{r, f.start(t, prefix)} {
+				in := laterInput(t, run.Handler, kind)
+				in.Sequence, in.Source = 3, "other"
+				failOrder(t, run, in, "source", nil)
+				if run.cause != nil {
+					t.Fatal(run.cause)
+				}
+			}
+		})
+	}
+	for _, kind := range []string{"adjusted_close", "mark_price", "mark_version"} {
+		t.Run(kind, func(t *testing.T) {
+			r := paperBuy.approved(t, "first_holdings")
+			in := laterInput(t, r.Handler, "mark")
+			if kind == "adjusted_close" {
+				in = boostOpeningBar(t, r.Handler, "SPY")
+			}
+			in.Sequence = 3
+			other := in
+			want := "mark"
+			switch kind {
+			case "adjusted_close":
+				want = "bar"
+				var bar event.CompletedBarAdjustedPayload
+				if err := json.Unmarshal(in.Payload, &bar); err != nil {
+					t.Fatal(err)
+				}
+				bar.Adjusted.High, bar.Adjusted.Close = 101, 101
+				replaceOrderPayload(t, &other, bar)
+			case "mark_price":
+				var mark event.MarkRecordedPayload
+				if err := json.Unmarshal(in.Payload, &mark); err != nil {
+					t.Fatal(err)
+				}
+				mark.Price++
+				replaceOrderPayload(t, &other, mark)
+			case "mark_version":
+				other.SchemaVersion = event.MarkRecordedEvidenceVersion
+			}
+			r.writer.inner = &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: other}}
+			failOrder(t, r, in, want+" disagrees", nil)
+			if r.cause != nil {
+				t.Fatal(r.cause)
+			}
+		})
+	}
+	t.Run("unsupported_mark_schema", func(t *testing.T) {
+		r := paperBuy.approved(t, "first_holdings")
+		in := orderMark(t, r)
+		in.Sequence = 3
+		failOrder(t, r, in, "schema version 99", func(_ *laterRun, s *StateResult) {
+			s.Input.SchemaVersion = 99
+		})
+	})
+	t.Run("session_missing_bar_instrument", func(t *testing.T) {
+		r := paperBuy.start(t)
+		failOrder(t, r, orderClose(t, r), "session does not match the stated Boost bar", func(_ *laterRun, s *StateResult) {
+			replaceOrderPayload(t, &s.Input, event.SessionClosedPayload{PeriodEnd: refusalAt, InstrumentIDs: []string{"QQQ"}})
+		})
+	})
+	t.Run("dropped_close", func(t *testing.T) {
+		r := paperBuy.start(t)
+		r.writer.inner = &forgingHandler{Handler: r.Handler, apply: func(context.Context, event.Envelope) ([]event.Envelope, error) {
+			return nil, nil
+		}}
+		r.failBook(t, orderClose(t, r), "counted close")
+	})
+	t.Run("quiet_decisions", func(t *testing.T) {
+		r := paperBuy.start(t)
+		failOrder(t, r, orderClose(t, r), "quiet", func(r *laterRun, _ *StateResult) { r.decideFrom = refusalAt.Add(time.Hour) })
+	})
+	t.Run("quiet_period", func(t *testing.T) {
+		r := laterStart{mode: event.TradingModeDryRun}.start(t, nil)
+		in := laterInput(t, r.Handler, "session")
+		in.Sequence = 3
+		failOrder(t, r, in, "counted close", func(r *laterRun, _ *StateResult) { r.lastPeriod = refusalAt.Add(-time.Second) })
+	})
+}
+
+func TestBoostOrderSnapshot(t *testing.T) {
+	for _, kind := range []string{"currency", "early", "late"} {
+		t.Run(kind, func(t *testing.T) {
+			r := paperBuy.approved(t, "first_holdings")
+			bar := boostOpeningBar(t, r.Handler, "SPY")
+			bar.Sequence = 3
+			snap := editSnapshot(t, paperBuy.snapshot(t, r), func(p *event.AccountCashSnapshotPayload) {
+				switch kind {
+				case "currency":
+					p.Currency = "EUR"
+				case "early":
+					p.AsOf = refusalAt.Add(-time.Second)
+				case "late":
+					p.AsOf = refusalAt.Add(time.Second)
+				}
+			})
+			for _, in := range []event.Envelope{bar, snap, orderMark(t, r)} {
+				if _, reason := r.commitBook(t, in); reason != "" {
+					t.Fatal(reason)
+				}
+			}
+			if kind == "currency" {
+				failOrder(t, r, orderClose(t, r), "USD", nil)
+				if len(r.released) != 1 {
+					t.Fatal("expected handler release against unpaired snapshot")
+				}
+				return
+			}
+			failOrder(t, r, orderClose(t, r), "expected one target", nil)
+			var target event.TargetsDecidedPayload
+			if len(r.prefix) != 1 || json.Unmarshal(r.prefix[0].Payload, &target) != nil || target.WithheldReason != event.WithheldStaleAccountSnapshot {
+				t.Fatal("expected handler to withhold for snapshot cutoff")
+			}
+		})
+	}
+	for _, when := range []string{"at_release", "after_release"} {
+		t.Run(when, func(t *testing.T) {
+			r := paperSell.start(t)
+			in := orderClose(t, r)
+			if when == "after_release" {
+				paperSell.commit(t, r)
+				in = orderReport(t, r, "successor")
+			}
+			g, _ := r.gate.BookSnapshot()
+			g.Positions["SPY"]++
+			if err := r.gate.SetBook(g); err != nil {
+				t.Fatal(err)
+			}
+			failOrder(t, r, in, "gate book disagrees", nil)
+		})
+	}
+}
+
+func TestBoostOrderTargetHistory(t *testing.T) {
+	for _, kind := range []string{"named", "cleared", "retired", "working", "rejected", "replan", "withheld replan", "restored sale"} {
+		t.Run(kind, func(t *testing.T) {
+			r := paperBuy.start(t)
+			failOrder(t, r, orderClose(t, r), kind, func(_ *laterRun, s *StateResult) {
+				d := &s.Decisions[0]
+				var target event.TargetsDecidedPayload
+				if err := json.Unmarshal(d.Payload, &target); err != nil {
+					t.Fatal(err)
+				}
+				b := &target.Boost
+				switch kind {
+				case "named":
+					b.NamedOrders = []string{b.Watched.ClientOrderID}
+				case "cleared":
+					b.ClearedOrders = []event.BoostUndecidedOrder{{ClientOrderID: "tw-old", Side: "buy", Released: 1, LimitPrice: 100}}
+				case "retired":
+					b.RetiredOrders = []event.BoostRetiredOrder{{ClientOrderID: "tw-old", Side: "buy", Released: 1, LimitPrice: 100, RetiredAt: refusalAt}}
+				case "working":
+					o := b.Watched
+					o.ClientOrderID = "tw-old"
+					b.WorkingOrders = []event.BoostWatchedOrder{o}
+				case "rejected":
+					b.VenueRejections = 1
+					b.RejectedInARow = []event.BoostRejectedOrder{{ClientOrderID: "tw-old"}}
+				case "replan":
+					b.Replan = event.BoostReplan{Cause: event.ReplanCauseRejected, ClientOrderID: "tw-old", Released: 1}
+				case "withheld replan":
+					b.ReplanWithheld = event.BoostReplan{Cause: event.ReplanCauseRejected, ClientOrderID: "tw-old", Released: 1}
+				case "restored sale":
+					b.RestoredSale = &event.BoostRestoredSale{IncidentID: "incident"}
+				}
+				if err := target.ValidateSchema(d.SchemaVersion); err != nil {
+					t.Fatal(err)
+				}
+				replaceOrderPayload(t, d, target)
+			})
+		})
+	}
+}
+
+func TestBoostOrderPriceEvidence(t *testing.T) {
+	// Without a current mark, every mark field must be unset (ADR 0026 point 3).
+	t.Run("unset_band_mark", func(t *testing.T) {
+		var bar event.CompletedBarAdjustedPayload
+		bar.Raw.Close = 100
+		orders := boostOrders{bar: &bar}
+		for _, mark := range []*event.MarkRecordedPayload{nil, {AsOf: refusalAt.Add(-time.Second), Price: 100}} {
+			orders.mark = mark
+			if !orders.matchesBandMark(event.RiskFigures{ReferencePrice: 100}, refusalAt) {
+				t.Fatalf("rejected unset figures with mark %+v", mark)
+			}
+			for _, figures := range []event.RiskFigures{
+				{ReferencePrice: 100, MarkSet: true},
+				{ReferencePrice: 100, MarkSource: event.MarkSourceOfficialClose},
+				{ReferencePrice: 100, Mark: 100},
+				{ReferencePrice: 100, MarkDeviation: .01},
+			} {
+				if orders.matchesBandMark(figures, refusalAt) {
+					t.Fatalf("accepted %+v with mark %+v", figures, mark)
+				}
+			}
+		}
+	})
+	t.Run("target_close", func(t *testing.T) {
+		r := paperBuy.start(t)
+		failOrder(t, r, orderClose(t, r), "adjusted close", func(_ *laterRun, s *StateResult) {
+			d := &s.Decisions[0]
+			var target event.TargetsDecidedPayload
+			if err := json.Unmarshal(d.Payload, &target); err != nil {
+				t.Fatal(err)
+			}
+			target.Boost.Close++
+			replaceOrderPayload(t, d, target)
+		})
+	})
+	for _, kind := range []string{"mark", "source", "deviation", "reference", "missing"} {
+		t.Run(kind, func(t *testing.T) {
+			r := paperBuy.start(t)
+			failOrder(t, r, orderClose(t, r), "band mark", func(r *laterRun, s *StateResult) {
+				id := paperBuy.want(r).ClientOrderID
+				o := r.released[id]
+				switch kind {
+				case "mark":
+					o.Figures.Mark++
+				case "source":
+					o.Figures.MarkSource = event.MarkSourceOfficialClose
+				case "deviation":
+					o.Figures.MarkDeviation = .01
+				case "reference":
+					o.Figures.ReferencePrice++
+				case "missing":
+					o.Figures.MarkSet, o.Figures.Mark = false, 0
+				}
+				r.released[id], r.watch.order = o, o
+				replaceOrderPayload(t, &s.Decisions[2], o)
+			})
+		})
+	}
+}
+
+// The approval restores the latch. Three quiet closes and the first
+// decision at 100 put the next close above its five-day mean, so the
+// target changes and the unchanged holding needs another dry buy
+// (docs/manual/boost.md, "The rule in plain words" and "The one order").
+func TestBoostSecondDryBuy(t *testing.T) {
+	r := dryBuy.approved(t, "fresh_with_book_latched")
+	seq := uint64(2)
+	commit := func(in event.Envelope) event.AccountStatePayload {
+		t.Helper()
+		seq++
+		in.Sequence = seq
+		s, reason := r.commitBook(t, in)
+		if reason != "" {
+			t.Fatal(reason)
+		}
+		return s
+	}
+	var first event.StateOrder
+	var firstRelease event.OrderReleasedPayload
+	var second event.StateOrder
+	for _, day := range []int{-6, -3, -2, 0, 1} {
+		at := refusalAt.AddDate(0, 0, day)
+		bar := boostOpeningBar(t, r.Handler, "SPY")
+		bar.ID = fmt.Sprintf("bar:%d", day)
+		var b event.CompletedBarAdjustedPayload
+		if err := json.Unmarshal(bar.Payload, &b); err != nil {
+			t.Fatal(err)
+		}
+		b.PeriodEnd, b.AdjustedBase = at, "2024-12-27"
+		if day == 1 {
+			b.Adjusted.High, b.Adjusted.Close = 101, 101
+		}
+		replaceOrderPayload(t, &bar, b)
+		s := commit(bar)
+		if day == 1 {
+			first.Delivery, first.ReleasingInputID = "released", &bar.ID
+			if !reflect.DeepEqual(s.Orders, []event.StateOrder{first}) {
+				t.Fatal("first buy changed at delivery")
+			}
+		}
+		if day >= 0 {
+			snap := editSnapshot(t, dryBuy.snapshot(t, r), func(p *event.AccountCashSnapshotPayload) { p.AsOf = at })
+			snap.ID = fmt.Sprintf("s%d:account.snapshot", day+1)
+			mark := reportOf(t, r.Handler, fmt.Sprintf("mark:%d", day), event.MarkRecordedEventType, event.MarkRecordedEvidenceVersion,
+				event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: at, Source: event.AdapterIBKR, BrokerLastSet: true, BrokerLast: 101})
+			mark.Source = r.cfg.Adapter
+			if len(commit(snap).Orders) != 0 || len(commit(mark).Orders) != 0 {
+				t.Fatal("unexpected order replacement before close")
+			}
+		}
+		closeInput := orderClose(t, r)
+		closeInput.ID = fmt.Sprintf("close:%d", day)
+		replaceOrderPayload(t, &closeInput, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}})
+		s = commit(closeInput)
+		if day < 0 {
+			continue
+		}
+		if len(s.Orders) != 1 || s.Strategy.Boost.Latched != (day == 0) {
+			t.Fatalf("day %d: unexpected orders or latch: %+v", day, s)
+		}
+		if day == 0 {
+			first = s.Orders[0]
+			firstRelease = r.released[first.ClientOrderID]
+			if first.Quantity != 97 || first.End == nil || first.Delivery != "committed" {
+				t.Fatalf("first dry buy: %+v", first)
+			}
+			continue
+		}
+		closeInput.Sequence = seq
+		want := dryBuy.expected(r, closeInput)
+		o := &want.Orders[0]
+		o.Tag, o.CausingInputID = decisionID(r.cfg.AccountID, at), closeInput.ID
+		o.ClientOrderID = orderplan.ClientOrderID(o.Tag, "SPY", "buy")
+		o.ReleaseDecisionID = "risk-order-released:" + o.ClientOrderID
+		o.SyntheticEndID = new("synthetic-lifecycle:" + o.ClientOrderID)
+		o.End.CauseID, o.End.EndedAt = *o.SyntheticEndID, at
+		if !reflect.DeepEqual(s, want) || len(r.released) != 2 || !reflect.DeepEqual(r.released[first.ClientOrderID], firstRelease) {
+			t.Fatalf("second dry buy: %+v, want %+v", s, want)
+		}
+		second = *o
+	}
+
+	resumed := dryBuy.resume(t, r.log.Bytes())
+	next := laterInput(t, r.Handler, "successor")
+	next.Sequence = seq + 1
+	second.Delivery, second.ReleasingInputID = "released", &next.ID
+	for _, run := range []*laterRun{r, resumed} {
+		s, reason := run.commitBook(t, next)
+		if reason != "" || !reflect.DeepEqual(s.Orders, []event.StateOrder{second}) {
+			t.Fatalf("second delivery: %s %+v", reason, s.Orders)
+		}
+	}
+	if !bytes.Equal(r.log.Bytes(), resumed.log.Bytes()) {
+		t.Fatal("second dry buy delivery diverged on resume")
+	}
 }

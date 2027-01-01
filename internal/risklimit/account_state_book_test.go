@@ -73,3 +73,40 @@ func TestGateBookSnapshot(t *testing.T) {
 		}
 	})
 }
+
+// Only an open, unlisted sell reserves its unfilled remainder under its
+// own client and instrument IDs (ADR 0030 §2, ADR 0026 point 2.5).
+func TestUnlistedPendingSell(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int64
+		ok   bool
+	}{
+		{"unknown_id", 0, false},
+		{"wrong_instrument", 0, false},
+		{"ended", 0, false},
+		{"listed", 0, false},
+		{"open_remainder", 24, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			sale := urgentSale(t, g)
+			id, instrument := sale.ClientOrderID, sale.InstrumentID
+			switch tc.name {
+			case "unknown_id":
+				id = "unknown"
+			case "wrong_instrument":
+				instrument = "QQQ"
+			case "ended":
+				sellStatus(t, g, id, event.OrderLifecycleStatusCanceled, sale.Quantity, sale.LimitPrice, 1)
+			case "listed":
+				observe(t, g, "broker:2", later(boosted(listed(id, event.BrokerOrderWorking, sale.Quantity)), 1))
+			case "open_remainder":
+				sellFill(t, g, id, "fill", 30, 1)
+			}
+			if got, ok := g.UnlistedPendingSell(id, instrument); got != tc.want || ok != tc.ok {
+				t.Fatalf("UnlistedPendingSell(%q, %q) = (%d, %t), want (%d, %t)", id, instrument, got, ok, tc.want, tc.ok)
+			}
+		})
+	}
+}

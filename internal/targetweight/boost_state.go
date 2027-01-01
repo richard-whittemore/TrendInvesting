@@ -71,9 +71,9 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 			var report *event.StateReport
 			switch {
 			case in.Type == event.RebalanceClearedEventType:
-				return event.AccountStatePayload{}, errors.New("cannot state a Boost clearance until slice 1b-3b")
+				return event.AccountStatePayload{}, errors.New("cannot state a Boost clearance (ADR 0030 §2)")
 			case in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper && r.Err == nil && len(r.Decisions) == 0:
-				return event.AccountStatePayload{}, errors.New("cannot state an applied Boost order status until slice 1b-3b")
+				return event.AccountStatePayload{}, errors.New("cannot state an applied Boost order status (ADR 0030 §2)")
 			case in.Type == event.OrderRetiredEventType || in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper:
 				report, err = boostPlainReport(r)
 				if err != nil {
@@ -234,7 +234,7 @@ func (h *Handler) boostLaterInput(r StateResult, hasRelease bool) (event.StateSt
 	// A status can also change working orders or rejections. Classify the report
 	// by the earlier stated release before considering its effects (ADR 0030 §3).
 	case hasRelease && in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper:
-		return event.StateStanding{}, errors.New("cannot state a Boost order status after a release until slice 1b-3b")
+		return event.StateStanding{}, errors.New("cannot state a Boost order status after a release (ADR 0030 §2)")
 	case len(h.working) != 0:
 		return event.StateStanding{}, errors.New("cannot state working Boost orders")
 	case len(h.retired) != 0:
