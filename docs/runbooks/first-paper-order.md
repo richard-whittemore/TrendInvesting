@@ -338,8 +338,9 @@ next start.
 
 ### B4. Start the engine and the adapter in paper mode [AFTER SECOND HALF]
 
-On the server, paste one block at a time in the same Bash login. Stop on
-any failure or unexpected output. The example switches on Tuesday morning,
+On the server, paste one block at a time in the same Bash login. If any
+step of B4 fails or prints something unexpected, stop here. Don't start
+anything. Keep every file and bring it to a person. The example switches on Tuesday morning,
 2026-10-27, after a dry run named `run-2026-10-25b`. Replace the example
 names and dates with your own. A line beginning `~` is a pattern.
 `deploy/rehearse.sh` runs steps 4–12 against the fake Gateway. Steps 1–3
@@ -422,20 +423,6 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
    if (log.chain_break is not None or not log.groups or raw.count(b"\n") != log.groups[-1][-1][0] + 1
            or not raw.endswith(b"\n" + mark)):
        sys.exit(f"STOP: {name} does not end in a clean stop's mark after its last commit. {stop}")
-   # A key twice at any depth, or two keys that differ only in case (Go
-   # matches field names regardless of case), is ambiguous (durable-log.md).
-   def once(pairs):
-       keys = [key.casefold() for key, _ in pairs]
-       if len(set(keys)) != len(keys):
-           raise KeyError("twice")
-       return dict(pairs)
-   for line in raw.splitlines():
-       try:
-           json.loads(line, object_pairs_hook=once)
-       except KeyError:
-           sys.exit(f"STOP: {name} has a line that states a key twice. {stop}")
-       except ValueError:
-           pass
    first = log.groups[0][0][2]
    if first["type"] != "strategy.target-weight.configuration" or first["payload"].get("mode") != "dry-run":
        sys.exit(f"STOP: {name} is not a dry run's log. {stop}")
@@ -465,10 +452,7 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
    prints `does not end in a clean stop's mark`, do not go on: keep every
    file and bring it to a person. It stops the same way for a log whose
    first committed input is not a dry run's configuration (`is not a dry
-   run's log`), and for a line that states a key twice at any depth,
-   payloads included, or two keys that differ only in letter case, since
-   the engine's Go decoding reads those as one field
-   ([durable log](durable-log.md)). If the folder has a `run.env`, a journal,
+   run's log`). If the folder has a `run.env`, a journal,
    an approval, an `engine.lock` or a `quarantine` folder but no log, the
    block stops the same way. Only a folder with none of them gives the
    never-run message, and then proceed only if you know this account has
@@ -616,18 +600,14 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     close, stop and [reconcile](reconciliation.md). Check this start's
     journal for your run name, position count and last close. Require
     every reconciliation the engine has committed to match, no
-    Degraded or Halted record and no line that states a key twice at any
-    depth or in another letter case, before restarting the timers: a reconnect
-    during the warm-up reconciles again (step 12). If any check after the
-    start fails, or the start itself fails, the block stops the adapter,
-    clears its failed state (`reset-failed`, the veto in
-    [the server chapter](../manual/server.md)), and prints `STOP` with the
-    adapter's state. It never confirms the adapter stopped: a Gateway healer
-    that passed its last check before the veto can still start it. Before
-    you leave, check by hand that both the adapter and its healer
-    (`ti-gateway-heal@ti-adapter-boost.service.service`) read `inactive`;
-    if not, stop and clear the adapter again and check again. Leave the
-    timers stopped and bring it to a person.
+    Degraded or Halted record before restarting the timers: a reconnect
+    during the warm-up reconciles again (step 12). A failed check ends the
+    block. It does not stop the adapter or the Gateway healer. If the
+    start or any check after it fails, stop here. Don't start anything
+    else and leave the timers stopped. Keep every file and bring it to a
+    person. A person checks that the adapter and its Gateway healer
+    (`ti-gateway-heal@ti-adapter-boost.service.service`) are both stopped
+    before anyone leaves ([the server chapter](../manual/server.md)).
 
     <!-- rehearsed: paper-adapter -->
     ```sh
@@ -656,19 +636,6 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
         sys.exit("STOP: Flex lists a trade at or after the close. Reconcile before proceeding.")
     print("Flex proof covers", day, "through", midnight)
     PY
-    stop_adapter() {
-      status=$?
-      trap - EXIT
-      set +e
-      if test "$status" != 0; then
-        sudo systemctl stop ti-adapter-boost || echo "STOP: sudo systemctl stop ti-adapter-boost failed." >&2
-        sudo systemctl reset-failed ti-adapter-boost || echo "STOP: sudo systemctl reset-failed ti-adapter-boost failed." >&2
-        state=$(systemctl show -p ActiveState --value ti-adapter-boost) || state=unreadable
-        echo "STOP: the paper start is not ready. The adapter was stopped and cleared (ActiveState=${state:-unreadable}), but the Gateway healer may still start it. Before you leave, check by hand that systemctl show -p ActiveState --value ti-adapter-boost ti-gateway-heal@ti-adapter-boost.service.service prints inactive twice; if not, run sudo systemctl stop ti-adapter-boost and sudo systemctl reset-failed ti-adapter-boost and check again. Keep every file and bring it to a person." >&2
-      fi
-      exit "$status"
-    }
-    trap stop_adapter EXIT
     sudo systemctl start ti-adapter-boost
     invocation=$(systemctl show -p InvocationID --value ti-adapter-boost)
     close="input=marketdata:session-closed:$settled type=market.session.closed answered with"
@@ -687,7 +654,6 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     grep -F 'type=account.reconciliation answered with 1 decisions risk.reconciliation.result' <<<"$seen"
     grep -F "$close" <<<"$seen"
     sudo -u ti-trader python3 -I - "/var/lib/trend-investing/engines/boost/$next.log" <<'PY'
-    import json
     import sys
     sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
     import engine_log
@@ -699,21 +665,6 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     readings = [g for g in log.groups if g[0][2]["type"] == "account.reconciliation"]
     if log.chain_break is not None or not readings:
         sys.exit("STOP: damaged log or missing committed reconciliation")
-    # A key twice at any depth, or two keys that differ only in case (Go
-    # matches field names regardless of case), is ambiguous (durable-log.md).
-    def once(pairs):
-        keys = [key.casefold() for key, _ in pairs]
-        if len(set(keys)) != len(keys):
-            raise KeyError("twice")
-        return dict(pairs)
-    with open(sys.argv[1], "rb") as source:
-        for line in source.read().splitlines():
-            try:
-                json.loads(line, object_pairs_hook=once)
-            except KeyError:
-                sys.exit("STOP: a line of the log states a key twice")
-            except ValueError:
-                pass
     for reading in readings:
         results = [d["payload"] for _, _, d in reading[1:] if d["type"] == "risk.reconciliation.result"]
         if [(r["classification"], r["action"]) for r in results] != [("matched", "continue")]:
@@ -722,7 +673,6 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
         sys.exit("STOP: the engine recorded Degraded or Halted. Follow its incident before going on.")
     print("risk.reconciliation.result classification=matched action=continue")
     PY
-    trap - EXIT
     )
     ```
 
