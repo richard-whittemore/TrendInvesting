@@ -27,6 +27,40 @@ class RecordTimesTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(RUN.with_name("record_times.py")), *args],
                               input=events, text=True, capture_output=True, timeout=10)
 
+    def manifests(self, *contents):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = []
+            for i, data in enumerate(contents):
+                path = Path(folder) / f"engine-{i + 1}.json"
+                path.write_text(data)
+                paths.append(path)
+            return self.record("--manifests", *paths)
+
+    def test_manifests_take_each_tests_largest_observation_across_runs(self):
+        result = self.manifests('{"times":{"TestB":3.12,"TestA":0.5}}', '{"times":{}}',
+                                '{"times":{"TestA":1.25,"TestB":2,"FuzzC":0}}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '{\n  "FuzzC": 0.00,\n  "TestA": 1.25,\n  "TestB": 3.12\n}\n')
+
+    def test_refit_requires_input_and_at_least_one_measurement(self):
+        for contents in ((), ('{"times":{}}',)):
+            with self.subTest(contents=contents):
+                result = self.manifests(*contents)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_invalid_manifest_refuses_the_whole_refit(self):
+        for data in ('', '[]', '{}', '{"times":[]}', '{"times":null}', '{"times":{},"times":{}}',
+                     '{"times":{"TestA":1,"TestA":2}}', '{"times":{"":1}}', '{"times":{"TestA/sub":1}}',
+                     *('{"times":{"TestA":' + value + '}}' for value in
+                       ('true', '"1"', 'null', '-1', 'NaN', 'Infinity', '1e999'))):
+            with self.subTest(data=data):
+                result = self.manifests('{"times":{"TestB":4}}', data)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("engine-2.json", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_no_completed_top_level_tests_is_an_error(self):
         result = self.record(events='{"Action":"pass","Test":"TestB/sub","Elapsed":1}\n')
         self.assertNotEqual(result.returncode, 0)
@@ -351,6 +385,18 @@ class MergeDirectoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.out.read_text(), "mode: atomic\nrest.go:1.1,2.2 1 1\nengine.go:1.1,2.2 1 2\n")
 
+    def test_merge_uses_the_partition_even_with_partial_timings(self):
+        for k, times in ((1, {"TestA": 1.25}), (2, {})):
+            path = self.manifest(k)
+            manifest = json.loads(path.read_text())
+            path.write_text(json.dumps(dict(manifest, times=times)))
+        result = self.merge()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("engine.go:1.1,2.2 1 2", self.out.read_text())
+        manifest["partition"][1] = ["TestC"]
+        path.write_text(json.dumps(dict(manifest, times={"TestB": 3})))
+        self.assertIn("partition differs", self.merge().stderr)
+
     def test_extra_artifact_cannot_overwrite_an_expected_profile(self):
         self.artifact("extra").mkdir()
         (self.artifact("extra") / "engine-2.out").write_text("mode: atomic\nx.go:1.1,2.2 1 9\n")
@@ -522,7 +568,10 @@ if not wanted("STANDIN_NO_PROFILE"):
     profile = next(a.split("=", 1)[1] for a in args if a.startswith("-coverprofile="))
     with open(profile, "w") as out:
         out.write("mode: atomic\\n%s.go:1.1,2.2 1 1\\n" % ("rest" if target == "rest" else "engine"))
-print("ok  \\t" + target)
+if "-json" in args and "STANDIN_EVENTS" in os.environ:
+    sys.stdout.write(os.environ["STANDIN_EVENTS"])
+else:
+    print("ok  \\t" + target)
 sys.exit(1 if wanted("STANDIN_FAIL") else 0)
 """
 
@@ -775,7 +824,7 @@ class MainTest(unittest.TestCase):
                 shard = [args for args in self.invocations() if "-run" in args]
                 self.assertEqual(len(shard), 1)
                 profile, = [arg for arg in shard[0] if arg.startswith("-coverprofile=")]
-                self.assertEqual(shard[0], ["test", "-count=1", *FLAGS, *extra, profile,
+                self.assertEqual(shard[0], ["test", "-count=1", *FLAGS, *extra, "-json", profile,
                                             "-run", "^(TestA|TestC)$", "./cmd/engine"])
 
     def test_all_leaves_the_count_to_the_caller(self):
@@ -830,7 +879,75 @@ class MainTest(unittest.TestCase):
                 self.assertIn(f"shard {k}/2", result.stdout)
                 self.assertEqual(self.profile.read_text(), "mode: atomic\nengine.go:1.1,2.2 1 1\n")
                 self.assertEqual(json.loads((self.profile.parent / f"engine-{k}.json").read_text()),
-                                 {"shards": 2, "selected": k, "partition": [["TestC"], ["TestB", "TestA"]]})
+                                 {"shards": 2, "selected": k, "partition": [["TestC"], ["TestB", "TestA"]],
+                                  "times": {}})
+
+    def test_shard_records_only_its_own_top_level_events_and_keeps_the_summary(self):
+        summary = "ok  \texample.com/m/cmd/engine\t1.256s\tcoverage: 12.0% of statements\n"
+        events = ('ld: warning\n'
+                  '{"Action":"output","Test":"TestA","Output":"=== RUN   TestA\\n"}\n'
+                  '{"Action":"pass","Test":"TestA/sub","Elapsed":1}\n'
+                  '{"Action":"pass","Test":"TestA","Elapsed":1.25}\n'
+                  '{"Action":"skip","Test":"TestC","Elapsed":0}\n'
+                  '{"Action":"pass","Test":"TestB","Elapsed":3}\n'
+                  '{"Action":"output","Output":"PASS\\n"}\n'
+                  + json.dumps({"Action": "output", "Output": summary}) + '\n'
+                  '{"Action":"pass","Elapsed":1.256}\n')
+        result = self.run_main(select=1, STANDIN_EVENTS=events)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/2 (2 tests)\nld: warning\n" + summary)
+        data = json.loads((self.dir / "engine-1.json").read_text())
+        self.assertEqual(data["times"], {"TestA": 1.25, "TestC": 0})
+
+    def test_shard_omits_repeated_invalid_and_missing_measurements(self):
+        for value in (None, True, "1", -1, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                events = ('{"Action":"pass","Test":"TestA","Elapsed":1}\n'
+                          '{"Action":"pass","Test":"TestA","Elapsed":2}\n'
+                          '{"Action":"pass","Test":"TestA","Elapsed":3}\n'
+                          '{"Action":"fail","Test":"TestB","Elapsed":0.45}\n'
+                          + json.dumps({"Action": "pass", "Test": "TestC", "Elapsed": value}) + '\n')
+                result = self.run_main(shards=1, select=1, STANDIN_EVENTS=events)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = json.loads((self.dir / "engine-1.json").read_text())
+                self.assertEqual(data["times"], {"TestB": 0.45})
+
+    def test_selected_shard_keeps_explicit_json_or_verbose_output(self):
+        events = ('{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n"}\n'
+                  '{"Action":"pass","Test":"TestB","Elapsed":2}\n')
+        for flags, want in ((["-json"], events), (["--test.v", "-skip", "-json"], "=== RUN   TestB\n")):
+            with self.subTest(flags=flags):
+                result = self.run_main(select=2, flags=flags, STANDIN_EVENTS=events)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "=== ./cmd/engine shard 2/2 (1 tests)\n" + want)
+                self.assertEqual(json.loads((self.dir / "engine-2.json").read_text())["times"], {"TestB": 2})
+
+    def test_shard_failure_keeps_diagnostics_and_writes_no_manifest(self):
+        events = ('{"Action":"build-output","Output":"linker warning\\n"}\n'
+                  '{"Action":"output","Test":"TestA","Output":"    quiet\\n"}\n'
+                  '{"Action":"pass","Test":"TestA","Elapsed":1}\n'
+                  '{"Action":"output","Test":"TestB","Output":"=== RUN   TestB\\n","OutputType":"frame"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"    x_test.go:5: mismatch\\n"}\n'
+                  '{"Action":"output","Test":"TestB","Output":"--- FAIL: TestB (0.50s)\\n"}\n'
+                  '{"Action":"fail","Test":"TestB","Elapsed":0.5}\n'
+                  '{"Action":"output","Test":"TestC","Output":"    later\\n"}\n'
+                  '{"Action":"skip","Test":"TestC","Elapsed":0}\n'
+                  '{"Action":"output","Output":"FAIL\\n"}\n'
+                  '{"Action":"output","Output":"FAIL\\texample.com/m/cmd/engine\\t0.51s\\n"}\n'
+                  '{"Action":"fail","Elapsed":0.51}\n')
+        result = self.run_main(shards=1, select=1, STANDIN_FAIL="TestB", STANDIN_EVENTS=events)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "=== ./cmd/engine shard 1/1 (3 tests)\nlinker warning\n"
+                         "--- FAIL: TestB (0.50s)\n    x_test.go:5: mismatch\nFAIL\n"
+                         "FAIL\texample.com/m/cmd/engine\t0.51s\nFAIL\n"
+                         "--- ./cmd/engine shard 1/1 (3 tests): exit status 1\n")
+        self.assertFalse((self.dir / "engine-1.json").exists())
+
+    def test_incomplete_failure_output_survives_without_a_completion_event(self):
+        events = '{"Action":"output","Test":"TestB","Output":"panic: unexpected exit\\n"}\n'
+        result = self.run_main(select=2, STANDIN_FAIL="TestB", STANDIN_EVENTS=events)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("panic: unexpected exit\n", result.stdout)
 
     def test_invalid_selection_fails_before_starting_go(self):
         for k in (0, -1, 3, "bad"):

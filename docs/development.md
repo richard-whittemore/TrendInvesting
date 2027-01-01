@@ -786,7 +786,9 @@ including the `test.` aliases that Go supports. It rejects the following.
 On the command line, a flag that requires a value and has no `=` takes the
 next argument even if it looks like a flag. Callers can choose a `-skip`
 pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
-listing drops every spelling of `-json` and `-v`. The shards keep them.
+listing drops every spelling of `-json` and `-v`. The shards honour the
+caller's output format. A selected engine shard uses `-json` internally
+to collect timings from the same invocation that writes coverage.
 
 The runner applies the same checks to each whitespace-separated flag in
 the environment's `GOFLAGS`. Each flag must include any required value
@@ -847,7 +849,13 @@ so contention with other tests cannot consume its timeout. A single-shard
 run fails if the partition has fewer groups than requested. After a successful
 run, the runner writes the shard count (`shards`), K (`selected`) and all
 groups as ordered lists of test names (`partition`) beside the profile in
-`engine-K.json`. Each arm64 shard uploads only the manifest, which GitHub
+`engine-K.json`. The manifest also holds `times`, a map from this shard's
+top-level test names to elapsed seconds reported by Go. Subtests are
+included in their parent. A missing, repeated, negative or non-finite
+measurement leaves that test out of `times`. Even an empty map is valid.
+Timings are evidence only. They affect neither the result nor the
+partition checks, which also accept older manifests without `times`.
+Each arm64 shard uploads only the manifest, which GitHub
 retains for one day. The arm64 `--select rest` job writes its profile to
 `/dev/null` because no arm64 job merges coverage.
 
@@ -873,6 +881,26 @@ Removed tests have no effect.
 Without `--times`, the runner splits tests round-robin by name. An unreadable
 file, invalid JSON or anything other than an object of finite, non-negative
 numbers stops the runner before it starts Go.
+
+**Refitting from CI measurements.** Download the engine artifacts from
+both architectures, keeping each run in its own directory and each
+artifact in its own subdirectory. For example, with the downloads under
+`runs/<run>/<artifact>/`, run this from the repository root.
+
+```bash
+python3 scripts/go-test-shards/record_times.py --manifests \
+  runs/*/go-profile-*-engine-*/engine-*.json \
+  runs/*/go-arm64-manifest-*-engine-*/engine-*.json > engine-times.json.new
+```
+
+The recorder takes the largest observed seconds per test across shards,
+runs and architectures. It refuses missing or malformed `times`, duplicate
+keys within a manifest and a collection with no measurements. After it
+succeeds, compare the candidate with the current test listing. Keep the
+existing weights for unmeasured tests or collect the missing measurements.
+Use measured CI seconds directly in `scripts/go-test-shards/engine-times.json`
+without applying the local conversion below. Check the resulting partition
+and each shard's wall time on both architectures against the budget.
 
 To fill gaps, replace `TestA|TestB` with the names from the warning. Run
 just those tests from the repository root in Bash, without the race
@@ -970,10 +998,11 @@ budget times the whole `go test -run` process (above), so leave headroom
 below the line. Refitting with any one of the ten shards left out keeps
 every shard's prediction well under that line. CI times vary between runs,
 so check the shard times of later runs. Much more growth needs another
-shard or faster tests. When a shard goes over, add that run
-to the fit and refit every weight as below; do not rescale single shards.
+shard or faster tests. When a shard goes over, refit from per-test CI
+measurements as above. Do not rescale single shards.
 
-To refresh the entire file, run the package without the race detector
+If per-test CI measurements are unavailable, the following procedure
+reproduces the local refresh and fit. Run the package without the race detector
 so it fits in one invocation. Replace the file only if both commands succeed.
 
 ```bash

@@ -97,7 +97,7 @@ def count_at_least_one(value):
         return False
 
 
-def validate_flags(flags):
+def validate_flags(flags, output_flags=None):
     """Check caller flags before go list and return the flags for test discovery
     (docs/development.md, "Sharded Go tests"). A separate value belongs to its
     flag even when it looks like another flag or the separator. Reject package
@@ -139,6 +139,8 @@ def validate_flags(flags):
         if name in ("count", "test.count") and not count_at_least_one(value):
             raise ShardError(f"-{name} value {value!r} must be a Go integer from 1 to {2**63 - 1}")
         if name in ("json", "v", "test.v"):
+            if output_flags is not None:
+                output_flags[name.removeprefix("test.")] = not equals or value in TRUE_VALUES
             continue  # These wrap or bury the listed names.
         listing.extend(token)
     return listing
@@ -325,14 +327,79 @@ def rest_parallelism(cpus, shards):
     return max(2, (cpus or 1) - shards)
 
 
+def valid_seconds(value):
+    """Accept finite non-negative JSON numbers (docs/development.md, "Sharded Go tests")."""
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
+def completed_test(event):
+    """Return the top-level name on a Go completion event (docs/development.md, "Sharded Go tests")."""
+    name = event.get("Test")
+    if (event.get("Action") in ("pass", "fail", "skip")
+            and isinstance(name, str) and name and "/" not in name):
+        return name
+    return None
+
+
+def shard_output(output, flags, failed):
+    """Recover Go's display and unambiguous measurements from the same invocation
+    (docs/development.md, "Sharded Go tests"). Only the process status decides success."""
+    lines, times, seen = [], {}, set()
+    pending = {}
+    for line in output.splitlines(keepends=True):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            event = None
+        if not isinstance(event, dict) or "Action" not in event:
+            lines.append(line)  # Plain stderr shares the log.
+            continue
+        name = completed_test(event)
+        if name:
+            if name in seen:
+                times.pop(name, None)
+            elif valid_seconds(event.get("Elapsed")):
+                times[name] = event["Elapsed"]
+            seen.add(name)
+
+        test = event.get("Test")
+        if not isinstance(test, str):
+            test = ""
+        action = event["Action"]
+        if failed and action == "fail" and not test:
+            lines.append("FAIL\n")
+        if action in ("pass", "skip"):
+            pending.pop(test, None)
+        text = event.get("Output")
+        if not isinstance(text, str):
+            continue
+        if flags.get("v") or action == "build-output":
+            lines.append(text)
+        elif failed and test:
+            # Plain Go prints a failure heading before its log and hides
+            # passing tests' logs (docs/development.md, "Sharded Go tests").
+            if text.lstrip().startswith("--- FAIL:"):
+                lines.append(text)
+                lines.extend(pending.pop(test, []))
+            elif not text.lstrip().startswith(("=== RUN ", "=== PAUSE ", "=== CONT ", "--- PASS:", "--- SKIP:")):
+                pending.setdefault(test, []).append(text)
+        elif not test and (failed or text.startswith(("ok  \t", "?   \t"))):
+            lines.append(text)
+    for log in pending.values():  # A panic or interruption can leave a test unfinished.
+        lines.extend(log)
+    return (output if flags.get("json") else "".join(lines)), times
+
+
 class Job:
     """One go test process: its command, its output file, and its result. A
     listing keeps its stderr apart, so output holds only the names go printed,
     and is printed only if it fails."""
 
-    def __init__(self, label, profile, command, listing=False, engine_shard=None):
+    def __init__(self, label, profile, command, listing=False, engine_shard=None, output_flags=None):
         self.label, self.profile, self.command, self.listing = label, profile, command, listing
         self.engine_shard = engine_shard
+        self.output_flags = output_flags or {}
+        self.times = {}
         self.elapsed = 0.0
         self.process, self.problem, self.output, self.errors, self.path = None, None, "", "", None
 
@@ -353,6 +420,8 @@ class Job:
             self.errors = self.path.with_suffix(".err").read_text(errors="replace")
         except Exception as e:
             self.problem = self.problem or f"its output could not be read: {e}"
+        if self.engine_shard is not None:
+            self.output, self.times = shard_output(self.output, self.output_flags, self.process.returncode != 0)
 
     def finish(self):
         if self.engine_shard is not None:
@@ -510,7 +579,8 @@ def main(argv):
         if not a.select.isdecimal() or not 1 <= int(a.select) <= a.shards:
             raise ShardError(f"--select must be all, rest or a shard in 1..{a.shards}")
         selected = int(a.select)
-    list_flags = validate_flags(flags)
+    output_flags = {}
+    list_flags = validate_flags(flags, output_flags)
     # Each GOFLAGS word is a complete flag (cmd/go/internal/base/goflags.go).
     # Discovery inherits the environment, so it cannot drop output flags there.
     for token in os.environ.get("GOFLAGS", "").split():
@@ -551,13 +621,16 @@ def main(argv):
         # A single shard always runs its tests: a result from a restored build cache would pass
         # the shard and its budget unrun (docs/development.md, "Sharded Go tests").
         first = ["-count=1"] if selected is not None else []
+        engine_shard = selected if sharded.endswith("/cmd/engine") else None
+        if engine_shard is not None and not output_flags.get("json"):
+            flags = [*list_flags, "-json"]
         for i, shard in enumerate(shards):
             if selected is not None and selected != i + 1:
                 continue
             profile = os.path.join(tmp, f"shard{i}.out")
             jobs.append(Job(f"{a.shard_package} shard {i + 1}/{len(shards)} ({len(shard)} tests)", profile,
                             ["go", "test", *first, *flags, "-coverprofile=" + profile, "-run", run_pattern(shard),
-                             a.shard_package], engine_shard=selected if sharded.endswith("/cmd/engine") else None))
+                             a.shard_package], engine_shard=engine_shard, output_flags=output_flags))
         run_jobs(jobs, tmp)
         failed = [job.label for job in jobs if job.problem]
         if failed:
@@ -575,6 +648,9 @@ def main(argv):
         merge_profiles([job.profile for job in jobs], a.profile)
         if selected is not None:
             manifest = {"shards": a.shards, "selected": selected, "partition": shards}
+            if engine_shard is not None:
+                observed = jobs[0].times
+                manifest["times"] = {name: observed[name] for name in shards[selected - 1] if name in observed}
             path = Path(a.profile).with_name(f"engine-{selected}.json")
             path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
     if a.select == "all":
