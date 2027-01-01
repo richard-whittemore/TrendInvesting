@@ -401,6 +401,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// to a copy of exactly those bytes, so neither a handler changing its
 	// argument nor a caller reusing its buffer alters what is recorded.
 	input = cloneEnvelope(input)
+	resuming := r.expected != nil
 	r.applying = true
 	defer func() { r.applying = false }()
 	decisions, applyErr := r.handler.Apply(ctx, cloneEnvelope(input))
@@ -409,10 +410,23 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	}
 	var walk errorWalk
 	applyErr, failures, invalid := walk.inspectOnce(input, applyErr, r.expected != nil)
-	// Inspecting the handler's error can apply an input too.
+	// Inspecting the handler's error can apply an input too. A method
+	// that failed inspection stays skipped in the outer handler's error,
+	// and its diagnostic is kept with the reentry (ADR 0027 §6).
 	if r.failed != nil {
+		if resuming && invalid != nil {
+			r.report.panicked = walk.met
+			if d := r.report.diagnostics.include(&walk); d != nil {
+				invalid = d
+			}
+			r.failed = errors.Join(r.failed, invalid)
+			r.report.recording = r.failed
+		}
 		return nil, r.failed
 	}
+	// A live refusal with empty text cannot be recorded, whatever else
+	// the checks below find about it (ADR 0027 §§4, 6).
+	unexplained := r.expected == nil && invalid == nil && applyErr != nil && walk.text == ""
 	// Keep the live walk's cycle and depth diagnostics, but never commit
 	// a refusal whose tree resume cannot identify (ADR 0027 §6).
 	if r.durable && r.expected == nil && invalid == nil {
@@ -494,8 +508,14 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	}
 	// Empty refusal text would be answered as a success. Refuse before
 	// even a stamp failure can index the prefix (ADR 0027 §§4, 6).
-	if r.expected == nil && invalid == nil && applyErr != nil && walk.text == "" {
-		r.failed = errors.Join(applyErr, stampErr, fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID))
+	if unexplained {
+		r.failed = errors.Join(applyErr, stampErr, invalid, fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID))
+		return nil, r.failed
+	}
+	// A join whose text is not its inspected children in order would be
+	// refused by the same build on resume (ADR 0027 §6).
+	if r.expected == nil && reflect.TypeOf(applyErr) == joinErrorType && !walk.joinMatches(applyErr, walk.text) {
+		r.failed = errors.Join(stampErr, fmt.Errorf("journal: event %s: the joined refusal does not agree with its inspected causes, so it cannot be recorded: %s", input.ID, walk.text))
 		return nil, r.failed
 	}
 	if stampErr != nil {
@@ -563,7 +583,7 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, wa
 		r.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the handler reported a durability failure or divergence the recorder did not"}
 		return nil, r.failed
 	}
-	if reflect.TypeOf(applyErr) == joinErrorType && !walk.joinMatches(applyErr) {
+	if reflect.TypeOf(applyErr) == joinErrorType && !walk.joinMatches(applyErr, walk.text) {
 		r.failed = &ResumeDivergenceError{Input: input.ID, Reason: "the joined refusal does not agree with its inspected causes"}
 		return nil, r.failed
 	}

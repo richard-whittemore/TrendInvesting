@@ -1825,7 +1825,9 @@ identity before it can commit an otherwise valid group.
 
 If a handler or its error calls `Apply` again on the same recorder, the
 nested input never reaches the handler. The recorder stops for a person
-and writes neither group. If the second call comes from the log writer,
+and writes neither group. If that error's method also panicked, resume
+keeps both diagnostics and does not call the method again in the outer
+handler's error. If the second call comes from the log writer,
 the first append is already under way. The flush rules below apply.
 
 On resume the recorder holds a group that matches the source until the
@@ -1848,7 +1850,12 @@ If the outer handler returns the recorder's very same refusal, resume
 reuses the captured message without calling its `Error()` again. It
 still checks causes and matchers. Errors from `errors.New` and
 `fmt.Errorf` hold their text. A joined message must agree with its causes
-in order during both inspections. A processing failure must pass the
+in order during both inspections. A live recorder refuses a joined
+refusal that does not, before writing anything, since resume would refuse
+it. Wherever the outer error holds the staged refusal, even inside a
+wrapper that kept its old text, the refusal must still read as captured.
+Resume reports a shared refusal by its captured message, so reading the
+report does not call its causes' methods again. A processing failure must pass the
 checks below. For any other shared refusal, resume stops before writing and
 reports the captured message. A custom method could hang on a second call.
 

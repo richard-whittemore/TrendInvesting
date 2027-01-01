@@ -175,6 +175,11 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		r.failed = errors.Join(r.failed, &ResumeDivergenceError{Input: in.ID, Reason: reason})
 		return r.failed
 	}
+	// A join or processing failure renders its causes again when the
+	// report is read, so only the captured message is stated (ADR 0027 §6).
+	if walk.rootText != "" {
+		applyErr = &capturedRefusal{text: walk.rootText, err: applyErr}
+	}
 	if problem == nil && r.failed == nil && r.expected == nil {
 		// Inspecting the outer error must not apply anything: an Apply it
 		// makes would supply the group the handler never did. A durability
@@ -228,6 +233,14 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error no longer states the refusal the recorder inspected"}
 			return r.failed
 		}
+		// A wrapper can cache the refusal's text while the refusal itself
+		// now reads differently, or a join no longer reads as its causes
+		// (ADR 0027 §6).
+		if !walk.readsAsStaged(report.refusal, r.stagedRefusal) {
+			r.unstage()
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error no longer states the refusal the recorder inspected"}
+			return r.failed
+		}
 		if err := r.commitStaged(); err != nil {
 			return err
 		}
@@ -252,7 +265,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		r.failed = errors.Join(missing, applyErr)
 		return r.failed
 	}
-	if problem == nil && walk.occurrences > 0 && !report.panicked {
+	if problem == nil && walk.occurrences > 0 && !report.panicked && walk.rootText == "" {
 		// Only a single occurrence keeps its original wrapper (ADR 0027 §6).
 		if missing != nil {
 			return errors.Join(missing, handler)
@@ -311,27 +324,58 @@ func verifiedSharedRefusal(err error, walk *errorWalk) bool {
 	case reflect.TypeOf(leaf), reflect.TypeOf(fmt.Errorf("%w", leaf)), reflect.TypeOf(fmt.Errorf("%w%w", leaf, leaf)):
 		return true
 	case joinErrorType:
-		return walk.joinMatches(err)
+		return walk.joinMatches(err, walk.text)
 	}
 	return false
 }
 
 var joinErrorType = reflect.TypeOf(errors.Join(errors.New("")))
 
-// joinMatches checks only errors.Join's own concrete wrapper. Its text
-// must be the inspected child messages in order in both walks. Never
-// format the join again to check it (ADR 0027 §6).
-func (walk *errorWalk) joinMatches(err error) bool {
+// capturedRefusal states a shared refusal by the text inspection captured
+// and keeps the refusal in the chain for errors.Is and errors.As. Error
+// calls none of the refusal's methods (ADR 0027 §6).
+type capturedRefusal struct {
+	text string
+	err  error
+}
+
+func (e *capturedRefusal) Error() string { return e.text }
+
+func (e *capturedRefusal) Unwrap() error { return e.err }
+
+// joinMatches checks only errors.Join's own concrete wrapper. text, the
+// join's message as the walk formatted it, must be the inspected child
+// messages in order. Never format the join again to check it (ADR 0027 §6).
+func (walk *errorWalk) joinMatches(err error, text string) bool {
+	if reflect.TypeOf(err) != joinErrorType {
+		return false
+	}
 	children := any(err).(interface{ Unwrap() []error }).Unwrap()
 	parts := make([]string, 0, len(children))
 	for _, child := range children {
-		text, ok := walk.formattedText(child)
+		part, ok := walk.formattedText(child)
 		if !ok {
 			return false
 		}
-		parts = append(parts, text)
+		parts = append(parts, part)
 	}
-	return strings.Join(parts, "\n") == walk.text
+	return strings.Join(parts, "\n") == text
+}
+
+// readsAsStaged checks every place the outer walk formatted the staged
+// refusal, not only its root: each must read as the staged text, and every
+// join must read as its causes. It uses only the walk's captured text
+// (ADR 0027 §6).
+func (walk *errorWalk) readsAsStaged(refusal error, staged string) bool {
+	for _, f := range walk.formatted {
+		if refusal != nil && sameError(f.node, refusal) && f.text != staged {
+			return false
+		}
+		if reflect.TypeOf(f.node) == joinErrorType && !walk.joinMatches(f.node, f.text) {
+			return false
+		}
+	}
+	return true
 }
 
 type inspectionDiagnostics []inspectionDiagnostic

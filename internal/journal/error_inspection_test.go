@@ -444,3 +444,85 @@ func TestAppendDiagnosticTrustsOnlyAppendsWrapper(t *testing.T) {
 		})
 	}
 }
+
+// joinMatches accepts only errors.Join's own wrapper, and only children
+// the walk formatted, in order (ADR 0027 §6).
+func TestJoinMatchesEdgeCases(t *testing.T) {
+	a, b := errors.New("a"), errors.New("b")
+	walk := &errorWalk{formatted: []formattedNode{{a, "a"}, {b, "b"}}}
+	for _, tc := range []struct {
+		name string
+		err  error
+		text string
+		want bool
+	}{
+		{"nil", nil, "", false},
+		{"typed nil", (*ResumeDivergenceError)(nil), "", false},
+		{"wrapped join", fmt.Errorf("w: %w", errors.Join(a, b)), "w: a\nb", false},
+		{"unformatted child", errors.Join(a, errors.New("c")), "a\nc", false},
+		{"other order", errors.Join(a, b), "b\na", false},
+		{"in order", errors.Join(a, b), "a\nb", true},
+	} {
+		if got := walk.joinMatches(tc.err, tc.text); got != tc.want {
+			t.Errorf("%s: joinMatches = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	if (&errorWalk{}).joinMatches(errors.Join(a), "a") {
+		t.Error("an empty walk proved a child's text")
+	}
+}
+
+// readsAsStaged checks every formatted occurrence of the staged refusal
+// and every join, using the walk's captured text only (ADR 0027 §6).
+func TestReadsAsStagedEdgeCases(t *testing.T) {
+	a := errors.New("a")
+	join := errors.Join(a)
+	wrapped := fmt.Errorf("w: %w", join)
+	for _, tc := range []struct {
+		name      string
+		formatted []formattedNode
+		refusal   error
+		want      bool
+	}{
+		{"empty walk", nil, join, true},
+		{"nil refusal, consistent join", []formattedNode{{a, "a"}, {join, "a"}}, nil, true},
+		{"nil refusal, changed join", []formattedNode{{a, "a"}, {join, "b"}}, nil, false},
+		{"typed nil refusal", []formattedNode{{a, "a"}}, (*ResumeDivergenceError)(nil), true},
+		{"wrapped, staged text", []formattedNode{{a, "a"}, {join, "a"}, {wrapped, "w: a"}}, join, true},
+		{"wrapped, refusal changed", []formattedNode{{a, "b"}, {join, "b"}, {wrapped, "w: a"}}, join, false},
+	} {
+		walk := &errorWalk{formatted: tc.formatted}
+		if got := walk.readsAsStaged(tc.refusal, "a"); got != tc.want {
+			t.Errorf("%s: readsAsStaged = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+type countedText struct{ calls int }
+
+func (e *countedText) Error() string { e.calls++; return "counted" }
+
+// capturedRefusal states the captured text and keeps the refusal in the
+// chain without calling any of its methods (ADR 0027 §6).
+func TestCapturedRefusalEdgeCases(t *testing.T) {
+	cause := &countedText{}
+	failed := &event.ProcessingFailedError{InputID: "evt-1", InputType: "t", Err: cause}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"nil", nil},
+		{"typed nil", (*event.ProcessingFailedError)(nil)},
+		{"processing failure", failed},
+		{"wrapped join", fmt.Errorf("w: %w", errors.Join(failed))},
+	} {
+		got := &capturedRefusal{text: "captured", err: tc.err}
+		if got.Error() != "captured" || !sameError(got.Unwrap(), tc.err) || !errors.Is(got, tc.err) && tc.err != nil {
+			t.Errorf("%s: text=%q unwrap=%v", tc.name, got.Error(), got.Unwrap())
+		}
+	}
+	cause.calls = 0 // the wrapped case formatted it when built
+	if fmt.Sprint(errors.Join(&capturedRefusal{text: "", err: failed})) != "" || cause.calls != 0 {
+		t.Errorf("formatting called the refusal's cause %d times", cause.calls)
+	}
+}
