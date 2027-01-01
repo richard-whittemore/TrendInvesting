@@ -1771,20 +1771,30 @@ durability failure or divergence the recorder did not, including
 through a custom `As` method that matches a journal error but supplies
 none, or when the inner handler reported a durability failure or
 divergence. It also stops when the outer error does not carry exactly the
-processing failures the inner error did, so it neither hides, replaces nor
-adds one, and when the outer error's text no longer contains the refusal
-as inspected, as happens when a wrapper such as the replay engine's
-formats a refusal whose method panics there. It also stops when inspecting
-the outer error applies an input, when the handler applies the input a
-second time or from inside its own Apply, when an Apply is made while the
-group is being written or flushed, or when either the inner or the outer
-refusal's text is empty, which would read as a success. An error whose method passes
-once and panics on a later call stops resume the same way. A failed
-write or flush after that keeps only the log's own message.
+processing failures the inner error did, in the same order and with the
+same fields (input, type, refused or counted, and cause) they had when
+inspected, so it neither hides, replaces, reorders, repeats, changes nor
+adds one. It stops when the outer handler refuses an input the inner
+Apply accepted. It stops when the outer error's text is not the refusal
+as inspected, either alone or after a wrapper's `: ` prefix, or when it
+holds fmt's `(PANIC=` diagnostic, as happens when a wrapper such as the
+replay engine's formats a refusal whose method panics there. It also
+stops when inspecting the outer error applies an input, when the handler
+applies the input a second time or from inside its own Apply, or when
+either the inner or the outer refusal's text is empty, which would read as
+a success. An error whose method passes once and panics on a later call
+stops resume the same way. A failed write or flush after that keeps only
+the log's own message.
 
-None of these failures releases decisions. The group stays out of the
-durable log unless a decision also fails to stamp and the recorder runs
-without account-state checks. In that case the plain durable recorder
+An Apply made while the group is being written or flushed is refused,
+releases nothing and stops resume, but the group it interrupts is already
+being appended. If that flush succeeds, the group is durable and indexed
+as committed, and the restart that follows reads it. If the flush fails,
+the group is neither.
+
+None of these failures releases decisions. Apart from that write or
+flush case, the group stays out of the durable log unless a decision also
+fails to stamp and the recorder runs without account-state checks. In that case the plain durable recorder
 commits the input and the valid decisions before the bad stamp as
 evidence only (ADR 0027). That commit does not permit a resume.
 

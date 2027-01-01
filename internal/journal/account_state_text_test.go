@@ -205,15 +205,28 @@ func TestResumeFatalMarkValidationAppliesNothing(t *testing.T) {
 		}
 		return dest.through.Apply(ctx, env)
 	})
-	_ = journal.Resume(t.Context(), through, dest.Recorder, recoverLog(t, source.disk.durable))
+	recovery := recoverLog(t, source.disk.durable)
+	err := journal.Resume(t.Context(), through, dest.Recorder, recovery)
+	var divergence *journal.ResumeDivergenceError
+	if applied != 1 || err == nil || !dest.Failed() || !errors.As(err, &divergence) {
+		t.Fatalf("applied=%d failed=%t err=%v, want the reentrant Apply to stop resume", applied, dest.Failed(), err)
+	}
 	seen := 0
 	for _, entry := range dest.Entries() {
 		if entry.Kind == journal.KindInput && entry.Envelope.ID == in.ID {
 			seen++
 		}
 	}
-	if seen > 1 {
-		t.Errorf("the new journal holds input %s %d times", in.ID, seen)
+	if seen != 0 {
+		t.Errorf("the new journal holds input %s %d times, want none", in.ID, seen)
+	}
+	if _, ok := dest.Committed(in.ID); ok {
+		t.Error("the rejected input is indexed as committed")
+	}
+	// The new log keeps exactly the committed prefix: the group before it.
+	prefix := recovery.Entries[:len(recovery.Entries)-len(steps[len(steps)-1].prefix)-1]
+	if got := recoverLog(t, dest.disk.durable).Entries; len(got) != len(prefix) {
+		t.Errorf("the new log holds %d entries, want the %d of the committed prefix", len(got), len(prefix))
 	}
 }
 

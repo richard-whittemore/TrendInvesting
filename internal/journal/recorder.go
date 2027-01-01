@@ -130,10 +130,13 @@ type Recorder struct {
 	// handler's error passes inspection, with the refusal text captured
 	// when it was inspected (ADR 0027 §6, docs/manual/engine.md, "Apply
 	// error inspection").
-	// stagedFailures are the processing failures the inner error carried.
+	// stagedFailures are the processing failures the inner error carried,
+	// in order, and stagedFacts copies of their fields when validated: a
+	// failure changed after that stops resume (ADR 0030 §3).
 	staged         []Entry
 	stagedRefusal  string
 	stagedFailures []*event.ProcessingFailedError
+	stagedFacts    []event.ProcessingFailedError
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
@@ -518,8 +521,9 @@ func (r *Recorder) refuseReentry(input event.Envelope) error {
 // as a success, and a durability failure or divergence the handler reports
 // leaves the match unclear, so either stops resume for a person. failures
 // are the processing failures the inner error carries: the outer error
-// must carry exactly these, so it neither hides nor replaces one (ADR 0027
-// §6, docs/manual/engine.md, "Apply error inspection").
+// must carry exactly these, in the same order and unchanged, so it neither
+// hides, replaces, reorders nor alters one (ADR 0027 §6, ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection").
 func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, walk *errorWalk, failures []*event.ProcessingFailedError) ([]event.Envelope, error) {
 	if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 		r.report.divergence = divergence
@@ -536,7 +540,7 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, wa
 		return nil, r.failed
 	}
 	r.staged = group
-	r.stagedRefusal, r.stagedFailures = "", failures
+	r.stagedRefusal, r.stagedFailures, r.stagedFacts = "", failures, failureFacts(failures)
 	if applyErr != nil {
 		r.stagedRefusal = walk.text
 	}
@@ -552,7 +556,7 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, wa
 func (r *Recorder) commitStaged() error {
 	group, refusal := r.staged, r.stagedRefusal
 	err := r.record(group[0].Envelope, group, refusal)
-	r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+	r.unstage()
 	if err != nil {
 		durability := &DurabilityError{Input: group[0].Envelope.ID, Err: appendDiagnostic(err.Err)}
 		if r.failed == nil {
@@ -563,6 +567,21 @@ func (r *Recorder) commitStaged() error {
 		return r.failed
 	}
 	return r.failed
+}
+
+// unstage drops the staged group and everything validated with it.
+func (r *Recorder) unstage() {
+	r.staged, r.stagedRefusal, r.stagedFailures, r.stagedFacts = nil, "", nil, nil
+}
+
+// failureFacts copies each failure's fields as they were validated.
+// Inspection reports a nil failure as a problem, so none reaches here.
+func failureFacts(failures []*event.ProcessingFailedError) []event.ProcessingFailedError {
+	facts := make([]event.ProcessingFailedError, 0, len(failures))
+	for _, f := range failures {
+		facts = append(facts, *f)
+	}
+	return facts
 }
 
 // record holds the group for the end-of-run journal and appends it to the

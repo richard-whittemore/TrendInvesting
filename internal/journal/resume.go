@@ -131,7 +131,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
 		if err := recorder.resumeError(input, applyErr); err != nil {
-			recorder.staged, recorder.stagedFailures = nil, nil
+			recorder.unstage()
 			return err
 		}
 	}
@@ -180,23 +180,33 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		// An outer refusal with no text would index the input as a
 		// success (ADR 0027 §6).
 		if applyErr != nil && walk.text == "" {
-			r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+			r.unstage()
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler refused it without a reason, so the refusal cannot be recorded"}
 			return r.failed
 		}
+		// An outer refusal of an input the inner Apply accepted would be
+		// committed and indexed as a success (ADR 0027 §6).
+		if applyErr != nil && r.stagedRefusal == "" {
+			r.unstage()
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler refused an input the recorder applied without a refusal"}
+			return r.failed
+		}
 		// A processing failure stops resume even when the group matches,
-		// so an outer error that hides, replaces or adds one stops it
-		// before the group is written.
-		if !sameFailures(r.stagedFailures, failures) {
-			r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+		// and the first one is authoritative, so an outer error that
+		// hides, replaces, reorders, repeats or alters one stops it before
+		// the group is written (ADR 0030 §3).
+		if !slices.Equal(r.stagedFailures, failures) || !unchangedFailures(r.stagedFailures, r.stagedFacts) {
+			r.unstage()
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error does not carry the processing failures the recorder saw"}
 			return r.failed
 		}
-		// The outer message must still hold the refusal as inspected: a
-		// wrapper such as the replay engine's formats it again, and fmt
-		// prints a panic there instead of raising it (ADR 0027 §6).
-		if r.stagedRefusal != "" && !strings.Contains(walk.text, r.stagedRefusal) {
-			r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+		// The outer message must be the refusal as inspected, alone or
+		// after a wrapper's ": " prefix. A wrapper such as the replay
+		// engine's formats it again, and fmt prints a panic there, which
+		// may quote the refusal, instead of raising it (ADR 0027 §6).
+		if r.stagedRefusal != "" && (strings.Contains(walk.text, "(PANIC=") ||
+			walk.text != r.stagedRefusal && !strings.HasSuffix(walk.text, ": "+r.stagedRefusal)) {
+			r.unstage()
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error no longer states the refusal the recorder inspected"}
 			return r.failed
 		}
@@ -303,16 +313,11 @@ func groupsOf(entries []Entry) ([][]Entry, error) {
 	return groups, nil
 }
 
-// sameFailures reports whether a and b hold the same processing failures
-// by identity, each in the other (ADR 0027 §6).
-func sameFailures(a, b []*event.ProcessingFailedError) bool {
-	within := func(x, y []*event.ProcessingFailedError) bool {
-		for _, f := range x {
-			if !slices.Contains(y, f) {
-				return false
-			}
-		}
-		return true
-	}
-	return within(a, b) && within(b, a)
+// unchangedFailures reports whether each staged failure still holds the
+// fields it was validated with, reading fields only: no method of the
+// handler's error is called (ADR 0027 §6, ADR 0030 §3).
+func unchangedFailures(failures []*event.ProcessingFailedError, facts []event.ProcessingFailedError) bool {
+	return slices.EqualFunc(failures, facts, func(f *event.ProcessingFailedError, fact event.ProcessingFailedError) bool {
+		return f.InputID == fact.InputID && f.InputType == fact.InputType && f.Refused == fact.Refused && sameError(f.Err, fact.Err)
+	})
 }

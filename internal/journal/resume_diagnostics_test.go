@@ -247,7 +247,12 @@ func TestResumeDropsUnsafeWriterCause(t *testing.T) {
 					t.Fatal(err)
 				}
 				d.cause = tc.cause
+				// The wrapped path wraps a refusal: an outer refusal of an
+				// input the inner Apply accepted stops before any flush.
 				r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+					if path == "wrapped" {
+						return nil, errors.New("synthetic refusal")
+					}
 					return nil, nil
 				}), log, journal.DefaultMaxRecords)
 				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
@@ -439,7 +444,12 @@ func TestResumeRefusesUnknownIdentityBeforeUnwrap(t *testing.T) {
 			if path == "writer" {
 				d.cause = unknownWrapper{calls: &calls}
 			}
+			// The writer path wraps a refusal, so the outer error passes
+			// inspection and the flush runs.
 			r := journal.NewDurableRecorder(replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				if path == "writer" {
+					return nil, errors.New("synthetic refusal")
+				}
 				return nil, nil
 			}), log, journal.DefaultMaxRecords)
 			through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
@@ -835,6 +845,13 @@ func resumeRefusesAnApplyDuringTheWrite(t *testing.T, failSync bool) {
 	if _, ok := r.Committed(testEnvelope(2).ID); ok {
 		t.Error("the input applied during the write is indexed as committed")
 	}
+	// The original group was already being appended: a flush that succeeds
+	// leaves it durable and committed, and a failed flush leaves it neither.
+	_, committed := r.Committed(testEnvelope(1).ID)
+	durable := len(recoverLog(t, d.durable).Entries)
+	if committed == failSync || (durable == len(recovery.Entries)) == failSync {
+		t.Errorf("failSync=%t: original group committed=%t, %d durable entries", failSync, committed, durable)
+	}
 }
 
 // An outer processing failure other than the one the recorder inspected
@@ -906,5 +923,136 @@ func TestResumeRefusesARefusalThatPanicsInsideTheEngineWrapper(t *testing.T) {
 			t.Fatal(err)
 		}
 		return engine
+	})
+}
+
+// An outer refusal after the inner Apply succeeded would vanish from both
+// the restart result and the redelivery index, so resume stops (ADR 0027
+// §6).
+func TestResumeRefusesAnOuterRefusalAfterASuccessfulInnerApply(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := r.Apply(ctx, in)
+			if err != nil {
+				return out, err
+			}
+			return out, errors.New("refused")
+		})
+	})
+}
+
+// ownPanicError panics on its second formatting with its own message, so
+// fmt's panic diagnostic in the replay engine's wrapper still contains it.
+type ownPanicError struct{ calls *int }
+
+func (e ownPanicError) Error() string {
+	*e.calls++
+	if *e.calls == 2 {
+		panic("refused once")
+	}
+	return "refused once"
+}
+
+// The outer text must be the refusal as inspected, alone or after a
+// wrapper's ": " prefix. Text that merely contains it, such as a panic
+// diagnostic quoting it or a changed refusal, stops resume (ADR 0027 §6).
+func TestResumeRefusesAnOuterTextThatOnlyContainsTheRefusal(t *testing.T) {
+	t.Run("engine wrapper panic quoting the refusal", func(t *testing.T) {
+		_, recovery := matchingLog(t, errors.New("refused once"))
+		calls := new(int)
+		inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+			return []event.Envelope{decisionFor(in.Sequence, 0)}, ownPanicError{calls}
+		})
+		resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+			engine, err := replay.New(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return engine
+		})
+	})
+	t.Run("changed refusal containing the original", func(t *testing.T) {
+		inner, recovery := matchingLog(t, errors.New("refused once"))
+		resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+			return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				out, err := r.Apply(ctx, in)
+				return out, fmt.Errorf("%w and more", err)
+			})
+		})
+	})
+}
+
+// The control: the replay engine's wrapper around a refusal it formatted
+// cleanly commits the group with the refusal as inspected.
+func TestResumeCommitsARefusalTheEngineWrapperFormatted(t *testing.T) {
+	inner, recovery := matchingLog(t, errors.New("refused once"))
+	r := durableRecorder(t, inner, &disk{})
+	engine, err := replay.New(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Resume(t.Context(), engine, r, recovery); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := r.Committed(testEnvelope(1).ID); !ok || got.Refusal != "refused once" {
+		t.Errorf("committed=%v %+v, want the refusal as inspected", ok, got)
+	}
+}
+
+// A staged processing failure changed behind a wrapper that already
+// formatted it would commit a group validated for another outcome, so
+// resume stops (ADR 0030 §3).
+func TestResumeRefusesAProcessingFailureChangedAfterStaging(t *testing.T) {
+	for name, change := range map[string]func(*event.ProcessingFailedError){
+		"refused":    func(f *event.ProcessingFailedError) { f.Refused = true },
+		"input id":   func(f *event.ProcessingFailedError) { f.InputID = "other" },
+		"input type": func(f *event.ProcessingFailedError) { f.InputType = "other" },
+		"cause":      func(f *event.ProcessingFailedError) { f.Err = errors.New("synthetic failure") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			failed := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: errors.New("synthetic failure")}
+			inner, recovery := matchingLog(t, failed)
+			resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+				return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+					out, err := r.Apply(ctx, in)
+					wrapped := fmt.Errorf("wrapped: %w", err)
+					change(failed)
+					return out, wrapped
+				})
+			})
+		})
+	}
+}
+
+// firstMatch keeps the wrapped error's text and tree but makes its own As
+// select match, so errors.As finds match first.
+type firstMatch struct {
+	error
+	match *event.ProcessingFailedError
+}
+
+func (e firstMatch) Unwrap() error { return e.error }
+
+func (e firstMatch) As(target any) bool {
+	failed, ok := target.(**event.ProcessingFailedError)
+	if ok {
+		*failed = e.match
+	}
+	return ok
+}
+
+// The first processing failure is authoritative (ADR 0030 §3), so an
+// outer error whose first failure differs from the inner one's stops
+// resume even when it carries the same failures.
+func TestResumeRefusesAnOuterErrorWithADifferentFirstFailure(t *testing.T) {
+	first := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: errors.New("synthetic first")}
+	second := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: errors.New("synthetic second")}
+	inner, recovery := matchingLog(t, errors.Join(first, second))
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := r.Apply(ctx, in)
+			return out, firstMatch{err, second}
+		})
 	})
 }
