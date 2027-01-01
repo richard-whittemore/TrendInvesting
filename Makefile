@@ -207,14 +207,14 @@ research-test:
 # Shell and Python tests for the deploy rehearsal, the provisioner's architecture
 # rules and the server's build (no Docker needed; test-build.sh
 # cross-compiles for linux/amd64 and linux/arm64).
-.PHONY: deploy-shards-check deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7
+.PHONY: deploy-shards-check deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7 deploy-test-8 deploy-test-9
 deploy-shards-check:
 	cd scripts/ci-jobs && python3 -m unittest test_deploy_shards
 
-deploy-test: deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7
+deploy-test: deploy-test-1 deploy-test-2 deploy-test-3 deploy-test-4 deploy-test-5 deploy-test-6 deploy-test-7 deploy-test-8 deploy-test-9
 
 deploy-test-1: deploy-shards-check
-	./deploy/rehearsal/test-release.sh engine
+	./deploy/rehearsal/test-release.sh engine-snapshots
 
 deploy-test-2: deploy-shards-check
 	./deploy/rehearsal/test-release.sh maintenance
@@ -256,7 +256,13 @@ deploy-test-6: deploy-shards-check
 	./deploy/rehearsal/test-release.sh state
 
 deploy-test-7: deploy-shards-check
-	./deploy/rehearsal/test-release.sh durability
+	./deploy/rehearsal/test-release.sh durability-records
+
+deploy-test-8: deploy-shards-check
+	./deploy/rehearsal/test-release.sh engine-recovery
+
+deploy-test-9: deploy-shards-check
+	./deploy/rehearsal/test-release.sh durability-copies
 
 # Mutation testing of the order path (docs/manual/mutation-testing.md):
 # gremlins over the engine's order packages and mutmut over the adapter's

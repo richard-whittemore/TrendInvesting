@@ -18,7 +18,7 @@ import sys
 DEPLOY_BUDGET_MINUTES = 12
 
 MATRICES = {
-    "deploy": ("deploy-amd64-shard", 7),
+    "deploy": ("deploy-amd64-shard", 9),
     "engine": ("go-amd64-engine-shard", 5),
     "arm64-engine": ("go-arm64-engine-shard", 5),
 }

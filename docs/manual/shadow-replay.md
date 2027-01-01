@@ -301,7 +301,7 @@ and fails the replay if any of its lines is a verdict line by the same rule, or 
   that change any of the [manual chapters the engine tests read or
   runbooks they quote](ci.md), including this chapter. Drafts and
   docs-only runs skip the engine tests. Ready docs-only pull
-  requests still run all seven deploy shards and `deploy-amd64`.
+  requests still run all nine deploy shards and `deploy-amd64`.
 
 The report is in each run's log and its summary page, followed there by
 the check's own result (`Result of this check: PASS` or `FAIL`, with the
