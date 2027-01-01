@@ -959,6 +959,11 @@ CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutatio
 This software is under active development. It must not be used to place
 live orders until the paper-trading and limited-live readiness gates in the
 plan are explicitly satisfied. The engine and adapter refuse live trading.
+In this build the engine's service output and the operator tool's
+[inbox receipts](docs/manual/operator.md#checking-the-switch) mask IBKR
+account numbers, showing only the last two characters. The inbox files,
+private refusal notes and durable log retain full identifiers.
+
 Keep real account IDs, credentials and market data out of this repository.
 The fixtures are synthetic. The server's secret files are encrypted on disk
 and unlocked into memory after each boot (ADR 0028).

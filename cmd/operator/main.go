@@ -46,6 +46,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
 const usage = "usage: operator <kill-switch|rebalance-cleared|acknowledge|approve> [flags]; see docs/manual/operator.md"
@@ -236,7 +237,8 @@ func record(inbox string, r operator.Record, what string, out io.Writer) error {
 	if err := install(path, r.Encode(), r.At); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "recorded %s (%s) in %s; the engine delivers it before the adapter's next input and journals it in its durable log\n", r.ID, what, path)
+	receipt := fmt.Sprintf("recorded %s (%s) in %s; the engine delivers it before the adapter's next input and journals it in its durable log", r.ID, what, path)
+	_, err = fmt.Fprintln(out, shadow.Mask(receipt))
 	return err
 }
 
