@@ -43,10 +43,10 @@ def to_decimal(value, what):
     """Return value as a finite Decimal, or raise ValueError naming what.
 
     IBKR delivers account values as strings, quantities as Decimal, and prices
-    as Python floats. A float is read through repr, its shortest round-trip
-    form, so 101.25 becomes Decimal("101.25") and not the binary expansion.
-    Broker text must be an ASCII decimal with no whitespace or separators
-    (ADR 0019). Booleans, NaN and infinities are refused rather than coerced.
+    as Python floats. For exact decimal handling (ADR 0019), a float is read
+    through repr, its shortest round-trip form, so 101.25 becomes Decimal("101.25").
+    The adapter accepts only ASCII decimal text without whitespace or digit
+    separators. Booleans, NaN and infinities are refused rather than coerced.
     """
     if isinstance(value, bool) or value is None:
         raise ValueError("{} is not a number: {!r}".format(what, value))
