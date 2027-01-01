@@ -29,7 +29,7 @@ import (
 // adapters/<instance> (deploy/systemd/ti-adapter@.service for the IRAs,
 // deploy/systemd/ti-adapter-boost.service for Boost; the path
 // deploy/systemd/ti-reporter@.service passes), so a record whose folder names
-// another instance is not read.
+// another instance, or that is not under adapters/, is not read.
 func incompleteReadAlerts(path, instance string, now time.Time) (alerts []report.Alert, forget []string) {
 	unreadable := func(reason string) ([]report.Alert, []string) {
 		return []report.Alert{report.IncompleteReadUnreadableAlert(instance, reason, now)}, nil
@@ -37,6 +37,9 @@ func incompleteReadAlerts(path, instance string, now time.Time) (alerts []report
 	folder := filepath.Dir(path)
 	if owner := filepath.Base(folder); owner != instance {
 		return unreadable(fmt.Sprintf("the incomplete-read record belongs to %s, not %s", owner, instance))
+	}
+	if filepath.Base(filepath.Dir(folder)) != "adapters" {
+		return unreadable("the incomplete-read record is not in the adapter's folder adapters/" + instance)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

@@ -137,3 +137,17 @@ func TestAnOpenEpisodeOutlivesAFiringWithItsFolderMissing(t *testing.T) {
 		t.Fatalf("the same episode paged again after its folder came back: %d", n)
 	}
 }
+
+// A folder named for the instance but outside adapters/ (the engine's own
+// engines/<instance>, say) is not the adapter's folder: a missing record
+// there proves nothing, so it is said as a record that cannot be read and no
+// mark is forgotten (deploy/systemd/ti-reporter@.service passes
+// adapters/<instance>; ADR 0019, "Alerting").
+func TestAnInstanceFolderOutsideAdaptersIsNotTheAdaptersFolder(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "engines", "boost")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alerts, forget := incompleteReadAlerts(filepath.Join(folder, "pending.json.incomplete-read"), "boost", t0)
+	wantUnreadableOnly(t, alerts, forget, "boost", "is not in the adapter's folder adapters/boost")
+}
