@@ -120,7 +120,7 @@ func (p pageSpy) RoundTrip(req *http.Request) (*http.Response, error) {
 func flushBench(t *testing.T, clock bool) (b *asideBench, spy *flushSpy, record string, fire func(n int, extra ...string) (string, error), check standInCheck) {
 	t.Helper()
 	dir := t.TempDir()
-	record, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	record, state := adapterRecord(t, dir, "boost"), filepath.Join(dir, "state.json")
 	spy = &flushSpy{dir: dir}
 	spy.install(t)
 	b = closeBench(t, state, func([]byte) { spy.log("close") })

@@ -294,7 +294,7 @@ func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			logPath, record := filepath.Join(dir, "live.log"), filepath.Join(dir, "episode")
+			logPath, record := filepath.Join(dir, "live.log"), adapterRecord(t, dir, "boost")
 			writeEntriesLog(t, logPath, []journal.Entry{configurationFor(t, tc.configured)})
 			writeEpisode(t, record, t0, `"`+delivery+`"`)
 			r := &relay{sent: map[string][]string{}}

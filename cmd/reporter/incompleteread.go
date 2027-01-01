@@ -2,8 +2,10 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -15,20 +17,41 @@ import (
 // reporter owns delivery, paging under its own once-per-key de-dup and
 // keeping the paged marks in its state file (ADR 0019, "Alerting"; ADR 0025,
 // amended 2026-12-14, clarification 4). No record is no episode: the
-// episode's marks are forgotten, so the next episode is a new incident. A
-// record that is there but cannot be read is said once, never silence.
+// episode's marks are forgotten, so the next episode is a new incident.
+//
+// Fail closed: a missing record is no episode only in a folder that is there
+// and is a folder, as the dashboard reads it (adapterReading). A missing or
+// unreachable folder, or a record in another instance's folder, is a record
+// that cannot be read: it is said once, never silence, and no mark is
+// forgotten, so a fault never clears an open episode.
+//
+// instance is the account's instance name. Each adapter's record is in
+// adapters/<instance> (deploy/systemd/ti-adapter@.service, which
+// deploy/systemd/ti-reporter@.service passes), so a record whose folder names
+// another instance is not read.
 func incompleteReadAlerts(path, instance string, now time.Time) (alerts []report.Alert, forget []string) {
+	unreadable := func(reason string) ([]report.Alert, []string) {
+		return []report.Alert{report.IncompleteReadUnreadableAlert(instance, reason, now)}, nil
+	}
+	folder := filepath.Dir(path)
+	if owner := filepath.Base(folder); owner != instance {
+		return unreadable(fmt.Sprintf("the incomplete-read record belongs to %s, not %s", owner, instance))
+	}
 	raw, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, []string{report.IncompleteReadKeyPrefix(instance), report.IncompleteReadUnreadableKeyPrefix(instance)}
-	}
-	if err == nil {
-		alerts, err = report.IncompleteReadAlerts(instance, raw, now)
-		if err == nil {
-			return alerts, []string{report.IncompleteReadUnreadableKeyPrefix(instance)}
+	if err != nil {
+		if info, statErr := os.Stat(folder); statErr != nil {
+			return unreadable("the adapter's folder cannot be read: " + withoutPath(statErr).Error())
+		} else if !info.IsDir() {
+			return unreadable("the adapter's folder cannot be read: not a directory")
 		}
-	} else {
-		err = withoutPath(err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, []string{report.IncompleteReadKeyPrefix(instance), report.IncompleteReadUnreadableKeyPrefix(instance)}
+		}
+		return unreadable(withoutPath(err).Error())
 	}
-	return []report.Alert{report.IncompleteReadUnreadableAlert(instance, err.Error(), now)}, nil
+	alerts, err = report.IncompleteReadAlerts(instance, raw, now)
+	if err != nil {
+		return unreadable(err.Error())
+	}
+	return alerts, []string{report.IncompleteReadUnreadableKeyPrefix(instance)}
 }
