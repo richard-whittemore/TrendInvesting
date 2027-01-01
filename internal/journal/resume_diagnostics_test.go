@@ -1052,6 +1052,39 @@ func TestResumeRefusesAProcessingFailureWhoseCauseChangedInPlace(t *testing.T) {
 	})
 }
 
+// shiftingCause is a processing-failure cause whose message, once
+// shifting, is different at every call.
+type shiftingCause struct {
+	shifting bool
+	calls    int
+}
+
+func (e *shiftingCause) Error() string {
+	if !e.shifting {
+		return "synthetic failure"
+	}
+	e.calls++
+	return fmt.Sprintf("synthetic failure %d", e.calls)
+}
+
+// A wrapper that cached its text can carry the same failure twice while
+// the cause reads differently at each call, so neither the staging walk
+// nor the outer walk proves the failure's text. Two unproven texts are
+// not a match: resume stops before the group is written, flushed or
+// committed (ADR 0030 §3).
+func TestResumeRefusesAProcessingFailureWhoseTextIsUnproven(t *testing.T) {
+	cause := &shiftingCause{}
+	failed := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: cause}
+	cached := fmt.Errorf("%w / %w", failed, failed)
+	inner, recovery := matchingLog(t, cached)
+	cause.shifting = true
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			return r.Apply(ctx, in)
+		})
+	})
+}
+
 // firstMatch keeps the wrapped error's text and tree but makes its own As
 // select match, so errors.As finds match first.
 type firstMatch struct {

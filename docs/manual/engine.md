@@ -1775,7 +1775,11 @@ processing failures the inner error did, in the same order and with the
 same fields (input, type, refused or counted, and cause) and the same
 text for each failure and its cause as when they were inspected, so it
 neither hides, replaces, reorders, repeats, changes nor adds one, even
-through a cause whose message changes in place. It stops when the outer handler refuses an input the inner
+through a cause whose message changes in place. It stops, too, when
+either inspection could not read one text for a failure that has a
+cause, as when the error carries the same failure twice and its cause
+reads differently each time: two texts that were never read consistently
+prove nothing, so they never match. It stops when the outer handler refuses an input the inner
 Apply accepted. It stops when the outer error's text is not the refusal
 as inspected, either alone or after a wrapper's `: ` prefix, or when it
 holds fmt's `(PANIC=` diagnostic, as happens when a wrapper such as the

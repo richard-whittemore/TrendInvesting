@@ -596,6 +596,18 @@ type failureText struct {
 	ok             bool
 }
 
+// unprovenText reports whether a failure with a cause has texts its walk
+// did not format once consistently: such a text proves nothing, so two of
+// them never match (ADR 0030 §3).
+func unprovenText(failures []*event.ProcessingFailedError, texts []failureText) bool {
+	for i, f := range failures {
+		if f != nil && f.Err != nil && (i >= len(texts) || !texts[i].ok) {
+			return true
+		}
+	}
+	return false
+}
+
 // failureTexts reads each failure's texts from walk, so no method of the
 // handler's error is called (ADR 0027 §6, ADR 0030 §3).
 func failureTexts(failures []*event.ProcessingFailedError, walk *errorWalk) []failureText {
