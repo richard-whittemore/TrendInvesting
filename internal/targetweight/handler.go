@@ -237,9 +237,10 @@ import (
 //     of a released order it never sent because its session was over, or
 //     the owner's retirement of one the adapter can never send (the owner's
 //     decision of 2026-10-22; ADR 0026, point 2, "Boost", amended
-//     2026-10-22). The order must be one the run released, as released,
-//     that no venue has reported on; it ends with nothing filled, in every
-//     strategy. In Boost one awaiting the venue's word leaves those orders,
+//     2026-10-22, clarified 2026-12-16 for refused reports in 1.42.0).
+//     The order must be one the run released, as released, that no venue
+//     has reported on. It ends with nothing filled in every strategy.
+//     In Boost one awaiting the venue's word leaves those orders,
 //     and any other, the sale back to 98% included, is retired by its own
 //     rule; a retired sell is no longer counted as being sold, the watched
 //     order so retired is re-planned at the next decided session as
@@ -380,14 +381,15 @@ import (
 //     2026-10-17, "Buy scaling always fits the budget"); where float error
 //     leaves it over, 1.41.0 takes a share at a time from its last buy, and
 //     1.40.0 planned it as it stood. Fractional baskets are fitted as before.
-//   - 1.42.0 refuses the retirement as never sent of an order that a venue's
-//     fill or status report it refused names, or of every order released
-//     before one that names none of the run's: the order may have reached
-//     IBKR (ADR 0026, point 2, "Boost", amended 2026-10-22; fail closed,
-//     AGENTS.md). 1.41.0 read the retirement and could plan the order again,
-//     so a journal holding both decides differently under it, as does a Boost
-//     journal holding such a report alone, whose next decision lists its
-//     order among the named ones.
+//   - 1.42.0 blocks retirement as never sent when a refused fill or status
+//     report carries the order's client order ID, even for another account.
+//     A missing, unreadable or unmatched ID blocks retirement of every order
+//     the run released before the report. Each may have reached IBKR
+//     (ADR 0026, point 2, "Boost", amended 2026-10-22, clarified 2026-12-16;
+//     fail closed, AGENTS.md). 1.41.0 read the retirement and could plan
+//     the order again, so a journal holding both decides differently under
+//     it, as does a Boost journal holding such a report alone, whose next
+//     decision lists the orders it named.
 //   - 1.43.0 records each fill, lifecycle report, retirement or clearance it
 //     refuses (strategy.input.refused version 1, with the reason), where
 //     1.42.0 left the refused input alone in the journal, so a journal
@@ -959,15 +961,16 @@ func (h *Handler) applyRecovery(in event.Envelope) error {
 	}
 	h.cleared = append(h.cleared, clearedIDs(p.Boost.ClearedOrders)...)
 	h.retired = append(h.retired, p.Boost.RetiredOrders...)
-	// The run's own live sale is named when a venue had named it, so its
-	// retirement is refused as in the full run (ADR 0026, point 2, "Boost",
-	// and point 5, amended 2026-10-22).
+	// If a venue named the run's own live sale, even in a refused report,
+	// its retirement stays blocked (ADR 0026, point 2, "Boost", amended
+	// 2026-10-22, clarified 2026-12-16; point 5, amended 2026-10-22).
 	if r := p.Boost.RestoredSale; r != nil && r.Order != nil && r.Order.Named {
 		h.name(r.Order.ClientOrderID)
 	}
-	// An order a venue named before the decision reached IBKR, so the
-	// restarted run refuses its retirement as the full run does (ADR 0026,
-	// point 2, "Boost", and point 5, amended 2026-10-22).
+	// An order named before the decision, even by a refused report, may
+	// have reached IBKR. The restarted run refuses its retirement as the
+	// full run does (ADR 0026, point 2, "Boost", amended 2026-10-22,
+	// clarified 2026-12-16; point 5, amended 2026-10-22).
 	for _, id := range p.Boost.NamedOrders {
 		h.name(id)
 	}
@@ -2096,17 +2099,19 @@ func (h *Handler) applyClearance(in event.Envelope) error {
 // (execution.order.retired): its session ended before the adapter could
 // send it, or the owner retired an order the adapter can never send (the
 // owner's decision of 2026-10-22; ADR 0026, point 2, "Boost", amended
-// 2026-10-22). No venue received it, so none will ever rule on it, and it
-// ends with nothing filled, so the gate no longer counts a retired sell as
-// being sold (ADR 0019, amended 2026-10-15, "net of every working sell").
+// 2026-10-22, clarified 2026-12-16). No venue received it, so none will
+// ever rule on it. It ends with nothing filled, so the gate no longer
+// counts a retired sell as being sold (ADR 0019, amended 2026-10-15,
+// "net of every working sell").
 // It must name an order of this account that this run released, as
 // released (event's Describes), neither cleared nor retired before. An
 // order among those awaiting the venue's word leaves them by that count's
 // rule (BoostVerdicts.Retire), counted neither accepted nor rejected; any
 // other, the sale back to 98% and any order released outside a decided
-// session among them, by its own. No venue may have named either or reported
-// an execution of it, in a record this run read or refused (refusedReport). A retired sale back to 98% spent no attempt, so it is
-// attempted again under its own rule at the next opportunity
+// session among them, by its own. A venue listing, fill or status report
+// naming either order blocks retirement, even when the run refused the
+// fill or status report (refusedReport). A retired sale back to 98% spent
+// no attempt, so it is retried under its own rule at the next opportunity
 // (risklimit.Gate.RetireSale). The watched order so retired ends as
 // canceled at its retirement, so the session's close re-plans it as
 // unfilled (settleWatch), as an order that expired unfilled is. Anything
@@ -2180,15 +2185,18 @@ func (h *Handler) isRetired(id string) bool {
 }
 
 // refusedReport returns err, the refusal of the venue's report in, or nil
-// when it was read. A refused report changes nothing this run holds but one
-// thing: each released order it may be about (event.VenueReportNames) is
-// named, since it may have reached IBKR, so its retirement as never sent is
-// refused and a decision records it named (BoostFigures.NamedOrders, ADR
-// 0026, point 5; point 2, "Boost", amended 2026-10-22; fail closed,
-// AGENTS.md). The log commits a refused input like any other and a resume
-// applies it again (ADR 0027, section 6), so a resumed run names the same
-// orders. A dry-run's orders reach no venue and its retirements are all
-// refused, so it names none.
+// when it was read. A refused report names the released order whose client
+// order ID it carries, even for another account, and changes nothing else.
+// If the ID is missing, unreadable or unmatched, the report names every
+// order the run released before it (event.VenueReportNames).
+// Each named order may have reached IBKR, so the run refuses its retirement
+// as never sent and records it as named in the decision
+// (BoostFigures.NamedOrders, ADR 0026, point 5; point 2, "Boost",
+// amended 2026-10-22, clarified 2026-12-16; fail closed, AGENTS.md).
+// The log commits a refused input like any other and a resume applies it
+// again (ADR 0027, section 6), so a resumed run names the same orders.
+// A dry-run's orders reach no venue and its retirements are all refused,
+// so it names none.
 func (h *Handler) refusedReport(in event.Envelope, err error) error {
 	if err == nil || h.cfg.Mode == event.TradingModeDryRun {
 		return err

@@ -219,11 +219,12 @@ func (v *BoostVerdicts) Holds(id string) bool {
 // inputID): its session ended before the adapter could send it, or the owner
 // retired one the adapter can never send, so no venue will ever rule on it,
 // and it is counted neither accepted nor rejected (ADR 0026, point 2,
-// "Boost", amended 2026-10-22). It applies only to an order the count holds
-// (Holds), which must never have been named by the venue, else it is
-// refused and nothing changes (fail closed): an order the venue has named,
-// even only as submitted, was sent. An order the count does not hold, the
-// sale back to 98% among them, is retired by the caller's own rule.
+// "Boost", amended 2026-10-22, clarified 2026-12-16). Retire requires an
+// order the count holds (Holds) with no venue order ID, else it refuses
+// retirement and changes nothing (fail closed). Even a submission with a
+// venue order ID shows the order was sent. The caller must first rule out
+// orders named by a refused report (RetirementVerdict). The caller retires
+// orders outside the count, including the sale back to 98%, by its own rule.
 func (v *BoostVerdicts) Retire(inputID, id string) error {
 	i, err := v.retirable(inputID, id)
 	if err != nil {
@@ -270,19 +271,20 @@ func has(set func(string) bool, id string) bool { return set != nil && set(id) }
 
 // RetirementVerdict is the one rule by which Boost applies retirement p of
 // an order the adapter never sent, journalled as input inputID (the owner's
-// decision of 2026-10-22; ADR 0026, point 2, "Boost", amended 2026-10-22):
-// the engine (applyRetired), the reporter and the restart reading each call
-// it, so none re-implements it (AGENTS.md). It must be for the run's
-// account, in a run that sends orders (a dry-run, or an order a dry-run
-// released, has nothing to retire), of an order released as p describes it
-// (event's Describes), neither cleared nor retired before. An order the
-// Boost count holds as awaiting the venue's word must pass that count's
-// rule (BoostVerdicts.Retire) and is reported held, for the caller to take
-// off the count. No order, held or not, the sale back to 98% among them, may
-// have been named by a venue, a record the engine refused included: it says
-// the order may have reached IBKR. Anything else is refused, so a retirement never
-// ends an order that may be working (fail closed, AGENTS.md). It is pure:
-// it changes nothing.
+// decision of 2026-10-22; ADR 0026, point 2, "Boost", amended 2026-10-22,
+// clarified 2026-12-16). The engine (applyRetired), the reporter and the
+// restart reading each call it, so none re-implements it (AGENTS.md).
+// It must be for the run's account, in a run that sends orders (a dry-run,
+// or an order a dry-run released, has nothing to retire), of an order
+// released as p describes it (event's Describes), neither cleared nor
+// retired before. An order the Boost count holds as awaiting the venue's
+// word must pass that count's rule (BoostVerdicts.Retire) and is reported
+// held for the caller to take off the count. A venue record naming the
+// order blocks retirement whether the count holds it or not, including
+// for the sale back to 98%. Even a refused report may mean the order
+// reached IBKR (RetirementState.Named). If any check fails,
+// the rule refuses retirement so it never ends an order that may be working
+// (fail closed, AGENTS.md). The rule is pure and changes nothing.
 func RetirementVerdict(s RetirementState, inputID string, p event.OrderRetiredPayload) (held bool, err error) {
 	id := p.ClientOrderID
 	dryRun := fmt.Errorf("targetweight: retirement %s names order %s in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on", inputID, id)

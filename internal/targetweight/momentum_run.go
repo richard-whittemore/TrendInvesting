@@ -1369,10 +1369,13 @@ func (r *momentumRun) forAccount(in event.Envelope, account string) error {
 	return nil
 }
 
-// refusedReport reads the venue's report in by read. When the run refuses it,
-// each order it may be about may have reached IBKR, so its retirement as
-// never sent is refused (event.OrderReports' Refused; ADR 0026, point 2,
-// "Boost", amended 2026-10-22, read alike here; fail closed, AGENTS.md).
+// refusedReport reads the venue's report in by read. A refused report
+// blocks retirement as never sent for the order whose client order ID it
+// carries, even for another account. A missing, unreadable or unmatched ID
+// blocks retirement for every order the run released before the report.
+// Each may have reached IBKR (event.OrderReports' Refused; ADR 0026,
+// point 2, "Boost", amended 2026-10-22, clarified 2026-12-16, read alike
+// here; fail closed, AGENTS.md).
 func (r *momentumRun) refusedReport(in event.Envelope, read func(event.Envelope) ([]event.Envelope, error)) ([]event.Envelope, error) {
 	out, err := read(in)
 	if err != nil {
@@ -1414,12 +1417,12 @@ func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error
 // (execution.order.retired): its session ended before the adapter could
 // send it, or the owner retired an order the adapter can never send (the
 // owner's decision of 2026-10-22; ADR 0026, point 2, "Boost", amended
-// 2026-10-22, read alike here). By the shared report rule
-// (event.OrderReports' Retire) it must name an order this run released, as
-// released, that no venue has reported on, in a report this run read or
-// refused (refusedReport), or listed in a broker snapshot it accepted
-// (applyBrokerSnapshot), and that is not terminal; it then
-// ends the order with nothing filled, as a venue's cancellation of an
+// 2026-10-22, clarified 2026-12-16, read alike here). By the shared report
+// rule (event.OrderReports' Retire) it must describe a nonterminal order
+// as this run released it. A venue report naming the order, even one the
+// run refused (refusedReport), or a listing in an accepted broker snapshot
+// (applyBrokerSnapshot) blocks retirement. Otherwise retirement ends the
+// order with nothing filled, as a venue's cancellation of an
 // unfilled order would: the gate no longer counts a sell as pending, a buy
 // commits nothing more, a retired sell means the rebalance's buy phase is
 // never started, and once the rebalance's orders are all terminal the next
