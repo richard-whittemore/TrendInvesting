@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
@@ -70,6 +71,59 @@ func TestGateBookSnapshot(t *testing.T) {
 		second, _ := g.BookSnapshot()
 		if !reflect.DeepEqual(first, second) || !reflect.DeepEqual(standing, g.StandingSnapshot()) {
 			t.Fatal("reading the book changed the gate")
+		}
+	})
+}
+
+// The gate's account observation is the latest snapshot ObserveAccount
+// recorded, the one PendingSells nets for, read back detached so a state
+// writer can compare it with the stated snapshot without changing it
+// (ADR 0030 §2, the gate basis; ADR 0026 D7-F).
+func TestGateAccountObservation(t *testing.T) {
+	positions := event.AccountPositionsSnapshotPayload{AccountID: "joint", AsOf: at, Currency: "USD", NetLiquidation: 10000,
+		Positions: []event.AccountPosition{{InstrumentID: "SPY", Quantity: 147}}}
+	t.Run("none", func(t *testing.T) {
+		if asOf, held, ok := gate(t, limits(), "paper").AccountObservation(); ok || !asOf.IsZero() || held != nil {
+			t.Fatalf("fresh gate states an observation: %v %v", asOf, held)
+		}
+	})
+	t.Run("observed", func(t *testing.T) {
+		g := gate(t, limits(), "paper")
+		if err := g.ObserveAccount(positions); err != nil {
+			t.Fatal(err)
+		}
+		asOf, held, ok := g.AccountObservation()
+		if !ok || !asOf.Equal(at) || !reflect.DeepEqual(held, map[string]int64{"SPY": 147}) {
+			t.Fatalf("observation = %v %v %v", asOf, held, ok)
+		}
+	})
+	t.Run("latest", func(t *testing.T) {
+		g := gate(t, limits(), "paper")
+		later := positions
+		later.AsOf = at.Add(time.Hour)
+		later.Positions = []event.AccountPosition{{InstrumentID: "SPY", Quantity: 120}}
+		for _, p := range []event.AccountPositionsSnapshotPayload{positions, later} {
+			if err := g.ObserveAccount(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if asOf, held, ok := g.AccountObservation(); !ok || !asOf.Equal(later.AsOf) || held["SPY"] != 120 {
+			t.Fatalf("observation = %v %v %v", asOf, held, ok)
+		}
+	})
+	t.Run("detached", func(t *testing.T) {
+		g := gate(t, limits(), "paper")
+		if err := g.ObserveAccount(positions); err != nil {
+			t.Fatal(err)
+		}
+		_, held, _ := g.AccountObservation()
+		held["SPY"] = 1
+		held["NEW"] = 2
+		if _, again, _ := g.AccountObservation(); !reflect.DeepEqual(again, map[string]int64{"SPY": 147}) {
+			t.Fatalf("a caller changed the gate's observation: %v", again)
+		}
+		if g.PendingSells("SPY") != 0 {
+			t.Fatal("reading the observation changed the pending rule")
 		}
 	})
 }

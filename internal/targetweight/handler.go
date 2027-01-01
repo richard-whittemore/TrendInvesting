@@ -1338,19 +1338,31 @@ func (h *Handler) checkBook(in event.Envelope, book reconcile.Book, at time.Time
 }
 
 func (h *Handler) applyMark(in event.Envelope) error {
-	p, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
+	p, err := markRefusal(in, h.cfg.Boost.InstrumentID, h.mark)
 	if err != nil {
 		return err
-	}
-	if p.InstrumentID != h.cfg.Boost.InstrumentID {
-		return fmt.Errorf("targetweight: mark for %s; this account trades %s only", p.InstrumentID, h.cfg.Boost.InstrumentID)
-	}
-	if h.mark != nil && !p.AsOf.After(h.mark.AsOf) {
-		return fmt.Errorf("targetweight: mark as of %s does not follow the last, %s", p.AsOf, h.mark.AsOf)
 	}
 	h.mark = &p
 	h.markAt = in.SchemaVersion
 	return nil
+}
+
+// markRefusal decodes mark input in and returns the refusal, if any, that
+// it earns against the account's instrument and the last accepted mark
+// (nil before one). It reads nothing else, so the Boost state writer can
+// re-derive the outcome from stated evidence alone (ADR 0015, ADR 0030 §1).
+func markRefusal(in event.Envelope, instrument string, last *event.MarkRecordedPayload) (event.MarkRecordedPayload, error) {
+	p, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
+	if err != nil {
+		return p, err
+	}
+	if p.InstrumentID != instrument {
+		return p, fmt.Errorf("targetweight: mark for %s; this account trades %s only", p.InstrumentID, instrument)
+	}
+	if last != nil && !p.AsOf.After(last.AsOf) {
+		return p, fmt.Errorf("targetweight: mark as of %s does not follow the last, %s", p.AsOf, last.AsOf)
+	}
+	return p, nil
 }
 
 // bandMark is the price the gate's price band compares a checked order's
