@@ -665,11 +665,15 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person." >&2
       exit "$b4_status"
     }
-    for b4_name in b4_status b4_stop_exit b4_reset_exit b4_state b4_read_exit; do
-      if declare -p "$b4_name" >/dev/null 2>&1; then
-        { echo "STOP: a shell variable named b4_ is already set here. Run this block in a fresh login shell." >&2 || true; }
+    check_b4_name() {
+      if declare -p "$1" >/dev/null 2>&1; then
+        { echo "STOP: a shell variable named $1 is already declared. Keep every file and ask a person. If cleared to retry, open a fresh Bash login and restore next from TI_RUN in run.env and settled from the session checked in step 9 before rerunning only step 10." >&2 || true; }
         exit 1
       fi
+    }
+    check_b4_name b4_name
+    for b4_name in b4_status b4_stop_exit b4_reset_exit b4_state b4_read_exit; do
+      check_b4_name "$b4_name"
     done
     b4_status= b4_stop_exit= b4_reset_exit= b4_state= b4_read_exit=
     trap '' PIPE

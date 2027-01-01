@@ -701,7 +701,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
 `docs/architecture.md` draws the boundaries, `docs/adr/` records architecture
 decisions, `docs/live-trading/plan.md` is the owner's plan and its gates, and
 `docs/runbooks/` are the step-by-step procedures (for example the first
-dry-run day, first paper order, [a restart mid-rebalance](docs/runbooks/missed-rebalance.md#a-restart-mid-rebalance),
+dry-run day, [first paper order](docs/runbooks/first-paper-order.md),
+[a restart mid-rebalance](docs/runbooks/missed-rebalance.md#a-restart-mid-rebalance),
 Gateway login and halted account).
 
 ## What runs on the server

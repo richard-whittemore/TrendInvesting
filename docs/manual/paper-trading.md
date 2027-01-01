@@ -303,6 +303,14 @@ approvals survive the switch. It supplies the fake Gateway's book for
 approval and checks that missing Flex proof blocks adapter startup. With
 proof through the morning's New York midnight, the first reconciliation
 must match and the engine must receive every warm-up session in order.
+
+Before starting the adapter, B4 step 10 refuses if Bash already declares
+the loop variable `b4_name` or any of the five variables used to report a
+failure. Keep every file and ask a person. If cleared to retry, use a
+fresh Bash login. Restore `next` from the existing run's `TI_RUN` in
+`run.env` and `settled` from the date in the `boost-YYYY-MM-DD.jsonl`
+filename checked in step 9. Repeat only step 10.
+
 If the switch's adapter start fails, a readiness check fails or you press
 Ctrl-C while it waits, the B4 block runs `stop` and `reset-failed` on the
 adapter once each and prints their exit codes and the adapter's state. It

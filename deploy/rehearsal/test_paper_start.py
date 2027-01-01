@@ -565,31 +565,29 @@ class AdapterBlockTest(PastedBlocks):
                 self.assertEqual(self.state(), "inactive")
                 self.assertEqual((self.root / "err.txt").read_text().splitlines()[-1], trap_line(130))
 
-    def test_inherited_readonly_handler_variable_refuses_before_start(self):
-        # The block runs in the operator's shell: a read-only name the handler assigns would abort
-        # the cleanup, so the block must refuse before start instead.
-        self.paper()
-        for name in ("b4_status", "b4_stop_exit", "b4_reset_exit", "b4_state", "b4_read_exit"):
-            with self.subTest(name=name):
-                self.fresh(journal=self.READY)
-                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
-                                    prefix=f"readonly {name}=333\n")
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(self.calls(), "")
-                self.assertEqual(self.state(), "inactive")
-
     def test_any_inherited_handler_name_refuses_before_start(self):
-        # An inherited integer attribute (or a plain value) on a handler name could corrupt the
-        # report or the status: any prior declaration refuses the block before start.
+        # B4 step 10 must check the loop variable before assigning it. Its attributes can
+        # rewrite the handler names before declare -p sees them.
         self.paper()
-        for declaration in ("declare -i b4_state", "b4_status=7", "declare -i b4_status=0"):
+        handlers = ("b4_status", "b4_stop_exit", "b4_reset_exit", "b4_state", "b4_read_exit")
+        declarations = ["declare -i b4_status=0",
+                        "declare -i b4_name; " + " ".join(f"{name}=7" for name in handlers),
+                        "if (( BASH_VERSINFO[0] >= 4 )); then declare -u b4_name; fi; declare -i b4_status"]
+        for name in (*handlers, "b4_name"):
+            declarations.extend((f"declare -i {name}", f"{name}=7", f"readonly {name}=333"))
+        for declaration in declarations:
             with self.subTest(declaration=declaration):
                 self.fresh(journal=self.READY)
                 result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
                                     prefix=declaration + "\n")
-                self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls(), "")
+                self.assertEqual(self.state(), "inactive")
+                self.assertNotEqual(result.returncode, 0)
                 self.assertIn("STOP: a shell variable named b4_", result.stderr)
+                self.assertIn("ask a person", result.stderr)
+                self.assertIn("restore next from TI_RUN", result.stderr)
+                self.assertIn("settled from the session checked in step 9", result.stderr)
+                self.assertIn("rerunning only step 10", result.stderr)
 
     def test_inherited_nocasematch_does_not_accept_a_state_in_another_case(self):
         self.paper()
