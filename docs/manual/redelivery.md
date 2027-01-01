@@ -340,15 +340,22 @@ Re-delivery closes that gap:
   drops anything. Cleanup judges every entry it would drop first. If
   `PENDING_FILE.run-ended` names any of them with other content, or holds
   an ID the engine would read changed, cleanup stops for a person and
-  drops none of them, not even the ones that match. So does a
-  `PENDING_FILE.run-ended` that is malformed or cannot be read. The stop's
-  last line is cleanup's own ("Outbox cleanup stopped: ..."). A match does not let
-  an entry skip the commit check: cleanup still compares it with every
-  commit under its ID in this run's verified log. The comparisons do not
-  cover strikes of an earlier run's entire stream batch, retirement
-  removal during an exchange, or staged-delivery discards. The separate
-  settlement check before pending replay uses the ID alone. On a later
-  turn cleanup leaves the pending ID to that check.
+  drops none of them, not even the ones that match. If all pass, cleanup
+  still compares each entry with every commit under its ID in this run's
+  verified log. The comparisons do not cover strikes of an earlier run's
+  entire stream batch, retirement removal during an exchange, or staged-delivery
+  discards. The separate settlement check before pending replay uses the ID
+  alone. On a later turn cleanup leaves the pending ID to that check.
+
+  If cleanup itself finds `PENDING_FILE.run-ended` malformed or unreadable,
+  it also stops without dropping anything. These cleanup stops all end
+  with a line beginning "Outbox cleanup stopped".
+  The startup guard normally reads `.run-ended` first. A malformed record
+  stops startup with a list of files to leave untouched. A permission error
+  can stop startup without a warning to check IBKR. If an input was pending,
+  check IBKR's open orders, executions and order history before restarting,
+  even if the warning is absent.
+
 - **A pending file stops startup cleanup.** Before releasing held order
   reports or connecting to IBKR, the adapter looks for queued
   [margin readings and extra full snapshot inputs](ibkr-adapter.md#the-margin-reading-during-the-day).

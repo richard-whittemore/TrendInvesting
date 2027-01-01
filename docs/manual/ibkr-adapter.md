@@ -1410,13 +1410,15 @@ decide the sale during the session. The engine still makes the decision.
 - **Never late.** Before dropping unsent inputs on the next turn or start,
   the adapter checks the queued reconciliation and snapshot together with
   any queued margin readings [as described above](#the-margin-reading-during-the-day).
-  At startup, any pending input file stops this cleanup. On a later turn
-  cleanup leaves out the input awaiting its reply, whose ID replay checks
-  on its own, and judges every other queued entry. A disagreement between
-  one of those and `.run-ended` or even one committed input under the same
-  ID, an unsafe ID in `.run-ended`, an unreadable `.run-ended` or log, or a
-  broken record hash chain stops the adapter with every one of those
-  entries intact. If only the awaiting input's ID disagrees with
+  At startup, any pending input file stops this cleanup. On later turns,
+  cleanup leaves the pending ID for replay.
+  It checks every other queued margin reading and
+  extra snapshot input. If any of those entries disagrees with `.run-ended`
+  or even one committed input under the same ID, cleanup drops none of them
+  and the adapter stops. A malformed or unreadable `.run-ended` also stops
+  cleanup, as does an unsafe ID in that file, an unreadable log or a broken
+  record hash chain.
+  If only the awaiting input's ID disagrees with
   `.run-ended`, cleanup can drop the others first; replay then stops
   before that input is asked for again, and it stays queued.
   Only the extra snapshot's own two inputs qualify. The check of saved
