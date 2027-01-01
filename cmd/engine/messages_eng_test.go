@@ -14,8 +14,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
-// A frame refused while a decision ran can indicate a stopping refusal
-// (docs/manual/restart.md, "The stop sentence").
+// A refusal while an abandoned decision still runs forbids a resume and
+// directs the operator to the stop sentence first, never to a fresh run
+// first (docs/manual/restart.md, "The stop sentence" and ADR 0027).
 func TestRefusedDuringDecisionDirectsOperatorToStopSentenceFirst(t *testing.T) {
 	requireBriefText(t, errRefusedDuringDecision,
 		"follow the stop sentence (docs/manual/restart.md) first",
@@ -25,9 +26,10 @@ func TestRefusedDuringDecisionDirectsOperatorToStopSentenceFirst(t *testing.T) {
 	}
 }
 
-// A refusal just after an abandoned decision passed its deadline is replaced
-// by the deadline cause, so that cause carries the same direction
-// (docs/manual/restart.md, "The stop sentence"; ADR 0027).
+// A refusal arriving after the abandoned decision has poisoned the guard
+// takes the deadline cause. That cause must direct the operator to the stop
+// sentence first and forbid a resume (docs/manual/restart.md, "The stop
+// sentence" and ADR 0027).
 func TestDeadlinePassedCauseDirectsOperatorToStopSentenceFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -42,11 +44,17 @@ func TestDeadlinePassedCauseDirectsOperatorToStopSentenceFirst(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("deadline cause does not wrap the context's error: %v", err)
 	}
-	requireBriefText(t, err,
-		"this decision's deadline passed while it was still running",
-		"follow the stop sentence (docs/manual/restart.md) first",
-		"never resume this run",
-		"no further decisions will be made")
+	guard.beforeRefusal(errors.New(duplicateFrameReason))
+	for _, cause := range []error{err, guard.failure()} {
+		requireBriefText(t, cause,
+			"this decision's deadline passed while it was still running",
+			"follow the stop sentence (docs/manual/restart.md) first",
+			"never resume this run",
+			"no further decisions will be made")
+		if cause != nil && strings.Contains(cause.Error(), "start a fresh run") {
+			t.Errorf("deadline cause directs the operator to start a fresh run: %v", cause)
+		}
+	}
 }
 
 // Only a crash permits a resume, even when another error preceded the
