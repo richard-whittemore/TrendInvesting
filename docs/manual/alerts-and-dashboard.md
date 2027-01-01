@@ -55,7 +55,10 @@ outside restart windows; adapter 1100/2110 evidence must first persist for
 three continuous hours without restoration. Reset waits are noticed immediately. Near a session,
 operational incidents page after that existing grace. A duration such as `30m`
 keeps the delay behaviour outside session-near: its clock starts at first
-observation, before grace. `0` keeps immediate delivery after detection grace,
+observation, before grace. If the reporter cannot save when it first saw a
+failed unit, it skips the configured delay and pages Pushover at once unless
+a quiet window or maintenance hold applies.
+`0` keeps immediate delivery after detection grace,
 subject to scheduled windows. Recovery before eligibility sends no Pushover
 message. An incident is open while the reporter still observes its cause;
 manually closing a GitHub issue is not proof of recovery.

@@ -828,6 +828,9 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		if observed := channelKey("observed", key); !policy.bypass && u.sent[observed].IsZero() {
 			u.sent[observed] = readAt
 		}
+		// The hook may already have set the observation, but route starts
+		// the escalation clock for both the hook and the periodic check.
+		newEscalation := u.sent[channelKey("escalation", key)].IsZero()
 		// A quiet window's cancellation requests are saved before they are
 		// tried, so a reporter stopped during one leaves it for the next
 		// firing; a request whose save failed is left for a later firing,
@@ -840,6 +843,14 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		}
 		if saveErr := u.record(); saveErr != nil {
 			policyErr = errors.Join(policyErr, saveErr)
+			// A lost start would restart the delay on every firing. Waive
+			// it only for this page's recheck, keeping quiet windows and
+			// session routing (alerts-and-dashboard.md, "Paging invariant").
+			if newEscalation && policy.after > 0 {
+				immediate := *policy
+				immediate.after = 0
+				policy = &immediate
+			}
 		} else {
 			_, cancelErr := retryReceiptCancellations(all, key, u.seen, deliverAt, false)
 			policyErr = errors.Join(policyErr, cancelErr)
