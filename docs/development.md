@@ -765,6 +765,34 @@ with five `cmd/engine` shards, the race detector and a 20-minute timeout per
 package. Override `ENGINE_TEST_SHARDS` on make's command line to change the
 count locally. Local and amd64 tests pass `-covermode=atomic`.
 
+Pass `go test` flags after the runner's `--` separator. Before starting
+even `go list`, the runner checks both single- and double-dash spellings,
+including the `test.` aliases that Go supports. It rejects the following.
+
+- A package argument (the runner chooses the packages), a malformed flag
+  such as `-` or `---x`, or a flag missing a required value.
+- `-args`, a second `--` or any flag outside the known `go test` build and
+  test flags. These can send the runner's package arguments to the test
+  binary. This includes package-specific flags and `-test.paniconexit0`.
+- `-exec` and `-toolexec`, which can bypass test execution.
+- `-c` unless explicitly set to false. Enabling it compiles the tests
+  without running them.
+- Explicit boolean values outside Go's `strconv.ParseBool` spellings
+  (`1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`).
+- `-run` and `-list`, which replace the shard's selection, and any `-count`
+  that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
+  and digit separators are allowed. Surrounding whitespace is refused.
+
+On the command line, a flag that requires a value and has no `=` takes the
+next argument even if it looks like a flag. Callers can choose a `-skip`
+pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
+listing drops every spelling of `-json` and `-v`. The shards keep them.
+
+The runner applies the same checks to each whitespace-separated flag in
+the environment's `GOFLAGS`. Each flag must include any required value
+with `=`, as in `-p=2`. The runner also rejects `-json` and `-v` there, even
+when set to false, because the listing inherits the environment.
+
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
 (supervisor decision 2026-12-31 12:35Z). If the tests pass but take more
 than 12 minutes, GitHub Actions shows a warning annotation on the run page
