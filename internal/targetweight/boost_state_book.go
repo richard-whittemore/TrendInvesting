@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,14 @@ type boostBasis struct {
 	in   event.Envelope
 	p    event.AccountCashSnapshotPayload
 	cash bool // version 4: the input states total cash
+}
+
+// boostReading keeps the stated currency even when decoding missing or
+// null cash clears it (ADR 0019, "An unavailable balance is not zero").
+type boostReading struct {
+	read     bool
+	cash     float64
+	currency string
 }
 
 // boostBook is the book writer's run-local memory (ADR 0030 §2). It is
@@ -40,17 +49,15 @@ type boostBook struct {
 	basis *boostBasis
 	// reading is the paired reconciliation's total cash, when the basis's
 	// pair is complete, and readings each reconciliation's by input ID.
-	reading  *float64
-	readings map[string]float64
+	reading  *boostReading
+	readings map[string]boostReading
 	// startingBook is whether the opening was an accepted owner's book.
 	startingBook bool
-	// cash reads a reconciliation's total cash. It is nil in this build:
-	// the comparison cash policy is not built yet (ADR 0030 §2, the daily basis).
-	cash func(event.Envelope) (float64, error)
+	cash         func(event.Envelope, event.ReconciliationPayload) (boostReading, error)
 }
 
 func newBoostBook(h *Handler) *boostBook {
-	return &boostBook{h: h, seen: map[string]string{}, readings: map[string]float64{}}
+	return &boostBook{h: h, seen: map[string]string{}, readings: map[string]boostReading{}, cash: boostComparisonCash}
 }
 
 // boostPairOf is the reconciliation input ID that pairs with snapshot id:
@@ -72,6 +79,17 @@ func (b *boostBook) pairsBasis(id string) bool {
 	}
 	mate, ok := boostPairOf(b.basis.in.ID)
 	return ok && mate == id
+}
+
+// boostCompletePair checks a stated currency against the snapshot that
+// supplies the daily currency, whichever arrived last (ADR 0030 §2).
+// Listed unreadable cash states no currency (adapter/ibkr/book_basis.py).
+func boostCompletePair(basis *boostBasis, reading boostReading) (*boostReading, error) {
+	if reading.currency != "" && reading.currency != basis.p.Currency {
+		mate, _ := boostPairOf(basis.in.ID)
+		return nil, fmt.Errorf("reconciliation %s states cash in %s; its snapshot %s states %s", mate, reading.currency, basis.in.ID, basis.p.Currency)
+	}
+	return &reading, nil
 }
 
 // observe is the memory transition for one later input. A refused snapshot
@@ -99,7 +117,10 @@ func (b *boostBook) observe(r StateResult) error {
 			b.basis, b.reading = &basis, nil
 			if mate, ok := boostPairOf(in.ID); ok {
 				if cash, ok := b.readings[mate]; ok {
-					b.reading = new(cash)
+					b.reading, err = boostCompletePair(b.basis, cash)
+					if err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -107,13 +128,26 @@ func (b *boostBook) observe(r StateResult) error {
 		if b.cash == nil {
 			return errors.New("cannot read Boost reconciliation cash in this build")
 		}
-		cash, err := b.cash(in)
+		if in.Source != b.h.cfg.Adapter {
+			return fmt.Errorf("reconciliation %s names source %q, not this run's adapter %q", in.ID, in.Source, b.h.cfg.Adapter)
+		}
+		var p event.ReconciliationPayload
+		if err := json.Unmarshal(in.Payload, &p); err != nil {
+			return fmt.Errorf("reconciliation %s: %w", in.ID, err)
+		}
+		cash, err := b.cash(in, p)
 		if err != nil {
-			return err
+			return fmt.Errorf("reconciliation %s total cash: %w", in.ID, err)
+		}
+		if err := p.ValidateSchema(in.SchemaVersion); err != nil {
+			return fmt.Errorf("reconciliation %s: %w", in.ID, err)
 		}
 		b.readings[in.ID] = cash
 		if b.pairsBasis(in.ID) {
-			b.reading = new(cash)
+			b.reading, err = boostCompletePair(b.basis, cash)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if mate, ok := boostPairOf(b.latestSnapshotID); ok {
@@ -122,6 +156,79 @@ func (b *boostBook) observe(r StateResult) error {
 		}
 	}
 	return nil
+}
+
+// boostComparisonCash checks the original members against the decoded
+// reading (adapter/ibkr/book_basis.py, _cash; ADR 0030 §2). A missing
+// or null value implies unreadable cash, but only an explicit listing
+// permits an empty currency.
+func boostComparisonCash(in event.Envelope, p event.ReconciliationPayload) (boostReading, error) {
+	if err := event.RefuseRewrittenText(in.Payload); err != nil {
+		return boostReading{}, err
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(in.Payload, &m) != nil || m == nil {
+		return boostReading{}, errors.New("not an object")
+	}
+	for _, name := range []string{"total_cash", "unreadable", "currency"} {
+		for key := range m {
+			if key != name && strings.EqualFold(key, name) {
+				if name == "unreadable" {
+					return boostReading{}, errors.New("invalid unreadable list")
+				}
+				return boostReading{}, fmt.Errorf("ambiguous %s", name)
+			}
+		}
+	}
+	var list []string
+	if json.Unmarshal(m["unreadable"], &list) != nil || list == nil {
+		return boostReading{}, errors.New("invalid unreadable list")
+	}
+	const positions, cash = event.ReconciliationComponentPositions, event.ReconciliationComponentCash
+	listed := slices.Contains(list, cash)
+	if len(list) > 0 && !slices.Equal(list, []string{positions}) && !slices.Equal(list, []string{cash}) && !slices.Equal(list, []string{positions, cash}) {
+		return boostReading{}, errors.New("invalid unreadable list")
+	}
+	token := m["total_cash"]
+	stated := token != nil && string(token) != "null"
+	var amount float64
+	if stated {
+		if err := json.Unmarshal(token, &amount); err != nil {
+			return boostReading{}, errors.New("not a number")
+		}
+		if err := boostExactCash(token); err != nil {
+			return boostReading{}, fmt.Errorf("%s %w", token, err)
+		}
+	}
+	// Both signs are unset (adapter/ibkr/values.py, is_unset_figure).
+	if math.Abs(amount) >= 1.7e308 {
+		return boostReading{}, errors.New("is IBKR's unset marker")
+	}
+	var currency *string
+	switch {
+	case m["currency"] == nil:
+		return boostReading{}, errors.New("missing currency")
+	case json.Unmarshal(m["currency"], &currency) != nil || currency == nil:
+		return boostReading{}, errors.New("currency not text")
+	case *currency == "" && !listed:
+		return boostReading{}, errors.New("empty currency")
+	case *currency != "" && *currency != "USD":
+		return boostReading{}, fmt.Errorf("currency '%s'", *currency)
+	case listed && (*currency != "" || amount != 0):
+		return boostReading{}, errors.New("listed unreadable with a value")
+	}
+	read := stated && !listed
+	decodedCurrency := *currency
+	if !read {
+		decodedCurrency = ""
+	}
+	if !stated && !listed {
+		list = append(list, cash)
+	}
+	if !slices.Equal(p.Unreadable, list) || p.Currency != decodedCurrency || math.Float64bits(p.TotalCash) != math.Float64bits(amount) {
+		return boostReading{}, errors.New("decoded cash disagrees with the stated reading")
+	}
+	return boostReading{read: read, cash: amount, currency: *currency}, nil
 }
 
 // readBoostBasis decodes an accepted snapshot at the version it arrived at
@@ -178,6 +285,13 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 	return nil
 }
 
+// adapter/marketdata/engine_log.py exact_loads constructs a Decimal even
+// for zero. These are 64-bit CPython _decimal.MAX_EMAX and MIN_ETINY.
+const (
+	boostMaxEmax  = 999999999999999999
+	boostMinEtiny = -1999999999999999997
+)
+
 // boostExactCash refuses a total cash token the writer could not publish as
 // stated: one whose float64 is not the token's value (an underflow to zero
 // or a rounded decimal) or a subnormal. IBKR's unset marker reads back
@@ -186,6 +300,15 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 // basis", adapter/ibkr/values.py, is_unset_figure).
 func boostExactCash(token json.RawMessage) error {
 	text := string(bytes.TrimSpace(token))
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		exp, err := strconv.ParseInt(text[i+1:], 10, 64)
+		_, fraction, _ := strings.Cut(text[:i], ".")
+		digits := int64(len(fraction))
+		// Check the lower bound before subtracting to avoid int64 underflow.
+		if err != nil || exp < boostMinEtiny+digits || exp-digits > boostMaxEmax {
+			return errors.New("is not a number the adapter can read exactly")
+		}
+	}
 	// An underflow to zero and a subnormal both parse without error: the
 	// exact big.Rat comparison below catches the underflow.
 	v, err := strconv.ParseFloat(text, 64)
@@ -215,10 +338,13 @@ func boostSnapshotBook(name string, basis *boostBasis) event.StateBook {
 
 // boostDailyBook states the daily basis: the accepted snapshot, with its
 // cash unread until its reconciliation pairs with it (ADR 0030 §2).
-func boostDailyBook(basis *boostBasis, reading *float64) event.StateBook {
+func boostDailyBook(basis *boostBasis, reading *boostReading) event.StateBook {
 	b := boostSnapshotBook("daily", basis)
 	if mate, ok := boostPairOf(basis.in.ID); ok && reading != nil {
-		b.ReconciliationInputID, b.TotalCashRead, b.TotalCash = new(mate), true, new(*reading)
+		b.ReconciliationInputID = new(mate)
+		if reading.read {
+			b.TotalCashRead, b.TotalCash = true, new(reading.cash)
+		}
 	}
 	return b
 }
@@ -302,7 +428,7 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 		// so stop rather than restate nothing. The owner's starting book is
 		// no such pair: a refused first snapshot commits and leaves it in
 		// force, and restart reads the missing pair from the refused input.
-		if b.basis != nil && b.reading != nil {
+		if b.basis != nil && b.reading != nil && b.reading.read {
 			return fmt.Errorf("refused snapshot %s is the latest, with a missing pair, but the stated daily basis reads cash", in.ID)
 		}
 		return nil
@@ -318,27 +444,90 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 	return nil
 }
 
-// writeReconciliation stops before changing the cumulative basis or
-// pending cash (ADR 0030 §2). Settlements use the same result type as the
-// input's own decision, with a reserved marker in the ID (ADR 0019,
-// amended 2026-10-21). Check for that marker before selecting the result.
-func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayload) error {
+// boostOwnResult checks the whole group against its input and the gate
+// before routing the result (ADR 0030 §2; internal/restart/endstate.go,
+// inGroup). Settlements share the result type and reserve an ID marker
+// (ADR 0019, amended 2026-10-21).
+func (b *boostBook) boostOwnResult(r StateResult) (event.ReconciliationResultPayload, error) {
+	var result event.ReconciliationResultPayload
 	id := r.Input.ID
+	if r.Err != nil {
+		return result, fmt.Errorf("reconciliation %s arrives refused", id)
+	}
 	for _, d := range r.Decisions {
-		if strings.Contains(d.ID, ":pending-cash:") {
-			return fmt.Errorf("reconciliation %s carries a settlement, unexpected in this slice", id)
+		switch d.Type {
+		case event.ReconciliationResultEventType:
+		case event.EngineStateEventType:
+			return result, fmt.Errorf("reconciliation %s carries %s, unexpected with Normal standing", id, d.Type)
+		default:
+			return result, fmt.Errorf("reconciliation %s carries unexpected decision %s", id, d.Type)
 		}
 	}
-	ownID := "reconciliation-result:" + b.h.cfg.AccountID + ":" + id
-	if len(r.Decisions) != 1 || r.Decisions[0].Type != event.ReconciliationResultEventType || r.Decisions[0].ID != ownID {
-		return fmt.Errorf("reconciliation %s has no single own result this slice can state", id)
+	for _, d := range r.Decisions {
+		if strings.Contains(d.ID, ":pending-cash:") {
+			return result, fmt.Errorf("reconciliation %s carries a settlement, unexpected in this slice", id)
+		}
 	}
-	result, err := decodeAt[event.ReconciliationResultPayload](r.Decisions[0])
+	for _, d := range r.Decisions {
+		p, err := decodeVersions[event.ReconciliationResultPayload](d, event.ReconciliationResultVersions())
+		if err != nil {
+			return result, fmt.Errorf("reconciliation %s has an unreadable own result", id)
+		}
+		// replay.Stamp supplies the cause after construction. Use the
+		// same cause on a copy without erasing a contradictory one.
+		if d.CausationID == "" {
+			d.CausationID = id
+		}
+		if d.CausationID != id {
+			return result, fmt.Errorf("reconciliation %s: its causation %s is not its group's input %s", id, d.CausationID, id)
+		}
+		if p.AccountID != b.h.cfg.AccountID {
+			return result, fmt.Errorf("reconciliation %s: its account_id %s is not the account %s the approval names", id, p.AccountID, b.h.cfg.AccountID)
+		}
+		if p.InputID != id {
+			if b.seen[p.InputID] == event.AccountSnapshotEventType {
+				return result, fmt.Errorf("a holdings check of snapshot %s stands in reconciliation %s's group", p.InputID, id)
+			}
+			return result, fmt.Errorf("reconciliation %s: it names input %s, not its group's %s", id, p.InputID, id)
+		}
+		if want := "reconciliation-result:" + p.AccountID + ":" + id; d.ID != want {
+			return result, fmt.Errorf("reconciliation %s: its ID is not %s", id, want)
+		}
+		result = p
+	}
+	if len(r.Decisions) != 1 {
+		return result, fmt.Errorf("reconciliation %s has no single own result this slice can state", id)
+	}
+	in, err := decodeVersions[event.ReconciliationPayload](r.Input, event.ReconciliationVersions())
 	if err != nil {
-		return fmt.Errorf("reconciliation %s has an unreadable own result", id)
+		return result, err
 	}
-	if result.InputID != id {
-		return fmt.Errorf("reconciliation %s has no single own result this slice can state", id)
+	if result.ReconciliationID != in.ReconciliationID {
+		return result, fmt.Errorf("reconciliation %s: its reconciliation ID %s is not its input's %s", id, result.ReconciliationID, in.ReconciliationID)
+	}
+	g, ok := b.h.gate.BookSnapshot()
+	switch {
+	case !ok:
+		return result, fmt.Errorf("reconciliation %s has no gate book", id)
+	case result.AnchorID != g.AnchorID:
+		return result, fmt.Errorf("reconciliation %s: its anchor %s is not the gate's %s", id, result.AnchorID, g.AnchorID)
+	case result.CashCompared != g.CashSet:
+		return result, fmt.Errorf("reconciliation %s: cash_compared disagrees with the gate", id)
+	case g.CashSet && result.Currency != g.Currency:
+		return result, fmt.Errorf("reconciliation %s: its currency %s is not the gate's %s", id, result.Currency, g.Currency)
+	}
+	// ValidateSchema already requires an empty currency without cash.
+	return result, nil
+}
+
+// writeReconciliation stops before changing the cumulative basis or
+// pending cash (ADR 0030 §2). Only a matched holdings comparison can
+// complete a daily pair without moving either.
+func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayload) error {
+	id := r.Input.ID
+	result, err := b.boostOwnResult(r)
+	if err != nil {
+		return err
 	}
 	switch result.Classification {
 	case event.ReconciliationPendingCashRead:

@@ -133,7 +133,7 @@ type bookMemory struct {
 	Seen             map[string]string
 	LatestSnapshotID string
 	BasisID          string
-	Reading          *float64
+	Reading          *boostReading
 }
 
 func (b *boostBook) memory() bookMemory {
@@ -284,6 +284,7 @@ func TestBoostBookState(t *testing.T) {
 			r.failBook(t, in, basis+in.ID)
 		})
 	})
+	t.Run("reconciliation", testBookReconciliation)
 	t.Run("boundary", testBookBoundary)
 	t.Run("refused_snapshot", testBookRefused)
 	t.Run("holdings", testBookHoldings)
@@ -304,8 +305,8 @@ func bookReconciliation(t *testing.T, h *Handler, id string, seq uint64, cash fl
 	return in
 }
 
-// bookResult takes the handler's own unstamped decision and supplies stub
-// cash only to the book writer. The recorder cannot commit a reconciliation
+// bookResult takes the handler's own unstamped decision. The recorder
+// cannot commit a reconciliation
 // in this build (ADR 0030 §2, the daily basis).
 func bookResult(t *testing.T, r *laterRun, in event.Envelope, class string) (StateResult, event.ReconciliationResultPayload) {
 	t.Helper()
@@ -318,16 +319,6 @@ func bookResult(t *testing.T, r *laterRun, in event.Envelope, class string) (Sta
 	if err != nil || !ok || result.AnchorID != g.AnchorID || result.InputID != in.ID || result.Classification != class ||
 		result.CashCompared != g.CashSet || g.CashSet && result.Currency != g.Currency || !g.CashSet && result.Currency != "" {
 		t.Fatalf("want %s against %+v, got %+v, %v", class, g, result, err)
-	}
-	var reading event.ReconciliationPayload
-	if err := json.Unmarshal(in.Payload, &reading); err != nil {
-		t.Fatal(err)
-	}
-	r.book.cash = func(e event.Envelope) (float64, error) {
-		if e.ID != in.ID {
-			t.Fatalf("unexpected reading %s", e.ID)
-		}
-		return reading.TotalCash, nil
 	}
 	return StateResult{Input: in, Decisions: out}, result
 }
@@ -370,13 +361,17 @@ func testBookBoundary(t *testing.T) {
 			}
 			res, result := bookResult(t, r, bookReconciliation(t, r.Handler, id, seq, cash), class)
 			if class == event.ReconciliationExplained {
-				var explanations []string
-				for _, c := range result.Components {
-					explanations = append(explanations, c.Explanations...)
-				}
-				if !reflect.DeepEqual(explanations, []string{"ibkr-flex:T1"}) {
-					t.Fatalf("transfer explanations %v", explanations)
-				}
+				t.Run("explained_single_transfer", func(t *testing.T) {
+					var explanations []string
+					for _, c := range result.Components {
+						explanations = append(explanations, c.Explanations...)
+					}
+					if !reflect.DeepEqual(explanations, []string{"ibkr-flex:T1"}) {
+						t.Fatalf("transfer explanations %v", explanations)
+					}
+					writeBookResult(t, r, res, "cannot state the Boost cumulative basis for reconciliation "+id+until)
+				})
+				return
 			}
 			writeBookResult(t, r, res, "cannot state the Boost cumulative basis for reconciliation "+id+until)
 		})
@@ -431,6 +426,7 @@ func testBookBoundary(t *testing.T) {
 				want = "cannot read Boost reconciliation cash in this build"
 			case "wrong_input":
 				result.InputID = "another"
+				want = "reconciliation " + id + ": it names input another, not its group's " + id
 			case "unverifiable":
 				result.Classification, result.Action = event.ReconciliationUnverifiable, event.ReconciliationActionHalt
 				result.Unverifiable = []string{"unreadable positions"}
@@ -461,24 +457,6 @@ func testBookBoundary(t *testing.T) {
 			writeBookResult(t, r, res, want)
 		})
 	}
-	// cashless applies and observes an accepted version 3 snapshot.
-	// Function-level construction only. The recorder cannot commit a v3
-	// snapshot or a reconciliation yet (ADR 0030 §2).
-	cashless := func(t *testing.T, r *laterRun, id string, seq uint64, at time.Time) event.Envelope {
-		t.Helper()
-		h := r.Handler
-		s := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
-			event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID, AsOf: at, NetLiquidation: 8530, Currency: "USD",
-				Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}})
-		s.Sequence, s.Source = seq, h.cfg.Adapter
-		if _, err := h.Apply(t.Context(), s); err != nil {
-			t.Fatal(err)
-		}
-		if err := r.book.observe(StateResult{Input: s}); err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
 	t.Run("non_qualifying_commits_daily", func(t *testing.T) {
 		_, r := startBook(t, true)
 		h := r.Handler
@@ -488,17 +466,21 @@ func testBookBoundary(t *testing.T) {
 		if result.CashCompared || result.Currency != "" {
 			t.Fatalf("v3 result compared cash: %+v", result)
 		}
-		want := wantBooks(t, s)[0]
-		want.ReconciliationInputID, want.TotalCashRead, want.TotalCash = new(id), true, new(8530.5)
-		if got := writeBookResult(t, r, res, ""); !reflect.DeepEqual(got, []event.StateBook{want}) {
-			t.Fatalf("want only the complete daily pair, got %+v", got)
-		}
-		// The superseded mate is current by as_of. It cannot restate
-		// even the already complete daily pair (ADR 0030 §2).
-		late, _ := bookResult(t, r, bookReconciliation(t, h, "old:account.reconciliation", 6, 9999), event.ReconciliationMatched)
-		if got := writeBookResult(t, r, late, ""); len(got) != 0 {
-			t.Fatalf("superseded mate restated %+v", got)
-		}
+		t.Run("pair_completion_daily_only", func(t *testing.T) {
+			want := wantBooks(t, s)[0]
+			want.ReconciliationInputID, want.TotalCashRead, want.TotalCash = new(id), true, new(8530.5)
+			if got := writeBookResult(t, r, res, ""); !reflect.DeepEqual(got, []event.StateBook{want}) {
+				t.Fatalf("want only the complete daily pair, got %+v", got)
+			}
+		})
+		t.Run("superseded_mate_no_replacement", func(t *testing.T) {
+			// The superseded mate is current by as_of. It cannot restate
+			// even the already complete daily pair (ADR 0030 §2).
+			late, _ := bookResult(t, r, bookReconciliation(t, h, "old:account.reconciliation", 6, 9999), event.ReconciliationMatched)
+			if got := writeBookResult(t, r, late, ""); len(got) != 0 {
+				t.Fatalf("superseded mate restated %+v", got)
+			}
+		})
 	})
 	// A late mate of an older accepted snapshot cannot complete its pair
 	// once a newer refused snapshot is the latest with its pair missing:
@@ -566,27 +548,6 @@ func testBookBoundary(t *testing.T) {
 			t.Fatal("stale reading did not halt with the latest gate book intact")
 		}
 	})
-	t.Run("resume_composition", func(t *testing.T) {
-		fixture, live := startBook(t, true)
-		s := bookSnapshot(t, live.Handler, "s1:account.snapshot", 3, bookAt, 8530)
-		live.commitBook(t, s)
-		resumed := fixture.start(t, live.log.Bytes())
-		in := bookReconciliation(t, live.Handler, id, 4, 8530)
-		for _, run := range []*laterRun{live, resumed} {
-			n := len(run.rec.Entries())
-			run.failBook(t, in, "unsupported later Boost input "+in.Type)
-			tail := run.rec.Entries()[n:]
-			if len(tail) != 2 || tail[0].Envelope.ID != id || tail[1].Envelope.Type != event.ReconciliationResultEventType || tail[1].Envelope.CausationID != id {
-				t.Fatalf("wrong stamped prefix: %+v", tail)
-			}
-			if m := run.book.memory(); m.BasisID != s.ID || m.Reading != nil {
-				t.Fatalf("composition changed the unpaired snapshot: %+v", m)
-			}
-		}
-		if !reflect.DeepEqual(live.book.memory(), resumed.book.memory()) || !reflect.DeepEqual(live.rec.Entries(), resumed.rec.Entries()) {
-			t.Fatal("resume changed pairing evidence or stamped prefix")
-		}
-	})
 	t.Run("dry_starting_book_commits", func(t *testing.T) {
 		h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
 		w.AwaitApproval()
@@ -620,6 +581,7 @@ func rawSnapshot(t *testing.T, in event.Envelope, old, replacement string) event
 // exactly fails closed: nothing is recorded (ADR 0030 §2; ADR 0015, fail
 // closed; ADR 0025, point 3).
 func testBookEvidence(t *testing.T) {
+	testSnapshotTokens(t)
 	for _, tc := range []struct {
 		name, want string
 		edit       func(*testing.T, event.Envelope) event.Envelope
@@ -937,6 +899,28 @@ func testBookAmbiguous(t *testing.T) {
 // A restart rebuilds the run-local memory from the committed log alone
 // (ADR 0030 §4).
 func testBookResume(t *testing.T) {
+	t.Run("reconciliation_after_resume", func(t *testing.T) {
+		const id = "s1:account.reconciliation"
+		fixture, live := startBook(t, true)
+		s := bookSnapshot(t, live.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+		live.commitBook(t, s)
+		resumed := fixture.start(t, live.log.Bytes())
+		in := bookReconciliation(t, live.Handler, id, 4, 8530)
+		for _, run := range []*laterRun{live, resumed} {
+			n := len(run.rec.Entries())
+			run.failBook(t, in, "cannot state the Boost cumulative basis for reconciliation "+id+" until slice 1b-6b")
+			tail := run.rec.Entries()[n:]
+			if len(tail) != 2 || tail[0].Envelope.ID != id || tail[1].Envelope.Type != event.ReconciliationResultEventType || tail[1].Envelope.CausationID != id {
+				t.Fatalf("wrong stamped prefix: %+v", tail)
+			}
+			if m := run.book.memory(); m.BasisID != s.ID || m.Reading == nil || *m.Reading != (boostReading{read: true, cash: 8530, currency: "USD"}) || *m.Reading != run.book.readings[id] {
+				t.Fatalf("missing comparison reading: %+v", m)
+			}
+		}
+		if !reflect.DeepEqual(live.book.memory(), resumed.book.memory()) || !reflect.DeepEqual(live.rec.Entries(), resumed.rec.Entries()) {
+			t.Fatal("resume changed pairing evidence or stamped prefix")
+		}
+	})
 	for _, path := range []string{"after_unpaired", "after_refused", "wrong_type_mate_after_refused"} {
 		t.Run(path, func(t *testing.T) {
 			fixture, live := startBook(t, true)
@@ -978,6 +962,7 @@ func testBookResume(t *testing.T) {
 // input ID; the production cash policy belongs to the reconciliation
 // boundary (ADR 0030 §2, the daily basis).
 func TestBoostBookPairing(t *testing.T) {
+	t.Run("real_policy", testRealBookPairing)
 	type step struct {
 		in    event.Envelope
 		recon bool
@@ -989,16 +974,16 @@ func TestBoostBookPairing(t *testing.T) {
 				_, r := startBook(t, true)
 				h := r.Handler
 				evidence := map[string]float64{}
-				r.book.cash = func(in event.Envelope) (float64, error) {
+				r.book.cash = func(in event.Envelope, _ event.ReconciliationPayload) (boostReading, error) {
 					cash, ok := evidence[in.ID]
 					if !ok || in.Type != event.ReconciliationEventType {
 						t.Fatalf("unexpected cash evidence %s %s", in.Type, in.ID)
 					}
-					return cash, nil
+					return boostReading{read: true, cash: cash, currency: "USD"}, nil
 				}
 				reading := func(id string, cash float64) step {
 					evidence[id] = cash
-					return step{in: event.Envelope{ID: id, Type: event.ReconciliationEventType}, recon: true}
+					return step{in: bookReconciliation(t, h, id, 0, cash), recon: true}
 				}
 				snapshot := func(id string, n int, cash float64) step {
 					return step{in: bookSnapshot(t, h, id, 0, at(n), cash)}
@@ -1094,18 +1079,18 @@ func TestBoostBookPairing(t *testing.T) {
 			})
 		}
 	}
-	t.Run("no_cash_reader", func(t *testing.T) {
-		// This build has no reconciliation cash policy, so a reading fails closed.
+	t.Run("default_policy", func(t *testing.T) {
 		_, r := startBook(t, true)
-		in := event.Envelope{ID: "a:" + event.ReconciliationEventType, Type: event.ReconciliationEventType, Sequence: 3}
-		if err := r.book.observe(StateResult{Input: in}); err == nil || !strings.Contains(err.Error(), "cannot read Boost reconciliation cash") {
-			t.Fatalf("read cash without a policy: %v", err)
+		if r.book.cash == nil {
+			t.Fatal("no default reconciliation cash policy")
 		}
 	})
 	t.Run("unexpected_evidence", func(t *testing.T) {
 		_, r := startBook(t, true)
-		r.book.cash = func(in event.Envelope) (float64, error) { return 0, errors.New("unexpected cash evidence " + in.ID) }
-		in := event.Envelope{ID: "a:" + event.ReconciliationEventType, Type: event.ReconciliationEventType, Sequence: 3}
+		r.book.cash = func(in event.Envelope, _ event.ReconciliationPayload) (boostReading, error) {
+			return boostReading{}, errors.New("unexpected cash evidence " + in.ID)
+		}
+		in := bookReconciliation(t, r.Handler, "a:"+event.ReconciliationEventType, 3, 8530)
 		if err := r.book.observe(StateResult{Input: in}); err == nil || !strings.Contains(err.Error(), "unexpected cash evidence") {
 			t.Fatalf("accepted unexpected evidence: %v", err)
 		}
@@ -1118,4 +1103,578 @@ func TestBoostBookPairing(t *testing.T) {
 			t.Fatal("paired a suffix-less ID")
 		}
 	})
+}
+
+const bookMate = "s1:account.reconciliation"
+const qualifyingRefusal = "cannot state the Boost cumulative basis for reconciliation " + bookMate + " until slice 1b-6b"
+
+// cashInput keeps the original number token, including signed zero. Empty
+// arguments omit the corresponding member (ADR 0019, unavailable balances).
+func cashInput(t *testing.T, h *Handler, token, currency, list string) event.Envelope {
+	t.Helper()
+	in := bookReconciliation(t, h, bookMate, 4, 8530)
+	return editRaw(t, in, func(m map[string]json.RawMessage) {
+		for key, value := range map[string]string{"currency": currency, "total_cash": token, "unreadable": list} {
+			if value == "" {
+				delete(m, key)
+			} else {
+				m[key] = json.RawMessage(value)
+			}
+		}
+	})
+}
+
+// The raw shapes follow adapter/ibkr/book_basis.py, _cash. Missing or
+// null cash can erase the currency in the decoded view (ADR 0019).
+func TestBoostComparisonCash(t *testing.T) {
+	t.Run("raw", testRawComparison)
+	testCashTokens(t)
+	const usd = `"USD"`
+	const listed = `["total-cash"]`
+	for _, tc := range []struct {
+		name, token, currency, list string
+		want                        *float64
+	}{
+		{"readable", "8530", usd, "[]", new(8530.0)},
+		{"zero", "0", usd, "[]", new(0.0)},
+		{"min_normal", "2.2250738585072014e-308", usd, "[]", new(0x1p-1022)},
+		{"fractional_cent", "8530.004", usd, "[]", new(8530.004)},
+		{"missing_usd", "", usd, "[]", nil},
+		{"null_usd", "null", usd, "[]", nil},
+		{"listed_empty_currency/absent", "", `""`, listed, nil},
+		{"listed_empty_currency/zero", "0", `""`, listed, nil},
+		{"listed_empty_currency/null", "null", `""`, listed, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+			in := cashInput(t, r.Handler, tc.token, tc.currency, tc.list)
+			if err := r.book.observe(StateResult{Input: in}); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.book.readings[in.ID].currency; got != strings.Trim(tc.currency, "\"") {
+				t.Fatalf("remembered currency %q", got)
+			}
+			got := boostDailyBook(r.book.basis, r.book.reading)
+			if got.ReconciliationInputID == nil || *got.ReconciliationInputID != in.ID || got.TotalCashRead != (tc.want != nil) || !reflect.DeepEqual(got.TotalCash, tc.want) {
+				t.Fatalf("daily pair %+v, want cash %v", got, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, token, currency, list, alias, want string }{
+		{"alias_total_cash", "8530", usd, "[]", "total_cash", "ambiguous total_cash"},
+		{"alias_currency", "8530", usd, "[]", "currency", "ambiguous currency"},
+		{"alias_unreadable", "8530", usd, "[]", "unreadable", "invalid unreadable list"},
+		{"missing_eur", "", `"EUR"`, "[]", "", "currency 'EUR'"},
+		{"missing_no_currency", "", "", "[]", "", "missing currency"},
+		{"missing_null_currency", "", "null", "[]", "", "currency not text"},
+		{"null_empty_currency", "null", `""`, "[]", "", "empty currency"},
+		{"null_currency_alias", "null", usd, "[]", "currency", "ambiguous currency"},
+		{"listed_usd_function_level", "0", usd, listed, "", "listed unreadable with a value"},
+		{"listed_nonzero", "1", `""`, listed, "", "listed unreadable with a value"},
+		{"foreign_source", "8530", usd, "[]", "", "names source"},
+		{"non_usd", "8530", `"EUR"`, "[]", "", "currency 'EUR'"},
+		{"rewritten_text", "8530", `"\ud800"`, "[]", "", "surrogate"},
+		{"invalid_list", "8530", usd, `[null]`, "", "invalid unreadable list"},
+	} {
+		t.Run("refused/"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := cashInput(t, r.Handler, tc.token, tc.currency, tc.list)
+			if tc.alias != "" {
+				alias := map[string]string{"total_cash": "Total_Cash", "currency": "Currency", "unreadable": "Unreadable"}[tc.alias]
+				in = rawSnapshot(t, in, `"`+tc.alias+`":`, `"`+alias+`":`)
+			}
+			if tc.name == "foreign_source" {
+				in.Source = "other"
+			}
+			refuseReading(t, r, in, tc.want)
+		})
+	}
+}
+
+func refuseReading(t *testing.T, r *laterRun, in event.Envelope, want string) {
+	t.Helper()
+	err := r.book.observe(StateResult{Input: in})
+	if _, ok := r.book.readings[in.ID]; ok || err == nil || !strings.Contains(err.Error(), in.ID) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("want refusal naming %s and %q, got %v, readings %+v", in.ID, want, err, r.book.readings)
+	}
+}
+
+func testBookReconciliation(t *testing.T) {
+	t.Run("composed_stamped_causation", func(t *testing.T) {
+		_, r := startBook(t, true)
+		r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+		r.failBook(t, bookReconciliation(t, r.Handler, bookMate, 4, 8530), qualifyingRefusal)
+		entries := r.rec.Entries()
+		last := entries[len(entries)-1].Envelope
+		if last.Type != event.ReconciliationResultEventType || last.CausationID != bookMate {
+			t.Fatalf("stamped result %+v", last)
+		}
+	})
+	t.Run("token", testMatchedTokens)
+	t.Run("currency/eur_snapshot_unpaired_commits", func(t *testing.T) {
+		_, r := startBook(t, true)
+		s := rawSnapshot(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530), `"USD"`, `"EUR"`)
+		if p, refusal := r.commitBook(t, s); refusal != "" || !reflect.DeepEqual(p.Book, wantBooks(t, s)) {
+			t.Fatalf("books %+v, refusal %s", p.Book, refusal)
+		}
+	})
+	for _, tc := range []struct {
+		name, token, want string
+		cash              float64
+	}{
+		{"allowlisted_reaches_writer", "8530", qualifyingRefusal, 8530},
+		{"alias_refused", "8530", "ambiguous total_cash", 8530},
+		{"eur_gate_refused", "8530", "currency 'EUR'", 8530},
+		{"qualifying_refused", "8530.004", qualifyingRefusal, 8530.004},
+		{"zero_on_zero_cash_refused_at_k14", "0", qualifyingRefusal, 0},
+		{"min_normal_on_zero_cash", "2.2250738585072014e-308", qualifyingRefusal, 0},
+		{"unavailable_halts", "null", "cannot state a Boost incident", 8530},
+	} {
+		t.Run("last/"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			s := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, tc.cash)
+			in := cashInput(t, r.Handler, tc.token, `"USD"`, "[]")
+			switch tc.name {
+			case "alias_refused":
+				in = rawSnapshot(t, in, `"total_cash":`, `"Total_Cash":`)
+			case "eur_gate_refused":
+				s = rawSnapshot(t, s, `"USD"`, `"EUR"`)
+				in = rawSnapshot(t, in, `"USD"`, `"EUR"`)
+			}
+			r.commitBook(t, s)
+			r.failBook(t, in, tc.want)
+			if tc.name == "unavailable_halts" && r.gate.StandingSnapshot().State != event.EngineStateHalted {
+				t.Fatal("missing cash did not halt")
+			}
+		})
+	}
+}
+
+// cashless applies and observes an accepted version 3 snapshot.
+// Function-level construction only. The recorder cannot commit a v3
+// snapshot or a reconciliation yet (ADR 0030 §2).
+func cashless(t *testing.T, r *laterRun, id string, seq uint64, at time.Time) event.Envelope {
+	t.Helper()
+	h := r.Handler
+	s := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
+		event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID, AsOf: at, NetLiquidation: 8530, Currency: "USD",
+			Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}})
+	s.Sequence, s.Source = seq, h.cfg.Adapter
+	if _, err := h.Apply(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.book.observe(StateResult{Input: s}); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Complete a pair at either input, before any daily replacement. Only
+// the final ID suffix links the inputs (ADR 0030 §2).
+func testRealBookPairing(t *testing.T) {
+	const mismatch = "reconciliation " + bookMate + " states cash in USD; its snapshot s1:account.snapshot states EUR"
+	for _, tc := range []struct {
+		name, token, currency, list, want string
+		first                             bool
+	}{
+		{"usd_then_eur_snapshot", "8530", `"USD"`, "[]", mismatch, true},
+		{"usd_then_usd_snapshot", "8530", `"USD"`, "[]", "", true},
+		{"eur_snapshot_then_usd", "8530", `"USD"`, "[]", mismatch, false},
+		{"missing_usd_then_eur", "", `"USD"`, "[]", mismatch, true},
+		{"listed_then_eur", "0", `""`, `["total-cash"]`, "", true},
+	} {
+		t.Run("currency/"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			s := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			if tc.name != "usd_then_usd_snapshot" {
+				s = rawSnapshot(t, s, `"USD"`, `"EUR"`)
+			}
+			in := cashInput(t, r.Handler, tc.token, tc.currency, tc.list)
+			if tc.first {
+				in.Sequence, s.Sequence = 3, 4
+				if err := r.book.observe(StateResult{Input: in}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.Handler.Apply(t.Context(), s); err != nil {
+					t.Fatal(err)
+				}
+				got := writeBookResult(t, r, StateResult{Input: s}, tc.want)
+				if tc.want == "" {
+					want := wantBooks(t, s)
+					want[0].ReconciliationInputID = new(in.ID)
+					if tc.list == "[]" {
+						want[0].TotalCashRead, want[0].TotalCash = true, new(8530.0)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("books %+v, want %+v", got, want)
+					}
+				}
+			} else {
+				r.commitBook(t, s)
+				writeBookResult(t, r, StateResult{Input: in}, tc.want)
+			}
+			if tc.want != "" && r.book.reading != nil {
+				t.Fatal("retained mismatched pair")
+			}
+		})
+	}
+	for _, order := range []string{"snapshot_first", "reconciliation_first"} {
+		first := order == "reconciliation_first"
+		for _, name := range []string{"close_stamped", "interleaved", "refused_mate", "wrong_type"} {
+			t.Run(name+"/"+order, func(t *testing.T) {
+				_, r := startBook(t, true)
+				s := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+				in := bookReconciliation(t, r.Handler, bookMate, 4, 8530.5)
+				if name == "interleaved" {
+					other := bookReconciliation(t, r.Handler, "s2:account.reconciliation", 3, 9999)
+					if err := r.book.observe(StateResult{Input: other}); err != nil {
+						t.Fatal(err)
+					}
+					s.Sequence, in.Sequence = 4, 5
+				}
+				if name == "wrong_type" {
+					in = laterInput(t, r.Handler, "cash_movement")
+					in.ID, in.Sequence = bookMate, 4
+				}
+				if name == "refused_mate" {
+					s = editSnapshot(t, s, func(p *event.AccountCashSnapshotPayload) { p.AccountID = "other" })
+				}
+				steps := []event.Envelope{s, in}
+				if first {
+					steps = []event.Envelope{in, s}
+				}
+				for i, e := range steps {
+					e.Sequence = s.Sequence + uint64(i)
+					res := StateResult{Input: e}
+					if e.ID == s.ID {
+						_, res.Err = r.Handler.Apply(t.Context(), e)
+						if (res.Err != nil) != (name == "refused_mate") {
+							t.Fatal(res.Err)
+						}
+					}
+					err := r.book.observe(res)
+					if name == "wrong_type" && i == 1 {
+						if err == nil || !strings.Contains(err.Error(), "pairs with") {
+							t.Fatalf("wrong type: %v", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if name == "refused_mate" {
+					if r.book.basis != nil || r.book.reading != nil {
+						t.Fatal("paired a refused snapshot")
+					}
+					return
+				}
+				got := boostDailyBook(r.book.basis, r.book.reading)
+				if got.ReconciliationInputID == nil || *got.ReconciliationInputID != bookMate || !got.TotalCashRead || *got.TotalCash != 8530.5 || !got.Cutoff.Equal(bookAt) {
+					t.Fatalf("daily %+v", got)
+				}
+			})
+		}
+	}
+	// A late mate necessarily arrives after the newer snapshot. Its
+	// cutoff determines whether the gate halts (ADR 0019, stale readings).
+	for _, name := range []string{"late_mate_stale", "late_mate_not_stale"} {
+		// Complete the newer pair in either order, then deliver the old mate.
+		for _, order := range []string{"snapshot_first", "reconciliation_first"} {
+			t.Run(name+"/"+order, func(t *testing.T) {
+				_, r := startBook(t, true)
+				cashless(t, r, "s1:account.snapshot", 3, bookAt)
+				at := laterDepositAt
+				if name == "late_mate_stale" {
+					at = at.Add(2 * time.Hour)
+				}
+				current := bookReconciliation(t, r.Handler, "s2:account.reconciliation", 5, 9999)
+				if order == "snapshot_first" {
+					cashless(t, r, "s2:account.snapshot", 4, at)
+				} else {
+					current.Sequence = 4
+				}
+				if err := r.book.observe(StateResult{Input: current}); err != nil {
+					t.Fatal(err)
+				}
+				if order == "reconciliation_first" {
+					cashless(t, r, "s2:account.snapshot", 5, at)
+				}
+				late := bookReconciliation(t, r.Handler, bookMate, 6, 8530.5)
+				if name == "late_mate_stale" {
+					if _, err := r.Handler.Apply(t.Context(), late); err != nil || r.gate.StandingSnapshot().State != event.EngineStateHalted {
+						t.Fatalf("stale mate did not halt: %v", err)
+					}
+				} else {
+					res, _ := bookResult(t, r, late, event.ReconciliationMatched)
+					if got := writeBookResult(t, r, res, ""); len(got) != 0 || r.book.readings[bookMate].cash != 8530.5 {
+						t.Fatalf("late replacement %+v", got)
+					}
+				}
+				if r.book.reading == nil || r.book.reading.cash != 9999 {
+					t.Fatalf("lost current reading: %+v", r.book.reading)
+				}
+			})
+		}
+	}
+}
+
+// The adapter reads every total_cash through engine_log.exact_loads.
+// Pin the 64-bit CPython _decimal endpoints, including fractional zeros.
+func testCashTokens(t *testing.T) {
+	if boostMaxEmax != 999999999999999999 || boostMinEtiny != -1999999999999999997 {
+		t.Fatal("cash exponent bounds differ from CPython _decimal")
+	}
+	const exponent = "is not a number the adapter can read exactly"
+	const lossy = "does not read back as the figure stated"
+	for _, tc := range []struct{ name, token, want string }{
+		{"exp_over_max", "0e1000000000000000000", exponent},
+		{"neg_zero_exp_over_max", "-0e1000000000000000000", exponent},
+		{"exp_under_min", "0e-1999999999999999998", exponent},
+		{"frac_exp_under_min", "0.00e-1999999999999999996", exponent},
+		{"overflow", "0e9223372036854775808", exponent},
+		{"negative_overflow", "0.0e-9223372036854775808", exponent},
+		{"underflow_pos", "1e-400", lossy}, {"underflow_neg", "-1e-400", lossy},
+		{"lossy_decimal", "8530.0000000000000001", lossy}, {"lossy_integer", "12345678901234567", lossy},
+		{"subnormal_pos", "5e-324", "is unreadable"}, {"subnormal_neg", "-5e-324", "is unreadable"},
+		{"marker_pos", "1.7e308", "unset marker"}, {"marker_neg", "-1.7e308", "unset marker"},
+		{"listed_value_exp_over_max", "0e1000000000000000000", exponent},
+		{"listed_underflow", "1e-400", lossy},
+	} {
+		t.Run("token/"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			currency, list := `"USD"`, "[]"
+			if strings.HasPrefix(tc.name, "listed_") {
+				currency, list = `""`, `["total-cash"]`
+			}
+			refuseReading(t, r, cashInput(t, r.Handler, tc.token, currency, list), tc.want)
+		})
+	}
+	negZero := math.Copysign(0, -1)
+	for _, tc := range []struct {
+		name, token string
+		want        float64
+	}{
+		{"zero", "0", 0}, {"neg_zero_sign_kept", "-0", negZero}, {"neg_zero_fraction", "-0.0", negZero}, {"zero_exp", "0e5", 0},
+		{"exp_at_max", "0e999999999999999999", 0}, {"frac_exp_at_max", "0.0e1000000000000000000", 0}, {"exp_at_min", "0e-1999999999999999997", 0},
+		{"min_normal_pos", "2.2250738585072014e-308", 0x1p-1022}, {"min_normal_neg", "-2.2250738585072014e-308", -0x1p-1022},
+		{"fractional_cent", "8530.004", 8530.004},
+	} {
+		t.Run("token_control/"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 0))
+			in := cashInput(t, r.Handler, tc.token, `"USD"`, "[]")
+			if err := r.book.observe(StateResult{Input: in}); err != nil {
+				t.Fatal(err)
+			}
+			got := boostDailyBook(r.book.basis, r.book.reading)
+			if !got.TotalCashRead || math.Float64bits(*got.TotalCash) != math.Float64bits(tc.want) {
+				t.Fatalf("daily cash %+v, want %s", got, tc.token)
+			}
+		})
+	}
+}
+
+func testSnapshotTokens(t *testing.T) {
+	for _, tc := range []struct{ name, token, want string }{
+		{"exp_over_max", "0e1000000000000000000", "adapter can read exactly"},
+		{"neg_zero_exp_over_max", "-0e1000000000000000000", "adapter can read exactly"},
+		{"subnormal_neg", "-5e-324", "is unreadable"},
+		{"neg_zero", "-0", ""}, {"min_normal", "2.2250738585072014e-308", ""},
+	} {
+		t.Run("cash_"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			s := rawSnapshot(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 0), `"total_cash":0`, `"total_cash":`+tc.token)
+			if tc.want != "" {
+				r.failBook(t, s, tc.want)
+				return
+			}
+			p, _ := r.commitBook(t, s)
+			want := 0x1p-1022
+			if tc.name == "neg_zero" {
+				want = math.Copysign(0, -1)
+			}
+			if math.Float64bits(*p.Book[1].TotalCash) != math.Float64bits(want) {
+				t.Fatalf("gate cash %v, want %s", *p.Book[1].TotalCash, tc.token)
+			}
+		})
+	}
+}
+
+func testMatchedTokens(t *testing.T) {
+	for _, tc := range []struct{ name, token, want string }{
+		{"exp_over_max", "0e1000000000000000000", "adapter can read exactly"},
+		{"neg_exp_over_max", "-0e1000000000000000000", "adapter can read exactly"},
+		{"underflow", "1e-400", "does not read back"}, {"neg_underflow", "-1e-400", "does not read back"},
+		{"lossy", "8530.0000000000000001", "does not read back"},
+		{"subnormal", "5e-324", "is unreadable"}, {"neg_subnormal", "-5e-324", "is unreadable"},
+	} {
+		t.Run(tc.name+"_matched_refused", func(t *testing.T) {
+			_, r := startBook(t, true)
+			cash := 0.0
+			if tc.name == "lossy" {
+				cash = 8530
+			}
+			r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, cash))
+			r.failBook(t, cashInput(t, r.Handler, tc.token, `"USD"`, "[]"), tc.want)
+			var result event.ReconciliationResultPayload
+			if len(r.prefix) != 1 || json.Unmarshal(r.prefix[0].Payload, &result) != nil || result.Classification != event.ReconciliationMatched {
+				t.Fatalf("prefix %+v", r.prefix)
+			}
+		})
+	}
+}
+
+// Start with the real unstamped result and change one fact while keeping
+// the gate Normal (ADR 0030 §2; internal/restart/endstate.go, inGroup).
+func TestBoostBookBoundary(t *testing.T) {
+	t.Run("evidence/missing", testMissingEvidence)
+	const prefix = "reconciliation " + bookMate
+	const snapshot = "s1:account.snapshot"
+	for _, name := range []string{
+		"decisions/refused_input", "decisions/engine_state", "decisions/other_type", "decisions/wrong_version",
+		"decisions/supplied_causation_other", "decisions/unstamped_causation_control", "decisions/supplied_causation_control",
+		"decisions/other_account", "decisions/foreign_snapshot_close_prefix", "decisions/foreign_snapshot_no_prefix",
+		"decisions/unseen_input", "decisions/wrong_id",
+		"evidence/wrong_reconciliation_id", "evidence/wrong_anchor", "evidence/cash_compared_mismatch", "evidence/currency_mismatch_cash",
+		"evidence/currency_on_cashless", "evidence/cash_compared_on_cashless",
+		"classification/unverifiable_cashless", "classification/unexplained_cashless",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			if strings.HasSuffix(name, "_cashless") {
+				cashless(t, r, snapshot, 3, bookAt)
+			} else {
+				r.commitBook(t, bookSnapshot(t, r.Handler, snapshot, 3, bookAt, 8530))
+			}
+			res, p := bookResult(t, r, bookReconciliation(t, r.Handler, bookMate, 4, 8530), event.ReconciliationMatched)
+			d := &res.Decisions[0]
+			if d.CausationID != "" {
+				t.Fatal("handler already stamped the result")
+			}
+			want := qualifyingRefusal
+			switch name {
+			case "decisions/refused_input":
+				res.Err = errors.New("refused")
+				want = prefix + " arrives refused"
+			case "decisions/engine_state":
+				res.Decisions = append(res.Decisions, event.Envelope{Type: event.EngineStateEventType})
+				want = prefix + " carries " + event.EngineStateEventType + ", unexpected with Normal standing"
+			case "decisions/other_type":
+				res.Decisions = append(res.Decisions, event.Envelope{Type: event.InputRefusedEventType})
+				want = prefix + " carries unexpected decision " + event.InputRefusedEventType
+			case "decisions/wrong_version":
+				d.SchemaVersion = 99
+				want = prefix + " has an unreadable own result"
+			case "decisions/supplied_causation_other":
+				d.CausationID = "other"
+				want = prefix + ": its causation other is not its group's input " + bookMate
+			case "decisions/supplied_causation_control":
+				d.CausationID = bookMate
+			case "decisions/other_account":
+				p.AccountID = "other"
+				want = prefix + ": its account_id other is not the account " + r.cfg.AccountID + " the approval names"
+			case "decisions/foreign_snapshot_close_prefix", "decisions/foreign_snapshot_no_prefix":
+				p.InputID = snapshot
+				if name == "decisions/foreign_snapshot_close_prefix" {
+					p.ReconciliationID = "close-snapshot:" + snapshot
+				}
+				want = "a holdings check of snapshot " + snapshot + " stands in reconciliation " + bookMate + "'s group"
+			case "decisions/unseen_input":
+				p.InputID = "unseen"
+				want = prefix + ": it names input unseen, not its group's " + bookMate
+			case "decisions/wrong_id":
+				want = prefix + ": its ID is not " + d.ID
+				d.ID = "other"
+			case "evidence/wrong_reconciliation_id":
+				p.ReconciliationID = "other"
+				want = prefix + ": its reconciliation ID other is not its input's morning"
+			case "evidence/wrong_anchor":
+				p.AnchorID = "other"
+				want = prefix + ": its anchor other is not the gate's " + snapshot
+			case "evidence/cash_compared_mismatch":
+				p.CashCompared, p.Currency, p.Components = false, "", nil
+				want = prefix + ": cash_compared disagrees with the gate"
+			case "evidence/cash_compared_on_cashless":
+				p.CashCompared, p.Currency = true, "USD"
+				want = prefix + ": cash_compared disagrees with the gate"
+			case "evidence/currency_mismatch_cash":
+				p.Currency = "EUR"
+				want = prefix + ": its currency EUR is not the gate's USD"
+			case "evidence/currency_on_cashless":
+				// This contradiction fails the schema itself (ADR 0019).
+				p.Currency = "USD"
+				want = prefix + " has an unreadable own result"
+			case "classification/unverifiable_cashless":
+				p.Classification, p.Action = event.ReconciliationUnverifiable, event.ReconciliationActionHalt
+				p.Unverifiable = []string{"unreadable positions"}
+				want = prefix + " is unverifiable, unexpected with Normal standing"
+			case "classification/unexplained_cashless":
+				p.Classification, p.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
+				c := &p.Components[0]
+				c.Explained, c.Observed, c.Residual = false, c.Observed+1, 1
+				p.ScopeInstrumentIDs = []string{c.InstrumentID}
+				want = prefix + " is unexplained, unexpected with Normal standing"
+			}
+			if err := p.Validate(); err != nil && name != "evidence/currency_on_cashless" {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d.Payload, d.PayloadHash = raw, event.HashPayload(raw)
+			before := d.CausationID
+			writeBookResult(t, r, res, want)
+			if res.Decisions[0].CausationID != before {
+				t.Fatal("writer mutated supplied causation")
+			}
+		})
+	}
+}
+
+// Exercise the raw evidence checks separately from the input decoder,
+// which normally stops a malformed reading first (ADR 0019).
+func testRawComparison(t *testing.T) {
+	_, r := startBook(t, true)
+	in := cashInput(t, r.Handler, "8530", `"USD"`, "[]")
+	p, err := decodeAt[event.ReconciliationPayload](in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, payload, want string }{
+		{"null", "null", "not an object"},
+		{"list_missing", `{"currency":"USD","total_cash":8530}`, "invalid unreadable list"},
+		{"numeric_text", `{"currency":"USD","total_cash":"8530","unreadable":[]}`, "not a number"},
+		{"decoded_amount", `{"currency":"USD","total_cash":8531,"unreadable":[]}`, "decoded cash disagrees"},
+		{"decoded_list", `{"currency":"USD","total_cash":8530,"unreadable":["positions"]}`, "decoded cash disagrees"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := in
+			raw.Payload = []byte(tc.payload)
+			if _, err := boostComparisonCash(raw, p); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %s, got %v", tc.want, err)
+			}
+		})
+	}
+	refuseReading(t, r, cashInput(t, r.Handler, "8530", `"USD"`, ""), "unreadable must be stated")
+	in.SchemaVersion = 99
+	refuseReading(t, r, in, "unsupported reconciliation version")
+}
+
+// An otherwise valid own result cannot supply missing input or gate
+// evidence (ADR 0030 §2).
+func testMissingEvidence(t *testing.T) {
+	_, r := startBook(t, true)
+	r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+	res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, bookMate, 4, 8530), event.ReconciliationMatched)
+	_, empty := startBook(t, true)
+	if _, err := empty.book.boostOwnResult(res); err == nil || !strings.Contains(err.Error(), "has no gate book") {
+		t.Fatalf("without gate: %v", err)
+	}
+	res.Input.SchemaVersion = 99
+	if _, err := r.book.boostOwnResult(res); err == nil || !strings.Contains(err.Error(), "schema version 99") {
+		t.Fatalf("unreadable input: %v", err)
+	}
 }

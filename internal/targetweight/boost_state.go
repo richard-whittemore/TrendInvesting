@@ -73,7 +73,8 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 					return event.AccountStatePayload{}, err
 				}
 			case in.Type == event.CompletedBarEventType, in.Type == event.SessionClosedEventType, in.Type == event.MarkRecordedEventType,
-				in.Type == event.KillSwitchEventType, in.Type == event.CashMovementEventType, in.Type == event.AccountSnapshotEventType:
+				in.Type == event.KillSwitchEventType, in.Type == event.CashMovementEventType, in.Type == event.AccountSnapshotEventType,
+				in.Type == event.ReconciliationEventType:
 				// A Flex transfer remains evidence for reconciliation. It replaces
 				// no comparison book or pending cash entry (ADRs 0019 and 0030 §2).
 				// The book writer states or refuses a snapshot (boostBook.write).

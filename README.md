@@ -132,12 +132,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). A
   refused snapshot commits no book and leaves the previous books in force.
-  In direct tests, the Boost book writer stops a reconciliation that
-  would change the cumulative basis or pending cash until slice 1b-6b.
-  A matched comparison without cash can complete just the daily pair,
-  unless a newer refused snapshot is the latest with its pair missing. No
-  applied reconciliation commits an account state in this composition; a
-  refused one still stops the run with its input and refusal mark.
+  The test writer checks a reconciliation's original cash figure, the
+  pair's currency and the result against the gate. A cash comparison
+  stops before commit because the writer cannot yet update cumulative
+  or pending cash. In direct tests a matched holdings comparison without
+  cash can complete just the daily pair, unless a newer refused snapshot
+  has a missing pair. No applied reconciliation commits an account state
+  yet. A handler refusal still stops the run with its input and refusal mark.
   Quiet session closes, bars, marks and Flex transfers leave the
   replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
