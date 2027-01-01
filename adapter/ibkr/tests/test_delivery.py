@@ -1981,6 +1981,49 @@ class DeliveryTests(unittest.TestCase):
         self.interrupt_drop()
         self.assert_drop_refused(self.loop(streams=False))
 
+    def pending_adapter_close(self, loop):
+        """Leave an adapter-created session close awaiting its reply (ADR 0027)."""
+        loop.start()
+        close = session_envelopes([FRIDAY])[-1]
+        loop.submit(CLOSED, close["schema_version"], close["payload"], close["event_time"], input_id="session:1")
+        with mock.patch.object(self.engine, "decide", side_effect=EngineUnavailable("no reply")):
+            with self.assertRaises(EngineUnavailable):
+                loop.step()
+        waiting = loop.pending.load()
+        self.assertEqual(waiting["source"], "ibkr")
+        self.assertNotIn("correlation_id", waiting)
+        entry, = loop.outbox.load()
+        self.assertEqual(entry["id"], waiting["id"])
+        self.assertNotIn("run", entry)
+        self.assertNotIn("envelope", entry)
+        return waiting
+
+    def test_an_untagged_adapter_close_replays_on_restart(self):
+        first = self.loop()
+        waiting = self.pending_adapter_close(first)
+        first.close()
+        restarted = self.loop()
+        restarted.start()
+        self.assertEqual(self.engine.received, [waiting])
+        self.assertIsNone(restarted.pending.load())
+        self.assertEqual(restarted.outbox.load(), [])
+
+    def test_an_untagged_adapter_close_replays_while_running(self):
+        loop = self.loop()
+        waiting = self.pending_adapter_close(loop)
+        loop.step()
+        self.assertEqual(self.engine.received, [waiting])
+        self.assertIsNone(loop.pending.load())
+        self.assertEqual(loop.outbox.load(), [])
+
+    def test_an_untagged_close_that_states_no_source_stops_on_restart(self):
+        first = self.loop()
+        waiting = self.pending_adapter_close(first)
+        first.close()
+        del waiting["source"]
+        Path(first.pending.path).write_text(json.dumps(waiting))
+        self.assert_drop_refused(self.loop(), page="disagree")
+
     def conflicting_close(self, loop, *, envelope=True):
         """Leave just the pending close in the outbox, tagged for the fresh run there alone."""
         close = loop.outbox.load()[-1]
@@ -2078,6 +2121,14 @@ class DeliveryTests(unittest.TestCase):
                     '"correlation_id": ' + json.dumps(RUN), '"correlation_id": ' + json.dumps(run)))
                 self.assertIn(json.dumps(run), Path(loop.pending.path).read_text())
                 self.assert_running_refused(loop)
+
+    def test_a_malformed_direct_outbox_run_stops_even_with_a_valid_pending_tag(self):
+        loop = self.running_close(envelope=False)
+        self.assertEqual(loop.pending.load()["correlation_id"], RUN)
+        entry, = loop.outbox.load()
+        entry["run"] = "run/b"
+        Path(loop.outbox.path).write_text(json.dumps([entry]))
+        self.assert_running_refused(loop, page="The outbox run tag")
 
     def test_a_pending_tag_with_no_outbox_copy_must_be_one_folder_name(self):
         loop = self.running_close()

@@ -2753,13 +2753,17 @@ Choose between them only with help.
   An adapter input's `run` tag in the outbox, when it has one, must be a
   valid folder name too. A pending input that states `correlation_id`
   must state it once, spelled exactly that way, as a valid folder name,
-  whether or not its outbox copy is still there. A pending stream input
-  (known by its tag or its data-job type) and its outbox copy under the
-  same ID must both carry the tag and name the same run. A missing,
-  misspelled, repeated, invalid or conflicting tag stops the adapter
-  before it changes the files or replays a pending input, at startup and
-  at every turn while running, even without a streams folder.
+  whether or not its outbox copy is still there. The adapter treats a
+  pending input as a stream input if it states `correlation_id` in any
+  spelling or names a source other than `ibkr`. A pending stream input
+  and its outbox copy under the same ID must both carry the tag and name
+  the same run. A missing, misspelled, repeated, invalid or conflicting
+  tag stops the adapter before it changes the files or replays a pending
+  input, at startup and at every turn while running, even without a
+  streams folder.
   Ordinary inputs the adapter creates outside a batch need no run tag.
+  For example, a session close from `ibkr` can replay on restart or on
+  the next turn when both copies are untagged.
   Check IBKR for orders a pending input may have released. Leave the
   adapter stopped, keep the files intact and ask the developer.
 - **The staged batch cannot be read** ("the staged batch ... cannot be

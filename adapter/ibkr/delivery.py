@@ -289,7 +289,8 @@ def _pending_tags(waiting, waiting_text):
     """Every correlation_id the pending input states, each with its spelling, as the engine reads them.
 
     The engine matches field names case-insensitively, so each spelling
-    counts. waiting_text is the pending file's text: a plain JSON reader
+    counts (docs/manual/market-data.md, "What happens to the file").
+    waiting_text is the pending file's text: a plain JSON reader
     keeps only the last of two exact repeats (engine_log._Pairs keeps both).
     """
     pairs = None
@@ -329,8 +330,11 @@ def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=No
         raise _unverifiable_delivery(
             "The pending input must state correlation_id once, spelled exactly that way, as one UTF-8 "
             f"folder name for input {_shown_id(waiting.get('id'))}")
-    stream = waiting is not None and (bool(tags) or any(
-        key.casefold() in ("type", "event_type") and isinstance(value, str) and value in _STREAM_TYPES for key, value in waiting.items()))
+    # The adapter can also submit a session close (loop.AdapterLoop._envelope,
+    # ADR 0025 point 3). Its source is ibkr and it has no correlation_id. An
+    # input that states no source, or any other, is a stream input (fail closed).
+    sources = [] if waiting is None else [value for key, value in waiting.items() if key.casefold() == "source"]
+    stream = waiting is not None and (bool(tags) or not sources or any(value != "ibkr" for value in sources))
     runs = set()
     for entry in entries:
         named = _entry_run(entry)
@@ -339,8 +343,8 @@ def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=No
                 "The outbox run tag (a stream envelope's correlation_id, spelled exactly that way, or an "
                 f"adapter entry's run) must be one UTF-8 folder name for input {_shown_id(entry.get('id'))}")
         # Adapter inputs have no correlation_id even when their outbox
-        # entry names a batch. A stream input on either side, known by its
-        # tag or its type, must carry one exact tag on both, the same.
+        # entry names a batch. If either copy is a stream input, both
+        # copies must name the same run.
         if (waiting is not None and entry["id"] == waiting.get("id")
                 and ("envelope" in entry or stream)
                 and (not tags or tags[0][1] != named)):
