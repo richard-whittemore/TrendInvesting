@@ -1137,6 +1137,9 @@ builder also stops in these cases.
 - The starting book's `currency` differs from `USD`, even in case.
 - Starting cash is [IBKR's unset marker of either sign or a nonzero
   subnormal amount](ibkr-adapter.md#the-book-basis).
+- The decoder would have to rewrite an instrument ID in the starting
+  book. The builder also refuses a literal replacement character
+  (`U+FFFD`) because it cannot tell whether the decoder put it there.
 - The handler already tracks a watched, undecided or rejected order.
   The opening state has no orders to support those references.
 - An incident is still in force. Even with a new book, the builder
@@ -1173,6 +1176,12 @@ with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
 Recorded bars and marks that Boost accepts must match the handler's
 values, including the mark's schema version.
+The writer works out each mark's outcome again from the mark itself and
+the last mark it has stated, using the same check Boost uses. If Boost
+accepts a mark that check refuses, refuses one it accepts, or refuses one
+with a different error or text, construction stops before commit. After
+every input the handler's mark and its schema version must equal the
+stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
@@ -1193,6 +1202,12 @@ close. The writer checks holdings and net liquidation against the handler.
 At release and on later inputs it checks the snapshot ID, cutoff, currency,
 positions, quantity scale and cash against the gate's book. Missing or
 conflicting evidence or an extra decision stops construction.
+On every input, after the book checks, the gate's account observation
+(the snapshot its sell reservations count against) must match the stated
+snapshot's cutoff and holdings, and there must be none before a snapshot is
+stated. A snapshot Boost refuses before the gate sees it commits as usual.
+If a refused snapshot still moved the observation, construction stops
+before commit.
 
 The new `orders` entry names the close and release. It starts open,
 unfilled, watched and awaiting a verdict. An exit sell also replaces
@@ -1525,7 +1540,9 @@ configuration hash, strategy version and the target-weight source, the ID
 event and recording times. The approval itself must name this account,
 state Momentum's facts and carry the same rebalance as its acceptance. Its
 book must be in `USD`, and its cash cannot be IBKR's unset marker of
-either sign or a nonzero subnormal.
+either sign or a nonzero subnormal. Like Boost, Momentum stops before
+commit if the decoder would have to rewrite a starting instrument ID
+or the ID already contains the replacement character (`U+FFFD`).
 Any opening input, accepted or refused, stops before commit if it repeats a
 key or uses a non-ASCII key at any depth, because recovery would refuse that
 log. So does any opening whose risk gate already holds a kill-switch

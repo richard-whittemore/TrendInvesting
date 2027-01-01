@@ -114,13 +114,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The Boost opening builder reads the handler and risk gate after a
   successful dry bar or an approval. An accepted starting book supplies
   both cash comparisons, even on a fresh run with a previous log. The
-  gate still has no snapshot. The bar or accepted approval must match
-  the run's configuration hash and full strategy version, including the
-  build. The builder refuses repeated or non-ASCII keys in the dry bar
-  and accepts only approvals recorded by the engine, and only the exact
-  approval, down to its bytes, ID, schema version, source, strategy
-  version, configuration, input number and times, that the handler
-  accepted.
+  gate still has no snapshot. Both Boost and Momentum stop before commit
+  if the decoder would have to rewrite a starting instrument ID or the ID
+  already contains the replacement character (`U+FFFD`).
+  The dry bar or accepted approval must match the run's configuration
+  hash and full strategy version, including the build. The Boost builder
+  refuses repeated or non-ASCII keys at any depth in the dry bar or a
+  refused approval. An accepted approval must come from the engine and
+  match the one the handler accepted down to its bytes, ID, schema
+  version, source, strategy version, configuration, input number and times.
   The writer gives the handler its own copy of the bytes, and the
   builder requires that its own handler, and only it, accepted the
   approval during the writer's call for that input.
@@ -149,7 +151,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   later, even if the refused snapshot's reconciliation arrived. Otherwise
   a refused snapshot leaves the previous books in force. No applied
   reconciliation commits an account state yet. A handler refusal still
-  stops the run with its input and refusal mark.
+  stops the run with its input and refusal mark. On every later input
+  the gate's account observation must match the stated snapshot's cutoff
+  and holdings (none before one), and the writer re-checks each mark's
+  outcome, error and text against the last stated mark; the handler's
+  mark must equal the stated one. Anything else stops before commit.
   The Boost test writer records an ordinary paper buy or sell at the
   deciding close, including the shares reserved for a sell. A dry buy
   ends by synthetic cancellation in the same group. The next stated input,
@@ -549,11 +555,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   a matching copy stops cleanup before replay or release of held reports.
   On later turns the pending ID stays for replay. At startup and on
   each turn, cleanup refuses margin readings with a retirement ID, run
-  tag or stream envelope. Before dropping anything it checks the remaining
-  candidates against every commit under their IDs in this run's log.
-  A disagreement (even one hidden by rounding), a lone surrogate in a
-  checked ID, an unreadable log or a broken record hash chain stops
-  cleanup with nothing dropped. Otherwise one write removes committed
+  tag or stream envelope. Before dropping anything it checks every
+  remaining candidate that `.run-ended` names against that record, as the
+  drain does, before reading the log, and then checks the candidates
+  against every commit under their IDs in this run's log. A settlement
+  match never skips the commit check. A disagreement with either (a
+  commit's even one hidden by rounding), a lone surrogate in a checked ID
+  or in `.run-ended`, an unreadable or malformed `.run-ended`, an
+  unreadable log or a broken record hash chain stops cleanup with nothing
+  dropped. Otherwise one write removes committed
   copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
@@ -1014,15 +1024,19 @@ plan are explicitly satisfied. The engine and adapter refuse live trading.
 In this build the engine's service output, the
 [shadow replay](docs/manual/shadow-replay.md#what-it-never-prints)'s report
 and errors, and the operator tool's
-[inbox receipts and errors](docs/manual/operator.md#checking-the-switch)
-replace JSON `account_id` values with `<account>`. Elsewhere they show only
-the last two characters of an IBKR account number, as in `<account …01>`:
-every number written as a whole word, and, inside a longer word such as a
-file name, only a `DU` or `DF` account run or a `U` followed by seven or more
-digits. Only upper-case letters are read, so a lower-case hash such as a
-sha256 digest prints whole. Other
-account shapes inside a longer word stay visible. The inbox files, private
-refusal notes and durable log retain full identifiers.
+[inbox receipts, flag diagnostics and errors](docs/manual/operator.md#checking-the-switch)
+replace JSON `account_id` values with `<account>`. Elsewhere they keep the
+last two characters of a recognised account number, as in `<account …01>`.
+Upper-case account shapes match both whole words and IDs inside longer
+words. Lower- and mixed-case matches start with `du` or `df` followed by a
+digit, or `u` followed by at least seven digits. The mask checks word
+starts, including after a literal backslash or an escape. A malformed
+escape can hide the whole run even when text follows a lower-case live
+number. Check file names before sharing output. The mask preserves inbox
+timestamps, labelled `sha256:` digests and the fingerprint of a dirty build
+stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag, in
+recognised contexts; a delivery key keeps its value only with a real UTC time. Ambiguous backslashes can still cause masking.
+The inbox files, private refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.
 The fixtures are synthetic. The server's secret files are encrypted on disk

@@ -43,6 +43,16 @@ func TestKillSwitchChecksIncludeRefusalAndEffectiveState(t *testing.T) {
 	requireIn(t, section, heading, `sed -n 2p .*account_id`, "the command that shows the account the run uses")
 }
 
+// The replay's case rule covers both whole and embedded IDs. Operators
+// need to know which names to check before sharing a report
+// (docs/manual/shadow-replay.md, "What it never prints").
+func TestReplayMaskingExplainsCase(t *testing.T) {
+	const heading = "What it never prints"
+	section := manualSection(t, "shadow-replay.md", heading)
+	requireIn(t, section, heading, `upper-case [^.]*whole words?[^.]*inside [^.]*words?`, "the upper-case rule for both whole and embedded IDs")
+	requireIn(t, section, heading, `lower-[^.]*mixed-case[^.]*start`, "where lower- and mixed-case matches may start")
+}
+
 // A fill during cancellation or one the engine refused can make the page's
 // count too high. Step 5 applies ADR 0019's "One price basis" after step 4
 // and keeps Boost's unlevered target on exit (ADR 0026, point 2).

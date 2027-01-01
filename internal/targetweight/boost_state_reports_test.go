@@ -806,7 +806,7 @@ func TestBoostOrdersClearedSellGuard(t *testing.T) {
 	r := paperSell.committed(t)
 	o := paperSell.want(r)
 	clearedStep(clearanceInput(t, r, o), o.ClientOrderID).change(&o)
-	l := boostOrders{h: r.Handler, entries: []boostOrder{{release: r.released[o.ClientOrderID], state: o}}}
+	l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, entries: []boostOrder{{release: r.released[o.ClientOrderID], state: o}}}
 	// With no stated basis, even an accepted snapshot stops for a person
 	// (ADR 0030 §2); a refused one keeps the reservation refusal.
 	for cause, want := range map[error]string{nil: "stops for a person", fmt.Errorf("refused snapshot"): "cannot change a stated Boost sell reservation"} {
@@ -821,7 +821,11 @@ func testReportNaming(t *testing.T) {
 	t.Run("never_later", testNamingBeforeRelease)
 	t.Run("releases/zero", func(t *testing.T) {
 		r := paperBuy.start(t)
-		l := boostOrders{h: r.Handler}
+		basis, err := readBoostBasis(paperBuy.snapshot(t, r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, snapshot: &basis}
 		in := laterInput(t, r.Handler, "refused_lifecycle")
 		ev := &acceptance{}
 		d, cause := r.Handler.Apply(context.WithValue(t.Context(), acceptanceKey{}, ev), in)
@@ -893,7 +897,7 @@ func testReportPair(t *testing.T, kind string) {
 	} else {
 		r.verdicts.undecided = slices.Insert(r.verdicts.undecided, 0, first)
 	}
-	l := boostOrders{h: r.Handler, snapshot: &basis, entries: []boostOrder{
+	l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, snapshot: &basis, entries: []boostOrder{
 		{release: prior, state: old}, {release: r.released[current.ClientOrderID], state: current},
 	}}
 	in := venueInput(t, r, current, "report", "canceled", "B", reportAt)
