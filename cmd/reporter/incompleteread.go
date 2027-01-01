@@ -26,7 +26,8 @@ import (
 // forgotten, so a fault never clears an open episode.
 //
 // instance is the account's instance name. Each adapter's record is in
-// adapters/<instance> (deploy/systemd/ti-adapter@.service, which
+// adapters/<instance> (deploy/systemd/ti-adapter@.service for the IRAs,
+// deploy/systemd/ti-adapter-boost.service for Boost; the path
 // deploy/systemd/ti-reporter@.service passes), so a record whose folder names
 // another instance is not read.
 func incompleteReadAlerts(path, instance string, now time.Time) (alerts []report.Alert, forget []string) {
