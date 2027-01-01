@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -8,7 +9,53 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
+
+// A refusal while an abandoned decision still runs forbids a resume and
+// directs the operator to the stop sentence first, never to a fresh run
+// first (docs/manual/restart.md, "The stop sentence" and ADR 0027).
+func TestRefusedDuringDecisionDirectsOperatorToStopSentenceFirst(t *testing.T) {
+	requireBriefText(t, errRefusedDuringDecision,
+		"follow the stop sentence (docs/manual/restart.md) first",
+		"never resume this run")
+	if strings.Contains(errRefusedDuringDecision.Error(), "start a fresh run") {
+		t.Errorf("refusal directs the operator to start a fresh run: %v", errRefusedDuringDecision)
+	}
+}
+
+// A refusal arriving after the abandoned decision has poisoned the guard
+// takes the deadline cause. That cause must direct the operator to the stop
+// sentence first and forbid a resume (docs/manual/restart.md, "The stop
+// sentence" and ADR 0027).
+func TestDeadlinePassedCauseDirectsOperatorToStopSentenceFirst(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	guard, engine, recorder := newTestWiring(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		cancel()
+		return nil, nil
+	}))
+	decide := newDecider(guard, engine, recorder, "stub/1.0.0+test", "sha256:stub", nil)
+
+	_, err := decide(ctx, stubInput(t, "first"))
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("deadline cause does not wrap the context's error: %v", err)
+	}
+	guard.beforeRefusal(errors.New(duplicateFrameReason))
+	for _, cause := range []error{err, guard.failure()} {
+		requireBriefText(t, cause,
+			"this decision's deadline passed while it was still running",
+			"follow the stop sentence (docs/manual/restart.md) first",
+			"never resume this run",
+			"no further decisions will be made")
+		if cause != nil && strings.Contains(cause.Error(), "start a fresh run") {
+			t.Errorf("deadline cause directs the operator to start a fresh run: %v", cause)
+		}
+	}
+}
 
 // Only a crash permits a resume, even when another error preceded the
 // missing journal (ADR 0027, amended 2026-10-17 and 2026-12-15).
