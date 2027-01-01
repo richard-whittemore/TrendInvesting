@@ -1307,7 +1307,12 @@ input and its sequence, uses the owner's approval time as the cutoff and
 records the USD cash and positions in their original units, including
 whole shares under D7-F. The gate book stays empty until the gate takes
 a snapshot. A dry calendar or refused start leaves all three books empty
-(ADR 0030 §§1–2).
+(ADR 0030 §§1–2). Tests with the Momentum builder replay an accepted
+opening byte for byte, including two interleaved accepted runs, and a
+start cut short after the configuration resumes, records the approval and
+opens with the same bytes. After a mismatch stop, resuming the
+configuration-only log with a builder that is again given a different book
+stops at the same check.
 
 The builder decodes and checks the approval before comparing identities
 so that each earlier refusal keeps its specific reason. It builds no
