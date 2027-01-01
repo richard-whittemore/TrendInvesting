@@ -603,8 +603,11 @@ def main(argv):
 
     # cmd/go also reads GOFLAGS from the go env file `go env -w` writes; go env
     # prints the effective value (docs/development.md, "Sharded Go tests").
+    # cmd/go applies GOFLAGS to go env itself, and command-line flags override
+    # GOFLAGS, so go env's own flags are set off here and the lookup only reads.
     output_flags = {}
-    check_goflags(go(["env", "GOFLAGS"]).removesuffix("\n"), output_flags)
+    lookup = ["env", "-u=false", "-w=false", "-json=false", "-changed=false", "GOFLAGS"]
+    check_goflags(go(lookup).removesuffix("\n"), output_flags)
     list_flags = validate_flags(flags, output_flags)
     listing = go(["list", "./..."]).split()
     sharded = go(["list", a.shard_package]).strip()

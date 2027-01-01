@@ -817,7 +817,11 @@ The runner applies the same checks to each flag in the effective
 `GOFLAGS`, as `go env GOFLAGS` reports it, so a value set with `go env -w`
 is checked too, before `go list`. Flags are split only on space, tab,
 newline and carriage return, as cmd/go splits them; a value holding any
-other whitespace or control character is refused. Each flag must include
+other whitespace or control character is refused. A quoted word, which
+cmd/go would unquote, is refused as a non-flag. The lookup runs as
+`go env -u=false -w=false -json=false -changed=false GOFLAGS`, because
+cmd/go applies `GOFLAGS` to `go env` itself and command-line flags
+override it, so a saved `-u` or `-w` cannot change the go env file. Each flag must include
 any required value with `=`, as in `-p=2`. The runner also rejects `-json`
 and `-v` there, even when set to false, because the listing inherits the
 environment.

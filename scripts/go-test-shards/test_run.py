@@ -572,7 +572,10 @@ import json, os, signal, sys, time
 args = sys.argv[1:]
 with open(os.environ["STANDIN_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
-if args[:2] == ["env", "GOFLAGS"]:
+if args[0] == "env" and args[-1] == "GOFLAGS":
+    if os.environ.get("STANDIN_ENV_FAIL"):
+        sys.stderr.write("go: cannot read the go env file\\n")
+        sys.exit(1)
     # STANDIN_GOENV stands for a GOFLAGS the go env file sets.
     print(os.environ.get("GOFLAGS") or os.environ.get("STANDIN_GOENV", ""))
     sys.exit(0)
@@ -823,6 +826,19 @@ class MainTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("GOFLAGS", result.stderr)
                     self.assertEqual([args[0] for args in self.invocations()], ["env"])
+
+    def test_the_go_env_lookup_overrides_go_envs_own_flags(self):
+        # cmd/go applies GOFLAGS to go env itself, and command-line flags override it
+        # (docs/development.md, "Sharded Go tests"), so the lookup can only read.
+        result = self.run_main(select="rest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.invocations()[0],
+                         ["env", "-u=false", "-w=false", "-json=false", "-changed=false", "GOFLAGS"])
+
+    def test_a_failing_go_env_lookup_fails_before_go_list(self):
+        result = self.run_main(select="rest", STANDIN_ENV_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([args[0] for args in self.invocations()], ["env"])
 
     def test_supported_goflags_pass(self):
         result = self.run_main(select="rest", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
