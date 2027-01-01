@@ -906,9 +906,9 @@ exactly one of nine shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. When a shard's tests pass but take
-more than 12 minutes, the job log and a GitHub Actions annotation ask for
-a rebalance or a split of the slow test. Through 14 minutes, the annotation
-is a warning and the check stays green. Over 14 minutes, the annotation is
+more than 10 minutes, the job log and a GitHub Actions annotation ask for
+a rebalance or a split of the slow test. Through 12 minutes, the annotation
+is a warning and the check stays green. Over 12 minutes, the annotation is
 an error and the check fails. A shard whose tests fail gets the ordinary
 failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
