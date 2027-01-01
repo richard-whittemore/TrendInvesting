@@ -679,7 +679,7 @@ class MainTest(unittest.TestCase):
     def assert_warned(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, before +
-                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 16m): "
+                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertIn("engine.go:1.1,2.2 1 1", self.profile.read_text())
         self.assertTrue((self.dir / f"engine-{shard}.json").exists())
@@ -687,7 +687,7 @@ class MainTest(unittest.TestCase):
     def assert_failed_budget(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, before +
-                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 16m): "
+                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertFalse(self.profile.exists())
         self.assertFalse((self.dir / f"engine-{shard}.json").exists())
@@ -698,7 +698,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertTrue((self.dir / "engine-1.json").exists())
 
-    def test_shard_between_twelve_and_sixteen_minutes_warns_and_keeps_its_artifacts(self):
+    def test_shard_between_twelve_and_fourteen_minutes_warns_and_keeps_its_artifacts(self):
         self.assert_warned(self.timed_run(2, 754), 2, "12.6")
 
     def test_actions_annotates_a_slow_shard_as_a_warning(self):
@@ -741,12 +741,13 @@ class MainTest(unittest.TestCase):
     def test_shard_warning_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
         self.assert_warned(self.timed_run(1, 720.1), 1, "12.1")
 
-    def test_shard_of_exactly_sixteen_minutes_only_warns(self):
-        self.assert_warned(self.timed_run(1, 960), 1, "16.0")
+    def test_shard_of_exactly_fourteen_minutes_only_warns(self):
+        self.assert_warned(self.timed_run(1, 840), 1, "14.0")
 
-    def test_shard_over_sixteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
-        self.assert_failed_budget(self.timed_run(2, 960.1), 2, "16.1")
-        self.assert_failed_budget(self.timed_run(2, 1000), 2, "16.7")
+    def test_shard_over_fourteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
+        for seconds, minutes in [(840.1, "14.1"), (900, "15.0"), (960, "16.0"), (960.1, "16.1"), (1000, "16.7")]:
+            with self.subTest(seconds=seconds):
+                self.assert_failed_budget(self.timed_run(2, seconds), 2, minutes)
 
     def test_shard_budget_holds_with_empty_or_missing_timings(self):
         empty = self.dir / "empty-times.json"

@@ -45,10 +45,9 @@ SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 # Seconds from the ending's TERM to the KILL of any go test still running.
 GRACE = 10.0
 # Wall time for a single selected engine shard, excluding the listing: above the first a
-# warning, above the second a failure (docs/development.md, "Sharded Go tests"). The
-# fail line is 16 only until the rebalance fitted from CI times puts it back to 14.
+# warning, above the second a failure (docs/development.md, "Sharded Go tests").
 ENGINE_WARN_MINUTES = 12
-ENGINE_FAIL_MINUTES = 16
+ENGINE_FAIL_MINUTES = 14
 # The first interrupting signal, recorded by the handler and acted on by the run's own checks.
 INTERRUPTED = []
 
