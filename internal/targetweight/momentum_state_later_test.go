@@ -2,6 +2,7 @@ package targetweight
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -114,11 +115,146 @@ func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in e
 			reason = fmt.Sprintf("targetweight: mark for SPY as of %s does not follow the last, %s", p.AsOf, first)
 		}
 		in = reportOf(t, h, kind, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, p)
+	case "refused_lifecycle", "undecodable", "foreign_lifecycle":
+		scale := h.momentum.exec.QuantityScale()
+		p := event.LimitOrderLifecyclePayload{AccountID: h.cfg.AccountID, ClientOrderID: "tw-unknown", OrderID: "order:11:7", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Status: event.OrderLifecycleStatusCanceled, Quantity: 7 * scale, QuantityScale: scale, LimitPrice: 100, OccurredAt: refusalAt}
+		reason = "targetweight: execution.order.lifecycle status names order tw-unknown, which this run never released"
+		if kind == "foreign_lifecycle" {
+			p.AccountID = "other"
+			reason = fmt.Sprintf("targetweight: execution.order.lifecycle status is for account %q; this run decides %q", "other", h.cfg.AccountID)
+		}
+		in = reportOf(t, h, "status", event.OrderLifecycleEventType, p.SchemaVersion(), p)
+		if kind == "undecodable" {
+			in.Payload = bytes.Replace(in.Payload, []byte(`"limit_price":100`), []byte(`"limit_price":"one hundred"`), 1)
+			in.PayloadHash = event.HashPayload(in.Payload)
+			_, err := decodeVersions[event.LimitOrderLifecyclePayload](in, []uint32{event.OrderLifecycleLimitVersion, event.OrderLifecycleFractionalVersion})
+			if err == nil {
+				t.Fatal("expected an undecodable report")
+			}
+			reason = err.Error()
+		}
+	case "dry_retirement", "malformed_retirement":
+		scale := h.momentum.exec.QuantityScale()
+		typ, v, p := retirementOf(event.OrderReleasedPayload{AccountID: h.cfg.AccountID, ClientOrderID: "tw-unknown", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: 7 * scale, QuantityScale: scale, LimitPrice: 100})
+		in = reportOf(t, h, "retire", typ, v, p)
+		reason = "targetweight: retirement retire names order tw-unknown in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on"
+		if kind == "malformed_retirement" {
+			in.SchemaVersion = 999
+			_, err := decodeVersions[event.OrderRetiredPayload](in, event.OrderRetiredVersions())
+			if err == nil {
+				t.Fatal("expected an unsupported retirement")
+			}
+			reason = err.Error()
+		}
 	default:
 		t.Fatalf("unknown input %s", kind)
 	}
 	in.Sequence = seq
 	return in, reason
+}
+
+// A plain refusal credits nothing: the report names its mark alone, and
+// a lifecycle report over an empty order history names every earlier
+// release (ADR 0030 §§2–3; ADR 0026 point 2).
+func TestMomentumPlainState(t *testing.T) {
+	for _, tc := range []struct{ name, kind string }{
+		{"status/unknown_id", "refused_lifecycle"},
+		{"status/undecodable", "undecodable"},
+		{"status/foreign_account", "foreign_lifecycle"},
+		{"retire/dry", "dry_retirement"},
+		{"retire/malformed", "malformed_retirement"},
+	} {
+		for _, path := range []string{"replay", "resume_then_next"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				live := startMomentumLater(t, nil, false)
+				live.applyLater(t, "mark", 3)
+				live.applyLater(t, tc.kind, 4)
+				if !reflect.DeepEqual(live.momentum.orders, event.NewOrderReports()) {
+					t.Fatal("refusal changed the order history")
+				}
+				if clean, err := NewGate(live.cfg); err != nil || !reflect.DeepEqual(live.gate, clean) {
+					t.Fatal("refusal changed the gate")
+				}
+				resumed := startMomentumLater(t, live.log.Bytes(), false)
+				if path == "resume_then_next" {
+					live.applyLater(t, "successor", 5)
+					resumed.applyLater(t, "successor", 5)
+					if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
+						t.Fatal("resume changed continuation")
+					}
+				}
+			})
+		}
+	}
+	// Only the handler's own mark is credited (ADR 0030 §§2–3).
+	for _, kind := range []string{"refused_lifecycle", "dry_retirement"} {
+		for _, field := range []string{"source", "id", "type", "version", "event_time", "recorded_at", "configuration_hash",
+			"strategy_build", "reason", "nil_err", "zero_marks", "two_marks"} {
+			t.Run("integrity/"+kind+"/"+field, func(t *testing.T) {
+				r := startMomentumLater(t, nil, false)
+				in, _ := momentumLaterInput(t, r.Handler, kind, 3)
+				in.RecordedAt = in.EventTime.Add(time.Second)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					if len(s.Decisions) != 1 || s.Err == nil {
+						t.Fatal("expected a plain refusal")
+					}
+					mark := s.Decisions[0]
+					switch field {
+					case "source":
+						mark.Source = "engine"
+					case "id":
+						mark.ID = "input-refused:other"
+					case "type":
+						mark.Type = event.MarkRecordedEventType
+					case "version":
+						mark.SchemaVersion++
+					case "event_time":
+						mark.EventTime = in.RecordedAt
+					case "recorded_at":
+						mark.RecordedAt = in.EventTime
+					case "configuration_hash":
+						mark.ConfigurationHash = event.HashPayload([]byte("foreign"))
+					case "strategy_build":
+						mark.StrategyVersion = "momentum/" + MomentumRulesVersion + "+other"
+					case "reason":
+						payload, err := json.Marshal(event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: "another reason"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						mark.Payload, mark.PayloadHash = payload, event.HashPayload(payload)
+					case "nil_err":
+						s.Err = nil
+					}
+					s.Decisions = []event.Envelope{mark}
+					switch field {
+					case "zero_marks":
+						s.Decisions = nil
+					case "two_marks":
+						s.Decisions = append(s.Decisions, mark)
+					}
+					return build(s)
+				}
+				r.refuse(t, in, "refusal mark")
+			})
+		}
+	}
+	// History is refused before the report is read (ADR 0030 §2).
+	for _, kind := range []string{"refused_lifecycle", "dry_retirement"} {
+		t.Run("boundary/"+kind+"/gate_reservation", func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			scale := r.momentum.exec.QuantityScale()
+			o := event.OrderReleasedPayload{AccountID: r.cfg.AccountID, ClientOrderID: "tw-other", InstrumentID: "IEF",
+				Side: event.OrderSideSell, Quantity: 10000, QuantityScale: scale, LimitPrice: 100}
+			if err := r.gate.RestoreReleased(o, nil, time.Time{}, ""); err != nil {
+				t.Fatal(err)
+			}
+			in, _ := momentumLaterInput(t, r.Handler, kind, 3)
+			r.refuse(t, in, "history")
+		})
+	}
 }
 
 func TestMomentumLaterState(t *testing.T) {
@@ -200,13 +336,21 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 		!reflect.DeepEqual(marks, m.marks) || !maps.Equal(markAt, m.markAt)) {
 		t.Fatal("refusal changed prices or their provenance")
 	}
+	// A plain refusal's v1 mark comes first, then the state (ADR 0030 §3).
+	refusals := 0
+	if event.RecordsRefusal(in.Type) {
+		refusals = 1
+	}
 	group, ok := r.rec.Committed(in.ID)
 	if !ok || r.rec.Failed() || group.Refusal != reason || !reflect.DeepEqual(group.Input, in) ||
-		len(r.result.Decisions) != 0 || len(out) != 1 || len(group.Decisions) != 1 ||
-		!bytes.Equal(group.Decisions[0].Payload, out[0].Payload) || len(r.rec.Entries()) != len(before)+2 {
-		t.Fatalf("%s: want just input and state", kind)
+		len(r.result.Decisions) != refusals || len(out) != refusals+1 || len(group.Decisions) != refusals+1 ||
+		!bytes.Equal(group.Decisions[refusals].Payload, out[refusals].Payload) || len(r.rec.Entries()) != len(before)+2+refusals {
+		t.Fatalf("%s: want just input, %d refusals and state", kind, refusals)
 	}
-	state := group.Decisions[0]
+	if refusals == 1 && (group.Decisions[0].Type != event.InputRefusedEventType || group.Decisions[0].ID != "input-refused:"+in.ID) {
+		t.Fatal("refusal mark missing or not first")
+	}
+	state := group.Decisions[refusals]
 	if state.Type != event.AccountStateEventType || state.ID != fmt.Sprintf("account-state:%d", seq) {
 		t.Fatal("missing final state")
 	}
@@ -220,6 +364,11 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 		Orders:          []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
 		Standing: []event.StateStanding{}, Sales: []event.StateSale{}, Releases: []event.StateRelease{},
 		CashAccount: []event.StateCashAccount{}, Book: []event.StateBook{}, PendingCash: []event.StatePendingCash{}}
+	if event.RecordsRefusal(in.Type) {
+		mark := "input-refused:" + in.ID
+		want.Report = &event.StateReport{Outcome: "refused", ClientOrderIDs: []string{}, RefusalDecisionID: &mark,
+			PossibleVenueOrderIDs: []string{}, AllEarlierReleases: in.Type == event.OrderLifecycleEventType}
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: state %+v, want %+v", kind, got, want)
 	}

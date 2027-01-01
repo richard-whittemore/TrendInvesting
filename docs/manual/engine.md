@@ -1407,7 +1407,17 @@ price. The group contains just the input and its state, with no refusal
 mark. The next state links to it. Asking again for that input after
 resume returns the same refusal without another group (ADR 0030 §§1–4).
 
-In all these later states, `start` and `report` are null, the replacement
+With that same empty history, a refused order status or a refused
+dry-run retirement keeps its version 1 refusal mark immediately before
+its state. The state's report is `refused`, names that mark and credits
+nothing: no order, execution or original input. A refused order status
+names every earlier release (there are none) and a retirement names
+none. The builder first checks that the mark is the handler's own: its
+ID, type, version, `target-weight` source, times, configuration hash,
+full strategy version and reason. Any mismatch stops before commit
+(ADR 0030 §§2–3).
+
+In the other later states, `start` and `report` are null, the replacement
 lists are empty and Momentum has no rebalance, outcome or buy budget.
 The builder checks the run identity and payload keys again. It requires
 an empty order history, including ended orders, and no rebalance,

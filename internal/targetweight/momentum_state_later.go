@@ -44,13 +44,19 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	if err != nil || !reflect.DeepEqual(h.gate, clean) {
 		return empty, errors.New("cannot state Momentum gate history")
 	}
-	if len(r.Decisions) != 0 {
+	var report *event.StateReport
+	switch {
+	case in.Type == event.OrderLifecycleEventType || in.Type == event.OrderRetiredEventType:
+		if report, err = momentumPlainReport(r); err != nil {
+			return empty, err
+		}
+	case len(r.Decisions) != 0:
 		return empty, errors.New("cannot state Momentum decisions")
-	}
-	if !m.quietResult(r, later) {
+	case !m.quietResult(r, later):
 		return empty, fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
 	}
 	return event.AccountStatePayload{
+		Report:    report,
 		AccountID: h.cfg.AccountID, StrategyID: h.cfg.StrategyID, InputID: in.ID, InputType: in.Type, InputSequence: in.Sequence,
 		PreviousStateID: new(later.previous),
 		Orders:          []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
@@ -98,4 +104,27 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 		decision, err := momentum.IsDecisionSession(m.last, m.calendar[at+1])
 		return err == nil && !decision
 	}
+}
+
+// momentumPlainReport credits only the handler's own refusal mark
+// (ADR 0030 §§2–3). The history checks above leave no release, so a
+// lifecycle report necessarily names all earlier releases and a
+// retirement names none (ADR 0026 point 2, read alike for Momentum).
+func momentumPlainReport(r StateResult) (*event.StateReport, error) {
+	in := r.Input
+	if r.Err == nil || len(r.Decisions) != 1 {
+		return nil, fmt.Errorf("%s requires one refusal mark", in.Type)
+	}
+	mark := r.Decisions[0]
+	// The recorder stamps causation after construction. Check the payload
+	// against that same input on a copy, leaving the decision untouched.
+	mark.CausationID = in.ID
+	reason, err := event.RefusalMarkReason(in, mark)
+	if mark.Type != event.InputRefusedEventType || mark.SchemaVersion != event.InputRefusedSchemaVersion || mark.ID != "input-refused:"+in.ID ||
+		mark.Source != source || !mark.EventTime.Equal(in.EventTime) || !mark.RecordedAt.Equal(in.RecordedAt) ||
+		mark.ConfigurationHash != in.ConfigurationHash || mark.StrategyVersion != in.StrategyVersion || err != nil || reason != r.Err.Error() {
+		return nil, fmt.Errorf("%s refusal mark does not match the handler result", in.Type)
+	}
+	_, venue := event.VenueReportNames(in, func(string) bool { return false })
+	return &event.StateReport{Outcome: "refused", RefusalDecisionID: &mark.ID, ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{}, AllEarlierReleases: venue}, nil
 }
