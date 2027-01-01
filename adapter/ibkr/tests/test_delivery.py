@@ -1943,11 +1943,15 @@ class DeliveryTests(unittest.TestCase):
     def assert_drop_refused(self, resumed, engine=None, page="restart the fresh run once"):
         """The start stops for a person before any outbox, record or pending write, and nothing is sent."""
         before = self.evidence()
-        with contextlib.closing(resumed), mock.patch.object(resumed, "_exchange", wraps=resumed._exchange) as exchange, \
-                self.assertRaises(DeliveryRecordInvalid) as stopped:
-            resumed.start()
-        exchange.assert_not_called()
+        calls = len(self.fake.calls)
+        with contextlib.closing(resumed), mock.patch.object(resumed, "_exchange", wraps=resumed._exchange) as exchange:
+            with self.assertRaises(DeliveryRecordInvalid) as stopped:
+                resumed.start()
+            exchange.assert_not_called()
+            self.assertEqual(len(self.fake.calls), calls)
         self.assertIn(page, str(stopped.exception).lower())
+        alert = ("adapter stopped: DeliveryRecordInvalid: " + str(stopped.exception))[:300]
+        self.assertIn("Check IBKR for orders a pending input may have released", alert)
         self.assertEqual((engine or self.engine).received, [])
         self.assertEqual(self.types(), [])
         self.assertEqual(self.evidence(), before)
@@ -1964,7 +1968,9 @@ class DeliveryTests(unittest.TestCase):
         page = ("adapter stopped: DeliveryRecordInvalid: " + message)[:300]
         remedy = "Restart the fresh run once, with its streams folder, to finish the strike."
         self.assertIn(remedy, page)
-        self.assertTrue(message.startswith(remedy))
+        warning = "Check IBKR for orders a pending input may have released"
+        self.assertIn(warning, page)
+        self.assertLess(page.index(warning), page.index(remedy))
         self.assertIn(relay._shown_name(run), message)
         self.assertNotIn("U1234567", message)
         self.assertNotIn("\n", message)
@@ -1972,6 +1978,47 @@ class DeliveryTests(unittest.TestCase):
     def test_an_interrupted_drop_stops_its_own_run_even_without_streams(self):
         self.interrupt_drop()
         self.assert_drop_refused(self.loop(streams=False))
+
+    def conflicting_close(self, loop, *, envelope=True):
+        """Leave just the pending close in the outbox, tagged for the fresh run there alone."""
+        close = loop.outbox.load()[-1]
+        self.assertEqual(close["event_type"], CLOSED)
+        self.assertEqual(close["envelope"]["correlation_id"], RUN)
+        loop.pending.record_run(close["id"], relay.run_identity(self.engine_log), RUN + ".log")
+        loop.pending.save(loop._envelope(close, read_engine_log(self.engine_log)))
+        if envelope:
+            close["envelope"]["correlation_id"] = "run-b"
+        else:
+            del close["envelope"]
+            close["run"] = "run-b"
+        Path(loop.outbox.path).write_text(json.dumps([close]))
+        self.assertTrue(all(self.evidence()))
+
+    def test_a_dropped_pending_close_with_another_run_on_its_outbox_copy_stops_before_replay(self):
+        for streams, envelope in ((True, True), (False, True), (True, False), (False, False)):
+            with self.subTest(streams=streams, envelope=envelope):
+                self.setUp()
+                self.interrupt_drop()
+                resumed = self.loop(streams=streams)
+                self.conflicting_close(resumed, envelope=envelope)
+                self.assert_drop_refused(resumed, page="correlation_id")
+
+    def test_a_pending_close_with_conflicting_runs_stops_before_reconciliation_delivery_or_replay(self):
+        self.queue_unsent()
+        loop = self.loop()
+        loop.start()
+        loop.delivery.dropped(RUN)
+        self.conflicting_close(loop)
+        loop._reconciliation_due = True
+        before = self.evidence()
+        calls = len(self.fake.calls)
+        for action in (loop.step, loop.delivery.deliver, loop._drain, loop._settle_waiting):
+            with self.subTest(action=action.__name__), mock.patch.object(loop, "_exchange") as exchange:
+                with self.assertRaisesRegex(DeliveryRecordInvalid, "correlation_id"):
+                    action()
+                exchange.assert_not_called()
+                self.assertEqual(len(self.fake.calls), calls)
+                self.assertEqual(self.evidence(), before)
 
     def test_a_dropped_close_with_an_unverifiable_run_stops_before_replay(self):
         for streams in (True, False):
@@ -1992,6 +2039,15 @@ class DeliveryTests(unittest.TestCase):
                     entry = dict(close, envelope=dict(envelope, **tag))
                     Path(resumed.outbox.path).write_text(json.dumps([entry]))
                     self.assert_drop_refused(resumed, page="correlation_id")
+
+    def test_a_stream_run_must_be_one_folder_name(self):
+        self.interrupt_drop()
+        close = Outbox(self.pending + ".outbox").load()[-1]
+        for run in ("run/b", "run\x00b", ".", "..", "é" * 128):
+            with self.subTest(run=run):
+                close["envelope"]["correlation_id"] = run
+                Path(self.pending + ".outbox").write_text(json.dumps([close]))
+                self.assert_drop_refused(self.loop(), page="correlation_id")
 
     def test_a_dropped_close_with_a_miscased_run_stops_before_reconciliation_or_drain(self):
         for streams in (True, False):
@@ -2079,8 +2135,13 @@ class DeliveryTests(unittest.TestCase):
         text = path.read_text()
         self.assertIn('"state":"dropped"', text)
         path.write_text(text.replace('"state":"dropped"', '"state":"dropped","state":"queued"'))
-        with self.assertRaisesRegex(DeliveryRecordInvalid, "twice"):
+        with self.assertRaisesRegex(DeliveryRecordInvalid, "twice") as stopped:
             delivery.DeliveryRecord(str(path)).load()
+        message = str(stopped.exception)
+        self.assertNotIn("restore it from the backup", message.lower())
+        self.assertIn("Leave the adapter stopped", message)
+        self.assertIn("ask the developer", message)
+        self.assertIn("Check IBKR for orders a pending input may have released", message)
         self.assert_drop_refused(self.loop(), page="twice")
 
     def test_an_interrupted_drop_with_parts_still_staged_stops_its_own_run(self):

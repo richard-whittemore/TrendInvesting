@@ -164,6 +164,7 @@ SESSION_OPEN = clock_time(9, 30)
 BOOST = "boost"
 # The IRA whose units the manual's refused-file steps name (docs/manual/market-data.md, "What happens to the file").
 MANUAL_IRA = "trad-ira"
+_CHECK_IBKR = "Check IBKR for orders a pending input may have released."
 
 
 # The data job's calendar, table of the inputs it writes and strict read of a
@@ -272,7 +273,19 @@ def last_batch_dropped(batches, run):
     return last is not None and last["state"] == DROPPED
 
 
-def refuse_interrupted_drop(batches, entries, run):
+def _is_stream_run_name(name):
+    """One UTF-8 folder name on the server (docs/manual/market-data.md, "What happens to the file")."""
+    return (_engine_safe_id(name) and name not in (".", "..") and "/" not in name and "\x00" not in name
+            and len(name.encode("utf-8")) <= 255)
+
+
+def _unverifiable_delivery(why):
+    return DeliveryRecordInvalid(
+        f"{_CHECK_IBKR} Leave the adapter stopped, keep the files intact and ask the developer. "
+        f"{why} (docs/manual/market-data.md, \"What happens to the file\").")
+
+
+def refuse_interrupted_drop(batches, entries, run, waiting=None):
     """Stop for a person when a run's last batch is marked dropped but the outbox still holds entries of that run.
 
     The fresh run that marked it dropped stopped before its strike; only it
@@ -282,7 +295,9 @@ def refuse_interrupted_drop(batches, entries, run):
     new TI_RUN (ADR 0027), so whose entries they are cannot be established,
     and any run's interrupted drop stops the adapter (fail closed). Checked
     before the adapter writes to the outbox, the delivery record or the
-    pending input, so a refusal leaves each as it was.
+    pending input, so a refusal leaves each as it was. A different run
+    on a pending stream input's outbox copy could hide the dropped batch
+    even when both names are valid.
     """
     # Only an adapter entry can be untagged. Go matches field names
     # case-insensitively, but a stream line must use the exact spelling
@@ -290,20 +305,26 @@ def refuse_interrupted_drop(batches, entries, run):
     runs = set()
     for entry in entries:
         named = _entry_run(entry)
-        if "envelope" in entry and not _engine_safe_id(named):
-            raise DeliveryRecordInvalid(
-                "Cannot verify the run of outbox stream input {}: its envelope must have a nonempty UTF-8 "
-                "correlation_id spelled exactly that way. Leave the files intact and ask the developer "
-                "(docs/manual/market-data.md, \"What happens to the file\").".format(_shown_id(entry["id"])))
+        if "envelope" in entry and not _is_stream_run_name(named):
+            raise _unverifiable_delivery(
+                "The outbox stream envelope must spell correlation_id exactly that way and give one UTF-8 "
+                f"folder name for input {_shown_id(entry['id'])}")
+        # Adapter inputs have no correlation_id even when their outbox
+        # entry names a batch. A stream copy on either side must agree.
+        if (waiting is not None and entry["id"] == waiting.get("id")
+                and ("envelope" in entry or "correlation_id" in waiting)
+                and waiting.get("correlation_id") != named):
+            raise _unverifiable_delivery(
+                f"The pending correlation_id and outbox run tag disagree for input {_shown_id(entry['id'])}")
         if named is not None and (run is None or named == run):
             runs.add(named)
     for named in sorted(runs):
         if last_batch_dropped(batches, named):
             raise DeliveryRecordInvalid(
-                "Restart the fresh run once, with its streams folder, to finish the strike. "
+                f"{_CHECK_IBKR} Restart the fresh run once, with its streams folder, to finish the strike. "
                 "Leave the outbox, delivery record, staged file and pending input intact. "
-                "Run {}'s last batch is marked dropped, but the outbox still holds entries tagged with that run "
-                "(docs/manual/market-data.md, \"What happens to the file\").".format(_shown_name(named)))
+                f"Run {_shown_name(named)}'s last batch is marked dropped, but the outbox still holds entries "
+                "tagged with that run (docs/manual/market-data.md, \"What happens to the file\").")
 
 
 class DeliveryRecord:
@@ -416,9 +437,8 @@ class DeliveryRecord:
         self._write(batches)
 
     def _invalid(self, why):
-        return DeliveryRecordInvalid(
-            "the delivery record {} cannot be read: {}. Nothing is delivered: never edit it; restore it from the "
-            "backup as it was (docs/manual/market-data.md, \"What happens to the file\")".format(self.path, why))
+        return _unverifiable_delivery(
+            f"Nothing is delivered because the delivery record {self.path} cannot be read: {why}")
 
     def _write(self, batches):
         tmp = self.path + ".tmp"
@@ -904,15 +924,17 @@ class Deliverer:
     <run> is stream_run's, found at check: the run's own name, or for a
     crash resume the name of the run that began it.
 
-    outbox is the adapter's relay.Outbox; record_path the delivery record's
-    file; snapshot() returns the broker snapshot's snapshot.Record, or None
+    outbox is the adapter's relay.Outbox and pending its relay.PendingInput
+    for the run check before a write. record_path is the delivery record's
+    file. snapshot() returns the broker snapshot's snapshot.Record, or None
     when it cannot be taken now (the link went during the read, say; nothing
     is then delivered, and the next step tries again), and raises
     SnapshotRefused when it cannot be taken at all; new_id an input ID for
     an event type.
     """
 
-    def __init__(self, streams, record_path, outbox, engine_log_path, snapshot, new_id, wait_reason=lambda: ""):
+    def __init__(self, streams, record_path, outbox, engine_log_path, snapshot, new_id, wait_reason=lambda: "",
+                 pending=None):
         self._streams = streams
         # The log's own run name until check finds the run's folder.
         self.run = run_name(engine_log_path)
@@ -920,6 +942,7 @@ class Deliverer:
         self.record = DeliveryRecord(record_path)
         self.staged = StagedBatch(record_path + STAGED_SUFFIX)
         self._outbox = outbox
+        self._pending = pending
         self._engine_log_path = engine_log_path
         self._snapshot = snapshot
         self._new_id = new_id
@@ -981,7 +1004,8 @@ class Deliverer:
         batches = self.record.load()
         # Before any write, so a refused resume drops no batch of the fresh
         # run queued behind the interrupted drop.
-        refuse_interrupted_drop(batches, self._outbox.load(), self.run)
+        waiting = self._pending.load() if self._pending is not None else None
+        refuse_interrupted_drop(batches, self._outbox.load(), self.run, waiting)
         if batches and batches[-1]["state"] == QUEUING:
             if not self._finish(batches[-1]):
                 return

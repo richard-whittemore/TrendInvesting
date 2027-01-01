@@ -824,7 +824,7 @@ class AdapterLoop:
         self._answered = False
         self.delivery = None if streams is None else Deliverer(
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
-            wait_reason=lambda: self._last_wait)
+            wait_reason=lambda: self._last_wait, pending=self.pending)
         # The margin account's intraday Excess Liquidity readings (margin_reading; ADR 0026, note of 2026-12-15).
         self.margin = MarginReadings(engine_log_path, self.outbox, self.pending, now, self.submit)
         # The extra full snapshot for an urgent sale withheld as stale (urgent_snapshot; ADR 0019, amended 2026-12-15).
@@ -900,13 +900,13 @@ class AdapterLoop:
         # An interrupted drop stops the start before reconcile can queue a
         # reconciliation or a waiting input is asked for again
         # (docs/manual/market-data.md, "What happens to the file").
-        self._refuse_interrupted_drop()
+        waiting = self.pending.load()
+        self._refuse_interrupted_drop(waiting)
         # Preserve the evidence for reconciliation before the book check
         # can create or replace .basis (docs/manual/redelivery.md,
         # "An interrupted report settlement"). Judge the same pending copy
         # against the settlement and the running log. An earlier log's
         # reports must never replace this stop with other recovery advice.
-        waiting = self.pending.load()
         settlement = self.pending.report_settlement(waiting)
         if settlement is not None:
             earlier, _ = _classify_run(self.pending, self._engine_log_path, waiting)
@@ -1666,7 +1666,7 @@ class AdapterLoop:
         check_while_running(self.pending, self.outbox, self.delivery)
         # Before this turn writes a reconciliation, delivers or drains
         # (docs/manual/market-data.md, "What happens to the file").
-        self._refuse_interrupted_drop()
+        self._refuse_interrupted_drop(self.pending.load())
         self._drop_unsent()
         # An open episode's page never waits for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
@@ -3282,6 +3282,10 @@ class AdapterLoop:
                 reason, _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery), self.pending.run_path))
 
         waiting = self.pending.load()
+        # Check the same copy about to be replayed. Even with no pending
+        # input, an interrupted strike must stop the drain before any write
+        # (docs/manual/market-data.md, "What happens to the file").
+        self._refuse_interrupted_drop(waiting)
         if waiting is None:
             return
         input_id = waiting.get("id")
@@ -3316,7 +3320,7 @@ class AdapterLoop:
         self._settled(envelope["id"], answered=True)
         self.urgent.answered(envelope, kinds)
 
-    def _refuse_interrupted_drop(self):
+    def _refuse_interrupted_drop(self, waiting):
         """Stop for a person on an interrupted drop of a batch that may be this run's (delivery.refuse_interrupted_drop).
 
         Without a streams folder the run's name is not known (a crash resume
@@ -3324,15 +3328,12 @@ class AdapterLoop:
         """
         record = self.delivery.record if self.delivery is not None else DeliveryRecord(
             self._pending_path + DELIVERED_SUFFIX)
-        refuse_interrupted_drop(record.load(), self.outbox.load(), self.delivery.run if self.delivery is not None else None)
+        run = self.delivery.run if self.delivery is not None else None
+        refuse_interrupted_drop(record.load(), self.outbox.load(), run, waiting)
 
     def _drain(self):
         try:
-            # A crash resume keeps the original stream folder name (ADR 0027).
-            # Only the fresh run can finish an interrupted strike, even on
-            # a turn that skipped delivery (docs/manual/market-data.md, "What happens to the file").
             running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
-            self._refuse_interrupted_drop()
             self._settle_waiting()
             while True:
                 # Finish the current acknowledged input before honoring a

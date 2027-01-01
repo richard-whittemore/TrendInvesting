@@ -2480,7 +2480,8 @@ every other input does ([re-delivery](redelivery.md)). So:
   and pages, before it writes to the outbox or the delivery record,
   while the outbox still holds entries tagged with that run; so does an
   adapter started with no streams folder, which cannot tell whose
-  entries they are. **Restart the fresh run once**, with its streams
+  entries they are. Check IBKR for orders a pending input may have
+  released. **Restart the fresh run once**, with its streams
   folder, to finish the strike. The engine resumes only the latest run
   (ADR 0027), so the earlier run is not resumed after the fresh run
   has started.
@@ -2740,13 +2741,19 @@ Choose between them only with help.
 - **The `.delivered` file cannot be read.** This includes a field stated
   twice in the same object, such as two values for a batch's `state`.
   Every run stops before delivering anything while the record is unreadable.
-  Restore it from the backup as it was ([server](server.md), "Backups").
-  Never edit it.
+  Leave the adapter stopped and keep all the files intact. Check IBKR's
+  open orders, executions and order history for orders a pending input
+  may have released. Ask the owner or developer for help. Never edit the
+  record or restore a server snapshot for it. Restoring the snapshot
+  rolls back both accounts ([server](server.md), "Backups").
 - **The adapter cannot verify a stream input's run.** Every stream envelope
-  in the outbox must carry the run name as nonempty UTF-8 text in
-  `correlation_id`. A missing field, a different spelling such as
-  `CORRELATION_ID` or an invalid value stops the adapter before it changes
-  the files or replays a pending input, even without a streams folder.
+  in the outbox must carry the run name in `correlation_id`, spelled
+  exactly that way. It must be one folder name on the server, between
+  1 and 255 UTF-8 bytes, with no slash or NUL and neither `.` nor `..`.
+  A pending stream input and its outbox copy under the same ID must name
+  the same run. A missing, misspelled, invalid or conflicting tag stops
+  the adapter before it changes the files or replays a pending input,
+  even without a streams folder.
   Ordinary inputs the adapter creates outside a batch need no run tag.
   Check IBKR for orders a pending input may have released. Leave the
   adapter stopped, keep the files intact and ask the developer.
@@ -2851,6 +2858,7 @@ Choose between them only with help.
   stops and pages with `DeliveryRecordInvalid` before it reconciles,
   replays a pending input, sends, strikes or stages anything.
 
+  First check IBKR for orders a pending input may have released.
   **Restart the fresh run once** only for this interrupted strike. Use
   the run that marked the batch dropped, with its streams folder, to
   finish the strike. Leave the outbox, delivery record, staged file and
