@@ -501,7 +501,7 @@ summary is no longer used.
   match regardless of case, or could read differently) on the input's
   top-level names, and in a financial input at every depth; and, in
   pending financial inputs, for repeated fields and numbers that cannot be
-  held exactly. A judged margin field stated in another case is refused
+  held exactly. A judged margin or cash field stated in another case is refused
   while running too. A zero is allowed while running. The pending input's ID,
   event type and payload shape, and a broker snapshot's unreadable list
   and placeholders, are checked exactly as at start. A genuine fresh zero
