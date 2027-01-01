@@ -151,3 +151,43 @@ func TestAnInstanceFolderOutsideAdaptersIsNotTheAdaptersFolder(t *testing.T) {
 	alerts, forget := incompleteReadAlerts(filepath.Join(folder, "pending.json.incomplete-read"), "boost", t0)
 	wantUnreadableOnly(t, alerts, forget, "boost", "is not in the adapter's folder adapters/boost")
 }
+
+// A record outside adapters/ is not read even when it is there and its
+// episode is overdue: the folder is checked before the record is read
+// (deploy/systemd/ti-reporter@.service passes adapters/<instance>; ADR 0019,
+// "Alerting").
+func TestAnOverdueRecordOutsideAdaptersIsNotRead(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "engines", "boost")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(folder, "pending.json.incomplete-read")
+	started := t0.Add(30 * time.Minute)
+	writeEpisode(t, record, started, `"in-7"`)
+	alerts, forget := incompleteReadAlerts(record, "boost", started.Add(2*time.Hour))
+	wantUnreadableOnly(t, alerts, forget, "boost", "is not in the adapter's folder adapters/boost")
+}
+
+// The folder checks read the path's words, so a path that is not already
+// plain (filepath.Clean changes it) is refused before them: through a
+// missing folder and "..", the folder checks would pass on the cleaned path
+// while the read fails on the real one, and the missing record would forget
+// an open episode (ADR 0025, amended 2026-12-14; ADR 0019, "Alerting").
+func TestARecordPathThatIsNotPlainIsRefused(t *testing.T) {
+	const says = "the incomplete-read record's path is not a plain path"
+	root := t.TempDir()
+	folder := filepath.Join(root, "adapters", "boost")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	for _, record := range []string{
+		folder + sep + "missing" + sep + ".." + sep + "pending.json.incomplete-read",
+		root + sep + "adapters" + sep + sep + "boost" + sep + "pending.json.incomplete-read",
+		folder + sep + "pending.json.incomplete-read" + sep + ".",
+		folder + sep + "." + sep + "pending.json.incomplete-read",
+	} {
+		alerts, forget := incompleteReadAlerts(record, "boost", t0)
+		wantUnreadableOnly(t, alerts, forget, "boost", says)
+	}
+}

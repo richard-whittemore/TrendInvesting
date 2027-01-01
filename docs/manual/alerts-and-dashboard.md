@@ -429,7 +429,9 @@ account.
   "What can go wrong"; ADR 0025, amended 2026-12-14), and so is a missing or
   unreachable folder, or a record in another account's folder, which is not
   read ("belongs to <x>, not <y>"), or in a folder named for the account but
-  not under `adapters/` ("is not in the adapter's folder"); none of these forgets what was paged, so
+  not under `adapters/` ("is not in the adapter's folder"), or at a path
+  that is not plain, with a `..`, a `.` or a doubled `/` in it ("is not a
+  plain path"); none of these forgets what was paged, so
   an open episode is not cleared by a fault. The adapter's folder
   belongs to `ti-trader`, the reporter's user, and the reporter unit's
   `ProtectSystem=strict` keeps it read-only, so no access was added for it.
