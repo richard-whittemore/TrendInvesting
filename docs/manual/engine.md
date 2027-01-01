@@ -1414,8 +1414,12 @@ nothing: no order, execution or original input. A refused order status
 names every earlier release (there are none) and a retirement names
 none. The builder first checks that the mark is the handler's own: its
 ID, type, version, `target-weight` source, times, configuration hash,
-full strategy version and reason. Any mismatch stops before commit
-(ADR 0030 §§2–3).
+full strategy version and reason. It reads the handler error's text
+the way the recorder's guarded inspection does, before any other
+check: an error that is a typed nil, whose `Error` panics, or whose
+text is empty gives no reason. Any mismatch or unreadable reason stops
+before commit, without a panic (ADR 0030 §§2–3; "Apply error
+inspection").
 
 In the other later states, `start` and `report` are null, the replacement
 lists are empty and Momentum has no rebalance, outcome or buy budget.

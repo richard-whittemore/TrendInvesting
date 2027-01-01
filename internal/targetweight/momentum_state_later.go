@@ -107,13 +107,17 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 }
 
 // momentumPlainReport credits only the handler's own refusal mark
-// (ADR 0030 §§2–3). The history checks above leave no release, so a
+// (ADR 0030 §§2–3). The caller's history checks leave no release, so a
 // lifecycle report necessarily names all earlier releases and a
-// retirement names none (ADR 0026 point 2, read alike for Momentum).
+// retirement names none (ADR 0030 §2, report: possible venue naming).
 func momentumPlainReport(r StateResult) (*event.StateReport, error) {
 	in := r.Input
 	if r.Err == nil || len(r.Decisions) != 1 {
 		return nil, fmt.Errorf("%s requires one refusal mark", in.Type)
+	}
+	text, ok := refusalText(r.Err)
+	if !ok {
+		return nil, fmt.Errorf("%s refusal mark cannot be checked: the handler error gives no readable reason", in.Type)
 	}
 	mark := r.Decisions[0]
 	// The recorder stamps causation after construction. Check the payload
@@ -122,9 +126,24 @@ func momentumPlainReport(r StateResult) (*event.StateReport, error) {
 	reason, err := event.RefusalMarkReason(in, mark)
 	if mark.Type != event.InputRefusedEventType || mark.SchemaVersion != event.InputRefusedSchemaVersion || mark.ID != "input-refused:"+in.ID ||
 		mark.Source != source || !mark.EventTime.Equal(in.EventTime) || !mark.RecordedAt.Equal(in.RecordedAt) ||
-		mark.ConfigurationHash != in.ConfigurationHash || mark.StrategyVersion != in.StrategyVersion || err != nil || reason != r.Err.Error() {
+		mark.ConfigurationHash != in.ConfigurationHash || mark.StrategyVersion != in.StrategyVersion || err != nil || reason != text {
 		return nil, fmt.Errorf("%s refusal mark does not match the handler result", in.Type)
 	}
 	_, venue := event.VenueReportNames(in, func(string) bool { return false })
 	return &event.StateReport{Outcome: "refused", RefusalDecisionID: &mark.ID, ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{}, AllEarlierReleases: venue}, nil
+}
+
+// refusalText reads an error's own text as the recorder's guarded
+// inspection does, before anything else reads it. A typed nil or an
+// Error that panics gives no reason, and neither does empty text, so
+// nothing is credited (ADR 0030 §3; docs/manual/engine.md, "Apply error
+// inspection"). The panic value is never formatted.
+func refusalText(err error) (text string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			text, ok = "", false
+		}
+	}()
+	text = err.Error()
+	return text, text != ""
 }
