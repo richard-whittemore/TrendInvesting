@@ -48,7 +48,10 @@ import (
 // nil error, is noted in the account-state writer's evidence slot if ctx
 // carries one, so a builder can tell which handler accepted it in this call
 // (ADR 0030 §§1–2). Applied and refused lifecycle reports and clearances
-// leave their ID, type, schema and payload hash. The notes change no output.
+// leave their ID, type, schema and payload hash. If a lifecycle report or
+// clearance fails after it was counted, the slot notes it as refused, but
+// nothing reads that note. The writer returns on event.ProcessingFailedError
+// before building state (ADR 0030 §3). The notes change no output.
 func (h *Handler) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 	h.counted = false
 	if event.RecordsRefusal(in.Type) {

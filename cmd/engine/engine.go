@@ -509,7 +509,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		if approval.PreviousLog != "" {
 			approvedRun = "a fresh run after " + approval.PreviousLog
 		}
-		if _, err := fmt.Fprintf(out, "recorded the owner's approval of %s at sequence %d; the adapter's first input carries sequence %d\n",
+		if err := servicePrintf(out, "recorded the owner's approval of %s at sequence %d; the adapter's first input carries sequence %d\n",
 			approvedRun, approvalSequence, approvalSequence+1); err != nil {
 			return fmt.Errorf("engine: report the approval: %w", err)
 		}
@@ -523,7 +523,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}
-	if _, err := fmt.Fprintf(out, "listening on %s\n", server.Path()); err != nil {
+	if err := servicePrintf(out, "listening on %s\n", server.Path()); err != nil {
 		// Until ServeContext owns shutdown, a return here must close the
 		// server itself, or its listener stays bound for the rest of this
 		// process, and a later Listen on that path in the same process is
@@ -621,7 +621,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	if installed, writeErr := writeJournal(opts.outPath, writeRecorded); writeErr != nil {
 		return errors.Join(serveErr, journalWriteFailure(installed, opts.logPath, writeErr))
 	}
-	if _, err := fmt.Fprintf(out, "wrote %s: %d record(s) over %s to %s\n",
+	if err := servicePrintf(out, "wrote %s: %d record(s) over %s to %s\n",
 		opts.outPath, recorder.Len(),
 		header.SpanStart.UTC().Format(time.RFC3339), header.SpanEnd.UTC().Format(time.RFC3339)); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("engine: report the run: %w", err))
