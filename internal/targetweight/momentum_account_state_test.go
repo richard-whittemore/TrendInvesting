@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 )
 
@@ -41,6 +43,15 @@ func momentumOpeningConfig() event.TargetWeightConfigurationPayload {
 
 func momentumOpening(t *testing.T, cfg event.TargetWeightConfigurationPayload, armed bool) (*Handler, *stateWriter) {
 	t.Helper()
+	h, w, in := newMomentumOpening(t, cfg, armed)
+	if out, err := w.Apply(t.Context(), in); err != nil || len(out) != 0 {
+		t.Fatalf("configuration: %d decisions, %v", len(out), err)
+	}
+	return h, w
+}
+
+func newMomentumOpening(t *testing.T, cfg event.TargetWeightConfigurationPayload, armed bool) (*Handler, *stateWriter, event.Envelope) {
+	t.Helper()
 	h, err := New("momentum/"+MomentumRulesVersion+"+fixture", cfg, Options{DecideFrom: refusalAt})
 	if err != nil {
 		t.Fatal(err)
@@ -51,10 +62,7 @@ func momentumOpening(t *testing.T, cfg event.TargetWeightConfigurationPayload, a
 	}
 	in := reportOf(t, h, "config", event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), cfg)
 	in.Source = "engine"
-	if out, err := w.Apply(t.Context(), in); err != nil || len(out) != 0 {
-		t.Fatalf("configuration: %d decisions, %v", len(out), err)
-	}
-	return h, w
+	return h, w, in
 }
 
 func openingCalendar(t *testing.T, h *Handler) event.Envelope {
@@ -131,7 +139,7 @@ func TestMomentumFirstState(t *testing.T) {
 			checkEarlierGroupRefusal(t, a, "carried rebalance")
 		})
 	}
-	t.Run("refused/accepted_first", func(t *testing.T) { checkMomentumApproval(t, openingIRAApproval()) })
+	t.Run("accepted_first", func(t *testing.T) { checkMomentumApproval(t, openingIRAApproval()) })
 	for _, state := range []string{"halted_unscoped", "degraded_scoped"} {
 		t.Run("incident_refused/"+state, func(t *testing.T) {
 			a := priorIRAApproval()
@@ -140,21 +148,25 @@ func TestMomentumFirstState(t *testing.T) {
 		})
 	}
 	for _, name := range []string{"dry", "dry_cash_account"} {
-		t.Run(name, func(t *testing.T) {
-			cfg := momentumOpeningConfig()
-			cfg.Mode = event.TradingModeDryRun
-			if name == "dry_cash_account" {
-				cfg.Execution.AccountType, cfg.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
-			}
-			h, w := momentumOpening(t, cfg, false)
-			in := openingCalendar(t, h)
-			out, err := w.Apply(t.Context(), in)
-			if err != nil {
-				t.Fatal(err)
-			}
-			checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "dry"), nil)
-		})
+		t.Run(name, func(t *testing.T) { checkMomentumDry(t, name) })
 	}
+}
+
+func checkMomentumDry(t *testing.T, kind string) []event.Envelope {
+	t.Helper()
+	cfg := momentumOpeningConfig()
+	cfg.Mode = event.TradingModeDryRun
+	if kind == "dry_cash_account" {
+		cfg.Execution.AccountType, cfg.Execution.CashRule = event.AccountTypeCash, event.CashRuleCashAccount
+	}
+	h, w := momentumOpening(t, cfg, false)
+	in := openingCalendar(t, h)
+	out, err := w.Apply(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "dry"), nil)
+	return out
 }
 
 func openingIRAApproval() event.OperatorRunApprovedPayload {
@@ -189,29 +201,42 @@ func momentumApprovalInput(t *testing.T, h *Handler, a event.OperatorRunApproved
 	return in
 }
 
-// unestablishedBook is the refusal of every accepted opening: the builder
-// does not yet check the book against the handler's accepted-approval record,
-// so the opening still stops for a person (ADR 0030 §§1–2).
-const unestablishedBook = "cannot establish the accepted approval's starting book"
-
-// The handler accepts the approval, but the opening cannot establish its
-// book, so the recorder stops before commit and the start is unusable
-// (ADR 0030 §§1–3).
 func checkMomentumApproval(t *testing.T, a event.OperatorRunApprovedPayload) {
 	t.Helper()
 	h, w := momentumOpening(t, momentumOpeningConfig(), true)
-	out, err := w.Apply(t.Context(), momentumApprovalInput(t, h, a))
-	if !h.approved || len(out) != 1 || out[0].Type != event.RunApprovalAcceptedEventType {
-		t.Fatalf("expected accepted approval alone, got %d decisions, %v", len(out), err)
+	in := momentumApprovalInput(t, h, a)
+	out, err := w.Apply(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, errStartingBookUnestablished) || !strings.Contains(err.Error(), unestablishedBook) ||
-		!strings.Contains(err.Error(), event.OperatorRunApprovedEventType) {
-		t.Fatalf("want unestablished starting book, got %v", err)
-	}
-	later := openingCalendar(t, h)
-	later.Sequence = 3
-	if out, err = w.Apply(t.Context(), later); len(out) != 0 || err == nil || !strings.Contains(err.Error(), "no usable starting state") {
-		t.Fatalf("calendar after unusable start: %v", err)
+	checkOpeningBooks(t, checkMomentumStart(t, h, in, out, "accepted"), &a)
+}
+
+// An accepted book in another run must leave dry and refused openings
+// byte-for-byte unchanged, even under the same account and input IDs (ADR 0030 §2).
+func TestMomentumOpeningBytesWithoutApproval(t *testing.T) {
+	for _, kind := range []string{"dry", "dry_cash_account", "refused"} {
+		t.Run(kind, func(t *testing.T) {
+			open := func() []byte {
+				t.Helper()
+				var out []event.Envelope
+				if kind == "refused" {
+					out = checkMomentumRejected(t, "configuration")
+				} else {
+					out = checkMomentumDry(t, kind)
+				}
+				raw, err := json.Marshal(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			before := open()
+			checkMomentumApproval(t, openingIRAApproval())
+			if !bytes.Equal(before, open()) {
+				t.Fatal("another run's acceptance changed the opening")
+			}
+		})
 	}
 }
 
@@ -227,51 +252,141 @@ func acceptedBase(t *testing.T, a event.OperatorRunApprovedPayload) (*Handler, S
 	return h, StateResult{Opening: w.opening, Input: in, Decisions: out, ApprovalDisposition: "accepted"}
 }
 
-// checkConsistent requires the unfaulted result to reach the last check:
-// a dry or refused start builds, and an accepted one is refused only for
-// its unestablished book.
 func checkConsistent(t *testing.T, h *Handler, r StateResult) {
 	t.Helper()
-	_, err := MomentumState(h)(r)
-	if r.ApprovalDisposition == "accepted" {
-		if !errors.Is(err, errStartingBookUnestablished) {
-			t.Fatalf("consistent accepted result must reach the book check: %v", err)
-		}
-		return
-	}
-	if err != nil {
+	if _, err := MomentumState(h)(r); err != nil {
 		t.Fatalf("consistent result must build: %v", err)
 	}
 }
 
-// The builder does not yet compare the supplied approval with the identity
-// the handler retained, so every accepted opening stops, substituted book or
-// not (ADR 0030 §§1–2).
-func TestMomentumAcceptedOpeningRefusesUnestablishedBook(t *testing.T) {
+func checkMomentumMismatch(t *testing.T, h *Handler, r StateResult) {
+	t.Helper()
+	s, err := MomentumState(h)(r)
+	if !errors.Is(err, errAcceptedApprovalMismatch) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+		t.Fatalf("want accepted approval mismatch and no state, got %+v, %v", s, err)
+	}
+}
+
+// The acceptance identifies the approval but omits the book. Only the
+// handler's record can establish the full input identity (ADR 0030 §§1–2).
+func TestMomentumAcceptedOpeningRefusesSubstitutedApproval(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		edit func(*event.OperatorRunApprovedPayload)
 	}{
-		{"accepted", func(*event.OperatorRunApprovedPayload) {}},
 		{"substituted_cash", func(a *event.OperatorRunApprovedPayload) { a.StartingBook.TotalCash = 20000 }},
 		{"substituted_holdings", func(a *event.OperatorRunApprovedPayload) {
 			a.StartingBook.Positions = []event.AccountPosition{{InstrumentID: "AAA", Quantity: 2}}
 		}},
 		{"substituted_cutoff", func(a *event.OperatorRunApprovedPayload) { a.ApprovedAt = a.ApprovedAt.Add(time.Nanosecond) }},
+		{"substituted_metadata", func(a *event.OperatorRunApprovedPayload) { a.ApprovedBy = "another owner" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, r := acceptedBase(t, openingIRAApproval())
 			a := openingIRAApproval()
 			c.edit(&a)
-			in := momentumApprovalInput(t, h, a)
-			in.ID = r.Input.ID
-			r.Input = in
-			s, err := MomentumState(h)(r)
-			if !errors.Is(err, errStartingBookUnestablished) || !strings.Contains(err.Error(), unestablishedBook) ||
-				!reflect.DeepEqual(s, event.AccountStatePayload{}) {
-				t.Fatalf("want unestablished starting book and no state, got %+v, %v", s, err)
-			}
+			r.Input = momentumApprovalInput(t, h, a)
+			checkMomentumMismatch(t, h, r)
 		})
+	}
+	t.Run("original_payload_hash", func(t *testing.T) {
+		h, r := acceptedBase(t, openingIRAApproval())
+		a := openingIRAApproval()
+		a.StartingBook.TotalCash++
+		r.Input.Payload = momentumApprovalInput(t, h, a).Payload
+		checkMomentumMismatch(t, h, r)
+	})
+	t.Run("substituted_id", func(t *testing.T) {
+		h, r := acceptedBase(t, openingIRAApproval())
+		r.Input.ID = "other"
+		d, err := h.stamp("run-approval-accepted:"+r.Input.ID, event.RunApprovalAcceptedEventType,
+			event.RunApprovalAcceptedSchemaVersion, r.Input.EventTime, r.Input, event.RunApprovalAcceptedPayload{
+				AccountID: h.cfg.AccountID, ApprovalID: r.Input.ID, ApprovalSequence: r.Input.Sequence,
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Decisions = []event.Envelope{d}
+		checkMomentumMismatch(t, h, r)
+	})
+	t.Run("substituted_schema_version", func(t *testing.T) {
+		h, r := acceptedBase(t, openingIRAApproval())
+		if r.Input.SchemaVersion != 8 {
+			t.Fatalf("want accepted version 8, got %d", r.Input.SchemaVersion)
+		}
+		r.Input.SchemaVersion = 7
+		if _, err := event.DecodeRecordedOperatorRunApproved(r.Input.Payload, r.Input.SchemaVersion); err != nil {
+			t.Fatalf("same bytes must decode as version 7: %v", err)
+		}
+		checkMomentumMismatch(t, h, r)
+	})
+	t.Run("missing_record", func(t *testing.T) {
+		h, r := acceptedBase(t, openingIRAApproval())
+		h.momentum.accepted = acceptedApproval{}
+		checkMomentumMismatch(t, h, r)
+	})
+}
+
+func TestMomentumAcceptedOpeningIsBoundToItsHandler(t *testing.T) {
+	_, r := acceptedBase(t, openingIRAApproval())
+	t.Run("other_handler", func(t *testing.T) {
+		a := openingIRAApproval()
+		a.StartingBook.TotalCash++
+		h, _ := acceptedBase(t, a)
+		checkMomentumMismatch(t, h, r)
+	})
+	t.Run("fresh_handler", func(t *testing.T) {
+		h, _ := momentumOpening(t, momentumOpeningConfig(), true)
+		checkMomentumMismatch(t, h, r)
+	})
+	t.Run("other_handler_same_bytes", func(t *testing.T) {
+		other, _ := acceptedBase(t, openingIRAApproval())
+		h, w := momentumOpening(t, momentumOpeningConfig(), true)
+		w.build = MomentumState(other)
+		out, err := w.Apply(t.Context(), momentumApprovalInput(t, h, openingIRAApproval()))
+		if !errors.Is(err, errAcceptedApprovalMismatch) || len(out) != 1 || out[0].Type != event.RunApprovalAcceptedEventType {
+			t.Fatalf("want mismatch with only the acceptance, got %d decisions, %v", len(out), err)
+		}
+	})
+}
+
+// A substituted approval must leave the acceptance in the live journal
+// alone, with no delivery or usable start (ADR 0030 §§1–3).
+func TestMomentumApprovalMismatchStopsRecorder(t *testing.T) {
+	h, w, config := newMomentumOpening(t, momentumOpeningConfig(), true)
+	var buf durableLog
+	log, err := journal.CreateLog(&buf, journal.NewLogHeader(h.hash, h.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+	if _, err := rec.Apply(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	before := bytes.Clone(buf.Bytes())
+	build := w.build
+	w.build = func(r StateResult) (event.AccountStatePayload, error) {
+		a := openingIRAApproval()
+		a.StartingBook.TotalCash++
+		r.Input = momentumApprovalInput(t, h, a)
+		return build(r)
+	}
+	in := momentumApprovalInput(t, h, openingIRAApproval())
+	out, err := rec.Apply(t.Context(), in)
+	if !errors.Is(err, errAcceptedApprovalMismatch) || len(out) != 0 || !rec.Failed() {
+		t.Fatalf("want mismatch without delivery, got %d decisions, %v", len(out), err)
+	}
+	checkAcceptedRecord(t, h, in)
+	if _, ok := rec.Committed(in.ID); ok || !bytes.Equal(before, buf.Bytes()) {
+		t.Fatal("recorder committed past the configuration")
+	}
+	if entries := rec.Entries(); len(entries) != 3 || entries[1].Envelope.ID != in.ID || entries[2].Envelope.Type != event.RunApprovalAcceptedEventType {
+		t.Fatal("live journal must retain the approval and its acceptance alone after configuration")
+	}
+	later := openingCalendar(t, h)
+	later.Sequence = 3
+	if out, err := w.Apply(t.Context(), later); h.prelude || len(out) != 0 || err == nil || !strings.Contains(err.Error(), "no usable starting state") {
+		t.Fatalf("calendar after mismatch: %d decisions, %v", len(out), err)
 	}
 }
 
@@ -285,7 +400,7 @@ func TestMomentumBookState(t *testing.T) {
 		checkEarlierGroupRefusal(t, a, "comparison basis")
 	})
 	for _, kind := range []string{"empty", "holdings_d7f"} {
-		t.Run("refused/opening/"+kind, func(t *testing.T) {
+		t.Run("opening/"+kind, func(t *testing.T) {
 			a := openingIRAApproval()
 			if kind == "empty" {
 				a.StartingBook.TotalCash = 0
@@ -315,7 +430,7 @@ func checkEarlierGroupRefusal(t *testing.T, a event.OperatorRunApprovedPayload, 
 		!reflect.DeepEqual(h.momentum.carried, a.Momentum.RebalanceInProgress) {
 		t.Fatalf("expected accepted approval alone, got %d decisions, %v", len(out), err)
 	}
-	if !errors.Is(err, errEarlierGroupUndecided) || !strings.Contains(err.Error(), missing) ||
+	if !errors.Is(err, errEarlierGroupUndecided) || errors.Is(err, errAcceptedApprovalMismatch) || !strings.Contains(err.Error(), missing) ||
 		!strings.Contains(err.Error(), event.OperatorRunApprovedEventType) || !strings.Contains(err.Error(), "cannot state a Momentum opening") {
 		t.Fatalf("want missing earlier group for %s, got %v", missing, err)
 	}
@@ -329,7 +444,7 @@ func checkEarlierGroupRefusal(t *testing.T, a event.OperatorRunApprovedPayload, 
 
 // Refused facts cannot seed the opening. After an armed calendar refusal
 // the writer must stop a late approval before Apply (ADR 0030 §§2–3).
-func checkMomentumRejected(t *testing.T, kind string) {
+func checkMomentumRejected(t *testing.T, kind string) []event.Envelope {
 	t.Helper()
 	h, w := momentumOpening(t, momentumOpeningConfig(), true)
 	a := openingIRAApproval()
@@ -358,11 +473,12 @@ func checkMomentumRejected(t *testing.T, kind string) {
 	if kind == "calendar" {
 		late := momentumApprovalInput(t, h, a)
 		late.Sequence = 3
-		out, err = w.Apply(t.Context(), late)
+		out, err := w.Apply(t.Context(), late)
 		if h.approved || len(out) != 0 || err == nil || !strings.Contains(err.Error(), "no usable starting state") {
 			t.Fatalf("late approval: %v", err)
 		}
 	}
+	return out
 }
 
 // Examples outside the opening allowlist. Each input succeeds at Apply.
@@ -438,7 +554,7 @@ func TestMomentumAcceptedStateRefusesInconsistentResult(t *testing.T) {
 			if fault != "broken_payload" && !errors.Is(err, errUnsupportedOpening) {
 				t.Fatalf("want unsupported opening, got %v", err)
 			}
-			if fault == "broken_payload" && (errors.Is(err, errUnsupportedOpening) || errors.Is(err, errStartingBookUnestablished)) {
+			if fault == "broken_payload" && (errors.Is(err, errUnsupportedOpening) || errors.Is(err, errAcceptedApprovalMismatch)) {
 				t.Fatalf("want the decode failure, got %v", err)
 			}
 		})
@@ -556,7 +672,7 @@ func TestMomentumOpeningRefusesUncheckedFacts(t *testing.T) {
 				c.fault(&r)
 			}
 			s, err := MomentumState(h)(r)
-			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, errStartingBookUnestablished) ||
+			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, errAcceptedApprovalMismatch) ||
 				!reflect.DeepEqual(s, event.AccountStatePayload{}) {
 				t.Fatalf("want refusal %q and no state, got %+v, %v", c.want, s, err)
 			}
@@ -571,14 +687,15 @@ func accepted2(f func(*testing.T, event.OperatorRunApprovedPayload) (*Handler, S
 // Each usable start and each refusal states the gate as the handler left it,
 // so the builder refuses any gate evidence an opening cannot name: a switch,
 // a reading, an adopted account snapshot, an incident or a carried
-// rebalance (ADR 0030 §§2, 4). An accepted start never reaches this check:
-// its book is refused first.
+// rebalance (ADR 0030 §§2, 4). On acceptance, the approval and acceptance
+// checks catch restored incidents and changed carried facts before standing.
 func TestMomentumOpeningRefusesGateEvidence(t *testing.T) {
 	const reading, earlier = "cannot state switch or reading evidence", "cannot state an incident or carried rebalance"
 	bases := []struct {
 		name string
 		open func(t *testing.T) (*Handler, StateResult)
 	}{
+		{"accepted", accepted2(acceptedBase)},
 		{"dry", func(t *testing.T) (*Handler, StateResult) {
 			cfg := momentumOpeningConfig()
 			cfg.Mode = event.TradingModeDryRun
@@ -670,9 +787,19 @@ func TestMomentumOpeningRefusesGateEvidence(t *testing.T) {
 				checkConsistent(t, h, r)
 				f.inject(t, h)
 				s, err := MomentumState(h)(r)
-				if err == nil || !strings.Contains(err.Error(), f.want) || (f.want == earlier) != errors.Is(err, errEarlierGroupUndecided) ||
+				want, group := f.want, f.want == earlier
+				if base.name == "accepted" {
+					switch f.name {
+					case "incident":
+						want = "for restored incident"
+					case "carried":
+						want, group = "acceptance does not name this approval", false
+					}
+				}
+				if err == nil || !strings.Contains(err.Error(), want) || group != errors.Is(err, errEarlierGroupUndecided) ||
+					errors.Is(err, errAcceptedApprovalMismatch) ||
 					!reflect.DeepEqual(s, event.AccountStatePayload{}) {
-					t.Fatalf("want refusal %q and no state, got %+v, %v", f.want, s, err)
+					t.Fatalf("want refusal %q and no state, got %+v, %v", want, s, err)
 				}
 			})
 		}
@@ -725,7 +852,7 @@ func TestMomentumAcceptedStateRefusesForeignFacts(t *testing.T) {
 			checkConsistent(t, h, r)
 			c.fault(t, h, &r)
 			s, err := MomentumState(h)(r)
-			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, errStartingBookUnestablished) ||
+			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, errAcceptedApprovalMismatch) ||
 				!reflect.DeepEqual(s, event.AccountStatePayload{}) {
 				t.Fatalf("want refusal %q and no state, got %+v, %v", c.want, s, err)
 			}

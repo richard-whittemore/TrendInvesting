@@ -134,8 +134,8 @@ func TestMomentumAcceptedRecordStampFailure(t *testing.T) {
 	}
 }
 
-// Use the plain durable recorder so each log includes the acceptance.
-// The test-only account-state builder still stops before commit (ADR 0030 §§1–2).
+// The plain durable recorder isolates the handler's acceptance record
+// from the optional account-state writer (ADR 0030 §§1, 4).
 func TestMomentumAcceptedRecordPerRun(t *testing.T) {
 	total := momentumOpeningConfig()
 	total.Execution.CashRule = event.CashRuleTotal

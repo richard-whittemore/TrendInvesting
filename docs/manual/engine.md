@@ -1339,18 +1339,32 @@ rebuilds the record from the recorded input (ADR 0030 §§1–2, 4). With the
 plain recorder, tests interleave two Momentum runs and match each log to
 its separate run, and to its resumed log, byte for byte.
 
-The test-only Momentum opening builder does not yet use that identity to
-verify the starting book. On acceptance the recorder keeps the approval
-and acceptance in the live journal but stops before committing either.
-Only the configuration remains in the log. Resuming it with the approval
-file arms the handler again and stops at the same check. If a synthetic
-writer already committed an accepted opening with a stated book, replay
-with the Momentum builder stops at input 2 because it cannot reproduce
-`account-state:2`. Only the configuration reaches the new log. Tests with
-the Momentum builder replay dry calendar openings byte for byte.
+The test-only Momentum opening builder checks the input ID, schema
+version and payload hash against the handler's record. It hashes the
+entire payload again, including who approved it. Copying the original
+hash onto a different book cannot make it pass. Even if two runs accepted
+identical bytes, the writer identifies which handler accepted the approval
+in this call. If the record is missing, the identity differs or the writer
+names a different handler, the builder returns no state. The live journal
+keeps the approval and acceptance, but only the configuration reaches
+the log. The recorder delivers nothing and the writer blocks later inputs.
 
-The builder still checks an accepted approval in full first, so each of
-these stops gives its own reason. As for Boost, the dry calendar or
+On a match, the acceptance precedes `account-state:2`. The owner's book
+starts both the cumulative and daily comparisons. Each names the approval
+input and its sequence, uses the owner's approval time as the cutoff and
+records the USD cash and positions in their original units, including
+whole shares under D7-F. The gate book stays empty until the gate takes
+a snapshot. A dry calendar or refused start leaves all three books empty
+(ADR 0030 §§1–2). Tests with the Momentum builder replay an accepted
+opening byte for byte, including two interleaved accepted runs, and a
+start cut short after the configuration resumes, records the approval and
+opens with the same bytes. After a mismatch stop, resuming the
+configuration-only log with a builder that is again given a different book
+stops at the same check.
+
+The builder decodes and checks the approval before comparing identities
+so that each earlier refusal keeps its specific reason. It builds no
+state from unverified bytes. As for Boost, the dry calendar or
 accepted approval must match the run's configuration hash and full
 strategy version, including the build, and an accepted approval must come
 from the engine. Its acceptance must name the approval's ID, input number
