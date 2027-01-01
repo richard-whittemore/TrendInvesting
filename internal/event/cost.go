@@ -83,7 +83,7 @@ func (p *CostPayload) UnmarshalJSON(raw []byte) error {
 		return fmt.Errorf("cost amount: %w", err)
 	}
 	if err := checkJSONDecimal(stated.Amount, amount); err != nil {
-		return fmt.Errorf("cost amount %s %w", stated.Amount, err)
+		return fmt.Errorf("cost amount %w (stated %s)", err, stated.Amount)
 	}
 	*p = CostPayload(stated.plain)
 	p.Amount = amount

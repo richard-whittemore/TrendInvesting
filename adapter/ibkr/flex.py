@@ -1378,10 +1378,11 @@ def costs_path(ledger_path):
 
 
 def _own_transaction_id(value):
-    """Whether value is a transaction ID a cash, costs or dividends record can state: text, not empty, and not
-    holding RESTATED, at which the engine splits a restatement's record ID (internal/event FlexCostID), so it
-    refuses a ledger holding one."""
-    return isinstance(value, str) and bool(value) and RESTATED not in value
+    """Whether value is a transaction ID a cash, costs or dividends record can state: text, not empty, unchanged by
+    trimming, and not holding RESTATED. The engine refuses a ledger holding any other, since it binds the whole
+    transaction ID and reads the restatement mark only in a record ID (internal/event flexRecordRevision,
+    validateDividendTransactionID). str.strip trims what the engine trims: Unicode white space and U+001C-U+001F."""
+    return isinstance(value, str) and bool(value) and value.strip() == value and RESTATED not in value
 
 
 def _cost_as_written(payload, restatement=False):

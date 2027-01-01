@@ -790,6 +790,23 @@ class LedgerNumberTests(unittest.TestCase):
                         (record,) = reader(self.path).values()
                         self.assertEqual(record["payload"][field], 0)
 
+    def test_a_padded_transaction_id_refuses_the_whole_ledger(self):
+        # The engine refuses a transaction ID that trimming would change (internal/event flexRecordRevision and
+        # validateDividendTransactionID), so no ledger line holding one is a record as this reader writes it.
+        for reader, name in ((flex.read_ledger, "cash-movements.jsonl"), (flex.read_costs, "costs.jsonl"),
+                             (flex.read_dividends, "dividends.jsonl")):
+            line = fixture(name).decode().splitlines()[0]
+            ident = json.loads(line)["payload"]["transaction_id"]
+            for padded in (" " + ident, ident + " ", ident + "\t", "\x1c" + ident, "\u00a0" + ident):
+                with self.subTest(reader=reader.__name__, padded=repr(padded)):
+                    # The record ID carries the transaction ID too, so pad both alike.
+                    changed = line.replace(ident, json.dumps(padded)[1:-1])
+                    self.assertEqual(json.loads(changed)["payload"]["transaction_id"], padded)
+                    self.assertNotEqual(changed, line)
+                    self.path.write_text(changed + "\n")
+                    with self.assertRaisesRegex(flex.StatementRefused, "line 1"):
+                        reader(self.path)
+
     def test_exact_numbers_in_other_notations_are_accepted(self):
         for reader, field, lines in self.fields():
             for token in ("100", "1e2", self.AT_LIMIT, "12345678901234567000", "5e-324"):
