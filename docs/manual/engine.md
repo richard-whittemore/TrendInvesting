@@ -1853,9 +1853,10 @@ identity before it can commit an otherwise valid group.
 
 If a handler or its error calls `Apply` again on the same recorder, the
 nested input never reaches the handler. The recorder stops for a person
-and writes neither group. If the error method also panics during
-inspection, resume reports both problems and skips that error if the
-outer handler returns it again. If the second call comes from the log
+and writes neither group. If an error method also panics during
+inspection, including in the outer handler's error, resume reports
+both problems. It skips an error that panicked if the outer handler
+returns it again. If the second call comes from the log
 writer, the first append is already under way. The flush rules below apply.
 
 On resume the recorder holds a group that matches the source until the
@@ -1916,8 +1917,11 @@ original log (ADR 0027, amendment of 2026-10-17 on abandoned resume attempts).
 None of these failures releases decisions. If inspection reads an empty
 message from the live handler's error, the recorder adds no entries to
 the journal, the durable log or the committed index. This holds even if
-a cause also lacks required information or a decision fails to stamp.
-An empty message in the index would answer a repeated input as a success.
+the error wraps a `LogReadError` with no cause, its own `As` method
+returns an invalid match, or a decision fails to stamp. An empty
+message in the index would answer a repeated input as a success.
+The recorder reports the missing reason without calling the handler's
+`Error()` again when someone reads the failure or retries the input.
 
 If a decision fails to stamp during live recording without account-state
 checks, the plain durable recorder normally commits the input and the

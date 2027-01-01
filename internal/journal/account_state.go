@@ -572,8 +572,23 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if problem != nil {
 		return errors.Join(causes...), nil, problem
 	}
-	// Probe the methods used for classification and refusal text only
-	// after the children are safe to keep without their parent (ADR 0027 §6).
+	// Only format a node once its children are safe. Capture an empty
+	// root before a custom matcher can fail and leave a bad stamp's
+	// prefix eligible for append (ADR 0027 §§4, 6).
+	text := walk.rootText
+	if len(path) != 1 || text == "" {
+		var ok bool
+		text, ok = guardedErrorText(node)
+		if !ok {
+			walk.met = true
+			return nil, nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be inspected because Error() panicked", node))
+		}
+	}
+	walk.formatted = append(walk.formatted, formattedNode{node, text})
+	if len(path) == 1 {
+		walk.text = text
+		walk.emptyRoot = text == ""
+	}
 	defer func() {
 		if recover() != nil {
 			walk.met = true
@@ -619,20 +634,6 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 				failures = append(matches, failures...)
 			}
 		}
-	}
-	text := walk.rootText
-	if len(path) != 1 || text == "" {
-		var ok bool
-		text, ok = guardedErrorText(node)
-		if !ok {
-			walk.met = true
-			return nil, nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error cannot be inspected because Error() panicked", node))
-		}
-	}
-	walk.formatted = append(walk.formatted, formattedNode{node, text})
-	if len(path) == 1 {
-		walk.text = text
-		walk.emptyRoot = text == ""
 	}
 	// Inspect every occurrence, but keep only the first recorder failure
 	// and rebuild wrappers that also carried another copy (ADR 0027 §6).

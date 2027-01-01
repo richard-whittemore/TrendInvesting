@@ -437,6 +437,11 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 			}
 		}
 	}
+	// Replace the empty refusal before even the emission limit can keep
+	// it. Reading the failure must never call Error again (ADR 0027 §6).
+	if !resuming && walk.emptyRoot {
+		applyErr = fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID)
+	}
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
@@ -470,7 +475,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// keeping even a failed stamp's prefix in memory or in the log,
 	// regardless of other inspection failures (ADR 0027 §§4, 6).
 	if !resuming && walk.emptyRoot {
-		r.failed = errors.Join(applyErr, stampErr, invalid, fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID))
+		r.failed = errors.Join(stampErr, invalid, applyErr)
 		return nil, r.failed
 	}
 	if stampErr != nil || invalid != nil {
@@ -539,6 +544,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 // its error, applied an input from inside this Apply (ADR 0027 §6).
 func (r *Recorder) refuseReentry(input event.Envelope) error {
 	r.failed = errors.Join(&ResumeDivergenceError{Input: input.ID, Reason: "Apply was called again while the input was being applied"}, r.failed)
+	r.report.recording = r.failed
 	r.expected = nil
 	return r.failed
 }

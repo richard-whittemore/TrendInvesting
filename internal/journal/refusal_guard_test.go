@@ -125,3 +125,31 @@ func TestResumeKeepsInspectionOriginAfterReentry(t *testing.T) {
 		t.Fatalf("want one call and both diagnostics, got calls=%d err=%v", cause.calls, err)
 	}
 }
+
+// A panic inspecting the outer handler's error must not erase the
+// recorder's report of reentry from the inner handler (ADR 0027 §6).
+func TestResumeKeepsHandlerReentryWhenOuterErrorPanics(t *testing.T) {
+	var r *journal.Recorder
+	d := &disk{}
+	r = durableRecorder(t, replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		if in.Sequence == 1 {
+			return r.Apply(ctx, testEnvelope(2))
+		}
+		t.Fatal("nested input reached the handler")
+		return nil, nil
+	}), d)
+	outer := &shiftingError{calls: 1, panics: true}
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		_, _ = r.Apply(ctx, in)
+		return nil, outer
+	})
+	before := len(d.calls)
+	err := journal.Resume(t.Context(), through, r, journal.Recovery{Header: testLogHeader(), Entries: group(1)})
+	if err == nil || !r.Failed() || len(d.calls) != before || r.Len() != 0 {
+		t.Fatalf("resume did not stop before writing: %v", err)
+	}
+	msg := err.Error()
+	if strings.Count(msg, "Apply was called again") != 1 || strings.Count(msg, "Error() panicked") != 1 {
+		t.Fatalf("want both diagnostics once, got %q", msg)
+	}
+}

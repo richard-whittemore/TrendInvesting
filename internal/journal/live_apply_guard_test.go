@@ -84,6 +84,10 @@ type emptySliceError []int
 
 func (emptySliceError) Error() string { return "" }
 
+type emptyStopMatch struct{ nilStopMatch }
+
+func (emptyStopMatch) Error() string { return "" }
+
 // Empty text cannot identify a refusal, even when a bad stamp would
 // otherwise commit the valid prefix as evidence (ADR 0027 §§4, 6).
 func TestLiveEmptyRefusalPreventsStampPrefixCommit(t *testing.T) {
@@ -95,6 +99,10 @@ func TestLiveEmptyRefusalPreventsStampPrefixCommit(t *testing.T) {
 	}{
 		{"plain", false, errors.New(""), ""},
 		{"account state", true, errors.New(""), ""},
+		{"plain invalid journal match", false, emptyStopMatch{}, "matches a journal error but supplies none"},
+		{"account state invalid journal match", true, emptyStopMatch{}, "matches a journal error but supplies none"},
+		{"plain invalid processing match", false, processingFailureAs{errors.New(""), nil}, "nil processing failure"},
+		{"account state invalid processing match", true, processingFailureAs{errors.New(""), nil}, "nil processing failure"},
 		{"unknown identity", false, emptySliceError{0}, "identity is unknown"},
 		{"causeless log read", false, emptyRefusal{&journal.LogReadError{}}, "LogReadError with nil cause"},
 	} {
@@ -109,6 +117,47 @@ func TestLiveEmptyRefusalPreventsStampPrefixCommit(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "without a reason") || !strings.Contains(err.Error(), "emission 1") ||
 				!strings.Contains(err.Error(), tc.diagnostic) || !r.Failed() || ok || r.Len() != 0 || len(out) != 0 || len(d.calls) != before {
 				t.Fatalf("error=%v committed=%t records=%d released=%d log calls=%d", err, ok, r.Len(), len(out), len(d.calls)-before)
+			}
+		})
+	}
+}
+
+type emptyOnceError struct{ calls int }
+
+func (e *emptyOnceError) Error() string {
+	e.calls++
+	if e.calls > 1 {
+		panic("empty refusal formatted again")
+	}
+	return ""
+}
+
+// Reading either failure must not call the handler's Error again, even
+// when the emission limit stops Apply before stamping (ADR 0027 §§4, 6).
+func TestLiveEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		decisions  []event.Envelope
+		diagnostic string
+	}{
+		{"refusal", nil, ""},
+		{"stamp", invalidGroup(1), "emission 1"},
+		{"ceiling", make([]event.Envelope, journal.MaxEmissionsPerInput+1), "more than"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := &emptyOnceError{}
+			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+				return tc.decisions, cause
+			}), &disk{})
+			for _, in := range testInputs(2) {
+				out, err := r.Apply(t.Context(), in)
+				if err == nil || !r.Failed() || len(out) != 0 {
+					t.Fatalf("event %s did not stop recording", in.ID)
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, "without a reason") || !strings.Contains(msg, tc.diagnostic) || errors.Is(err, cause) || cause.calls != 1 {
+					t.Fatalf("event %s: got %q after %d calls to Error", in.ID, msg, cause.calls)
+				}
 			}
 		})
 	}
