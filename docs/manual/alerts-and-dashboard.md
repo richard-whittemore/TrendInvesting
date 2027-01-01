@@ -901,11 +901,18 @@ It leaves an emergency the hook sent after the interruption ringing.
 If the page or reminder first detects a quiet window, the reporter saves
 newly requested cancellations of operational emergencies before it tries
 them. Failed requests carry over to the next firing even if the window ends.
+If that save fails at the first route of a page, the reporter tries none
+of the new requests in that firing. It still delivers
+every due page, reports the failed save, and leaves the requests for a
+later firing.
 The route is not checked again between one channel's delivery and the next.
 If an escalation deadline or the start of the session passes while an earlier
 channel delivers, the next firing sends the page to the channel that missed
 it, as for a deadline that passes between firings. If a quiet window starts
-during delivery, the next firing cancels the operational emergency.
+during delivery, the operational emergency is cancelled at the next routing
+decision that observes the window. That can be a reminder in the same firing.
+A window that ends before any routing decision observes it leaves nothing to
+cancel.
 A reminder gives the time the reporter read the failure as its "as of" time.
 
 If the lock is unavailable, the unrecorded page skips cancellation and the

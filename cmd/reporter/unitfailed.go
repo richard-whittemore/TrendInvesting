@@ -830,15 +830,20 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		}
 		// A quiet window's cancellation requests are saved before they are
 		// tried, so a reporter stopped during one leaves it for the next
-		// firing (ADR 0019, "Alerting": delivery state is durable).
+		// firing; a request whose save failed is left for a later firing,
+		// and the due page is still delivered (ADR 0019, "Alerting":
+		// delivery state is durable).
 		var quiet bool
 		senders, _, _, quiet, policyErr = policy.route(all, base, u.sent, deliverAt, every)
 		if quiet {
 			queueReceiptCancellations(u.seen, key, true)
 		}
-		policyErr = errors.Join(policyErr, u.record())
-		_, cancelErr := retryReceiptCancellations(all, key, u.seen, deliverAt, false)
-		policyErr = errors.Join(policyErr, cancelErr)
+		if saveErr := u.record(); saveErr != nil {
+			policyErr = errors.Join(policyErr, saveErr)
+		} else {
+			_, cancelErr := retryReceiptCancellations(all, key, u.seen, deliverAt, false)
+			policyErr = errors.Join(policyErr, cancelErr)
+		}
 	}
 	// Cancellations and journal reads can span a window boundary or an
 	// escalation deadline. Recheck against the original channels and alert
