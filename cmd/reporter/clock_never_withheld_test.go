@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,12 @@ import (
 // each still lets the page go, said where the state was not saved (ADR
 // 0019, "Alerting": a page is never withheld; alerts-and-dashboard.md, "How
 // an issue closes").
+
+// closeByHand matches advice to close or acknowledge something by hand. A
+// clock page never gives it: a hand-closed issue with no resolution marker
+// is adopted by the tracker's retried send, so the live fault would get no
+// GitHub issue (ADR 0019, "Alerting": a page is never withheld).
+var closeByHand = regexp.MustCompile(`(?i)(close|acknowledge)[^.]*by hand`)
 
 // flakySender fails its first fails sends, then records like policyRecorder.
 type flakySender struct {
@@ -53,6 +60,9 @@ func TestAClockLockFaultStillChecksAndPages(t *testing.T) {
 	}
 	if len(ntfy.alerts) != 1 || !strings.HasPrefix(ntfy.alerts[0].Title, report.StateNotSavedTitle) {
 		t.Fatalf("got pages %+v, want one clock page saying the state could not be saved", ntfy.alerts)
+	}
+	if body := ntfy.alerts[0].Body; closeByHand.MatchString(body) {
+		t.Fatalf("the unlocked page advises closing by hand: %q", body)
 	}
 }
 
@@ -226,10 +236,10 @@ func TestAFailedTrackerSendOfTheNewPageIsRetried(t *testing.T) {
 }
 
 // When the earlier GitHub close cannot be kept (the tracker's send of the
-// new page fails, or the reporter stops before it), the close is refused to
-// a person: every page says so and the firing fails, and nothing claims the
-// new incident reached GitHub (ADR 0019, "Alerting"; alerts-and-dashboard.md,
-// "How an issue closes").
+// new page fails, or the reporter stops before it), every page says the
+// earlier issue's state is unknown and to check it, not close it, the firing
+// fails, and nothing claims the new incident reached GitHub (ADR 0019,
+// "Alerting"; alerts-and-dashboard.md, "How an issue closes").
 func TestAnEarlierCloseThatCannotBeKeptIsSaidOnThePage(t *testing.T) {
 	now := t0.Add(time.Hour)
 	path := filepath.Join(t.TempDir(), "host-clock.json")
@@ -250,6 +260,11 @@ func TestAnEarlierCloseThatCannotBeKeptIsSaidOnThePage(t *testing.T) {
 	}
 	if !errors.Is(err, errEarlierCloseLost) {
 		t.Fatalf("err = %v, want the lost earlier close returned", err)
+	}
+	for what, text := range map[string]string{"page": ntfy.alerts[0].Body, "error": errEarlierCloseLost.Error()} {
+		if closeByHand.MatchString(text) || !strings.Contains(text, "state is unknown") || !strings.Contains(text, "do not close it") {
+			t.Fatalf("the %s must say the earlier issue's state is unknown, to check it and not close it: %q", what, text)
+		}
 	}
 	h, lerr := loadHostClock(path)
 	if lerr != nil {

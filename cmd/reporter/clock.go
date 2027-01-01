@@ -156,9 +156,9 @@ func loadHostClock(path string) (hostClock, error) {
 // that comes due forgets the earlier records, so none suppresses it; a
 // channel that can close and is set aside keeps its record. A working
 // tracker's earlier close is kept only if the new page reaches it: the page
-// says the earlier issue may need closing by hand, and a failed send returns
-// errEarlierCloseLost, so that close stops for a person rather than being
-// claimed. A passing check resolves the incident on each working channel
+// says the earlier issue's state is unknown, to be checked and not closed,
+// and a failed send returns errEarlierCloseLost rather than claiming the
+// close. A passing check resolves the incident on each working channel
 // that took it and can close it, and forgets it for every channel, so the
 // next failure pages anew; the one exception is such a channel set aside
 // this run or whose resolve failed, whose record is kept until a run in
@@ -339,7 +339,7 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 			// Gateway's rule; alerts-and-dashboard.md, "How an issue
 			// closes"). A working channel that can close keeps its close
 			// only through the new page's delivery, so the page says the
-			// earlier issue may need closing by hand.
+			// earlier issue's state is unknown.
 			keep := awaitingResolve(setAside)
 			for _, s := range senders {
 				if ch := s.name(); canResolve(ch) && seen[channelKey(ch, key)] {
@@ -361,8 +361,8 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		}
 		deliverErr := deliverNoted(senders, page, seen, sent, repeats, now, every, record, nil, func() string { return stateNote })
 		// A failed send is never recorded as delivered, so the next firing
-		// sends the new page again; the earlier close it would have kept is
-		// left to a person (ADR 0019, "Alerting").
+		// sends the new page again, and the earlier close it would have kept
+		// is returned as unknown, never claimed (ADR 0019, "Alerting").
 		for _, ch := range outstanding {
 			if !seen[channelKey(ch, key)] {
 				deliverErr = errors.Join(deliverErr, errEarlierCloseLost)
@@ -381,17 +381,19 @@ var errClockUnlocked = errors.New("reporter: the host clock state is not saved w
 // earlierCloseNotKept opens a clock page sent while the earlier incident's
 // GitHub close was still pending: the reporter forgets that issue's record so
 // it cannot suppress this page, and keeps it only if this page reaches GitHub
-// (clockStep).
-const earlierCloseNotKept = "An earlier GitHub issue for this alert may still be open. If this page did not reach GitHub, the reporter no longer tracks that issue: close it by hand. "
+// (clockStep). It gives no close by hand: a hand-closed issue would absorb
+// the tracker's retried send of this page (alerts-and-dashboard.md, "How an
+// issue closes").
+const earlierCloseNotKept = "An earlier GitHub issue for this alert may still be open, and its state is unknown: check it on GitHub, but do not close it. "
 
 // errEarlierCloseLost is returned when the tracker's send of a clock page
-// that forgot an earlier pending close failed, so that close is left to a
-// person (clockStep).
-var errEarlierCloseLost = errors.New("reporter: the earlier clock issue on GitHub is no longer tracked, since the new page's send failed: close it by hand")
+// that forgot an earlier pending close failed, so that close is not claimed
+// (clockStep).
+var errEarlierCloseLost = errors.New("reporter: the tracker's send of the clock page failed while the earlier clock issue's close was pending, so that issue's state is unknown: check it on GitHub, but do not close it")
 
 // clockUnlocked is the note on a clock page sent without the host clock
 // state's lock (clockStep).
-const clockUnlocked = "The reporter could not take the host clock state's lock, so its record may not be saved and another reporter on this server may send this alert too. A page sent without the lock is not recorded, so the reporter will not close its GitHub issue or cancel its Pushover emergency: close and acknowledge them by hand. Check the reporter's output and the state folder's permissions."
+const clockUnlocked = "The reporter could not take the host clock state's lock, so its record may not be saved and another reporter on this server may send this alert too. Check the reporter's output and the state folder's permissions."
 
 // countsRefused reports a host record whose only fault is a refused count
 // (refusedCount), which fails the firing but holds back no page.
