@@ -231,6 +231,17 @@ def retried_upload(steps, inputs, condition=None):
             and retry["uses"] == first["uses"])
 
 
+PROFILE_PREFIX = "go-profile-${{ github.run_attempt }}-"
+PROFILE_SETTINGS = {"if-no-files-found": "error", "retention-days": "1"}
+# The profiles the coverage merge needs: each job's upload inputs and condition
+# (docs/development.md, "What CI runs").
+PROFILE_UPLOADS = {
+    "go-amd64": ({**PROFILE_SETTINGS, "name": PROFILE_PREFIX + "rest", "path": "rest.out"}, REST_UPLOAD),
+    "go-amd64-engine-shard": ({**PROFILE_SETTINGS, "name": PROFILE_PREFIX + "engine-${{ matrix.shard }}",
+                               "path": "engine-${{ matrix.shard }}.out\nengine-${{ matrix.shard }}.json\n"}, None),
+}
+
+
 def engine_coverage(found):
     """Count the split tests only with five runners and the current attempt's gate and floor."""
     shard = found["go-amd64-engine-shard"]
@@ -243,14 +254,7 @@ def engine_coverage(found):
     test = "./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}"
     if [step.get("run") for step in make_steps(shard)] != ["./scripts/go-mod-download.sh", test]:
         return False
-    prefix = "go-profile-${{ github.run_attempt }}-"
-    engine = "engine-${{ matrix.shard }}"
-    upload = {"if-no-files-found": "error", "retention-days": "1"}
-    if not retried_upload(found["go-amd64"]["steps"],
-                          {**upload, "name": prefix + "rest", "path": "rest.out"}, REST_UPLOAD):
-        return False
-    if not retried_upload(shard["steps"],
-                          {**upload, "name": prefix + engine, "path": f"{engine}.out\n{engine}.json\n"}):
+    if not all(retried_upload(found[job]["steps"], *upload) for job, upload in PROFILE_UPLOADS.items()):
         return False
     fetch = {"name": "Download Go modules", "run": "./scripts/go-mod-download.sh"}
     listing = expected_deploy_gate()["steps"][-2].copy()
@@ -266,7 +270,7 @@ def engine_coverage(found):
         return False
     steps = gate["steps"]
     download = steps[steps.index(merge) - 1]
-    return artifact_step(download, "download", {"pattern": prefix + "*", "path": PROFILE_PATH})
+    return artifact_step(download, "download", {"pattern": PROFILE_PREFIX + "*", "path": PROFILE_PATH})
 
 
 # Make's flag and makefile variables, and the file a step writes to set any variable for later steps, under
@@ -2208,10 +2212,19 @@ def shell_spelled_downloads(command):
     return problems
 
 
-# The one place a step may go on after an error: an artifact upload, which runs no command and whose failure a
-# later step retries (docs/development.md, "What CI runs").
-RETRIED_UPLOAD = re.compile(r"(?m)^(        id: [a-z-]+\n)        continue-on-error: true$"
-                            r"(?=\n(?:        if: .*\n)?        uses: actions/upload-artifact@[0-9a-f]{40}\b)")
+def retried_upload_lines(workflow):
+    """The lines of ci.yml that may go on after an error: the first upload of each profile whose retry
+    retried_upload accepts (docs/development.md, "What CI runs")."""
+    try:
+        found = jobs(workflow)
+    except ruamel.yaml.YAMLError:
+        return set()
+    lines = set()
+    for job, upload in PROFILE_UPLOADS.items():
+        steps = found.get(job, {}).get("steps", [])
+        if len(steps) >= 2 and retried_upload(steps, *upload):
+            lines.add(steps[-2]["continue-on-error"].line)
+    return lines
 
 
 class DownloadRetryTest(unittest.TestCase):
@@ -2224,11 +2237,13 @@ class DownloadRetryTest(unittest.TestCase):
         return [line.strip() for line in text.splitlines()
                 if re.search(pattern, line) and not line.lstrip().startswith("#")]
 
-    def downloads(self, workflow):
+    def downloads(self, workflow, name="ci.yml"):
         """Count fetches and flag missing retries or verification (docs/development.md, "Retried downloads")."""
         raw = workflow.splitlines()
         unsafe = re.compile(r"continue-on-error|\bshell\s*:|\bset\b.*\+[A-Za-z]*e|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
-        bad = [line.strip() for line in RETRIED_UPLOAD.sub(r"\1", workflow).splitlines() if unsafe.search(line)]
+        retried = retried_upload_lines(workflow) if name == "ci.yml" else set()
+        bad = [line.strip() for number, line in enumerate(raw) if unsafe.search(line)
+               and not (number in retried and line == "        continue-on-error: true")]
         bad.extend(refused(workflow))
         count = len(DOWNLOAD.findall(workflow))
         if bad:
@@ -2290,10 +2305,32 @@ class DownloadRetryTest(unittest.TestCase):
                 (directory / name).touch()
             self.assertEqual(workflow_paths(directory), [directory / "ci.yml", directory / "tools.yaml"])
 
+    def test_only_a_retried_profile_upload_may_go_on_after_an_error(self):
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        ignored = "        id: report\n        continue-on-error: true\n"
+        report = "      - name: Upload coverage report\n"
+        self.assertEqual(workflow.count(report), 1)
+        for ident in ("upload-rest", "upload-engine"):
+            with self.subTest(retry_never_runs=ident):
+                failed = f"steps.{ident}.outcome == 'failure'"
+                self.assertEqual(workflow.count(failed), 1)
+                changed = workflow.replace(failed, f"steps.{ident}.outcome == 'skipped'")
+                self.assertNotEqual(self.downloads(changed)[1], [])
+        self.assertNotEqual(self.downloads(workflow.replace(report, report + ignored))[1], [])
+
+    def test_no_other_workflow_may_go_on_after_an_upload_error(self):
+        upload = ("jobs:\n  go-amd64:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Upload a report\n"
+                  "        id: report\n        continue-on-error: true\n"
+                  "        uses: actions/upload-artifact@" + "a" * 40 + "\n")
+        self.assertNotEqual(self.downloads(upload)[1], [])
+        self.assertNotEqual(self.downloads(upload, name="other.yml")[1], [])
+        workflow = read_workflow(ROOT / ".github/workflows/ci.yml")
+        self.assertNotEqual(self.downloads(workflow, name="other.yml")[1], [])
+
     def test_every_workflow_download_retries_and_is_checksummed(self):
         found = 0
         for path in workflow_paths():
-            count, bad = self.downloads(read_workflow(path))
+            count, bad = self.downloads(read_workflow(path), name=path.name)
             found += count
             with self.subTest(file=path.name):
                 self.assertEqual(bad, [])
