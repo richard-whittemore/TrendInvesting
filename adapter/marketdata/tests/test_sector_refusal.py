@@ -10,6 +10,7 @@ import os
 import tempfile
 import errno
 import unittest
+import urllib.error
 from unittest import mock
 from pathlib import Path
 
@@ -24,6 +25,8 @@ D = dt.date
 DAY = D(2026, 11, 27)
 FIRING = dt.datetime(2026, 11, 30, 6, 15, tzinfo=nyse_calendar.NEW_YORK)
 CLOSE = dt.datetime(2026, 11, 30, 16, tzinfo=nyse_calendar.NEW_YORK)
+EARLIER = D(2026, 11, 25)
+TUESDAY = FIRING + dt.timedelta(days=1)
 REFUSAL = "sector-refusal_2026-11-27.json"
 DECISION = "sector-decision_2026-11-27.json"
 
@@ -302,6 +305,53 @@ class DownloadRefusalTest(unittest.TestCase):
             self.assertEqual(evidence["sectors_total"], 102)
             self.assertEqual(evidence["sectors"], ["A" * 100] + sorted(names)[:99])
 
+    def test_a_refused_download_pages_the_remedy_before_paths_and_held_sessions(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = morning_job(Path(root) / ("long-path" * 18) / ("long-path" * 18), renamed_iwv)
+            status, out, err = fire(job)
+            self.assertEqual((status, out), (1, ""), err)
+            line = err.splitlines()[-1]
+            for remedy in ("stop every data timer", "keep the recordings and show the owner the error",
+                           "Retry the download", "ask the owner"):
+                self.assertIn(remedy, line[:300])
+                self.assertLess(line.index(remedy), line.index("the sectors-iwv download"))
+                self.assertLess(line.index(remedy), line.index(REFUSAL))
+            self.assertIn(str(job.data / REFUSAL), line)
+            self.assertIn(REFUSAL, line[:300])
+            self.assertIn("2026-11-30 16:00 New York", line[:300])
+            self.assertFalse(job.stream_dir().exists())
+
+    def test_a_refused_download_must_confirm_its_own_record_even_if_another_stands(self):
+        for case in ("missing", "other standing", "verified pair", "listing error"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, renamed_iwv)
+                read = sectors.standing_refusals
+
+                def listing(data, now):
+                    self.assertTrue((job.data / REFUSAL).exists())
+                    if case == "verified pair":
+                        sectors.record_sectors(data, DAY, get=changed_pages, now=now)
+                    elif case == "listing error":
+                        raise sectors.RefusedRecording("cannot list " + "long-path/" * 40)
+                    else:
+                        (job.data / REFUSAL).rename(job.root / REFUSAL)
+                        if case == "other standing":
+                            record.write(data, dict(refusal(), session="2026-11-24", fetched_at="2026-11-24T22:15:00Z"))
+                    return read(data, now=now)
+
+                with mock.patch.object(sectors, "standing_refusals", listing):
+                    status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertIn("stop every data timer", err.splitlines()[-1][:300])
+                self.assertIn("refusal recorded in", err)
+                self.assertIn(REFUSAL, err)
+                self.assertEqual("missing from a later listing" in err, case in ("missing", "other standing"))
+                if case == "other standing":
+                    self.assertIn("sector-refusal_2026-11-24.json", err)
+                    self.assertIn("2026-11-25 16:00 New York", err)
+                self.assertEqual("cannot list" in err, case == "listing error")
+                self.assertFalse(job.stream_dir().exists())
+
     def test_refusal_install_failure_pages_before_publication(self):
         # ADR 0019, Alerting. The failure hook keeps the first 300 characters of the last journal line
         # (internal/report.UnitFailedReason), even for a long filesystem error.
@@ -449,7 +499,7 @@ class DownloadRefusalTest(unittest.TestCase):
                 self.assertEqual(status, 1, err)
                 page = err.splitlines()[-1]
                 self.assertIn("stop every data timer", page[:300])
-                self.assertIn(refusal()["reason"], page[:300])
+                self.assertIn(refusal()["reason"], page if failure == "surviving name" else page[:300])
                 if failure != "surviving name":
                     self.assertIn(failure, err)
                 self.assertIn(REFUSAL, err)
@@ -480,6 +530,345 @@ def decision():
     return {"kind": "sector-decision", "session": DAY.isoformat(), "decision": "earlier-labels",
             "decided_at": "2026-11-30T21:00:00Z", "reason": "checked the earlier labels",
             "refusal_sha256": document(refusal())["sha256"]}
+
+
+def changed_pages(url):
+    if url == sectors.IWV_URL:
+        return iwv_csv(("AAA", "Energy", "Equity")), url
+    return screener(("CCC", "Technology")), url
+
+
+def published_sectors(job):
+    snapshot = next(e["payload"] for e in job.envelopes(DAY)
+                    if e["type"] == "market.universe.snapshot" and e["payload"]["session"] == str(DAY))
+    return {row["instrument_id"]: row["sector"] for row in snapshot["rows"] if row["instrument_id"] in ("AAA", "CCC")}
+
+
+def warm_up(job):
+    status, _, err = fire(job, after_settle(EARLIER))
+    if status or not job.path(EARLIER).exists():
+        raise AssertionError(err)
+    return job.stream_dir() / tidata.MANIFEST
+
+
+class RefusalPublicationTest(unittest.TestCase):
+    """A standing refusal holds both IRA jobs, including older sessions (ADR 0026, note of 2026-12-31)."""
+
+    def assert_blocked(self, job, when, *args, own_refusal=False):
+        directory = job.stream_dir()
+        before = {p: p.read_bytes() for p in directory.glob("*")}
+        evidence = (job.data / REFUSAL).read_bytes()
+        with mock.patch.object(tidata.steps, "run_fx", wraps=tidata.steps.run_fx) as fx, \
+                mock.patch.object(tidata.encode, "sync_stream", wraps=tidata.encode.sync_stream) as sync, \
+                mock.patch.object(tidata, "_write_manifest", wraps=tidata._write_manifest) as write:
+            status, out, err = job.main(when, "--backfill-from", "2026-11-23", *args)
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("ti-data refused: Refused:", err)
+        for text in ("every IRA firing", "both", "owner"):
+            self.assertIn(text, err)
+        page = err.splitlines()[-1][:300]
+        self.assertIn(REFUSAL, page)
+        self.assertIn("2026-11-30 16:00 New York", page)
+        if own_refusal:
+            self.assertIn("stop every data timer", page)
+        else:
+            self.assertNotIn("stop every data timer", err)
+        fx.assert_not_called()
+        sync.assert_not_called()
+        write.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in directory.glob("*")}, before)
+        if not before:
+            self.assertFalse(directory.exists())
+        self.assertEqual((job.data / REFUSAL).read_bytes(), evidence)
+        return err
+
+    def test_a_refused_session_then_a_failed_download_stays_refused(self):
+        def offline(url):
+            raise urllib.error.URLError("offline")
+
+        def oversized(url):
+            return massive.read_bounded(io.BytesIO(b"xx"), "sector source", 1, 60), url
+
+        for failure, get in (("503", unavailable), ("URLError", offline), ("exceeded byte limit", oversized),
+                             ("Unusable", lambda url: ("html", url)), ("already stands", renamed_iwv)):
+            for labels in ("2026-11-25", "2026-11-20", "2026-11-19", "one", None):
+                for hour in (7, 8):
+                    with self.subTest(failure=failure, labels=labels, hour=hour), tempfile.TemporaryDirectory() as root:
+                        job = MomentumJob(root, ranker=FakeRanker(), sectors_get=renamed_iwv)
+                        build(str(job.data), sector_session=None if labels == "one" else labels)
+                        if labels == "one":
+                            record.write(job.data, records([("AAA", "Energy", "Equity")], [], str(EARLIER))[0])
+                        self.assertEqual(fire(job)[0], 1)
+                        before = set(job.data.iterdir())
+                        job.sectors_get = get
+                        err = self.assert_blocked(job, FIRING.replace(hour=hour), own_refusal=get is renamed_iwv)
+                        self.assertIn(failure, err)
+                        self.assertEqual(set(job.data.iterdir()), before)
+
+    def test_many_standing_refusals_keep_the_earliest_deadline_and_recovery_on_the_page(self):
+        for first, deadline in ((D(2026, 11, 23), "2026-11-24 16:00 New York"),
+                                (D(2026, 8, 3), "2026-08-04 16:00 New York")):
+            days = nyse_calendar.sessions(first, DAY)
+            with self.subTest(holds=len(days)), tempfile.TemporaryDirectory() as root:
+                job = MomentumJob(root, ranker=FakeRanker(), sectors_get=unavailable)
+                build(str(job.data), sector_session=None)
+                for day in reversed(days):
+                    stamp = sectors.utc_stamp(after_settle(day))
+                    record.write(job.data, dict(refusal(), session=str(day), fetched_at=stamp))
+                status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                page = line[:300]
+                self.assertIn("sector-refusal_{}.json".format(first), page)
+                self.assertIn(deadline, page)
+                self.assertIn("Retry the download before the close shown or ask the owner", page)
+                self.assertNotIn("stop every data timer", line)
+                self.assertEqual(line.count("sector-refusal_"), len(days))
+                self.assertIn(REFUSAL + " (2026-11-30 16:00 New York)", line)
+                self.assertFalse(job.stream_dir().exists())
+
+    def test_a_refused_session_then_a_good_download_publishes_from_the_good_one(self):
+        for partial in (False, True):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, renamed_iwv)
+                if partial:
+                    record.write(job.data, records([], [("CCC", "Technology")], str(DAY))[1])
+                self.assertEqual(fire(job)[0], 1)
+                before = {p: p.read_bytes() for p in job.data.iterdir()}
+                job.sectors_get = changed_pages
+                with mock.patch.object(sectors, "standing_refusals", wraps=sectors.standing_refusals) as read:
+                    status, _, err = fire(job, FIRING.replace(hour=7))
+                self.assertEqual(status, 0, err)
+                self.assertEqual(published_sectors(job), {"AAA": "Energy", "CCC": "Technology"})
+                for p, raw in before.items():
+                    self.assertEqual(p.read_bytes(), raw)
+                read.assert_called()
+
+    def test_a_refused_first_warm_up_needs_the_original_backfill_command(self):
+        for empty_manifest in (False, True):
+            with self.subTest(empty_manifest=empty_manifest), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, unavailable if empty_manifest else renamed_iwv)
+                manifest = job.stream_dir() / tidata.MANIFEST
+                write = tidata._write_manifest
+
+                def after_first(directory, contents, first=False):
+                    write(directory, contents, first)
+                    if first:
+                        record.write(job.data, refusal())
+
+                with mock.patch.object(tidata, "_write_manifest", after_first):
+                    status, _, err = fire(job)
+                self.assertEqual(status, 1, err)
+                self.assertIn(REFUSAL, err)
+                self.assertEqual(manifest.exists(), empty_manifest)
+                if empty_manifest:
+                    self.assertEqual(json.loads(manifest.read_bytes())["files"], [])
+                evidence = (job.data / REFUSAL).read_bytes()
+
+                # The service has no --backfill-from, even if the first manifest survived.
+                job.sectors_get = mock.Mock(wraps=changed_pages)
+                status, out, err = job.main(FIRING.replace(hour=7))
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertIn("has no stream yet", err)
+                self.assertIn("--backfill-from", err)
+                job.sectors_get.assert_not_called()
+                self.assertFalse(job.path(DAY).exists())
+
+                status, _, err = fire(job, FIRING.replace(hour=8))
+                self.assertEqual(status, 0, err)
+                self.assertEqual(json.loads(manifest.read_bytes())["base"], "2026-11-23")
+                self.assertEqual(published_sectors(job), {"AAA": "Energy", "CCC": "Technology"})
+                self.assertEqual((job.data / REFUSAL).read_bytes(), evidence)
+
+        manual = (REPO / "docs/manual/market-data.md").read_text()
+        retry = manual.split("**Before the close shown**", 1)[1].split("**At or after that close**", 1)[0]
+        self.assertIn("warm-up", retry)
+        self.assertIn("--backfill-from", retry)
+
+    def test_sector_recovery_restarts_only_the_stopped_timers_after_clearance(self):
+        manual = (REPO / "docs/manual/market-data.md").read_text()
+        recovery = manual.split("**“every IRA firing is held”**", 1)[1].split("**“sector refusal missing", 1)[0]
+        recovery = " ".join(recovery.split())
+        retry, _, after = recovery.partition("**At or after that close**")
+        with self.subTest(step="alert"):
+            for text in ("Pushover", "full private alert", "earliest deadline", "service journal"):
+                self.assertIn(text, retry)
+        with self.subTest(step="shutdown"):
+            for text in ("sudo systemctl disable --now NAME", "after any reboot", "provision.sh",
+                         "running jobs", "newly published files"):
+                self.assertIn(text, retry)
+        with self.subTest(step="retry"):
+            self.assertIn("sudo systemctl start ti-data@trad-ira", retry)
+            self.assertNotIn("let the next firing retry if the timer is running", retry)
+        with self.subTest(step="restart"):
+            before, start, checks = after.partition("sudo systemctl start NAME")
+            self.assertTrue(start, "no command to restart the stopped data timers")
+            self.assertIn("every hold is clear", before)
+            self.assertIn("sudo systemctl enable NAME", before)
+            self.assertIn("previously enabled", before)
+            self.assertIn("previously active", before)
+            self.assertIn("systemctl list-timers NAME", checks)
+
+    def test_a_catch_up_after_the_next_session_settles_stops_while_the_refusal_stands(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = MomentumJob(root, ranker=FakeRanker(), client=FakeMassive({d: bars_for(d) for d in (DAY, CLOSE.date())}))
+            build(str(job.data), sector_session=None, splits_windows=())
+            # Start with only the bars available on Wednesday evening.
+            for name in ("grouped_2026-11-27.json", "universe_2026-11-30.json", "dividends_2026-11-01_2026-11-30.json"):
+                (job.data / name).unlink()
+            self.assertEqual(sorted(os.listdir(job.data)), ["grouped_2026-11-23.json", "grouped_2026-11-24.json",
+                                                            "grouped_2026-11-25.json"])
+            manifest = warm_up(job)
+            baseline = manifest.read_bytes()
+            self.assertEqual(json.loads(baseline)["files"][0]["first"], "2026-11-23")
+            job.sectors_get = renamed_iwv
+            self.assertEqual(job.main(FIRING)[0], 1)
+            job.sectors_get = changed_pages
+            self.assert_blocked(job, TUESDAY)
+            for kind in ("sectors-iwv", "sectors-nasdaq"):
+                sectors.verify_recording(job.data / (kind + "_2026-11-30.json"), kind)
+            self.assertEqual(manifest.read_bytes(), baseline)
+            self.assertEqual(list(job.stream_dir().glob("*.jsonl")), [job.path(EARLIER)])
+
+    def test_every_replay_and_recovery_path_stops_while_a_refusal_stands(self):
+        for case in ("multi", "older only", "unlisted", "rebuild", "split", "reencode", "recheck", "partial", "new"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, unavailable)
+                if case not in ("multi", "new"):
+                    manifest = warm_up(job)
+                if case not in ("older only", "new"):
+                    write = OSError("stopped") if case == "unlisted" else tidata._write_manifest
+                    with mock.patch.object(tidata, "_write_manifest", side_effect=write):
+                        status, _, err = fire(job)
+                    self.assertEqual(status, int(case == "unlisted"), err)
+                    self.assertTrue(job.path(DAY).exists())
+                args = []
+                if case in ("multi", "older only", "split", "reencode", "partial"):
+                    args.extend(["--session", str(EARLIER)])
+                if case == "rebuild":
+                    manifest.rename(job.root / "saved-manifest")
+                    args.append("--rebuild-manifest")
+                if case in ("split", "reencode", "partial"):
+                    split = {"id": "S2", "ticker": "AAA", "execution_date": str(DAY), "split_from": 1, "split_to": 2}
+                    record.write(job.data, {"kind": "splits", "source": "massive", "from": str(DAY), "session": str(DAY),
+                                            "fetched_at": "2026-11-30T11:30:00Z", "rows": [split]})
+                    listed = json.loads(manifest.read_bytes())
+                    self.assertEqual(listed["files"][-1]["name"], job.path(DAY).name)
+                    self.assertNotEqual(tidata._action_set(job.data), listed["actions"])
+                if case == "reencode":
+                    args.append("--reencode-all")
+                record.write(job.data, refusal())
+                glob = tidata.glob.glob
+
+                def listing(pattern):
+                    if case == "partial" and pattern.endswith(".jsonl"):
+                        return [str(job.path(EARLIER))]
+                    return glob(pattern)
+
+                with mock.patch.object(tidata.glob, "glob", listing):
+                    self.assert_blocked(job, FIRING.replace(hour=7), *args)
+
+    def test_a_refusal_found_after_publication_clears_only_into_the_existing_replay_check(self):
+        for case in ("503", "same", "different", "omitted", "decision"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, unavailable)
+                when = FIRING
+                if case == "omitted":
+                    when = FIRING.replace(hour=8)
+                    for p in job.data.glob("sectors-*_2026-11-25.json"):
+                        p.unlink()
+                status, _, err = fire(job, when)
+                self.assertEqual(status, 0, err)
+                path = job.path(DAY)
+                before = path.read_bytes()
+                manifest = job.stream_dir() / tidata.MANIFEST
+                original = manifest.read_bytes()
+                if case == "omitted":
+                    self.assertIn(str(DAY), json.loads(original)["files"][0]["without_universe"])
+                    other = MomentumJob(job.root, data=job.data, instance="roth-ira", ranker=FakeRanker(),
+                                        sectors_get=renamed_iwv)
+                    status, _, err = fire(other, when.replace(minute=30))
+                else:
+                    self.assertEqual(published_sectors(job), {"AAA": "Technology", "CCC": "Energy"})
+                    job.sectors_get = renamed_iwv
+                    status, _, err = job.main(FIRING.replace(hour=7))
+                self.assertEqual(status, 1, err)
+                self.assertIn(REFUSAL, err)
+                self.assertEqual(manifest.read_bytes(), original)
+                job.sectors_get = unavailable
+                if case == "503":
+                    self.assert_blocked(job, FIRING.replace(hour=8))
+                    continue
+                if case == "decision":
+                    digest = json.loads((job.data / REFUSAL).read_bytes())["sha256"]
+                    record.write(job.data, dict(decision(), refusal_sha256=digest))
+                    when = after_settle(CLOSE.date())
+                else:
+                    job.sectors_get = sector_pages if case == "same" else changed_pages
+                    when = FIRING.replace(hour=9)
+                with mock.patch.object(sectors, "standing_refusals", wraps=sectors.standing_refusals) as read, \
+                        mock.patch.object(tidata, "_verify_momentum", wraps=tidata._verify_momentum) as replay:
+                    status, _, err = job.main(when, "--session", str(DAY))
+                self.assertEqual(status, int(case == "different"), err)
+                if case == "different":
+                    self.assertIn("differs", err)
+                    self.assertEqual(manifest.read_bytes(), original)
+                if case == "decision":
+                    job.sectors_get = sector_pages
+                    status, _, err = job.main(TUESDAY)
+                    self.assertEqual(status, 0, err)
+                    self.assertTrue(job.path(CLOSE.date()).exists())
+                self.assertEqual(path.read_bytes(), before)
+                replay.assert_called()
+                read.assert_called()
+
+    def test_a_newline_in_an_evidence_name_cannot_displace_the_timer_stop(self):
+        for get in (unavailable, renamed_iwv):
+            with self.subTest(download=get.__name__), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, get)
+                malformed = job.data / (DECISION + "\ncopy.json")
+                malformed.write_text("{}")
+                status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                self.assertIn("stop every data timer", line[:300])
+                self.assertLess(line.index("stop every data timer"), line.index("invalid sector recording name"))
+                self.assertIn(DECISION + r"\ncopy.json", line)
+                self.assertEqual(malformed.read_text(), "{}")
+                self.assertEqual((job.data / REFUSAL).exists(), get is renamed_iwv)
+                self.assertFalse(job.stream_dir().exists())
+
+    def test_decision_errors_cannot_displace_the_timer_stop(self):
+        for case, get in (("standing", unavailable), ("new refusal", renamed_iwv), ("repeat", renamed_iwv)):
+            for suffix in ("\ncopy", "\r\ncopy" + "x" * 4096):
+                with self.subTest(case=case, length=len(suffix)), tempfile.TemporaryDirectory() as root:
+                    job = morning_job(root, get)
+                    if case != "new refusal":
+                        record.write(job.data, refusal())
+                    bad = decision()
+                    bad["decided_at"] += suffix
+                    record.write(job.data, bad)
+                    status, out, err = fire(job)
+                    self.assertEqual((status, out), (1, ""), err)
+                    line = err.splitlines()[-1]
+                    self.assertIn("stop every data timer", line[:300])
+                    self.assertLess(line.index("stop every data timer"), line.index(DECISION))
+                    self.assertIn(r"\ncopy", line)
+                    self.assertNotIn("x" * 1024, line)
+                    self.assertEqual(record.read(job.data / DECISION), bad)
+                    self.assertFalse(job.stream_dir().exists())
+
+    def test_bad_evidence_stops_before_ecb_even_on_an_older_session(self):
+        for name in (REFUSAL, DECISION):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, unavailable)
+                (job.data / name).write_text("{")
+                with mock.patch.object(tidata.steps, "run_fx") as fx:
+                    status, out, err = job.main(FIRING, "--backfill-from", "2026-11-23", "--session", str(EARLIER))
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertIn("ti-data refused: Refused:", err)
+                self.assertIn(name, err)
+                fx.assert_not_called()
 
 
 class StandingRefusalTest(unittest.TestCase):

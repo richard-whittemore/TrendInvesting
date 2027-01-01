@@ -685,6 +685,8 @@ session D in `sector-refusal_<D>.json` in the shared recordings folder.
 They exit 1 without installing either new label file. A source already
 recorded stays unchanged. A later refusal for D keeps the first record.
 Look in the later firing's message for the source and reason that time.
+Both IRA jobs check the shared refusals before publication, even when
+the requested session predates D. See [A job for the IRAs](#a-job-for-the-iras).
 
 The refusal names the source, the URL read, the download completion time
 in UTC and the reason. It holds the SHA-256 of the decoded text encoded
@@ -1564,8 +1566,10 @@ written that morning, before the adapter's 09:00 cutoff. A month whose last
 day is a holiday is read from the calendar: for May 2027 (Memorial Day is
 Monday the 31st) the job firing on Tuesday 1 June reads Friday the 28th,
 and the Go ranker calls it the decision session because the next session
-is in June (a test runs exactly this). A 403 at 06:15 or 07:15 is a quiet
-wait; one still there at 08:15 is a failure that pages, as for Boost.
+is in June (a test runs exactly this). A 403 for the latest session's
+grouped bars at 06:15 or 07:15 normally means a quiet wait. The job checks
+for sector refusals again before waiting. A 403 still there at 08:15
+fails the service.
 
 **What it does, in order.**
 
@@ -1610,7 +1614,23 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    [Encoding](#encoding) for the evidence it saves. A recording already
    on disk that fails its checks stops the job. Between the next close
    and settlement, two verified recordings let the job continue without
-   a fetch or a missing-label warning. The job then asks the ECB for exchange rates for dividends paid
+   a fetch or a missing-label warning.
+
+   Before asking the ECB, the job checks every shared refusal and decision,
+   regardless of the session requested or the stream files it found. This
+   lets a later firing save the latest labels even if an older refusal
+   still blocks catch-up. A standing refusal or evidence the job cannot
+   list, read or verify stops it. The job checks again before taking an
+   unlisted file into the manifest, rebuilding the manifest, confirming
+   a published file, creating the run folder and first manifest, and
+   linking a new stream. It also checks before waiting for missing bars
+   or labels. A refusal first seen at any of these later checks stops
+   this firing even if a good pair has arrived too. The next firing can
+   use the new labels. If a refusal disappears from a later listing,
+   the job stops even if that refusal had already cleared. Recordings
+   and any empty first manifest already written stay in place.
+
+   The job asks the ECB for exchange rates for dividends paid
    in another currency ("Dividend currencies", below). A failed download
    gives a warning, but a revised or broken rate history stops the job.
 
@@ -1640,7 +1660,8 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    failed, the file is already listed and the next firing reads it as
    listed. One run of the instance's job at a time
    holds its lock (`streams/trad-ira/.ti-data.lock`). A run that finds it
-   held writes nothing. It succeeds quietly until 08:00 New York on the
+   held writes nothing and exits before checking refusals, even when
+   one stands. It succeeds quietly until 08:00 New York on the
    trading day after the latest settled session, even if you asked for an
    older `--session`. From 08:00 that day it fails, including a start by
    hand before the 08:15 firing. On a weekday holiday the 08:15 firing
@@ -1673,7 +1694,8 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    same bars, so the two recordings agree. If every firing on the first
    morning of a month failed, the next morning's
    catch-up still writes the month-end universe and histories. A session
-   with no labels within a week gets no universe. For the latest session
+   with no labels within a week gets no universe. These fallback rules
+   apply only if the refusal checks pass. For the latest session
    the labels can still be fetched until its next close, so before 08:00 on
    the next trading day (the firings at 06:15 and 07:15) the job holds
    the stream and the next firing asks again (`the sector labels of ... are not
@@ -1837,62 +1859,118 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   show the owner the file and the reason for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
-- **“refusal recorded in”, “already stands” or “is already recorded”**
-  naming `sector-refusal_<D>.json` means the source answered but none of its
-  unambiguous labels mapped. **Stop every data timer** (`ti-data.timer`
-  and each `ti-data@*.timer`). Keep the record and show the owner the message.
+- **“every IRA firing is held”** names each standing
+  `sector-refusal_<D>.json` and the next trading session's close in New
+  York. The source answered but none of its unambiguous labels mapped.
+  The short Pushover page omits the journal text. Read the full private
+  alert or the service journal immediately for the earliest deadline
+  and what to do, including any instruction to stop the timers. The
+  alert keeps only the first 300 characters of the last journal line.
+  Check the service journal for the full list of holds.
+
+  If this firing's own download was refused, **stop every data timer**
+  even if the refusal was saved or has since cleared. Keep the recordings
+  and show the owner the error. The standalone `marketdata sectors` command
+  gives the same instruction. A later firing that only finds an existing
+  hold needs no additional timer shutdown.
   “Already stands” means the first refusal still blocks recovery. “Is already
   recorded” means a verified pair or an owner decision already cleared the
-  first refusal. The new failed download still stops this firing. A failed
-  `ti-data@` service run pages through the data-job failure alert once per
-  failure episode. Further failed runs in the same episode send no hourly
-  reminder; a later successful run ends the episode. A command run by hand
-  has no such alert.
+  first refusal. The new failed download still stops this firing.
 
-  **What to do now.** Under ADR 0026, while any refusal stands, every IRA
-  firing is blocked, including a hand-run `--session` older than D. The
-  09:00 cutoff does not lift the block. This version records and reads
-  refusals. The automatic hold and the owner command are still pending.
-  Keep the timers stopped and do not run either IRA job by hand. A later
-  firing that encounters an outage can still use earlier labels. First
-  check both IRA run folders, including streams not yet listed, for a run
-  of D or later published with earlier labels. If one exists, keep the
-  timers stopped and do not retry: new labels for D can change what replay
-  of that run gives, so the owner must judge it first. Otherwise, before
-  the next session closes, retry just the sources as the job's user,
-  replacing `YYYY-MM-DD` with D. A retry whose two sources label no stock
-  unambiguously installs nothing and stops again.
+  **Whenever a sector error calls for a timer stop**, record which timers
+  are active and which are enabled. For `ti-data.timer`, `ti-data@trad-ira.timer`
+  and `ti-data@roth-ira.timer`, check `systemctl is-active NAME` and
+  `systemctl is-enabled NAME`, then run `sudo systemctl disable --now NAME`
+  for each. Verify each is inactive and disabled. Check for running jobs
+  with `systemctl list-units 'ti-data*.service'`. Stopping a timer leaves
+  an already running job free to publish.
 
-  ```
-  sudo -u ti-trader env PYTHONPATH=/opt/trend-investing/bin/ti-data \
-    python3 -m marketdata sectors --out /var/lib/trend-investing/data --asof YYYY-MM-DD
-  ```
+  Avoid rebooting or running `deploy/provision.sh` until clearance.
+  A reboot starts stopped timers that remain enabled and can trigger
+  missed runs immediately. Provisioning enables and starts all three
+  timers even if you disabled them. Recheck after any reboot or
+  re-provisioning. Disable and stop the timers again if needed, then
+  check for running jobs and newly published files in the run folders
+  before continuing. Preserve the original timer settings for recovery.
 
-  A good download or the owner's decision record clears the refusal.
-  For a download, **both** of D's label files must verify and at least
-  one source must supply an unambiguous label that maps. If the window
-  closes first, leave the timers stopped and bring the evidence to the
-  owner. Do not create a decision by hand.
+  **When you are alerted.** A `ti-data@` service firing that encounters
+  the refusal fails with exit 1. Its first failure in an episode triggers
+  the data-job page through `OnFailure=`. Further failures in that
+  episode send no hourly reminder. A successful run ends the episode.
+  Running `ti-data` or `marketdata sectors` directly has no such alert.
+  A busy instance lock before the 08:00 deadline means exit 0 and no
+  page from that firing. Inspect the lock holder, which may be a manual
+  command. A service firing that still finds the lock held at or after
+  the deadline fails for the lock itself.
 
-  The planned `marketdata accept-earlier-labels --session D --reason TEXT`
-  command records the owner's decision in `sector-decision_<D>.json`.
-  The reader checks that it names the refusal's digest and that the
-  decision time is at or after the next session's close and no later
-  than the check itself. Keep both records. The decision permits the
-  usual fallback. It does not force earlier labels or bypass replay.
-  A download completed in time can finish validation after the
-  close. An adapter may already have taken a published file. It cannot
-  be recalled. Even with the publication check, another instance can
-  record a refusal between the last check and a link or manifest rename.
-  That publication can get through.
+  **What to do.** The record holds D's input and every later input for
+  both IRAs even past the 09:00 cutoff. Clear every standing refusal
+  before running an older `--session` by hand. While a refusal stands,
+  the IRA jobs cannot publish, sync, list or reconfirm a stream, even
+  during warm-up or manifest recovery. The hold survives an outage and
+  the 08:00 deadline for publishing without a universe (ADR 0026, note
+  of 2026-12-31).
+
+  - **Before the close shown**, retry while D's labels are still available.
+    If the **first warm-up** stopped before publishing a stream, the owner
+    repeats the original warm-up command above with the same `--backfill-from`
+    date. Keep any empty first manifest. Without a stream, the timer and
+    an ordinary service start both stop before trying the download.
+    If the run already has a stream, start its service by hand with
+    `sudo systemctl start ti-data@trad-ira` (substitute the IRA's instance
+    name). Keep stopped timers off during recovery. Both of D's label
+    files must verify and together supply at least one unambiguous
+    mapped label.
+  - **At or after that close**, bring the evidence to the owner if the
+    refusal still stands. The job accepts a `sector-decision_<D>.json`
+    bound to the refusal's digest, with a reason and a decision time
+    between that close and the check, inclusive. The owner's
+    `marketdata accept-earlier-labels --session D --reason TEXT` command
+    is still pending in this build. Do not create a decision by hand.
+    Keep both records. A decision permits the usual fallback. A download
+    completed in time can finish validation after the close and supply
+    D's own labels instead.
+
+  **If D was already published**, check both run folders, including
+  unlisted files. An adapter may have taken the file and cannot recall
+  it. Clearing the refusal preserves the byte-for-byte replay check
+  and any original omission of the universe (ADR 0027). If new labels
+  change the bytes, follow “A file already written differs” above.
+
+  **Restart the timers you stopped** only after an IRA run confirms
+  every hold is clear and the owner has resolved any replay differences.
+  After a decision, repeat the service start or first warm-up above.
+  Check the journal for the resulting stream path. A quiet wait can
+  also exit 0. Run `sudo systemctl enable NAME` only for previously
+  enabled timers. For each previously active timer you noted, run
+  `sudo systemctl start NAME`. Check that `systemctl is-active NAME`
+  says `active` and verify the next firing with `systemctl list-timers NAME`.
+  If a firing was missed, check the corresponding service's journal for
+  catch-up. If sessions are still missing, start that service by hand
+  (`sudo systemctl start ti-data.service` for Boost or the IRA service
+  above) and verify the missing sessions in the stream.
+
+  **Between instances**, another job can record a refusal after the
+  last check but before the stream link or manifest rename. That one
+  publication can get through. After a successful stream write the job
+  updates the manifest without another refusal check. Recovery of an
+  earlier unlisted stream waits while a refusal stands.
+  The next firing stops if the refusal still stands. Keep the published
+  file unchanged.
+- **“sector refusal missing from a later listing”** means a refusal the
+  job saw or recorded is now missing. The next firing may have no record
+  to stop it. Stop every data timer, leave the evidence unchanged and
+  show the owner the missing filename.
 - **“the refusal could not be recorded”** means the job stopped before
   installing the record. Stop every data timer, keep the message, fix
   the disk fault and show the owner. If the recordings folder cannot
-  be listed or a refusal or decision cannot be checked, leave all files
-  unchanged and show the owner the named path.
+  be listed or a refusal or decision cannot be checked, stop every data
+  timer, leave all files unchanged and show the owner the named path.
+  The job puts the timer instruction first, escapes line breaks in
+  evidence names and validation errors, and limits the error detail
+  so the instruction stays in the full private alert.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
-  is installed. Stop every data timer and keep the message: the page
-  names the refused vocabulary first. Follow
+  is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a
   failed directory sync check that the record reads and fix the disk.
   After a cleanup failure remove only the named temporary file once the
@@ -1923,8 +2001,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   iShares and Nasdaq both for this session or any day in the week before it,
   so they have been failing for about a week. A single morning with a
   source down usually gives only the warning "the sector labels of ...
-  were not recorded" and the job uses the week's last labels. A refused
-  vocabulary stops that firing even with earlier labels. Before 08:00 the job
+  were not recorded" and the job uses the week's last labels. A standing
+  refusal blocks that fallback and publication without a universe.
+  Otherwise, before 08:00 the job
   holds the stream and the next firing (or `sudo systemctl start ti-data@trad-ira`)
   asks the sources again.
 - "no universe is recorded for ... session(s)": the labels were still
