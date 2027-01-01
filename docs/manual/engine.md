@@ -557,8 +557,11 @@ the key while the bytes state another, so nothing in it is trusted.
   recorded), that error states the sequence the input was recorded at and
   never says it was not recorded. One committed with incomplete decisions
   says `was recorded at sequence N with incomplete decisions`, as it does
-  without the overlap: follow that row in "What can go wrong, and what the
-  program does then".
+  without the overlap, and the service journal names the stop first. Stop
+  the adapter, investigate the incomplete group and keep the files, the
+  service output and the adapter's pending input as evidence. Follow
+  [the stop sentence](restart.md#the-stop-sentence) before any restart: it
+  overrides the rows that point to a fresh run or a resume.
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).

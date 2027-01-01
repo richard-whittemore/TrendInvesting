@@ -1413,7 +1413,9 @@ func TestACommittedInputWithAStopArmedStatesItsOwnSequence(t *testing.T) {
 // while the decision runs and the adapter's input is then committed with
 // incomplete decisions (a stamp failure kept the valid prefix), the error
 // says so, as it does with no stop armed, and states the sequence the input
-// was recorded at when an operator record was recorded first
+// was recorded at when an operator record was recorded first. The transport
+// abandons such a decision and discards its reply, so the run's final error
+// names the wire's refusal first and then the same message
 // (docs/manual/engine.md, "What can go wrong, and what the program does
 // then"; "An input that repeats a key").
 func TestAnIncompleteGroupWithAStopArmedSaysSo(t *testing.T) {
@@ -1421,11 +1423,14 @@ func TestAnIncompleteGroupWithAStopArmedSaysSo(t *testing.T) {
 	for name, operatorFirst := range map[string]bool{"operator-first": true, "nothing-recorded-first": false} {
 		t.Run(name, func(t *testing.T) {
 			guard := &wireGuard{}
+			ctx, abandon := context.WithCancel(context.Background())
+			defer abandon()
 			handler := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 				if in.ID != "adapter:2" {
 					return nil, nil
 				}
 				guard.beforeRefusal(errors.New(duplicateFrameReason))
+				abandon()
 				return []event.Envelope{stubEnvelope("valid"), {}}, nil
 			})
 			engine, recorder, err := durableWiring(t, filepath.Join(t.TempDir(), "run-1.log"), hash, handler, nil)
@@ -1442,7 +1447,7 @@ func TestAnIncompleteGroupWithAStopArmedSaysSo(t *testing.T) {
 				writeOperatorRecord(t, inbox.dir, time.Date(2024, time.January, 2, 16, 0, 0, 0, time.UTC))
 				want = 3
 			}
-			_, err = decide(context.Background(), adapterInput(t, "adapter:2", 2, hash))
+			_, err = decide(ctx, adapterInput(t, "adapter:2", 2, hash))
 			if !errors.Is(guard.failure(), errRefusedDuringDecision) {
 				t.Fatalf("stop cause = %v, want the refusal during the decision", guard.failure())
 			}
@@ -1456,6 +1461,16 @@ func TestAnIncompleteGroupWithAStopArmedSaysSo(t *testing.T) {
 			var sequenced *transport.SequencedError
 			if errors.As(err, &sequenced) != operatorFirst || (operatorFirst && sequenced.Sequence != want) {
 				t.Fatalf("err = %#v (%v), want a sequence (%d) only when an operator record was recorded first", err, err, want)
+			}
+			guard.close()
+			final := guard.runFailure()
+			stop := guard.failure()
+			if final == nil || !errors.Is(final, errRefusedDuringDecision) || !strings.HasPrefix(final.Error(), stop.Error()+"\n") {
+				t.Fatalf("runFailure = %v, want the refusal during the decision first", final)
+			}
+			late := strings.TrimPrefix(final.Error(), stop.Error()+"\n")
+			if !strings.Contains(late, text) || !strings.Contains(late, "emission 1") || strings.Contains(late, "not recorded") {
+				t.Fatalf("runFailure = %v, want it then to say %q and keep the stamp failure", final, text)
 			}
 		})
 	}
