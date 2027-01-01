@@ -183,8 +183,8 @@ func (s *openingStream) noCommit(t *testing.T, in event.Envelope, reason string)
 
 // Input three must leave the committed group through input two byte-identical,
 // ending in account-state:2. Record and input sequences differ (ADR 0030 §1).
-// Boost cannot state the cumulative basis of an accepted snapshot without an
-// owner's starting book (ADR 0030 §2).
+// The positions-version snapshot carries no cash, so Boost cannot state
+// its cumulative basis even with the owner's starting book (ADR 0030 §2).
 func (s *openingStream) refuseThird(t *testing.T) {
 	t.Helper()
 	var in event.Envelope

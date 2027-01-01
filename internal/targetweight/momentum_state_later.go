@@ -10,11 +10,21 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight/momentum"
 )
 
-// Only successful builds advance the link. The handler keeps mark times
-// but not the input IDs needed to distinguish a new request (ADR 0030 §§1–2).
+// momentumLater remembers the last state built, the open session's bars
+// and the latest accepted mark per instrument for one dry run. Only
+// successful builds can support a later refusal (ADR 0030 §§1–2, 4).
 type momentumLater struct {
 	previous string
-	markIDs  map[string]string
+	bars     map[string]event.CompletedBarAdjustedPayload
+	marks    map[string]momentumBuiltMark
+}
+
+// momentumBuiltMark keeps the input ID the handler discards alongside
+// the mark and its schema version (ADR 0030 §§1–2).
+type momentumBuiltMark struct {
+	id      string
+	version uint32
+	mark    event.MarkRecordedPayload
 }
 
 // These inputs change no keyed account facts. Refuse any history that
@@ -66,32 +76,52 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	}, nil
 }
 
-// quietResult checks the handler's retained prices and close after Apply.
+// quietResult checks the handler's retained prices and close after Apply
+// against the observations available on replay (ADR 0030 §§1, 4).
 // Only a second bar in the same session and a stale mark can keep their
 // unmarked errors here (ADR 0030 §§1–3, momentumRun.applyBar and applyMark).
+// Keep this check last. Success updates the builder's bars or writes the
+// mark and its input ID for the next refusal.
 func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 	in := r.Input
 	switch in.Type {
 	case event.CompletedBarEventType:
 		p, err := decodeInput[event.CompletedBarAdjustedPayload](in, event.CompletedBarAdjustedVersion)
 		bar, ok := m.bars[p.InstrumentID]
-		if r.Err == nil {
-			return err == nil && ok && reflect.DeepEqual(p, bar)
+		if err != nil || !ok {
+			return false
 		}
-		return err == nil && ok && bar.PeriodEnd.Equal(p.PeriodEnd) && m.bases[p.InstrumentID] == p.AdjustedBase &&
-			r.Err.Error() == fmt.Sprintf("targetweight: a second bar for %s before its session closed", p.InstrumentID)
+		if r.Err != nil {
+			text, readable := refusalText(r.Err)
+			return readable && reflect.DeepEqual(later.bars[p.InstrumentID], bar) &&
+				bar.PeriodEnd.Equal(p.PeriodEnd) && bar.AdjustedBase == p.AdjustedBase && m.bases[p.InstrumentID] == p.AdjustedBase &&
+				text == fmt.Sprintf("targetweight: a second bar for %s before its session closed", p.InstrumentID)
+		}
+		if _, built := later.bars[p.InstrumentID]; built || !reflect.DeepEqual(p, bar) {
+			return false
+		}
+		later.bars[p.InstrumentID] = p
+		return true
 	case event.MarkRecordedEventType:
 		p, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
 		last, ok := m.marks[p.InstrumentID]
-		if r.Err != nil {
-			id := later.markIDs[p.InstrumentID]
-			return err == nil && ok && id != "" && id != in.ID && !p.AsOf.After(last.AsOf) &&
-				r.Err.Error() == fmt.Sprintf("targetweight: mark for %s as of %s does not follow the last, %s", p.InstrumentID, p.AsOf, last.AsOf)
-		}
-		if err != nil || !ok || m.markAt[p.InstrumentID] != in.SchemaVersion || !reflect.DeepEqual(last, p) {
+		if err != nil || !ok {
 			return false
 		}
-		later.markIDs[p.InstrumentID] = in.ID
+		if r.Err != nil {
+			built := later.marks[p.InstrumentID]
+			text, readable := refusalText(r.Err)
+			return readable && built.id != "" && built.id != in.ID && built.version == m.markAt[p.InstrumentID] &&
+				reflect.DeepEqual(built.mark, last) && !p.AsOf.After(last.AsOf) &&
+				text == fmt.Sprintf("targetweight: mark for %s as of %s does not follow the last, %s", p.InstrumentID, p.AsOf, last.AsOf)
+		}
+		if m.markAt[p.InstrumentID] != in.SchemaVersion || !reflect.DeepEqual(last, p) {
+			return false
+		}
+		if built, ok := later.marks[p.InstrumentID]; ok && !p.AsOf.After(built.mark.AsOf) {
+			return false
+		}
+		later.marks[p.InstrumentID] = momentumBuiltMark{id: in.ID, version: in.SchemaVersion, mark: p}
 		return true
 	default:
 		// A decision before DecideFrom emits nothing. A missed or pending
@@ -102,7 +132,21 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 			return false
 		}
 		decision, err := momentum.IsDecisionSession(m.last, m.calendar[at+1])
-		return err == nil && !decision
+		if err != nil || decision {
+			return false
+		}
+		// applySession consumed the handler's bars. Replay must have the
+		// same set at this close (ADR 0030 §4). The IDs are validated unique.
+		if len(p.InstrumentIDs) != len(later.bars) {
+			return false
+		}
+		for _, id := range p.InstrumentIDs {
+			if bar, ok := later.bars[id]; !ok || !bar.PeriodEnd.Equal(p.PeriodEnd) {
+				return false
+			}
+		}
+		clear(later.bars)
+		return true
 	}
 }
 
@@ -133,11 +177,10 @@ func momentumPlainReport(r StateResult) (*event.StateReport, error) {
 	return &event.StateReport{Outcome: "refused", RefusalDecisionID: &mark.ID, ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{}, AllEarlierReleases: venue}, nil
 }
 
-// refusalText reads an error's own text as the recorder's guarded
-// inspection does, before anything else reads it. A typed nil or an
-// Error that panics gives no reason, and neither does empty text, so
-// nothing is credited (ADR 0030 §3; docs/manual/engine.md, "Apply error
-// inspection"). The panic value is never formatted.
+// refusalText reads the handler error's own reason (ADR 0030 §3,
+// docs/manual/engine.md, "Apply error inspection"). A typed nil can
+// supply text if its Error method handles a nil receiver. Empty text
+// or a panic gives no reason. Never format the panic value.
 func refusalText(err error) (text string, ok bool) {
 	defer func() {
 		if recover() != nil {
