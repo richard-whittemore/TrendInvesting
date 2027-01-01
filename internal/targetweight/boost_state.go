@@ -76,7 +76,7 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 			case in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper && r.Err == nil && len(r.Decisions) == 0:
 				return event.AccountStatePayload{}, errors.New("cannot state an applied Boost order status (ADR 0030 §2)")
 			case in.Type == event.OrderRetiredEventType || in.Type == event.OrderLifecycleEventType && h.cfg.Mode == event.TradingModePaper:
-				report, err = boostPlainReport(r)
+				report, err = h.boostPlainReport(r)
 				if err != nil {
 					return event.AccountStatePayload{}, err
 				}
@@ -252,8 +252,8 @@ func (h *Handler) boostLaterInput(r StateResult) (event.StateStanding, error) {
 // boostPlainReport credits only the refusal (ADR 0030 §§2–3). A venue
 // report here precedes every release, so it names all earlier releases
 // (ADR 0026 point 2, Boost, clarified 2026-12-16). A retirement names none.
-func boostPlainReport(r StateResult) (*event.StateReport, error) {
-	report, err := boostRefusal(r)
+func (h *Handler) boostPlainReport(r StateResult) (*event.StateReport, error) {
+	report, err := h.boostRefusal(r)
 	if err != nil {
 		return nil, err
 	}
@@ -261,9 +261,10 @@ func boostPlainReport(r StateResult) (*event.StateReport, error) {
 	return report, nil
 }
 
-// boostRefusal checks the sole mark before any possible venue naming
-// is attributed to this input (ADR 0030 §§2–3).
-func boostRefusal(r StateResult) (*event.StateReport, error) {
+// boostRefusal checks the sole mark and binds a refused lifecycle or
+// clearance to this handler's call before attributing any possible venue
+// naming, even before the first release (ADR 0030 §§1–3).
+func (h *Handler) boostRefusal(r StateResult) (*event.StateReport, error) {
 	in := r.Input
 	if r.Err == nil || len(r.Decisions) != 1 {
 		return nil, fmt.Errorf("%s requires one refusal mark", in.Type)
@@ -277,6 +278,9 @@ func boostRefusal(r StateResult) (*event.StateReport, error) {
 		mark.Source != source || !mark.EventTime.Equal(in.EventTime) || !mark.RecordedAt.Equal(in.RecordedAt) ||
 		mark.ConfigurationHash != in.ConfigurationHash || mark.StrategyVersion != in.StrategyVersion || err != nil || reason != r.Err.Error() {
 		return nil, fmt.Errorf("%s refusal mark does not match the handler result", in.Type)
+	}
+	if (in.Type == event.OrderLifecycleEventType || in.Type == event.RebalanceClearedEventType) && !r.evidence.provesReport(h, in, true) {
+		return nil, errors.New("refused Boost input evidence disagrees with stated history")
 	}
 	return &event.StateReport{Outcome: "refused", RefusalDecisionID: &mark.ID, ClientOrderIDs: []string{}, PossibleVenueOrderIDs: []string{}}, nil
 }

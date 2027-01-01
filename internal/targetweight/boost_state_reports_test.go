@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,24 @@ import (
 )
 
 var reportAt = refusalAt.Add(time.Second + 123456789*time.Nanosecond)
+
+const boostSellReportStop = "cannot state a venue report on a Boost sell until its reservation is stated (ADR 0030 §2)"
+
+func TestBoostReportManual(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/manual/engine.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual := strings.Join(strings.Fields(string(raw)), " ")
+	if strings.Contains(manual, "a fill, a clearance, an applied retirement") {
+		t.Error("the manual still lists every Boost clearance as a construction failure")
+	}
+	for _, restriction := range []string{boostSellReportStop, "each refused status or clearance", "each applied status or clearance", "an undecided order released with `send=true`"} {
+		if !strings.Contains(manual, restriction) {
+			t.Errorf("missing Boost report restriction %q", restriction)
+		}
+	}
+}
 
 func venueInput(t *testing.T, r *laterRun, o event.StateOrder, id, status, venue string, at time.Time) event.Envelope {
 	t.Helper()
@@ -275,6 +294,7 @@ func testReportAck(t *testing.T) {
 	}
 	for _, kind := range strings.Fields(`
  next_input after_mark submitted_then_canceled cancel_pending canceled_first canceled_next_input
+ drop_second drop_after_end swap_later swap_terminal_id
  swap_time swap_submitted repeat_submitted submitted_after_end terminal_again terminal_later terminal_earlier
  after_end venue_changed_terminal venue_changed_open venue_changed_ack invalid_after_end invalid_first invalid_after_accept
  surrogate precision key_case order_key_case offset source extra_decision tolerance not_counted
@@ -301,6 +321,30 @@ func testReportAck(t *testing.T) {
 				s.check(t, s.mark(t), canceled)
 			case "canceled_next_input":
 				s.check(t, canceled)
+			case "drop_second", "drop_after_end":
+				prefix := submitted
+				if kind == "drop_after_end" {
+					prefix = canceled
+				}
+				s.apply(t, prefix)
+				in := venue("submitted")
+				in.ID, in.Sequence = "second", s.next
+				for _, r := range []*laterRun{s.r, s.resume(t).r} {
+					r.writer.inner = &forgingHandler{Handler: r.Handler, apply: func(context.Context, event.Envelope) ([]event.Envelope, error) {
+						return nil, nil
+					}}
+					r.failBook(t, in, "applied Boost input evidence disagrees")
+				}
+			case "swap_later":
+				s.apply(t, submitted)
+				in := venue("submitted")
+				in.ID = "second"
+				other := editReport(in, `"fixture"`, `"substitute"`)
+				s.fail(t, in, "applied Boost input evidence disagrees", nil, &other)
+			case "swap_terminal_id":
+				other := canceled.in
+				other.ID = "other"
+				s.fail(t, canceled.in, "applied Boost input evidence disagrees", nil, &other)
 			case "repeat_submitted":
 				in := venue("submitted")
 				in.ID = "second"
@@ -347,7 +391,7 @@ func testReportAck(t *testing.T) {
 				s.fail(t, venue("invalid"), "cannot state rejected Boost orders", nil, nil)
 			case "sell_refused", "sell_submitted", "sell_cancel_pending":
 				status := map[string]string{"sell_refused": "canceled", "sell_submitted": "submitted", "sell_cancel_pending": "cancel-pending"}[kind]
-				s.fail(t, venue(status), "cannot state a venue report on a Boost sell until its reservation is stated (slice 1b-3c)", nil, nil)
+				s.fail(t, venue(status), boostSellReportStop, nil, nil)
 			case "offset":
 				canceled.in = venueInput(t, s.r, o, "first", "canceled", "A", reportAt.In(time.FixedZone("EST", -5*3600)))
 				s.check(t, canceled)
@@ -401,6 +445,40 @@ func (s reportRun) retire(t *testing.T) reportStep {
 	in := reportOf(t, s.r.Handler, "retire", typ, v, p)
 	in.Source = s.r.cfg.Adapter
 	return refusedStep(in, "which a venue has named or reported executed, in a record read or refused", false)
+}
+
+// A genuine refusal mark can describe a different payload with the same
+// input ID and envelope times. Require evidence from this call (ADR 0030 §1).
+func TestBoostRefusedReportEvidence(t *testing.T) {
+	const want = "refused Boost input evidence disagrees"
+	t.Run("cancel", func(t *testing.T) {
+		s := beginReports(t, paperBuy)
+		in := venueInput(t, s.r, s.order, "cancel", "canceled", "A", reportAt)
+		other := s.badCancel(t, in.ID).in
+		other.PayloadHash = in.PayloadHash
+		s.fail(t, in, want, nil, &other)
+	})
+	t.Run("clearance", func(t *testing.T) {
+		s := beginReports(t, paperBuy)
+		in := clearanceInput(t, s.r, s.order)
+		other := editReport(in, s.order.AccountID, "other")
+		s.fail(t, in, want, nil, &other)
+	})
+	t.Run("schema", func(t *testing.T) {
+		s := beginReports(t, paperBuy)
+		in := clearanceInput(t, s.r, s.order)
+		other := in
+		other.SchemaVersion++
+		s.fail(t, in, want, nil, &other)
+	})
+	t.Run("before_release", func(t *testing.T) {
+		r := laterStart{mode: event.TradingModePaper}.start(t, nil)
+		in := laterInput(t, r.Handler, "refused_lifecycle")
+		in.Sequence = 3
+		other := editReport(in, "order:11:7", "order:11:8")
+		r.writer.inner = &swapHandler{boostOpeningProbe: r.boostOpeningProbe, swap: map[string]event.Envelope{in.ID: other}}
+		failOrder(t, r, in, want, nil)
+	})
 }
 
 func testReportMarks(t *testing.T, clearance bool) {
@@ -483,6 +561,63 @@ func testNamedSell(t *testing.T) {
 		s.apply(t, s.retire(t))
 		s.check(t)
 	})
+}
+
+// The handler can lose facts that the writer still holds. Isolate each
+// disqualifying fact while the handler sees an undecided order, then
+// exercise the recorder with damaged verdicts (ADR 0026 point 2, ADR 0030 §2).
+func TestBoostClearanceHistory(t *testing.T) {
+	const want = "ineligible for Boost clearance"
+	for _, kind := range []string{"ended", "synthetic", "acknowledged", "venue", "accepted", "unsent", "dry"} {
+		t.Run(kind, func(t *testing.T) {
+			s := beginReports(t, paperBuy)
+			r, o := s.r, s.order
+			e := boostOrder{release: r.released[o.ClientOrderID], state: o}
+			switch kind {
+			case "ended":
+				e.state.End = &event.StateOrderEnd{CauseID: "earlier", Status: "canceled", EndedAt: refusalAt}
+			case "synthetic":
+				e.state.SyntheticEndID = new("synthetic-lifecycle:" + o.ClientOrderID)
+			case "acknowledged":
+				e.state.FirstAcknowledgement = &event.StateAcknowledgement{InputID: "earlier", At: refusalAt}
+			case "venue":
+				e.state.VenueID = new("A")
+			case "accepted":
+				e.accepted = true
+			case "unsent":
+				e.release.Send = false
+			case "dry":
+				e.release.Mode = event.TradingModeDryRun
+			}
+			l := boostOrders{h: r.Handler, entries: []boostOrder{e}}
+			in := clearanceInput(t, r, o)
+			ev := &acceptance{}
+			d, err := r.Handler.Apply(context.WithValue(t.Context(), acceptanceKey{}, ev), in)
+			if err != nil || len(d) != 0 || !ev.proves(r.Handler, in) {
+				t.Fatalf("expected an applied clearance, got %v %v", d, err)
+			}
+			report, _, err := l.readReport(StateResult{Input: in, Decisions: d, evidence: ev})
+			if err == nil || !strings.Contains(err.Error(), want) || report != nil || !reflect.DeepEqual(l.entries[0], e) || len(l.cleared) != 0 {
+				t.Fatalf("clearance changed history or failed to stop: %+v %v", report, err)
+			}
+		})
+	}
+	for _, f := range []orderFixture{paperBuy, dryBuy} {
+		t.Run(f.mode, func(t *testing.T) {
+			s := beginReports(t, f)
+			cid := s.order.ClientOrderID
+			if f == paperBuy {
+				v := venueInput(t, s.r, s.order, "first", "submitted", "A", reportAt)
+				s.apply(t, appliedStep(v, cid, firstAck(v, "submitted")))
+			}
+			in := clearanceInput(t, s.r, s.order)
+			in.Sequence = s.next
+			for _, r := range []*laterRun{s.r, s.resume(t).r} {
+				r.verdicts.undecided = []undecidedOrder{{id: cid}}
+				failOrder(t, r, in, want, nil)
+			}
+		})
+	}
 }
 
 func testOrderClearance(t *testing.T) {
@@ -628,9 +763,10 @@ func testReportNaming(t *testing.T) {
 		r := paperBuy.start(t)
 		l := boostOrders{h: r.Handler}
 		in := laterInput(t, r.Handler, "refused_lifecycle")
-		d, cause := r.Handler.Apply(t.Context(), in)
+		ev := &acceptance{}
+		d, cause := r.Handler.Apply(context.WithValue(t.Context(), acceptanceKey{}, ev), in)
 		var p event.AccountStatePayload
-		if err := l.write(StateResult{Input: in, Decisions: d, Err: cause}, boostStateFrame{}, &p); err != nil || !reflect.DeepEqual(p.Report, refusedStep(in, "", true).report) || len(p.Orders) != 0 {
+		if err := l.write(StateResult{Input: in, Decisions: d, Err: cause, evidence: ev}, boostStateFrame{}, &p); err != nil || !reflect.DeepEqual(p.Report, refusedStep(in, "", true).report) || len(p.Orders) != 0 {
 			t.Fatalf("zero releases: %+v %v", p.Report, err)
 		}
 	})

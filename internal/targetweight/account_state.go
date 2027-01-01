@@ -35,7 +35,7 @@ type StateResult struct {
 	Err                 error
 	ApprovalDisposition string
 	// Only the writer supplies evidence of which handlers accepted an
-	// approval or applied a lifecycle report or clearance, in call order.
+	// approval or applied or refused a lifecycle report or clearance.
 	// A nil error alone cannot prove the bound handler applied the input.
 	// The evidence expires when the writer returns (ADR 0030 §1).
 	evidence *acceptance
@@ -51,30 +51,37 @@ type StateResult struct {
 // no mutex.
 type acceptance struct {
 	by      []*Handler
-	applied []appliedInput
+	reports []appliedInput
 	ended   bool
 }
 
 type appliedInput struct {
-	handler  *Handler
-	id, hash string
+	handler       *Handler
+	id, typ, hash string
+	schema        uint32
+	refused       bool
 }
 
-// proves binds the applied bytes to this input and handler. A decorator
-// could substitute bytes without updating the envelope hash (ADR 0030 §1).
 func (ev *acceptance) proves(h *Handler, in event.Envelope) bool {
-	return ev != nil && !ev.ended && len(ev.applied) == 1 &&
-		ev.applied[0] == (appliedInput{h, in.ID, in.PayloadHash}) && in.PayloadHash == event.HashPayload(in.Payload)
+	return ev.provesReport(h, in, false)
 }
 
-// noteApplied preserves evidence for times the handler need not retain
-// after a lifecycle report or clearance (ADR 0030 §§1–2).
-func noteApplied(ctx context.Context, h *Handler, in event.Envelope) {
-	if ctx == nil {
+// provesReport binds one outcome to the handler and the bytes it received.
+// A decorator can substitute bytes without updating the hash (ADR 0030 §1).
+func (ev *acceptance) provesReport(h *Handler, in event.Envelope, refused bool) bool {
+	return ev != nil && !ev.ended && len(ev.reports) == 1 &&
+		ev.reports[0] == (appliedInput{h, in.ID, in.Type, in.PayloadHash, in.SchemaVersion, refused}) &&
+		in.PayloadHash == event.HashPayload(in.Payload)
+}
+
+// noteReport preserves the input identity without decoding refused fields
+// or relying on times the handler need not retain (ADR 0030 §§1–2).
+func noteReport(ctx context.Context, h *Handler, in event.Envelope, refused bool) {
+	if ctx == nil || (in.Type != event.OrderLifecycleEventType && in.Type != event.RebalanceClearedEventType) {
 		return
 	}
 	if ev, ok := ctx.Value(acceptanceKey{}).(*acceptance); ok {
-		ev.applied = append(ev.applied, appliedInput{h, in.ID, event.HashPayload(in.Payload)})
+		ev.reports = append(ev.reports, appliedInput{h, in.ID, in.Type, event.HashPayload(in.Payload), in.SchemaVersion, refused})
 	}
 }
 

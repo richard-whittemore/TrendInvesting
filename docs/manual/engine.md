@@ -1195,7 +1195,9 @@ and snapshot ID. The writer checks the contributor against the handler's
 release history and checks both its remaining quantity and the total
 reservation against the gate. The gate must still hold the sell as open,
 unlisted and without a venue order ID. An applied sell status stops
-construction. An empty later list leaves the reservation in force.
+construction with "cannot state a venue report on a Boost sell until its
+reservation is stated (ADR 0030 §2)". An empty later list leaves the
+reservation in force.
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.
@@ -1244,7 +1246,10 @@ records both changes.
 
 **Refusals.** A refused paper status keeps its original input and one
 version 1 refusal mark. The writer checks the mark's ID, source, times,
-configuration hash, full strategy version and exact reason. It uses only
+configuration hash, full strategy version and exact reason. For each
+refused status or clearance, the writer also checks the input ID, type,
+schema version and payload hash against its own handler's call without
+decoding the refused business fields. It uses only
 `event.VenueReportNames` to identify possible orders. A recognized client
 order ID names that order. An unreadable or unknown ID names all earlier
 releases, even when there are none. No later release inherits that report.
@@ -1264,15 +1269,19 @@ leaves the undecided list, stays watched and retains its remaining quantity.
 The handler can accept a clearance after a refused status. It refuses one
 after learning a venue ID, even from a submission. A later status that
 contradicts a clearance adds possible naming and leaves the end intact.
-A cleared sell still reserves its shares.
+A cleared sell still reserves its shares. The writer independently
+requires an undecided order released with `send=true` outside dry-run,
+with no prior clearance, end, synthetic end ID, acknowledgement, venue
+ID or acceptance (ADR 0026 point 2, ADR 0030 §2).
 
 The writer checks the order history against the handler and gate after
 each input. An applied status must come from the configured adapter and
 a clearance from the operator with event time equal to `as_of`. Neither
-may carry extra decisions. For a first nonterminal acknowledgement or a
-clearance, the writer checks the input ID and payload hash recorded by
-its own handler during that call. Missing or conflicting evidence,
-rewritten text or a time the state cannot represent stops construction.
+may carry extra decisions. For each applied status or clearance, even
+after an order ends, the writer checks the input ID, type, schema version
+and payload hash recorded by its own handler during that call.
+Missing or conflicting evidence, rewritten text or a time the state
+cannot represent stops construction.
 A later deciding close after an end or clearance still lies outside the
 test writer's supported release history.
 
@@ -1393,7 +1402,7 @@ Tests pin that behaviour. The planned check that the writer's handler is
 the one its builder is bound to closes it (ADR 0030 §1).
 
 The Boost builder still stops before commit for an order status outside
-paper mode (dry-run or live), a fill, a clearance, an applied retirement,
+paper mode (dry-run or live), a fill, an applied retirement,
 a second release while an order is open, a safety sale, a dry sell or a
 live release. A deciding close without a release also stops construction,
 including a withheld target, a target requiring no order or a refused

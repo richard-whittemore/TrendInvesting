@@ -11,13 +11,13 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 )
 
-// readReport stages a report and says whether its time needs the handler's
-// per-call evidence in addition to the order checks (ADR 0030 §§1–3).
+// readReport stages a report and flags every application for a per-call
+// evidence check, even when order history is unchanged (ADR 0030 §§1–3).
 // The caller must first clone the entries and discard the stage on failure.
 func (l *boostOrders) readReport(r StateResult) (*event.StateReport, bool, error) {
 	in := r.Input
 	if r.Err != nil {
-		report, err := boostRefusal(r)
+		report, err := l.h.boostRefusal(r)
 		if err == nil && in.Type == event.OrderLifecycleEventType {
 			err = l.nameRefused(in, report)
 		}
@@ -44,8 +44,9 @@ func (l *boostOrders) readReport(r StateResult) (*event.StateReport, bool, error
 	return l.stateLifecycle(in)
 }
 
-// stateClearance ends each order at the owner's as_of while leaving the
-// gate reservation and earlier possible naming in force (ADR 0030 §2).
+// stateClearance ends only an undecided send=true order with no venue
+// acknowledgement or learned ID, at the owner's as_of (ADR 0026 point 2,
+// ADR 0030 §2). The gate reservation and earlier possible naming survive.
 func (l *boostOrders) stateClearance(in event.Envelope) (*event.StateReport, bool, error) {
 	p, err := decodeInput[event.RebalanceClearedPayload](in, event.RebalanceClearedSchemaVersion)
 	if err != nil {
@@ -59,7 +60,12 @@ func (l *boostOrders) stateClearance(in event.Envelope) (*event.StateReport, boo
 		if i < 0 || l.entries[i].state.OwnerClearanceID != nil {
 			return nil, false, fmt.Errorf("the Boost clearance requires a stated uncleared order %s", id)
 		}
-		o := &l.entries[i].state
+		e := &l.entries[i]
+		o := &e.state
+		if !e.release.Send || e.release.Mode == event.TradingModeDryRun || e.accepted ||
+			o.End != nil || o.SyntheticEndID != nil || o.FirstAcknowledgement != nil || o.VenueID != nil {
+			return nil, false, fmt.Errorf("order %s is ineligible for Boost clearance (ADR 0026 point 2, ADR 0030 §2)", id)
+		}
 		o.End = &event.StateOrderEnd{CauseID: in.ID, Status: "cleared", EndedAt: p.AsOf.UTC()}
 		o.OwnerClearanceID = new(in.ID)
 	}
@@ -83,7 +89,7 @@ func (l *boostOrders) stateLifecycle(in event.Envelope) (*event.StateReport, boo
 		return nil, false, fmt.Errorf("the Boost order status does not describe a stated release %s", p.ClientOrderID)
 	}
 	if l.entries[i].release.Side == event.OrderSideSell {
-		return nil, false, errors.New("cannot state a venue report on a Boost sell until its reservation is stated (slice 1b-3c)")
+		return nil, false, errors.New("cannot state a venue report on a Boost sell until its reservation is stated (ADR 0030 §2)")
 	}
 	e := &l.entries[i]
 	first := e.state.FirstAcknowledgement == nil
@@ -102,7 +108,7 @@ func (l *boostOrders) stateLifecycle(in event.Envelope) (*event.StateReport, boo
 			e.state.End = &event.StateOrderEnd{CauseID: in.ID, Status: p.Status, EndedAt: p.OccurredAt.UTC()}
 		}
 	}
-	return appliedBoostReport([]string{p.ClientOrderID}), first && !p.Terminal(), nil
+	return appliedBoostReport([]string{p.ClientOrderID}), true, nil
 }
 
 // Match the v1 state timestamp before decoding can truncate evidence
