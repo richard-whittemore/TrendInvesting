@@ -20,6 +20,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
 // The instance selects the configuration and inbox. Only its installed
@@ -289,9 +290,14 @@ func (m manualInstance) checkApprovals(t *testing.T) {
 			err := m.run(t, dir, lookup+a.script)
 			if a.refused && a.fresh {
 				request := fmt.Sprintf("previous run of account %q", m.name)
-				logAccount := fmt.Sprintf("names account %q", m.account)
+				// Service output masks account IDs (AGENTS.md rule 6), so the
+				// refusal names the log's account in its masked form only.
+				logAccount := fmt.Sprintf("names account %q", shadow.MaskService(m.account))
 				if err == nil || !strings.Contains(err.Error(), request) || !strings.Contains(err.Error(), logAccount) {
 					t.Fatalf("want previous account mismatch, got %v", err)
+				}
+				if strings.Contains(err.Error(), m.account) {
+					t.Fatalf("refusal prints the raw account ID: %v", err)
 				}
 				// "An approval": nothing is written for a refused one.
 				if _, err := os.Stat(opts.approvalPath); !errors.Is(err, os.ErrNotExist) {
