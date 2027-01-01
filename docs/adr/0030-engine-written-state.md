@@ -933,3 +933,11 @@ the slices of §6. Questions for the supervisor, with the answers:
    repeated execution in an earlier run's log is to be refused by the
    book-basis duplicate check across the restart chain, being built under
    #2045, not by this ADR. Until that merges, the gap above stays open.
+
+### Clarification note (2027-01-01, supervisor-ratified)
+
+`working_sells.listing_ids` are the input IDs of the broker snapshots whose
+open-order listing sets a contributor's figure, like the other `*_id`
+evidence fields; they are not IBKR broker order IDs. This defines a term the
+table above left undefined and loosens nothing. The supervisor ratified it
+under the standing permission for stricter ADR notes.

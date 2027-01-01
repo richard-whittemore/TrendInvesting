@@ -736,14 +736,22 @@ func testOrderClearance(t *testing.T) {
 				s.fail(t, in, "not counted", uncountedReport, nil)
 			case "sell/snapshot_accepted", "sell/snapshot_refused", "resume/sell_snapshot":
 				s.apply(t, settlement)
-				snapshot := "snapshot_while_selling"
-				refused := kind == "sell/snapshot_refused"
-				if refused {
-					snapshot = "refused_snapshot_while_selling"
+				if kind != "sell/snapshot_refused" {
+					// A clearance frees nothing, so an accepted snapshot
+					// restates the release quantity (ADR 0030 §2).
+					in := orderReport(t, s.r, "snapshot_while_selling")
+					in.Sequence = 8
+					got, reason := s.r.commitBook(t, in)
+					want := []event.StateWorkingSell{{InstrumentID: "SPY", Quantity: new(int64(22)), ListingIDs: []string{},
+						ClientOrderIDs: []string{cid}, SnapshotID: new(in.ID)}}
+					if reason != "" || !reflect.DeepEqual(got.WorkingSells, want) {
+						t.Fatalf("working sells %s: %+v", reason, got.WorkingSells)
+					}
+					break
 				}
-				s.fail(t, orderReport(t, s.r, snapshot), "cannot change a stated Boost sell reservation", func(_ *laterRun, x *StateResult) {
-					if (x.Err != nil) != refused {
-						t.Fatalf("snapshot result: %v", x.Err)
+				s.fail(t, orderReport(t, s.r, "refused_snapshot_while_selling"), "cannot change a stated Boost sell reservation", func(_ *laterRun, x *StateResult) {
+					if x.Err == nil {
+						t.Fatal("expected handler refusal")
 					}
 				}, nil)
 			case "after_submitted", "after_end", "after_accept":
@@ -799,9 +807,11 @@ func TestBoostOrdersClearedSellGuard(t *testing.T) {
 	o := paperSell.want(r)
 	clearedStep(clearanceInput(t, r, o), o.ClientOrderID).change(&o)
 	l := boostOrders{h: r.Handler, entries: []boostOrder{{release: r.released[o.ClientOrderID], state: o}}}
-	for _, cause := range []error{nil, fmt.Errorf("refused snapshot")} {
+	// With no stated basis, even an accepted snapshot stops for a person
+	// (ADR 0030 §2); a refused one keeps the reservation refusal.
+	for cause, want := range map[error]string{nil: "stops for a person", fmt.Errorf("refused snapshot"): "cannot change a stated Boost sell reservation"} {
 		x := StateResult{Input: paperSell.snapshot(t, r), Err: cause}
-		if err := l.write(x, boostStateFrame{}, &event.AccountStatePayload{}); err == nil || !strings.Contains(err.Error(), "cannot change a stated Boost sell reservation") {
+		if err := l.write(x, boostStateFrame{}, &event.AccountStatePayload{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("snapshot: %v", err)
 		}
 	}
