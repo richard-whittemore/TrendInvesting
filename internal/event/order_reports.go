@@ -240,12 +240,13 @@ func (r *OrderReports) Refused(in Envelope, others ...*OrderReports) {
 // or says why it is not read: the session it was released for ended before
 // it could be sent, or the owner retired an order the adapter can never
 // send (the owner's decision of 2026-10-22; ADR 0026, point 2, "Boost",
-// amended 2026-10-22). It must name a released order that is not terminal,
-// describe it as released (OrderRetiredPayload's Describes), and name one no
-// venue has named (Venue): a lifecycle report, a fill or an IBKR listing
-// (LearnListings) shows the venue received it, so it was sent, and one the
-// run refused that it may have been (Refused). Once read the order is terminal with nothing
-// filled, so a later venue report on it is refused as on any terminal order.
+// amended 2026-10-22, clarified 2026-12-16). It must describe a nonterminal
+// order as released (OrderRetiredPayload's Describes). An accepted lifecycle
+// report, fill or IBKR listing (LearnListings) naming the order shows it
+// was sent. A refused fill or lifecycle report naming it (Refused) means
+// it may have been sent. Both cases block retirement (Venue). Once retired,
+// the order is terminal with nothing filled, so a later venue report on it
+// is refused as on any terminal order.
 func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	o, err := r.CheckRetire(p)
 	if err != nil {
