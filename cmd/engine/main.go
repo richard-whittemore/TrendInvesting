@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -32,10 +33,11 @@ func main() {
 }
 
 // servicePrintf masks the complete diagnostic, including IDs in wrapped errors,
-// only on its way to the service journal. The durable log keeps the original
-// input and refusal (ADR 0027, docs/manual/operator.md, "Checking the switch").
+// only on its way to the service journal. Masking leaves journalled inputs,
+// existing refusal marks and private refusal notes unchanged (ADR 0027,
+// docs/manual/operator.md, "Checking the switch").
 func servicePrintf(out io.Writer, format string, args ...any) error {
-	_, err := fmt.Fprint(out, shadow.Mask(fmt.Sprintf(format, args...)))
+	_, err := fmt.Fprint(out, shadow.MaskService(fmt.Sprintf(format, args...)))
 	return err
 }
 
@@ -67,7 +69,9 @@ func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, bui
 	mode := flags.String("mode", "", "required: what the adapter does with decisions: dry-run, paper or live (live is refused until the limited-live gate)")
 	decisionTimeout := flags.Duration("decision-timeout", 5*time.Second, "per-decision timeout; 0 disables")
 	if err := flags.Parse(args); err != nil {
-		_ = servicePrintf(out, "%s", usage.String())
+		if writeErr := servicePrintf(out, "%s", usage.String()); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
 		return err
 	}
 	return run(ctx, options{

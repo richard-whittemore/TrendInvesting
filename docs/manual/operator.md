@@ -425,10 +425,12 @@ Even an engaged switch cannot recall a released order or block the margin
 account's sale back to 98%.
 
 1. **Received in the inbox.** Keep the ID and file name from the tool's
-   `recorded` line. Both the tool's receipt and the engine's output show
-   only the last two characters of an IBKR account number, for example
-   `<account …01>`. The inbox file and durable log keep the full ID. The
-   engine reads the file only before its next input from the adapter.
+   `recorded` line. Both the tool's receipt and the engine's output replace
+   a JSON `account_id` value with `<account>`, hiding the entire number.
+   Elsewhere they show only the last two characters of an IBKR account
+   number, as in `<account …01>`, even inside a file name. The inbox file
+   and durable log keep the full ID. The engine reads the file only before
+   its next input from the adapter.
 2. **Journalled.** Look for the same masked ID and the input sequence in
    the engine's output, for example
    `engine: recorded operator input operator.kill-switch:<account …01>:2026-10-17T14:30:05Z at sequence 2`.

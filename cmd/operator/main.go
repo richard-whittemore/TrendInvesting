@@ -238,7 +238,7 @@ func record(inbox string, r operator.Record, what string, out io.Writer) error {
 		return err
 	}
 	receipt := fmt.Sprintf("recorded %s (%s) in %s; the engine delivers it before the adapter's next input and journals it in its durable log", r.ID, what, path)
-	_, err = fmt.Fprintln(out, shadow.Mask(receipt))
+	_, err = fmt.Fprintln(out, shadow.MaskService(receipt))
 	return err
 }
 

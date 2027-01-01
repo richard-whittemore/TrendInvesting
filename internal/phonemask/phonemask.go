@@ -63,6 +63,18 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
+// ReplaceInWords applies the phone's in-word rule to service text after
+// whole tokens and escape tails have been masked. The caller chooses how
+// to display each number (docs/manual/operator.md, "Checking the switch").
+func ReplaceInWords(text string, repl func(string) string) string {
+	return inWordAccount.ReplaceAllStringFunc(text, func(id string) string {
+		if !accountid.Is(id) {
+			return id
+		}
+		return repl(id)
+	})
+}
+
 // matchAccountLiteral reports every occurrence of a nonempty account ID or
 // key, including overlaps (docs/manual/alerts-and-dashboard.md, "Account
 // numbers on the phone"). KMP retains the longest matching prefix after each

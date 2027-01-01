@@ -3,6 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"testing"
@@ -23,6 +27,7 @@ func TestOperatorOutputMasksAccounts(t *testing.T) {
 		refusal        string
 	}{
 		{"accepted", account, "<account …01>", boostSession(0), true, ""},
+		{"embedded", "runDU0000002test", "run<account …02>test", boostSession(0), true, `kill switch for account "run<account …02>test"; this gate is "<account …01>"`},
 		{"refused", account, "<account …01>", time.Now().UTC().Add(time.Hour).Truncate(time.Second), false, "later than now"},
 		{"mismatched", other, "<account …02>", boostSession(0), true, `kill switch for account "<account …02>"; this gate is "<account …01>"`},
 	} {
@@ -115,5 +120,30 @@ func TestServiceDiagnosticsKeepTheInstanceAndMaskAccounts(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "DU000000") {
 		t.Error("an engine diagnostic exposed an account")
+	}
+}
+
+func TestServiceMasksEmbeddedAccounts(t *testing.T) {
+	var out strings.Builder
+	recovery := journal.Recovery{Entries: []journal.Entry{{Kind: journal.KindInput}}}
+	if err := reportResume(&out, "boost/runDU0000001.log", recovery, false); err != nil {
+		t.Fatal(err)
+	}
+	wrapped := fmt.Errorf("engine: read ledger: %w", errors.New("bad entryU0000002suffix"))
+	if err := servicePrintf(&out, "%v\n", wrapped); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"boost/run<account …01>.log", "engine: read ledger: bad entry<account …02>suffix"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in %q", want, out.String())
+		}
+	}
+}
+
+func TestFlagUsagePreservesWriteFailureAndHelp(t *testing.T) {
+	out := shadowWriteFunc(func([]byte) (int, error) { return 0, io.ErrClosedPipe })
+	err := parseAndRun(t.Context(), []string{"-h"}, out)
+	if !errors.Is(err, flag.ErrHelp) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("engine -h returned %v, want both flag.ErrHelp and the write failure", err)
 	}
 }

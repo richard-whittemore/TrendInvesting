@@ -93,16 +93,19 @@ func TestAnAcknowledgementOfAKeyWithNoAccountIsCheckedAsBefore(t *testing.T) {
 
 func TestOperatorReceiptMasksAccounts(t *testing.T) {
 	inbox := t.TempDir()
-	const key = "reconciliation:recon-1@DU0000001"
+	const key = "reconciliation:reconDF0000002test@DU0000001"
 	out, err := invoke(t, "acknowledge", "-inbox", inbox, "-account", "DU0000001", "-alert", key, "-by", "owner", "-at", at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "DU0000001") || !strings.Contains(out, "recorded operator.alert.acknowledged:<account …01>:"+at+" (alert reconciliation:recon-1@<account …01>)") {
+	if strings.Contains(out, "DU0000001") || strings.Contains(out, "DF0000002") ||
+		!strings.Contains(out, "recorded operator.alert.acknowledged:<account …01>:"+at+" (alert reconciliation:recon<account …02>test@<account …01>)") {
 		t.Errorf("want the record ID and alert key masked: %s", out)
 	}
 	records := inboxRecords(t, inbox)
-	if len(records) != 1 || records[0].ID != "operator.alert.acknowledged:DU0000001:"+at {
-		t.Errorf("want the complete inbox ID, got %+v", records)
+	var payload event.AlertAcknowledgedPayload
+	if len(records) != 1 || records[0].ID != "operator.alert.acknowledged:DU0000001:"+at ||
+		json.Unmarshal(records[0].Payload, &payload) != nil || payload.AlertKey != key {
+		t.Errorf("want the complete inbox ID and alert key, got %+v", records)
 	}
 }
