@@ -73,11 +73,17 @@ data job, whose delivery errors go to the journal.
 
 A delivery counts only when the record names a delivery channel and
 dates its page from the first observation of this episode through the
-current time under the lock. A reminder or an earlier GitHub issue alone
-cannot confirm delivery. If GitHub is the only eligible channel and
-confirms no new notification, the reporter returns a delivery error and
-tries again on the next check, even for a job with no reminders. It can
-comment on an open issue at recovery and verify that comment on retry.
+current time under the lock. The reporter discards zero, malformed,
+earlier and future delivery times. While the unit is failed, it retries
+each eligible channel that lacks a valid time, even if another took the page.
+A discarded future time stays invalid after the clock catches up.
+
+A reminder or an earlier GitHub issue alone cannot confirm delivery.
+If no channel has taken the page and GitHub finds an earlier issue
+still open, the reporter returns a delivery error and retries on the
+next check. On each eligible attempt it also tries to comment that the
+unit is still failing, even for a job without hourly reminders. At
+recovery it can comment on the open issue and verify that comment on retry.
 If the issue is missing or closed by hand, the next attempt checks again.
 The reporter can create a missing issue and leaves a hand-closed one closed.
 
@@ -1585,8 +1591,11 @@ The delivery rules:
   Older files can omit send times (`sent`), repeat counts (`repeats`) and
   channel start times (`baselines`).
 - **An unreadable state file stops the run.** The reporter refuses incomplete
-  JSON, a missing `keys` list, any `null` value, a field of the wrong type,
-  or an unknown or repeated field. Each key in `keys`, `sent` and `repeats`
+  JSON, a missing `keys` list, a `null` value, a field of the wrong type,
+  or an unknown or repeated field. The one exception for a malformed value
+  is a unit page's channel delivery time in `sent`, which leaves the page
+  due as described under [Paging invariant](#paging-invariant).
+  Each key in `keys`, `sent` and `repeats`
   must have a channel or bookkeeping name before the first `|` and a
   nonempty identifier after it. Each channel send time needs a matching
   delivery in `keys`. In this file, a channel's repeat count also needs that

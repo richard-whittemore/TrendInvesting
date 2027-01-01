@@ -605,7 +605,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   The reporter saves a unit's recovery before every try at closing its
   incident. If that save fails, nothing is closed, the check fails and
-  pages due still go out with a warning. If the reporter has no valid
+  pages due still go out with a warning. While a unit is failed, each
+  eligible channel retries until it has a valid delivery time. If only
+  GitHub is eligible and an earlier issue is still open, the reporter
+  tries to post a reminder on each retry and keeps the page due.
+  If the unit recovers and the reporter has no valid
   delivery time for that episode’s failure page, it marks the episode
   over and sends “failed and recovered” under the
   [usual paging rules](docs/manual/alerts-and-dashboard.md#paging-invariant).

@@ -1100,6 +1100,146 @@ func TestRecoveryRejectsInvalidDeliveryTimes(t *testing.T) {
 	}
 }
 
+func TestRecoveryRejectedFutureStampStaysRejectedAfterRestart(t *testing.T) {
+	for _, step := range []string{"before lock", "after lock"} {
+		t.Run(step, func(t *testing.T) {
+			b := newRecoveryBench(t, lockUnit, lockSaturday)
+			u := b.load(t)
+			ck := channelKey(issuesChannel, b.key)
+			future := b.at.Add(time.Hour)
+			u.sent[channelKey("observed", b.key)] = b.at
+			u.seen[ck], u.sent[ck] = true, future
+			if err := u.record(); err != nil {
+				t.Fatal(err)
+			}
+			phone := &failingOnce{policyRecorder: policyRecorder{channel: "ntfy"}}
+			b.senders = []sender{phone}
+			b.aside = []channelFault{{channel: issuesChannel, err: errors.New("unavailable")}}
+			if step == "after lock" {
+				now := future
+				b.clock = func() time.Time {
+					at := now
+					now = b.at.Add(time.Minute)
+					return at
+				}
+			}
+			if err := b.well(b.at.Add(time.Minute)); err == nil || !phone.failed {
+				t.Fatalf("want failed recovery attempt, got %v", err)
+			}
+			b.checkKept(t, true)
+			saved := b.load(t)
+			if _, stamped := saved.sent[ck]; stamped || !saved.seen[ck] {
+				t.Errorf("want issue ownership without a stamp, got %v %v", saved.seen, saved.sent)
+			}
+			b.clock = nil
+			if err := b.well(future.Add(time.Minute)); err != nil || len(phone.alerts) != 1 || phone.alerts[0].Severity != report.Routine {
+				t.Fatalf("want recovery after the rejected time, got %v, pages %v", err, phone.alerts)
+			}
+		})
+	}
+}
+
+func TestUnitResolveOnlyRetriesInvalidDeliveryTimes(t *testing.T) {
+	for _, channel := range []string{"ntfy", "pushover", issuesChannel} {
+		for _, invalid := range []string{"zero", "earlier", "malformed", "future", "future with another delivery"} {
+			t.Run(channel+"/"+invalid, func(t *testing.T) {
+				b := newRecoveryBench(t, dataJob, lockSaturday)
+				now := b.at.Add(time.Minute)
+				u := b.load(t)
+				u.sent[channelKey("observed", b.key)] = b.at
+				ck := channelKey(channel, b.key)
+				u.seen[ck], u.sent[ck] = true, now.Add(time.Hour)
+				switch invalid {
+				case "zero":
+					u.sent[ck] = time.Time{}
+				case "earlier":
+					u.sent[ck] = b.at.Add(-time.Minute)
+				case "future with another delivery":
+					other := channelKey("ntfy", b.key)
+					if channel == "ntfy" {
+						other = channelKey("pushover", b.key)
+					}
+					u.seen[other], u.sent[other] = true, b.at
+				}
+				if err := u.record(); err != nil {
+					t.Fatal(err)
+				}
+				if invalid == "malformed" {
+					raw, err := os.ReadFile(b.path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw = bytes.Replace(raw, []byte(u.sent[ck].Format(time.RFC3339Nano)), []byte("invalid"), 1)
+					if err := os.WriteFile(b.path, raw, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				page := &policyRecorder{channel: channel}
+				current := currentIs(unitSample{failed: true, state: "failed", invocation: firstRun})
+				soft, hard := unitStep(b.path, nil, []string{b.unit}, nil, now, b.systemd.journalctl(), nil,
+					[]sender{page}, nil, now, nil, true, time.Hour, nil, current, nil, b.policy)
+				if soft != nil || hard != nil || len(page.alerts) != 1 || page.alerts[0].Severity != report.Urgent {
+					t.Fatalf("want active page on reload, got %v, %v, pages %v", soft, hard, page.alerts)
+				}
+				if got := b.load(t).sent[ck]; !got.Equal(now) {
+					t.Errorf("delivery time = %v, want %v", got, now)
+				}
+			})
+		}
+	}
+}
+
+func TestUnitUnconfirmedOpenIssueGetsAnActiveReminderEveryFiring(t *testing.T) {
+	for _, mode := range []string{"engine", "resolve only", "bypass", "no policy", "quiet"} {
+		t.Run(mode, func(t *testing.T) {
+			unit := lockUnit
+			if mode == "resolve only" {
+				unit = dataJob
+			}
+			b := newRecoveryBench(t, unit, lockSaturday)
+			switch mode {
+			case "bypass":
+				b.policy = &pagingPolicy{bypass: true}
+			case "no policy":
+				b.policy = nil
+			case "quiet":
+				quiet, err := report.ParseIBKRSchedule([]byte(`{"windows":[{"days":["Sat"],"start":"11:00","end":"14:00","zone":"America/New_York"}]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.policy.schedule = quiet
+			}
+			tr := &fakeTracker{}
+			if err := newIssues(tr).send(report.UnitFailedAlert("host", unit, firstRun, "", b.at.Add(-time.Hour)), 0); err != nil {
+				t.Fatal(err)
+			}
+			original := tr.issues[0]
+			failed := unitSample{failed: true, state: "failed", invocation: firstRun}
+			for i := range 3 {
+				at := b.at.Add(time.Duration(i) * time.Minute)
+				b.senders = []sender{newIssues(tr)}
+				var err error
+				if unit == dataJob {
+					var hard error
+					err, hard = unitStep(b.path, nil, []string{unit}, nil, at, b.systemd.journalctl(), nil,
+						b.senders, nil, at, nil, false, time.Hour, nil, currentIs(failed), nil, b.policy)
+					if hard != nil {
+						t.Fatal(hard)
+					}
+				} else {
+					err = b.sample(at, failed)
+				}
+				if !errors.Is(err, errUnitIssueUnconfirmed) || !owesPage(b.load(t), b.key, at) {
+					t.Fatalf("firing %d: want unconfirmed delivery still owed, got %v", i, err)
+				}
+				if len(tr.issues) != 1 || !original.open || count(original.comments, "still failing since "+b.at.UTC().Format(time.RFC3339)) != i+1 {
+					t.Errorf("firing %d: want a new reminder on the original issue, got %v", i, original.comments)
+				}
+			}
+		})
+	}
+}
+
 func TestUnitResolveOnlyRetriesAnUnconfirmedIssue(t *testing.T) {
 	b := newRecoveryBench(t, dataJob, lockSaturday)
 	tr := &fakeTracker{}

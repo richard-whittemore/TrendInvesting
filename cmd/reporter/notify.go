@@ -535,18 +535,18 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			failures = append(failures, err)
 		}
 	}
-	// Keep an issue for reminders and close only when another channel
-	// took the active page. Otherwise retry open on the next firing,
-	// including after a recovery found a missing or hand-closed issue
-	// (ADR 0019, "Alerting").
+	// Preserve the reminder interval when another channel took the active
+	// page. Otherwise keep the page owed and the issue reminder due now.
+	// A missing or hand-closed issue at recovery still needs another open
+	// attempt (ADR 0019, "Alerting").
 	if unconfirmed != "" {
 		delete(sent, unconfirmed)
-		delete(sent, remindedKey(issuesChannel, a.Key))
-		delete(seen, unconfirmed)
-		if !recovery {
-			if unitPageDelivered(seen, sent, a.Key, now) {
-				seen[unconfirmed] = true
-			} else {
+		if !recovery && unitPageDelivered(seen, sent, a.Key, now) {
+			seen[unconfirmed] = true
+		} else {
+			delete(seen, unconfirmed)
+			delete(sent, remindedKey(issuesChannel, a.Key))
+			if !recovery {
 				failures = append(failures, fmt.Errorf("%s: %w", issuesChannel, errUnitIssueUnconfirmed))
 			}
 		}

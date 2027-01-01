@@ -1433,20 +1433,39 @@ func repeatBookkeeping(key string) bool {
 // decodeDeliveryState checks the delivery layout and indexes its keys in
 // an empty seen map (alerts-and-dashboard.md, "The delivery rules"). Discard
 // the index on error. Every writer includes
-// keys, even when empty. Optional fields may be absent, but a JSON null
-// anywhere would silently decode as a zero value. splitState splits out
+// keys, even when empty. Only a unit page's delivery time may decode
+// to zero on malformed input, leaving the channel owed. Other nulls
+// are refused to prevent silent zero values. splitState splits out
 // only out-of-range repeat counts; loadFiringState additionally refuses an
 // account's channel count without its delivery key. Both keep a refused
 // count apart so a refusal withholds no page.
 func decodeDeliveryState(raw []byte, seen map[string]bool) (delivered, error) {
-	rejectNull := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ any) error {
+	checkValue := jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst any) error {
+		// A bad delivery time must not hide an observed failure from
+		// a resolve-only check (ADR 0019, "Alerting"). Observation,
+		// reminder and escalation times still decode strictly.
+		if stamp, ok := dst.(*time.Time); ok {
+			path := dec.StackPointer()
+			channel, key, _ := strings.Cut(path.LastToken(), "|")
+			if _, registered := channelKindOf(channel); registered && path.Parent() == "/sent" && strings.HasPrefix(key, string(report.KindUnitFailed)+":") {
+				value, err := dec.ReadValue()
+				if err != nil {
+					return err
+				}
+				if err := jsonv2.Unmarshal(value, stamp); err != nil {
+					// JSON v2 resets a null timestamp to the zero time.
+					return jsonv2.Unmarshal([]byte("null"), stamp)
+				}
+				return nil
+			}
+		}
 		if dec.PeekKind() == jsontext.KindNull {
 			return errors.New("unexpected null in delivery state")
 		}
 		return errors.ErrUnsupported
 	})
 	var d delivered
-	if err := jsonv2.Unmarshal(raw, &d, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(rejectNull)); err != nil {
+	if err := jsonv2.Unmarshal(raw, &d, jsonv2.RejectUnknownMembers(true), jsonv2.WithUnmarshalers(checkValue)); err != nil {
 		// The decoder's text can quote account numbers and emergency
 		// receipts (alerts-and-dashboard.md, "The delivery rules").
 		var offset int64

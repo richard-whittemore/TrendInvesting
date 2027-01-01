@@ -3176,8 +3176,8 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   reporter firing finds the engine or the adapter not failed, or, for the
   reporter itself, a firing finishes without a fault. Every run that fails
   before that (a unit you restart that fails again, a reporter that fails on
-  each 5-minute firing) is the same failure: it is not paged again and its
-  page is not sent again. While it goes
+  each 5-minute firing) is the same failure. Each eligible channel retries
+  until it has a valid delivery time for that failure. While it goes
   on, at most once an hour, a reminder `<host>: <unit> still failing` is sent
   (by a later failed run, or by a reporter firing that finds the unit still
   failed), saying since when and, once two or more runs have failed, how
@@ -3188,7 +3188,7 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   holds for the Flex readers, the memory sampler, the CPU steal check, the
   network watchdog and the port guard. The data job's timer
   runs it again at the next firing, so a failed data job is paged once by the
-  hook and never reminded: a retry that fails again is the same failure, with
+  hook without hourly reminders. A retry that fails again is the same failure, with
   no second page. If the hook could not deliver its page, the reporter's
   next firing retries it while the job is failed. If the job has already
   ended well and the failure was recorded without a confirmed delivery,
@@ -3317,7 +3317,10 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   still failed. If the unit recovered first and the reporter has no valid
   delivery time for that episode's failure page, it sends "failed and
   recovered", even for a job that ended well before the check. A GitHub
-  issue or reminder alone cannot confirm delivery. The reporter checks its own earlier
+  issue or reminder alone cannot confirm delivery. If no channel has taken
+  the page and an earlier GitHub issue is still open, each eligible retry
+  also tries to post a reminder there, even for a data job. The delivery
+  error stays in effect. The reporter checks its own earlier
   failures at the end of an otherwise clean firing. An error sending that
   page fails the firing and stops the heartbeat ping.
   The reporter keeps the ended episode until a channel takes the page
