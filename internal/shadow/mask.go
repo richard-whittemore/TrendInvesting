@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
+	"github.com/richard-whittemore/TrendInvesting/internal/phonemask"
 )
 
 // The replay reads production logs, which name the broker accounts, and
@@ -44,6 +45,12 @@ func Mask(s string) string {
 		}
 		return `\` + maskID(token)
 	})
+}
+
+// MaskService extends Mask to account numbers embedded in paths, errors
+// and operator receipts (docs/manual/operator.md, "Checking the switch").
+func MaskService(s string) string {
+	return phonemask.ReplaceInWords(Mask(s), maskID)
 }
 
 func maskID(id string) string {
