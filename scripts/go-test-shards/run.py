@@ -100,13 +100,14 @@ def count_at_least_one(value):
         return False
 
 
-def validate_flags(flags, output_flags=None):
+def validate_flags(flags, output_flags=None, *, ci=False):
     """Check caller flags before go list and return the flags for test discovery
     (docs/development.md, "Sharded Go tests"). A separate value belongs to its
     flag even when it looks like another flag or the separator. Reject package
     arguments, malformed or unknown flags, missing values, invalid booleans,
-    -args, -C, a second separator, enabled -c, -exec, -toolexec, -run, -list and
-    counts outside the positive Go int range. Keep the caller's -skip. Drop
+    -args, -C, a second separator, enabled -c or -n, -exec, -toolexec, -run, -list and
+    counts outside the positive Go int range. Refuse -skip, -overlay and an
+    enabled -short in CI. Drop
     -json and -v from discovery, so neither is allowed in GOFLAGS. When
     supplied, output_flags records the last effective value of -json, -v
     and -bench under each name without the test. prefix."""
@@ -129,11 +130,19 @@ def validate_flags(flags, output_flags=None):
             raise ShardError(f"{token} could bypass test execution")
         if name in ("run", "test.run", "list", "test.list"):
             raise ShardError(f"{token} would replace the shard's own test selection")
+        if ci and name in ("skip", "test.skip"):
+            raise ShardError(f"{token} could skip assigned tests in CI")
+        if ci and name == "overlay":
+            raise ShardError(f"{token} could drop checked-in test files in CI")
         if name in BOOL_FLAGS:
             if equals and value not in TRUE_VALUES and value not in FALSE_VALUES:
                 raise ShardError(f"{token}: invalid Go boolean value")
             if name == "c" and value not in FALSE_VALUES:
                 raise ShardError(f"{token} would compile the tests without running them")
+            if name == "n" and value not in FALSE_VALUES:
+                raise ShardError(f"{token} would print commands without running the tests")
+            if ci and name in ("short", "test.short") and value not in FALSE_VALUES:
+                raise ShardError(f"{token} would skip assigned testing.Short() tests in CI")
         elif name not in VALUE_FLAGS:
             raise ShardError(f"{token}: unknown go test flag would send packages to the test binary")
         if not equals and name in VALUE_FLAGS:
@@ -155,7 +164,7 @@ def validate_flags(flags, output_flags=None):
     return listing
 
 
-def check_goflags(value, output_flags):
+def check_goflags(value, output_flags, *, ci=False):
     """Check a GOFLAGS value word by word (docs/development.md, "Sharded Go
     tests"). cmd/go splits it with cmd/internal/quoted.Split, whose only
     separators are space, tab, newline and carriage return; any other
@@ -169,7 +178,7 @@ def check_goflags(value, output_flags):
         if not token:
             continue
         try:
-            if not validate_flags([token], output_flags):
+            if not validate_flags([token], output_flags, ci=ci):
                 raise ShardError(f"{token} would change the test listing")
         except ShardError as e:
             raise ShardError(f"GOFLAGS: {e}") from e
@@ -591,8 +600,9 @@ def main(argv):
         selected = int(a.select)
     # Fail before any go command on what is already known; the effective
     # GOFLAGS, then the command line, set the output flags below.
-    check_goflags(os.environ.get("GOFLAGS", ""), {})
-    validate_flags(flags)
+    ci = a.select != "all"
+    check_goflags(os.environ.get("GOFLAGS", ""), {}, ci=ci)
+    validate_flags(flags, ci=ci)
     times = load_times(a.times) if a.times is not None else None
     # An ended go test stays a zombie, its pid not reusable, until its Popen
     # handle reaps it, only while SIGCHLD has its default action
@@ -607,8 +617,12 @@ def main(argv):
     # GOFLAGS, so go env's own flags are set off here and the lookup only reads.
     output_flags = {}
     lookup = ["env", "-u=false", "-w=false", "-json=false", "-changed=false", "GOFLAGS"]
-    check_goflags(go(lookup).removesuffix("\n"), output_flags)
-    list_flags = validate_flags(flags, output_flags)
+    goflags = go(lookup).removesuffix("\n")
+    check_goflags(goflags, output_flags, ci=ci)
+    list_flags = validate_flags(flags, output_flags, ci=ci)
+    # Pin the checked flags for every child. An empty GOFLAGS would let
+    # cmd/go read a changed go env file (docs/development.md, "Sharded Go tests").
+    os.environ["GOFLAGS"] = goflags or " "
     listing = go(["list", "./..."]).split()
     sharded = go(["list", a.shard_package]).strip()
     if sharded not in listing:
@@ -624,15 +638,15 @@ def main(argv):
             if selected is not None and len(shards) != a.shards:
                 raise ShardError(f"expected {a.shards} shards, got {len(shards)}")
 
+        # A CI run always runs its tests: a result from a restored build cache would pass
+        # the job, and a shard's budget, unrun (docs/development.md, "Sharded Go tests").
+        first = ["-count=1"] if ci else []
         if selected is None:
             # Reserve processors only for shards running here (docs/development.md, "Sharded Go tests").
             profile = os.path.join(tmp, "rest.out")
             jobs.append(Job("the other packages", profile,
-                            ["go", "test", *flags, "-coverprofile=" + profile,
+                            ["go", "test", *first, *flags, "-coverprofile=" + profile,
                              "-p", str(rest_parallelism(os.cpu_count(), len(shards))), *rest]))
-        # A single shard always runs its tests: a result from a restored build cache would pass
-        # the shard and its budget unrun (docs/development.md, "Sharded Go tests").
-        first = ["-count=1"] if selected is not None else []
         engine_shard = selected if sharded.endswith("/cmd/engine") else None
         if engine_shard is not None and not output_flags.get("json"):
             flags = [*list_flags, "-json"]

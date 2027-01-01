@@ -788,18 +788,25 @@ including the `test.` aliases that Go supports. It rejects the following.
   binary. This includes package-specific flags and `-test.paniconexit0`.
 - `-exec` and `-toolexec`, which can bypass test execution.
 - `-C`, which would run `go test` in another directory than the one listed.
-- `-c` unless explicitly set to false. Enabling it compiles the tests
-  without running them.
+- `-c` and `-n` unless explicitly set to false. Enabling `-c` only compiles
+  the tests. Enabling `-n` only prints the commands that Go would run.
 - Explicit boolean values outside Go's `strconv.ParseBool` spellings
   (`1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False`).
 - `-run` and `-list`, which replace the shard's selection, and any `-count`
   that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
   and digit separators are allowed. Surrounding whitespace is refused.
+- In CI modes (`--select rest` and `--select K`), any caller-supplied
+  `-skip` or `-test.skip`, `-overlay`, and `-short` or `-test.short` unless
+  explicitly set to false. A skip pattern or `-short` (which skips tests
+  that check `testing.Short()`) can suppress assigned tests without
+  changing the list that `go test -list` reports. An overlay can replace
+  checked-in test files, dropping their tests from both the listing and
+  the run.
 
 On the command line, a flag that requires a value and has no `=` takes the
-next argument even if it looks like a flag. Callers can choose a `-skip`
-pattern, so `-skip --` and `-skip -c` keep their literal patterns. The
-listing drops every spelling of `-json` and `-v`.
+next argument even if it looks like a flag. Local runs (`--select all`, the
+default) still accept `-short`, `-overlay` and a `-skip` pattern, so `-skip --` and `-skip -c` keep
+their literal patterns. The listing drops every spelling of `-json` and `-v`.
 
 For a single engine shard (`--select K`), the runner injects `-json` to
 collect timings from the same invocation that writes coverage. This runs
@@ -824,7 +831,10 @@ cmd/go applies `GOFLAGS` to `go env` itself and command-line flags
 override it, so a saved `-u` or `-w` cannot change the go env file. Each flag must include
 any required value with `=`, as in `-p=2`. The runner also rejects `-json`
 and `-v` there, even when set to false, because the listing inherits the
-environment.
+environment. Every subsequent `go list` and `go test` inherits the validated
+`GOFLAGS` value. For an empty configuration the runner sets it to a single
+space, which supplies no flags and prevents Go from reading a changed value
+from the go env file.
 
 The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
 (supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is
@@ -844,10 +854,11 @@ share processors and the budget does not apply.
 The runner times the selected shard's `go test -run` process, excluding
 test listing and the other packages (`--select rest`). That process also
 links the race and coverage test binary and writes the profile, so its wall
-time is longer than the `cmd/engine` package time Go reports. A selected
-shard's `go test` always starts with `-count=1`, because CI restores Go's
-build cache, test results included, and a cached result would pass the
-shard and its budget without running its tests. It comes before the
+time is longer than the `cmd/engine` package time Go reports. In CI modes
+(a selected shard and `--select rest`), `go test` always starts with
+`-count=1`, because CI restores Go's build cache, test results included,
+and a cached result would pass the job, or a shard and its budget, without
+running its tests. It comes before the
 caller's flags, so no caller flag can take it as its value, and a `-count`
 the caller passes on the command line comes later and wins. A count set
 only through `GOFLAGS` is overridden. The runner checks the budget after Go exits and reports Go's output and exit status for failed tests.

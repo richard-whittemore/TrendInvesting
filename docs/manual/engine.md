@@ -1249,10 +1249,24 @@ This memory lives only in the run. Replay and resume rebuild it from the
 committed inputs, and a resumed run commits the next snapshot byte for
 byte as the uninterrupted one does.
 
-Until the reconciliation boundary is built, the builder stops before
-commit with "cannot state the Boost cumulative basis for snapshot …: its
-reconciliation boundary is not built" for any accepted snapshot it cannot
-yet state: one after a dry opening, or one at version 3. A snapshot whose
+In direct tests, the Boost book writer stops a reconciliation that would
+change the cumulative basis or pending cash until slice 1b-6b. When the
+gate compares holdings and the result is matched without comparing cash,
+the writer can complete just the `daily` pair. It stops instead on an
+explained result without cash, which may depend on fills or other
+explanations whose window it cannot state yet, and when a newer refused
+snapshot is the latest. Restart reports that snapshot's pair missing even
+when its reconciliation has arrived, so the writer stops whatever order the
+inputs arrive in. In this composition no reconciliation the
+engine applies reaches the writer or commits an account state. A
+reconciliation the handler refuses stops the run and still commits its
+input and refusal mark, with no account state, as the refusal marks
+later in this section describe.
+
+Without an accepted starting book, or for a version 3 snapshot, the
+builder stops before commit with "cannot state the Boost cumulative basis
+for snapshot …: its reconciliation boundary is not built". A dry run with
+an accepted starting book can commit a version 4 snapshot. A snapshot whose
 holdings check degrades or halts the account stops earlier, as any
 incident does, after the result and engine state are stamped; replay
 ends at the previous snapshot. One gap remains: the gate keeps only
