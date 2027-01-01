@@ -2040,15 +2040,20 @@ class ReadOnceTests(ReadOnceHarness):
         sync = flex._sync_directory
         failed = False
 
+        synced = []
+
         def fail_after_unlink(directory):
             nonlocal failed
             if not failed and not Path(path).exists():
                 failed = True
+                synced.append(directory)
                 raise OSError("directory sync failed")
             sync(directory)
 
         with unittest.mock.patch.object(flex, "_sync_directory", fail_after_unlink):
             self.assert_cost_coverage_removal_refused("directory sync failed")
+        self.assertEqual(synced, [os.path.dirname(os.path.abspath(path))],
+                         "the ledger's own folder is synced right after the coverage is removed")
         self.assertIsNone(self.coverage(self.costs_ledger))
 
     def test_a_refused_restatement_on_the_minimum_day_cannot_keep_prior_coverage(self):
