@@ -1348,13 +1348,16 @@ sign of IBKR's unset marker. Both snapshot and reconciliation totals must
 read back exactly, including a numeric value listed as unreadable.
 
 The writer checks both inputs' `total_cash` and the snapshot's
-`net_liquidation` and optional `settled_cash` before converting them.
-Each number must fit in 64 bytes. Even for zero, the written
+`net_liquidation` and `settled_cash` (required in version 4, absent from
+version 3) before converting them, even in a refused snapshot. Each
+snapshot figure must read back exactly as its float, as the adapter's
+`exact_loads` requires. Each number must fit in 64 bytes. Even for zero, the written
 exponent minus the number of fractional digits must fall between
 `-1999999999999999997` and `999999999999999999`, inclusive. These are the
 limits of 64-bit CPython's `_decimal`, used by the adapter's
 `exact_loads`. Signed zero keeps its sign. Quantities and scales require
-integers and cannot carry exponents.
+integers and cannot carry exponents. An explicit null `quantity_scale`
+in either input stops the writer rather than reading as whole shares.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as

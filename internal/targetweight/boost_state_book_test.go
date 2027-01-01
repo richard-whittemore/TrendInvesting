@@ -1489,6 +1489,11 @@ func TestBoostBookNumberBounds(t *testing.T) {
 		{"settled_65", "settled_cash", atLimit + "0", length},
 		{"settled_case", "Settled_Cash", "0.00E-1999999999999999996", exponent},
 		{"settled_limit", "settled_cash", "0.0e1000000000000000000", ""},
+		// The adapter's exact_loads refuses a float that is not the
+		// decimal stated, so the other cash figures must read back too.
+		{"net_lossy", "net_liquidation", "8530.0000000000000001", "does not read back"},
+		{"net_case_lossy", "Net_Liquidation", "8530.0000000000000001", "does not read back"},
+		{"settled_underflow", "settled_cash", "1e-400", "does not read back"},
 	} {
 		t.Run("snapshot/"+tc.name, func(t *testing.T) {
 			_, r := startBook(t, true)
@@ -1526,6 +1531,50 @@ func TestBoostBookNumberBounds(t *testing.T) {
 				var bad *json.UnmarshalTypeError
 				if !errors.As(err, &bad) || !strings.HasSuffix(bad.Field, field) || r.book.basis != nil || len(r.book.readings) != 0 {
 					t.Fatalf("want %s decoding refusal, got %v", field, err)
+				}
+			})
+		}
+	}
+	// A refused snapshot is still recorded, so its figures must be
+	// readable too; the refusal is checked without decoding it.
+	t.Run("snapshot/refused", func(t *testing.T) {
+		for _, tc := range []struct{ member, token, want string }{
+			{"net_liquidation", outside, exponent},
+			{"settled_cash", "1e-400", "does not read back"},
+			{"total_cash", "8530.0000000000000001", "does not read back"},
+		} {
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			in = editRaw(t, in, func(m map[string]json.RawMessage) { m[tc.member] = json.RawMessage(tc.token) })
+			err := r.book.observe(StateResult{Input: in, Err: errors.New("refused")})
+			if err == nil || !strings.Contains(err.Error(), strings.ReplaceAll(tc.member, "_", " ")) || !strings.Contains(err.Error(), tc.want) || r.book.basis != nil {
+				t.Fatalf("refused %s: want refusal naming %q, got %v", tc.member, tc.want, err)
+			}
+		}
+	})
+	t.Run("snapshot/refused_recorder", func(t *testing.T) {
+		_, r := startBook(t, true)
+		in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+		r.failBook(t, rawSnapshot(t, in, `"net_liquidation":8530`, `"net_liquidation":`+outside), exponent)
+	})
+	// An explicit null scale would decode as the whole-share scale zero,
+	// a scale the input never stated; an omitted legacy scale is left to
+	// the versioned decoder (ADR 0015, fail closed).
+	for _, kind := range []string{"snapshot", "reconciliation"} {
+		for _, key := range []string{"quantity_scale", "Quantity_Scale"} {
+			t.Run(kind+"/null_"+key, func(t *testing.T) {
+				_, r := startBook(t, true)
+				in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+				if kind == "reconciliation" {
+					in = bookReconciliation(t, r.Handler, bookMate, 3, 8530)
+				}
+				in = editRaw(t, in, func(m map[string]json.RawMessage) {
+					delete(m, "quantity_scale")
+					m[key] = json.RawMessage("null")
+				})
+				err := r.book.observe(StateResult{Input: in})
+				if err == nil || !strings.Contains(err.Error(), "quantity scale") || r.book.basis != nil || len(r.book.readings) != 0 {
+					t.Fatalf("want null scale refusal, got %v", err)
 				}
 			})
 		}
@@ -1834,4 +1883,62 @@ func testMissingEvidence(t *testing.T) {
 	if _, err := r.book.boostOwnResult(res); err == nil || !strings.Contains(err.Error(), "schema version 99") {
 		t.Fatalf("unreadable input: %v", err)
 	}
+}
+
+// The raw-member checks leave a payload that is not an object, and
+// missing or null figures, to the versioned decoder (ADR 0015); a refused
+// snapshot is never decoded, so such a payload adds no refusal.
+func TestBoostBookRawMemberChecks(t *testing.T) {
+	for _, payload := range []string{"", "null", "[]", `"text"`, "{}", `{"total_cash":null,"quantity_scale":0}`} {
+		in := event.Envelope{ID: "s1:account.snapshot", Payload: json.RawMessage(payload)}
+		if err := boostSnapshotNumbers(in); err != nil {
+			t.Errorf("numbers %q: %v", payload, err)
+		}
+		if err := boostNullScale(in.Payload); err != nil {
+			t.Errorf("scale %q: %v", payload, err)
+		}
+	}
+	if err := boostNullScale(nil); err != nil {
+		t.Errorf("nil scale: %v", err)
+	}
+	if err := boostNullScale(json.RawMessage(`{"QUANTITY_SCALE": null }`)); err == nil || !strings.Contains(err.Error(), "null quantity scale") {
+		t.Errorf("folded null scale: %v", err)
+	}
+	err := boostSnapshotNumbers(event.Envelope{ID: "s1", Payload: json.RawMessage(`{"TOTAL_CASH":1e-400}`)})
+	if err == nil || !strings.Contains(err.Error(), "snapshot s1 total cash") {
+		t.Errorf("folded lossy cash: %v", err)
+	}
+	// The handler refuses a version 4 snapshot without total cash before
+	// the book reads it, so readBoostBasis's own check is reached directly:
+	// it must refuse too rather than read an absent or null cash as zero.
+	for _, tc := range []struct{ name, token, want string }{
+		{"cash_missing", "", "states no total cash"},
+		{"cash_null", "null", "total cash: not a number"},
+		{"cash_folded_null", "", "states no total cash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := editRaw(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530), func(m map[string]json.RawMessage) {
+				delete(m, "total_cash")
+				if tc.token != "" {
+					m["total_cash"] = json.RawMessage(tc.token)
+				}
+				if tc.name == "cash_folded_null" {
+					m["Total_Cash"] = json.RawMessage("null")
+				}
+			})
+			if _, err := readBoostBasis(in); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want refusal naming %q, got %v", tc.want, err)
+			}
+		})
+	}
+	t.Run("refused_not_object", func(t *testing.T) {
+		_, r := startBook(t, true)
+		in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+		in.Payload = json.RawMessage("[]")
+		in.PayloadHash = event.HashPayload(in.Payload)
+		if err := r.book.observe(StateResult{Input: in, Err: errors.New("refused")}); err != nil || r.book.basis != nil || r.book.latestSnapshotID != in.ID {
+			t.Fatalf("refused non-object snapshot: err %v basis %v latest %q", err, r.book.basis, r.book.latestSnapshotID)
+		}
+	})
 }

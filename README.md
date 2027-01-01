@@ -132,8 +132,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). While
   a sell is reserved, any new account snapshot stops construction.
-  The test writer limits snapshot and reconciliation numbers to 64 bytes
-  and checks the adapter's decimal exponent range, even for zero.
+  The test writer limits both inputs' `total_cash` and the snapshot's
+  `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
+  decimal exponent range, even for zero.
   It checks the reconciliation's original cash figure, the pair's
   currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative

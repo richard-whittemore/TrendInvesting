@@ -104,6 +104,13 @@ func (b *boostBook) observe(r StateResult) error {
 	switch in.Type {
 	case event.AccountSnapshotEventType:
 		b.latestSnapshotID = in.ID
+		// A refused snapshot is recorded as written, so its figures must
+		// be readable too; the check reads raw members, never the payload.
+		if r.Err != nil {
+			if err := boostSnapshotNumbers(in); err != nil {
+				return err
+			}
+		}
 		if r.Err == nil {
 			// ADR 0025's 2026-12-15 identity note exempts recorded inputs
 			// from the socket check. The writer independently requires
@@ -143,6 +150,9 @@ func (b *boostBook) observe(r StateResult) error {
 		}
 		if err := boostNumberBounds(raw.TotalCash); err != nil {
 			return fmt.Errorf("reconciliation %s total cash: %w", in.ID, err)
+		}
+		if err := boostNullScale(in.Payload); err != nil {
+			return fmt.Errorf("reconciliation %s: %w", in.ID, err)
 		}
 		var p event.ReconciliationPayload
 		if err := json.Unmarshal(in.Payload, &p); err != nil {
@@ -250,8 +260,9 @@ func boostComparisonCash(in event.Envelope, p event.ReconciliationPayload) (boos
 // (ADR 0015). It first refuses evidence it could only state altered: text
 // the decoder would rewrite, a missing or null positions member (which
 // would read as no holdings), a cutoff or cash member absent under its
-// exact name, a fractional-second cutoff and a total cash token whose
-// float is not the figure stated (ADR 0030 §2; ADR 0015, fail closed).
+// exact name, a fractional-second cutoff, a cash figure whose float is
+// not the figure stated and a null quantity scale (ADR 0030 §2; ADR 0015,
+// fail closed).
 func readBoostBasis(in event.Envelope) (boostBasis, error) {
 	if err := event.RefuseRewrittenText(in.Payload); err != nil {
 		return boostBasis{}, fmt.Errorf("snapshot %s: %w", in.ID, err)
@@ -267,20 +278,11 @@ func readBoostBasis(in event.Envelope) (boostBasis, error) {
 	if err := boostWholeSecondCutoff(members["as_of"]); err != nil {
 		return boostBasis{}, fmt.Errorf("snapshot %s as_of: %w", in.ID, err)
 	}
-	// The versioned decoder also reads these floats under folded keys.
-	// Quantity and scale are int64, which rejects any exponent (ADR 0015).
-	for _, name := range []string{"net_liquidation", "settled_cash"} {
-		if name == "settled_cash" && in.SchemaVersion != event.AccountSnapshotCashVersion {
-			continue
-		}
-		for key, token := range members {
-			if !strings.EqualFold(key, name) {
-				continue
-			}
-			if err := boostNumberBounds(token); err != nil {
-				return boostBasis{}, fmt.Errorf("snapshot %s %s: %w", in.ID, name, err)
-			}
-		}
+	if err := boostSnapshotNumbers(in); err != nil {
+		return boostBasis{}, err
+	}
+	if err := boostNullScale(in.Payload); err != nil {
+		return boostBasis{}, fmt.Errorf("snapshot %s: %w", in.ID, err)
 	}
 	if in.SchemaVersion == event.AccountSnapshotCashVersion {
 		token, ok := members["total_cash"]
@@ -310,6 +312,48 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 	if i := strings.IndexAny(text, ".,"); i >= 0 {
 		if rest := strings.TrimLeft(text[i+1:], "0"); rest != "" && rest[0] >= '1' && rest[0] <= '9' {
 			return fmt.Errorf("%q is not a whole second", text)
+		}
+	}
+	return nil
+}
+
+// boostSnapshotNumbers refuses a snapshot cash figure, under any folded
+// key the versioned decoder reads, whose float is not the decimal stated:
+// adapter/marketdata/engine_log.py exact_loads refuses such a number in the
+// durable log (ADR 0019; docs/manual/engine.md, "The book section").
+// Missing and null figures and a payload that is not an object are left
+// to the versioned decoder (ADR 0015).
+func boostSnapshotNumbers(in event.Envelope) error {
+	// A payload that is not an object leaves members empty.
+	var members map[string]json.RawMessage
+	if json.Unmarshal(in.Payload, &members) != nil {
+		members = nil
+	}
+	for key, token := range members {
+		for _, name := range []string{"net_liquidation", "settled_cash", "total_cash"} {
+			if !strings.EqualFold(key, name) || bytes.Equal(token, []byte("null")) {
+				continue
+			}
+			if _, err := boostExactCash(token); err != nil {
+				return fmt.Errorf("snapshot %s %s: %w", in.ID, strings.ReplaceAll(name, "_", " "), err)
+			}
+		}
+	}
+	return nil
+}
+
+// boostNullScale refuses an explicit null quantity_scale under any folded
+// key: the int64 decoder would read it as the whole-share scale zero, a
+// scale the input never stated, and adapter/ibkr/quantities.py refuses it
+// (ADR 0015, fail closed). An omitted legacy scale is left to the decoder.
+func boostNullScale(payload json.RawMessage) error {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(payload, &members) != nil {
+		members = nil
+	}
+	for key, token := range members {
+		if strings.EqualFold(key, "quantity_scale") && bytes.Equal(bytes.TrimSpace(token), []byte("null")) {
+			return errors.New("states a null quantity scale")
 		}
 	}
 	return nil
