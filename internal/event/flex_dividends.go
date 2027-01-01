@@ -101,11 +101,11 @@ type flexDividendLineRow struct {
 
 // DecodeFlexDividends reads the Flex reader's dividends file, raw, one
 // record a line in the file's order, each checked as the reader writes it
-// (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
-// what the reader never writes: a field stated twice is refused even when
-// both agree, and so are a time not in flexStampLayout, the first second
-// of the year 1, Go's zero time, and an amount outside the length or
-// exponent bounds of exactJSONDecimal. Within those bounds the amount must
+// (adapter/ibkr/flex.py read_dividends), which refuses the same lines: a
+// field stated twice is refused even when both agree, and so are a time not
+// in flexStampLayout, the first second of the year 1, Go's zero time, and an
+// amount outside the length or exponent bounds of exactJSONDecimal (the
+// reader's _ledger_number). Within those bounds the amount must
 // equal the shortest round-trip decimal of the float64 it decodes to
 // (dividendAmount, DecimalRat, ADR 0019). It reads 1.00 and refuses
 // 0.1000000000000000055. A dividend and its withholding are two records,

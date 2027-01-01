@@ -739,10 +739,10 @@ when a pending difference is reconsidered. Leave `--dividends` off.
 
 Both decoders reject amounts that lose precision when read. They also
 refuse an amount written with more than 64 characters or with an exponent
-below −400 or above 400. The Python writer can lose digits before either
-check runs. Before enabling delivery,
-verify the writer preserves statement amounts and check precision against
-the first real dividend row at installation. Neither strategy changes
+below −400 or above 400. The Python writer refuses an amount it cannot
+write exactly, so it no longer loses digits; a record written before that
+check may have. Before enabling delivery, check precision against the
+first real dividend row at installation. Neither strategy changes
 rules version here. The upgrade that first accepts postings will change
 both. Follow [the full Boost installation checks](restart.md#what-the-approval-says)
 for that upgrade (ADR 0019, amended 2026-12-31).

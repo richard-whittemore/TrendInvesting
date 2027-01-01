@@ -3104,7 +3104,14 @@ class AdapterLoop:
             reasons.append(cumulative.refused)
             return drift, Decimal(0), not daily.own
         since = fills_since(cumulative.fills + pending, cumulative.as_of, reading.as_of)
-        transferred, _ = self._transfers(cumulative.as_of, reading.as_of, executions)
+        # The ledgers are read again for this window, and a refusal here fails
+        # the check as one on the daily read does (docs/manual/reconciliation.md;
+        # AGENTS.md: fail closed); the same refusal is stated once.
+        transferred, refused = self._transfers(cumulative.as_of, reading.as_of, executions)
+        if refused:
+            if refused not in reasons:
+                reasons.append(refused)
+            failed = True
         booked = list(cumulative.booked) + pending
         unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
         if (self.config.account_snapshot_version != ACCOUNT_SNAPSHOT_VERSION and daily.cashless

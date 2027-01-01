@@ -1176,7 +1176,10 @@ def _ledger_number(text, parse=float):
 def _payload_as_written(payload):
     """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID
     (_own_transaction_id), an as-of stamp, a finite non-zero amount, a finite positive equity before that the amount
-    leaves positive, a three-letter currency, and a named basis or none (internal/event DecodeFlexLedgerLine)."""
+    leaves positive, a three-letter currency, and a named basis or none (internal/event DecodeFlexLedgerLine).
+
+    Invariant: payload comes from _ledger_record, whose number reader (_ledger_number) has already refused an
+    amount or equity not written exactly; _number here checks type and finiteness only."""
     fields = set(payload) - set(OPTIONAL_PAYLOAD_FIELDS)
     if fields != set(PAYLOAD_FIELDS):
         return False
