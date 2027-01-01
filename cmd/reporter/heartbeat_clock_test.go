@@ -727,3 +727,24 @@ func TestAResolvingMemberNeverLetsThePingGo(t *testing.T) {
 		}
 	}
 }
+
+// A failed check the writer saves while an earlier close is pending carries
+// resolving=true: the gate withholds the ping for the failed check, not as a
+// record the reporter never writes; any other resolving value is refused
+// (alerts-and-dashboard.md, "The clock at the ping").
+func TestAResolvingFailedCheckWithholdsAsAFailedCheck(t *testing.T) {
+	for v, want := range map[string]string{
+		`true`:  "the last clock check failed",
+		`false`: "the clock record is not one the reporter writes",
+		`"yes"`: "the clock record is not one the reporter writes",
+		`{}`:    "the clock record is not one the reporter writes",
+	} {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		rec := cleanClock(gateAt.Add(-10*time.Second), false, 2)
+		rec = rec[:len(rec)-1] + `,"resolving":` + v + `}`
+		writeClock(t, path, rec)
+		if got := clockAtPing("/bin/true", path, func() time.Time { return gateAt }); got != want {
+			t.Fatalf("resolving %s: reason = %q, want %q", v, got, want)
+		}
+	}
+}

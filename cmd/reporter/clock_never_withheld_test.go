@@ -200,10 +200,10 @@ func TestAClockLockFaultWritesNothingAndClosesNothing(t *testing.T) {
 }
 
 // A new page due while the earlier incident's GitHub close is still
-// outstanding, whose tracker send fails, gives the tracker its earlier
-// record back: the open issue stands for the new incident and is closed at
-// the next pass (alerts-and-dashboard.md, "How an issue closes").
-func TestAnOutstandingCloseIsKeptWhenTheNewPageComesDue(t *testing.T) {
+// outstanding forgets the tracker's earlier record, and a failed tracker
+// send of the new page is not counted as delivered: the next firing sends it
+// to the tracker again (ADR 0019, "Alerting": a page is never withheld).
+func TestAFailedTrackerSendOfTheNewPageIsRetried(t *testing.T) {
 	now := t0.Add(time.Hour)
 	path := filepath.Join(t.TempDir(), "host-clock.json")
 	key := report.ClockDriftKey(syntheticHost)
@@ -213,18 +213,52 @@ func TestAnOutstandingCloseIsKeptWhenTheNewPageComesDue(t *testing.T) {
 	senders := []sender{ntfy, tracker}
 	check := newStandInCheck(t)
 	check.fail(clockFailure)
-	for i := 1; i <= 2; i++ {
+	for i := 1; i <= 3; i++ {
 		at := now.Add(time.Duration(i) * 5 * time.Minute)
 		_, _ = clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return at }, time.Hour)
 	}
 	if len(ntfy.alerts) != 1 {
 		t.Fatalf("ntfy got %d pages, want 1", len(ntfy.alerts))
 	}
-	check.pass()
-	at := now.Add(20 * time.Minute)
-	_, _ = clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return at }, time.Hour)
-	if len(tracker.resolutions) == 0 {
-		t.Fatal("the outstanding close was forgotten: the earlier issue stays open")
+	if len(tracker.alerts) != 1 {
+		t.Fatalf("the tracker got %d pages, want the failed send retried once", len(tracker.alerts))
+	}
+}
+
+// When the earlier GitHub close cannot be kept (the tracker's send of the
+// new page fails, or the reporter stops before it), the close is refused to
+// a person: every page says so and the firing fails, and nothing claims the
+// new incident reached GitHub (ADR 0019, "Alerting"; alerts-and-dashboard.md,
+// "How an issue closes").
+func TestAnEarlierCloseThatCannotBeKeptIsSaidOnThePage(t *testing.T) {
+	now := t0.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	key := report.ClockDriftKey(syntheticHost)
+	writeClockState(t, path, []string{channelKey(issuesChannel, key)}, &report.ClockCheck{At: now, Passed: true}, 0)
+	ntfy := &policyRecorder{channel: "ntfy"}
+	tracker := &flakyTracker{gatewayIntentSender: gatewayIntentSender{policyRecorder: policyRecorder{channel: issuesChannel}}, fails: 1}
+	senders := []sender{ntfy, tracker}
+	check := newStandInCheck(t)
+	check.fail(clockFailure)
+	var err error
+	for i := 1; i <= 2; i++ {
+		at := now.Add(time.Duration(i) * 5 * time.Minute)
+		_, err = clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return at }, time.Hour)
+	}
+	if len(ntfy.alerts) != 1 || !strings.Contains(ntfy.alerts[0].Body, earlierCloseNotKept) {
+		t.Fatalf("want one ntfy page saying the earlier close may not be kept, got %+v", ntfy.alerts)
+	}
+	if !errors.Is(err, errEarlierCloseLost) {
+		t.Fatalf("err = %v, want the lost earlier close returned", err)
+	}
+	h, lerr := loadHostClock(path)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	for _, k := range h.Keys {
+		if k == channelKey(issuesChannel, key) {
+			t.Fatal("the tracker is recorded as told of the new incident, but its send failed")
+		}
 	}
 }
 
