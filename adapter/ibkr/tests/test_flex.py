@@ -2004,24 +2004,16 @@ class ReadOnceTests(ReadOnceHarness):
                 self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113",
                                             state="coverage-gap")
 
-    def test_a_malformed_fee_holds_cost_coverage_back_when_the_running_status_cannot_be_written(self):
+    def test_a_malformed_fee_removes_cost_coverage_when_the_running_status_cannot_be_written(self):
         self.assertTrue(self.read(FakeFlex()))
         tmp = Path(str(self.costs_ledger) + flex.STATUS_SUFFIX + ".tmp")
         tmp.mkdir()
         malformed = fixture("statement.xml").replace(b'amount="-10" transactionID', b'amount="NaN" transactionID')
         self.assertFalse(self.read(FakeFlex(statements=(malformed,))))
         tmp.rmdir()
-        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
-        self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
-
-    def test_a_recorded_statement_keeps_cost_coverage_when_the_running_status_cannot_be_written(self):
-        self.assertTrue(self.read(FakeFlex()))
-        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
-        tmp = Path(str(self.costs_ledger) + flex.STATUS_SUFFIX + ".tmp")
-        tmp.mkdir()
-        self.assertFalse(self.read(FakeFlex()))
-        tmp.rmdir()
-        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        # The running status is written before the ledger is read, so the earliest discarded day is unknown.
+        self.assertIsNone(self.coverage(self.costs_ledger))
+        self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), state="coverage-gap")
 
     def test_an_unreadable_costs_ledger_removes_cost_coverage_on_a_refusal(self):
         self.assertTrue(self.read(FakeFlex()))
@@ -2177,14 +2169,14 @@ class ReadOnceTests(ReadOnceHarness):
         # 2026-12-04).
         self.read(FakeFlex())
         seen = []
-        check_coverage = flex._check_coverage
+        read_costs = flex.read_costs
 
-        def spy(*args):
+        def spy(path):
             seen.append((self.costs_status(), self.status()))
-            return check_coverage(*args)
-        with unittest.mock.patch.object(flex, "_check_coverage", spy):
+            return read_costs(path)
+        with unittest.mock.patch.object(flex, "read_costs", spy):
             self.read(FakeFlex(), now=datetime(2027, 1, 17, 2, 30, tzinfo=timezone.utc))
-        costs, cash = seen[1]  # the cash check first, then the costs check
+        costs, cash = seen[0]
         self.assertEqual((costs["state"], costs["checked_at"]), ("running", "2027-01-17T02:30:00Z"))
         self.assertEqual((cash["state"], cash["checked_at"]), ("running", "2027-01-17T02:30:00Z"))
         self.assertEqual((self.costs_status()["state"], self.status()["state"]), ("read", "read"))
@@ -3387,24 +3379,16 @@ class DividendTests(ReadOnceHarness):
         self.assertFalse(self.read_dividends(self.empty_statement("20270115", "20270116")))
         self.assertEqual(self.dividends_status()["state"], "coverage-gap")
 
-    def test_a_malformed_dividend_holds_coverage_back_when_the_running_status_cannot_be_written(self):
+    def test_a_malformed_dividend_removes_coverage_when_the_running_status_cannot_be_written(self):
         self.assertTrue(self.read_dividends(fixture("statement.xml")))
         tmp = Path(str(self.dividends_file) + flex.STATUS_SUFFIX + ".tmp")
         tmp.mkdir()
         self.assertFalse(self.read_dividends(self.with_dividends(("900000103", "Dividends", "20270113", "NaN", "SPY"))))
         tmp.rmdir()
-        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
+        # The running status is written before the file is read, so the earliest discarded day is unknown.
+        self.assertIsNone(self.coverage(self.dividends_file))
         self.assertFalse(self.read_dividends(self.empty_statement("20270114", "20270116")))
         self.assertEqual(self.dividends_status()["state"], "coverage-gap")
-
-    def test_a_recorded_statement_keeps_dividend_coverage_when_the_running_status_cannot_be_written(self):
-        self.assertTrue(self.read_dividends(fixture("statement.xml")))
-        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
-        tmp = Path(str(self.dividends_file) + flex.STATUS_SUFFIX + ".tmp")
-        tmp.mkdir()
-        self.assertFalse(self.read_dividends(fixture("statement.xml")))
-        tmp.rmdir()
-        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
 
     def test_an_unreadable_dividends_file_removes_dividend_coverage_on_a_refusal(self):
         self.assertTrue(self.read_dividends(fixture("statement.xml")))

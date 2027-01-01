@@ -2124,9 +2124,8 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         coverage = read_coverage(coverage_path)
         with _hold_coverage_on_refusal(coverage_path, rows, approved_at, COST_KINDS) as known:
             known["coverage"] = coverage
-            # The ledger before the running status, so a status-write refusal holds back only unrecorded rows.
-            costs = known["ledger"] = read_costs(costs_file)
             _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
+            costs = known["ledger"] = read_costs(costs_file)
             if statement is not None:
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             if statement is None:
@@ -2284,9 +2283,8 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         coverage = read_coverage(coverage_path)
         with _hold_coverage_on_refusal(coverage_path, rows, approved_at, DIVIDEND_POSTINGS) as known:
             known["coverage"] = coverage
-            # The ledger before the running status, so a status-write refusal holds back only unrecorded rows.
-            dividends = known["ledger"] = read_dividends(dividends_file)
             _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
+            dividends = known["ledger"] = read_dividends(dividends_file)
             if statement is not None:
                 _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
             if statement is None:

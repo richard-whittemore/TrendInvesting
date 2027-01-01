@@ -929,11 +929,11 @@ the affected ledger's coverage, including a transaction ID containing
 `covered_to` back, if necessary, to the day before its earliest discarded
 posting by New York date. That includes valid new or changed rows lost
 from the same reading, whichever check refused it: a statement that is
-too old or leaves a gap, a costs or dividends file that cannot be
-appended to, or a status file that cannot be written. If the costs or
-dividends file itself cannot be read, the reader removes that ledger's
-coverage file: the next reading must reach back to the first run's
-approval day. A
+too old or leaves a gap, or a costs or dividends file that cannot be
+appended to. If the costs or dividends file itself cannot be read, or
+its status file cannot be set to "running" (that is written before the
+file is read), the reader removes that ledger's coverage file: the next
+reading must reach back to the first run's approval day. A
 withholding row with no symbol is only passed over as unattributed when
 its transaction ID is one the reader can write. The last accepted amount
 of a refused correction keeps counting.

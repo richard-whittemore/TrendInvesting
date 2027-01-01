@@ -2035,8 +2035,9 @@ Each affected ledger keeps the earlier of its previous `covered_to` and
 the day before its earliest discarded posting, by New York date. This
 includes valid new or changed rows discarded with the refusal, whichever
 check refused the ledger's step once its coverage was read: a stale or
-gapped statement, a failed append or a status that cannot be written.
-An unreadable ledger leaves the earliest discarded day unknown, so it
+gapped statement or a failed append. An unreadable ledger, or a
+"running" status that cannot be written (it is written before the
+ledger is read), leaves the earliest discarded day unknown, so it
 removes the coverage file and the next reading must reach back to the
 approval day. The refusal keeps its
 kind, so a coverage gap still reports as one. The reduced coverage is
