@@ -47,7 +47,8 @@ type AccountStateWriter interface {
 // mark on an ordinary refusal (ADR 0030 §§2–3).
 // A completed group must have exactly one state, last. Only an ordinary
 // refusal may carry a mark, exactly once before that state (ADR 0030 §§1, 3).
-func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, failures []*event.ProcessingFailedError, text string) error {
+func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, failures []*event.ProcessingFailedError, walk *errorWalk) error {
+	text := walk.text
 	in := group[0].Envelope
 	if !r.writesAccountState {
 		return nil
@@ -66,7 +67,7 @@ func (r *Recorder) missingAccountState(group []Entry, applyErr, stampErr error, 
 		if len(failures) > 0 {
 			failed = failures[0]
 		}
-		return checkFatalGroup(group, failed, text, stampErr)
+		return checkFatalGroup(group, failed, walk, stampErr)
 	}
 	// A trailing state locates the ordinary refusal mark even when a
 	// later stamp failure prevents that state from being final (ADR 0030 §§1, 3).
@@ -368,6 +369,31 @@ type errorWalk struct {
 	// walk, so a refusal is recorded without calling Error again (ADR
 	// 0027 §6, docs/manual/engine.md, "Apply error inspection").
 	text string
+	// formatted holds each node's message as the walk formatted it, so a
+	// fatal mark is checked against that text and no method of the
+	// handler's error runs after inspection (ADR 0027 §6, ADR 0030 §3).
+	formatted []formattedNode
+}
+
+type formattedNode struct {
+	node error
+	text string
+}
+
+// formattedText is node's message as the walk formatted it. A node the
+// walk never formatted, or formatted differently at two occurrences,
+// proves no text (ADR 0030 §3).
+func (walk *errorWalk) formattedText(node error) (text string, ok bool) {
+	for _, f := range walk.formatted {
+		if !sameError(f.node, node) {
+			continue
+		}
+		if ok && f.text != text {
+			return "", false
+		}
+		text, ok = f.text, true
+	}
+	return text, ok
 }
 
 // A diagnostic belongs to the error that failed inspection. A size
@@ -552,10 +578,15 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if hasAs {
 		var divergence *ResumeDivergenceError
 		var durability *DurabilityError
-		if as.As(&divergence) && divergence != nil {
-			walk.stop = true
+		// A match that leaves the target nil names no journal error, so
+		// whether the handler reported a stop is unknown (ADR 0027 §6).
+		matchedDivergence := as.As(&divergence)
+		matchedDurability := as.As(&durability)
+		if matchedDivergence && divergence == nil || matchedDurability && durability == nil {
+			walk.met = true
+			return nil, nil, walk.report(node, fmt.Sprintf("journal: %T in the Apply error matches a journal error but supplies none", node))
 		}
-		if as.As(&durability) && durability != nil {
+		if matchedDivergence || matchedDurability {
 			walk.stop = true
 		}
 		var failed *event.ProcessingFailedError
@@ -579,7 +610,9 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 			}
 		}
 	}
-	if text := node.Error(); len(path) == 1 {
+	text := node.Error()
+	walk.formatted = append(walk.formatted, formattedNode{node, text})
+	if len(path) == 1 {
 		walk.text = text
 	}
 	// Inspect every occurrence, but keep only the first recorder failure
@@ -636,23 +669,34 @@ func (walk *errorWalk) unwrapNode(node error) (next []error, err error) {
 // checkFatalGroup requires the final mark's ID, version and reason to
 // match the input and its outcome (ADR 0030 §3). No earlier mark or
 // account state is allowed. If failed is nil, the plain stopping refusal
-// takes its reason from text, the Apply error as inspection formatted it.
-// Otherwise pass the first validated failure for its refusal text or, for a
-// counted input, its underlying cause, formatted here under a guard: a
-// cause that panics when formatted again proves no mark (ADR 0027 §6).
+// takes its reason from walk.text, the Apply error as inspection formatted
+// it. Otherwise pass the first validated failure for its refusal text or,
+// for a counted input, its underlying cause, as the walk formatted it: no
+// method of the handler's error is called here, and a node the walk did not
+// format once consistently proves no mark (ADR 0027 §6, ADR 0030 §3).
 // Pass the marked input first and preserve any stamp error. A stamped
 // prefix alone can never satisfy the check.
-func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, text string, stampErr error) error {
+func checkFatalGroup(group []Entry, failed *event.ProcessingFailedError, walk *errorWalk, stampErr error) error {
 	in := group[0].Envelope
 	id, version := "input-refused:"+in.ID, event.InputRefusedSchemaVersion
-	reason, formatted := text, text != ""
+	reason, formatted := walk.text, walk.text != ""
 	if failed != nil {
 		var cause error = failed
 		if !failed.Refused {
 			id, version = "input-processing-failed:"+in.ID, event.InputProcessingFailedVersion
 			cause = failed.Err
 		}
-		reason, formatted = guardedText(cause)
+		reason, formatted = walk.formattedText(cause)
+		// The failure's own message must be the one its cause's inspected
+		// text gives, so a cause that formats differently inside it, or
+		// whose panic fmt printed there, proves no mark (ADR 0030 §3).
+		causeText, causeOK := walk.formattedText(failed.Err)
+		failedText, failedOK := walk.formattedText(failed)
+		rebuilt := *failed
+		rebuilt.Err = errors.New(causeText)
+		if !causeOK || !failedOK || failedText != rebuilt.Error() {
+			formatted = false
+		}
 	}
 	last := len(group) - 1
 	mark := group[last].Envelope
@@ -699,16 +743,4 @@ func ordinaryRefusalMark(in, mark event.Envelope, text string, hasState bool) bo
 	}
 	reason, err := event.RefusalMarkReason(in, mark)
 	return err == nil && reason == text
-}
-
-// guardedText formats err once, reporting false when Error panics, as it
-// does on a nil error (ADR 0027 §6, docs/manual/engine.md, "Apply error
-// inspection").
-func guardedText(err error) (text string, ok bool) {
-	defer func() {
-		if recover() != nil {
-			text, ok = "", false
-		}
-	}()
-	return err.Error(), true
 }

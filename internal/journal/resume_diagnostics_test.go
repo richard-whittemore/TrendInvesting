@@ -149,7 +149,9 @@ func TestResumeKeepsRecorderDiagnosticsAfterSecondCallPanic(t *testing.T) {
 				through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
 					_, err := r.Apply(ctx, in)
 					if path == "separate" {
-						return nil, sibling
+						// The outer error states the refusal without
+						// carrying the matcher.
+						return nil, errors.New("separate: " + err.Error())
 					}
 					wrapped := fmt.Errorf("apply: %w", err)
 					if tc.name == "ceiling" {
@@ -735,4 +737,174 @@ func TestResumeKeepsTheCommittedPrefixWhenALaterGroupIsRejected(t *testing.T) {
 	if _, ok := r.Committed(testEnvelope(2).ID); ok {
 		t.Error("the rejected input is indexed as committed")
 	}
+}
+
+// An outer refusal with no text, after the inner Apply staged a matching
+// group, would index the input as a success.
+func TestResumeRefusesAnEmptyOuterRefusalAfterStaging(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := r.Apply(ctx, in)
+			if err != nil {
+				return out, err
+			}
+			return out, errors.New("")
+		})
+	})
+}
+
+// nilStopMatch claims to be a durability failure or divergence but leaves
+// the target nil.
+type nilStopMatch struct{}
+
+func (nilStopMatch) Error() string { return "claims a journal error" }
+func (nilStopMatch) As(target any) bool {
+	switch target.(type) {
+	case **journal.DurabilityError, **journal.ResumeDivergenceError:
+		return true
+	}
+	return false
+}
+
+func TestResumeRefusesANilJournalErrorMatchFromTheInnerHandler(t *testing.T) {
+	_, recovery := matchingLog(t, errors.New("claims a journal error"))
+	inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, nilStopMatch{}
+	})
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler { return r })
+}
+
+func TestResumeRefusesANilJournalErrorMatchFromTheOuterHandler(t *testing.T) {
+	inner, recovery := matchingLog(t, nil)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := r.Apply(ctx, in)
+			if err != nil {
+				return out, err
+			}
+			return out, nilStopMatch{}
+		})
+	})
+}
+
+// reenteringDisk calls onSync once, from inside the first Sync after it is
+// set, as a writer that applies an input while the log flushes would.
+type reenteringDisk struct {
+	*disk
+	onSync func()
+}
+
+func (d *reenteringDisk) Sync() error {
+	if hook := d.onSync; hook != nil {
+		d.onSync = nil
+		hook()
+	}
+	return d.disk.Sync()
+}
+
+// An Apply made while a resumed group is written or flushed stops resume:
+// the group stays staged until its append returns (ADR 0027 §6).
+func TestResumeRefusesAnApplyMadeWhileTheStagedGroupIsWritten(t *testing.T) {
+	for _, failSync := range []bool{false, true} {
+		resumeRefusesAnApplyDuringTheWrite(t, failSync)
+	}
+}
+
+func resumeRefusesAnApplyDuringTheWrite(t *testing.T, failSync bool) {
+	t.Helper()
+	inner, recovery := matchingLog(t, nil)
+	d := &reenteringDisk{disk: &disk{}}
+	log, err := journal.CreateLog(d, testLogHeader())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.failSync = failSync
+	r := journal.NewDurableRecorder(inner, log, journal.DefaultMaxRecords)
+	var released []event.Envelope
+	d.onSync = func() {
+		released, _ = r.Apply(context.Background(), testEnvelope(2))
+	}
+	err = journal.Resume(t.Context(), r, r, recovery)
+	if err == nil || !r.Failed() {
+		t.Fatalf("resume did not stop: %v", err)
+	}
+	if len(released) != 0 {
+		t.Errorf("the Apply made during the write released %d decisions", len(released))
+	}
+	if _, ok := r.Committed(testEnvelope(2).ID); ok {
+		t.Error("the input applied during the write is indexed as committed")
+	}
+}
+
+// An outer processing failure other than the one the recorder inspected
+// would be returned in its place after the group is written, so resume
+// stops unless the outer error still carries the inner failure (ADR 0027
+// §6, ADR 0030 §3).
+func TestResumeRefusesAnOuterProcessingFailureThatReplacesTheInnerOne(t *testing.T) {
+	failed := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: errors.New("synthetic failure")}
+	for _, replacement := range []*event.ProcessingFailedError{
+		{InputID: "other", InputType: testEnvelope(1).Type, Err: errors.New("synthetic failure")},
+		{InputID: failed.InputID, InputType: failed.InputType, Refused: true, Err: errors.New("synthetic failure")},
+	} {
+		inner, recovery := matchingLog(t, failed)
+		resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+			return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				out, err := r.Apply(ctx, in)
+				if !errors.Is(err, failed) {
+					return out, err
+				}
+				return out, replacement
+			})
+		})
+	}
+}
+
+// The control: an outer error that wraps the inner failure is committed.
+func TestResumeCommitsAnOuterErrorThatWrapsTheInnerProcessingFailure(t *testing.T) {
+	failed := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: errors.New("synthetic failure")}
+	inner, recovery := matchingLog(t, failed)
+	r := durableRecorder(t, inner, &disk{})
+	through := replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+		out, err := r.Apply(ctx, in)
+		return out, fmt.Errorf("wrapped: %w", err)
+	})
+	err := journal.Resume(t.Context(), through, r, recovery)
+	if !errors.Is(err, failed) {
+		t.Fatalf("resume returned %v, want the inner failure", err)
+	}
+	if _, ok := r.Committed(testEnvelope(1).ID); !ok {
+		t.Error("the matching group is not committed")
+	}
+}
+
+// secondPanicError panics on its second formatting only, the one the
+// replay engine's wrapper makes, where fmt prints the panic instead of
+// propagating it.
+type secondPanicError struct{ calls *int }
+
+func (e secondPanicError) Error() string {
+	*e.calls++
+	if *e.calls == 2 {
+		panic("Error called a second time")
+	}
+	return "refused once"
+}
+
+// A refusal whose message the replay engine could not format stops resume
+// rather than committing under a wrapper that printed a panic (ADR 0027
+// §6, docs/manual/engine.md, "Apply error inspection").
+func TestResumeRefusesARefusalThatPanicsInsideTheEngineWrapper(t *testing.T) {
+	_, recovery := matchingLog(t, errors.New("refused once"))
+	calls := new(int)
+	inner := replay.HandlerFunc(func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+		return []event.Envelope{decisionFor(in.Sequence, 0)}, secondPanicError{calls}
+	})
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		engine, err := replay.New(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return engine
+	})
 }

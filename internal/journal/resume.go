@@ -131,7 +131,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 		recorder.expected = group
 		_, applyErr := through.Apply(ctx, input)
 		if err := recorder.resumeError(input, applyErr); err != nil {
-			recorder.staged, recorder.stagedFailed = nil, false
+			recorder.staged, recorder.stagedFailures = nil, nil
 			return err
 		}
 	}
@@ -177,11 +177,27 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "Apply was called while the handler's error was inspected"}
 			return r.failed
 		}
+		// An outer refusal with no text would index the input as a
+		// success (ADR 0027 §6).
+		if applyErr != nil && walk.text == "" {
+			r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler refused it without a reason, so the refusal cannot be recorded"}
+			return r.failed
+		}
 		// A processing failure stops resume even when the group matches,
-		// so an outer error that hides the inner one stops it before the
-		// group is written.
-		if r.stagedFailed && len(failures) == 0 {
-			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error hid the processing failure the recorder saw"}
+		// so an outer error that hides, replaces or adds one stops it
+		// before the group is written.
+		if !sameFailures(r.stagedFailures, failures) {
+			r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error does not carry the processing failures the recorder saw"}
+			return r.failed
+		}
+		// The outer message must still hold the refusal as inspected: a
+		// wrapper such as the replay engine's formats it again, and fmt
+		// prints a panic there instead of raising it (ADR 0027 §6).
+		if r.stagedRefusal != "" && !strings.Contains(walk.text, r.stagedRefusal) {
+			r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error no longer states the refusal the recorder inspected"}
 			return r.failed
 		}
 		if err := r.commitStaged(); err != nil {
@@ -285,4 +301,18 @@ func groupsOf(entries []Entry) ([][]Entry, error) {
 		}
 	}
 	return groups, nil
+}
+
+// sameFailures reports whether a and b hold the same processing failures
+// by identity, each in the other (ADR 0027 §6).
+func sameFailures(a, b []*event.ProcessingFailedError) bool {
+	within := func(x, y []*event.ProcessingFailedError) bool {
+		for _, f := range x {
+			if !slices.Contains(y, f) {
+				return false
+			}
+		}
+		return true
+	}
+	return within(a, b) && within(b, a)
 }

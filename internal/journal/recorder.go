@@ -130,10 +130,10 @@ type Recorder struct {
 	// handler's error passes inspection, with the refusal text captured
 	// when it was inspected (ADR 0027 §6, docs/manual/engine.md, "Apply
 	// error inspection").
-	// stagedFailed says the inner error carried a processing failure.
-	staged        []Entry
-	stagedRefusal string
-	stagedFailed  bool
+	// stagedFailures are the processing failures the inner error carried.
+	staged         []Entry
+	stagedRefusal  string
+	stagedFailures []*event.ProcessingFailedError
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
@@ -431,7 +431,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// A recorder without account-state checks keeps a stamp failure's
 	// valid prefix below even when the Apply error is also invalid (ADR 0027).
 	if invalid == nil {
-		invalid = r.missingAccountState(group, applyErr, stampErr, failures, walk.text)
+		invalid = r.missingAccountState(group, applyErr, stampErr, failures, &walk)
 	}
 	if stampErr != nil || invalid != nil {
 		// On resume an indexed stamp failure and the missing-state
@@ -479,7 +479,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 		return nil, r.failed
 	}
 	if r.expected != nil {
-		return r.stage(input, group, applyErr, &walk, len(failures) != 0)
+		return r.stage(input, group, applyErr, &walk, failures)
 	}
 	var refusal string
 	if applyErr != nil {
@@ -516,11 +516,11 @@ func (r *Recorder) refuseReentry(input event.Envelope) error {
 // walk.text is the refusal as inspection formatted it: no method of the
 // handler's error is called again. A refusal with no text would be indexed
 // as a success, and a durability failure or divergence the handler reports
-// leaves the match unclear, so either stops resume for a person. failed
-// says the inner error carries a processing failure, which must still stop
-// resume if the outer error hides it (ADR 0027 §6, docs/manual/engine.md,
-// "Apply error inspection").
-func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, walk *errorWalk, failed bool) ([]event.Envelope, error) {
+// leaves the match unclear, so either stops resume for a person. failures
+// are the processing failures the inner error carries: the outer error
+// must carry exactly these, so it neither hides nor replaces one (ADR 0027
+// §6, docs/manual/engine.md, "Apply error inspection").
+func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, walk *errorWalk, failures []*event.ProcessingFailedError) ([]event.Envelope, error) {
 	if divergence := compareGroup(input.ID, r.expected, group); divergence != nil {
 		r.report.divergence = divergence
 		r.failed = errors.Join(divergence, applyErr)
@@ -536,7 +536,7 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, wa
 		return nil, r.failed
 	}
 	r.staged = group
-	r.stagedRefusal, r.stagedFailed = "", failed
+	r.stagedRefusal, r.stagedFailures = "", failures
 	if applyErr != nil {
 		r.stagedRefusal = walk.text
 	}
@@ -547,14 +547,22 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, wa
 // error has passed inspection. A failed append reports only the log's own
 // diagnostic: no handler error is inspected or formatted after the write
 // (ADR 0027 §6, docs/manual/engine.md, "Apply error inspection").
+// The group stays staged until the append returns, so an Apply the writer
+// makes while it writes or flushes is refused and stops resume.
 func (r *Recorder) commitStaged() error {
 	group, refusal := r.staged, r.stagedRefusal
-	r.staged, r.stagedRefusal, r.stagedFailed = nil, "", false
-	if err := r.record(group[0].Envelope, group, refusal); err != nil {
-		r.failed = &DurabilityError{Input: group[0].Envelope.ID, Err: appendDiagnostic(err.Err)}
+	err := r.record(group[0].Envelope, group, refusal)
+	r.staged, r.stagedRefusal, r.stagedFailures = nil, "", nil
+	if err != nil {
+		durability := &DurabilityError{Input: group[0].Envelope.ID, Err: appendDiagnostic(err.Err)}
+		if r.failed == nil {
+			r.failed = durability
+		} else {
+			r.failed = errors.Join(r.failed, durability)
+		}
 		return r.failed
 	}
-	return nil
+	return r.failed
 }
 
 // record holds the group for the end-of-run journal and appends it to the
