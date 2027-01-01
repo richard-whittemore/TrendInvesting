@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/buildinfo"
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
 // main wires the run to an interrupt that cancels it rather than ending it:
@@ -24,9 +27,18 @@ func main() {
 	// and the handler has to outlive the whole run, journal write included.
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		_ = servicePrintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
+}
+
+// servicePrintf masks the complete diagnostic, including IDs in wrapped errors,
+// only on its way to the service journal. Masking leaves journalled inputs,
+// existing refusal marks and private refusal notes unchanged (ADR 0027,
+// docs/manual/operator.md, "Checking the switch").
+func servicePrintf(out io.Writer, format string, args ...any) error {
+	_, err := fmt.Fprint(out, shadow.MaskService(fmt.Sprintf(format, args...)))
+	return err
 }
 
 // parseAndRun parses the invocation and performs it. It exists separately
@@ -43,7 +55,8 @@ func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, bui
 		return shadowReplay(ctx, args[1:], out, build)
 	}
 	flags := flag.NewFlagSet("engine", flag.ContinueOnError)
-	flags.SetOutput(out)
+	var usage strings.Builder
+	flags.SetOutput(&usage)
 	socketPath := flags.String("socket", "", "Unix-domain socket path to listen on (ADR 0014)")
 	configPath := flags.String("config", "", "path to the JSON strategy configuration this run decides under")
 	outPath := flags.String("out", "", "path to write the run's journal to when this process stops")
@@ -56,6 +69,9 @@ func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, bui
 	mode := flags.String("mode", "", "required: what the adapter does with decisions: dry-run, paper or live (live is refused until the limited-live gate)")
 	decisionTimeout := flags.Duration("decision-timeout", 5*time.Second, "per-decision timeout; 0 disables")
 	if err := flags.Parse(args); err != nil {
+		if writeErr := servicePrintf(out, "%s", usage.String()); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
 		return err
 	}
 	return run(ctx, options{

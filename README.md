@@ -137,14 +137,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). While
   a sell is reserved, any new account snapshot stops construction.
-  Otherwise a refused snapshot leaves the previous books in force.
-  The test writer checks a reconciliation's original cash figure, the
-  pair's currency and the result against the gate. A cash comparison
+  The test writer limits both inputs' `total_cash` and the snapshot's
+  `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
+  decimal exponent range, even for zero.
+  It checks the reconciliation's original cash figure, the pair's
+  currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
   or pending cash. In direct tests a matched holdings comparison without
-  cash can complete just the daily pair, unless a newer refused snapshot
-  has a missing pair. No applied reconciliation commits an account state
-  yet. A handler refusal still stops the run with its input and refusal mark.
+  cash can complete just the daily pair. The writer stops if the latest
+  snapshot is refused and an older daily pair is complete or completes
+  later, even if the refused snapshot's reconciliation arrived. Otherwise
+  a refused snapshot leaves the previous books in force. No applied
+  reconciliation commits an account state yet. A handler refusal still
+  stops the run with its input and refusal mark.
   The Boost test writer records an ordinary paper buy or sell at the
   deciding close, including the shares reserved for a sell. A dry buy
   ends by synthetic cancellation in the same group. The next stated input,
@@ -974,6 +979,19 @@ CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutatio
 This software is under active development. It must not be used to place
 live orders until the paper-trading and limited-live readiness gates in the
 plan are explicitly satisfied. The engine and adapter refuse live trading.
+In this build the engine's service output, the
+[shadow replay](docs/manual/shadow-replay.md#what-it-never-prints)'s report
+and errors, and the operator tool's
+[inbox receipts and errors](docs/manual/operator.md#checking-the-switch)
+replace JSON `account_id` values with `<account>`. Elsewhere they show only
+the last two characters of an IBKR account number, as in `<account …01>`:
+every number written as a whole word, and, inside a longer word such as a
+file name, only a `DU` or `DF` account run or a `U` followed by seven or more
+digits. Only upper-case letters are read, so a lower-case hash such as a
+sha256 digest prints whole. Other
+account shapes inside a longer word stay visible. The inbox files, private
+refusal notes and durable log retain full identifiers.
+
 Keep real account IDs, credentials and market data out of this repository.
 The fixtures are synthetic. The server's secret files are encrypted on disk
 and unlocked into memory after each boot (ADR 0028).
