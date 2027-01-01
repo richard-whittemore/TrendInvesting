@@ -356,7 +356,8 @@ func TestRecoveryReusedInvocationKeepsBothObligations(t *testing.T) {
 
 // A recovery no channel took leaves its run handled; a later failure of the
 // same invocation, sampled or hooked, still pages while that recovery is
-// owed (ADR 0019, "Alerting": a duplicate is better than a missed failure).
+// owed: a repeated page, never one silently dropped (alerts-and-dashboard.md,
+// "Maintenance windows").
 func TestAReusedInvocationPagesAfterAnUndeliveredRealRecovery(t *testing.T) {
 	for _, tc := range []string{"sample", "hook"} {
 		t.Run(tc, func(t *testing.T) {
@@ -373,9 +374,12 @@ func TestAReusedInvocationPagesAfterAnUndeliveredRealRecovery(t *testing.T) {
 			at := b.at.Add(time.Hour)
 			if tc == "hook" {
 				r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
-				_ = notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), at, b.unit)
-				if count(r.to(ntfyHost), b.unit+" failed") < 1 {
-					t.Fatalf("hook paged nothing: %v", r.to(ntfyHost))
+				if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), at, b.unit); err != nil {
+					t.Fatal(err)
+				}
+				pages := r.to(ntfyHost)
+				if n := count(pages, b.unit+" failed") - count(pages, "failed and recovered"); n != 1 {
+					t.Fatalf("want the new failure paged once, got %d: %v", n, pages)
 				}
 				return
 			}
@@ -461,5 +465,115 @@ func TestANewFailureIsPagedBeforeAnOwedRecovery(t *testing.T) {
 	}
 	if len(order) != 2 || order[0].Key != report.UnitFailedKey(other, secondRun) || order[1].Key != b.key {
 		t.Fatalf("want the new failure first, then the recovery, got %v", order)
+	}
+}
+
+// A reused invocation whose fresh page no channel took stays paged after the
+// old episode's recovery is delivered: the handled run names the new open
+// episode, so a later failed sample still pages it (alerts-and-dashboard.md,
+// "Paging invariant").
+func TestAReusedInvocationKeepsPagingAfterTheOldRecoveryIsDelivered(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(report.Alert) error { return errors.New("unavailable") }}}
+	if err := b.well(b.at.Add(time.Minute)); err == nil {
+		t.Fatal("want the undelivered recovery's error")
+	}
+	at := b.at.Add(time.Hour)
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+		if a.Severity == report.Urgent {
+			return errors.New("unavailable")
+		}
+		return nil
+	}}}
+	if err := b.sample(at, unitSample{failed: true, invocation: firstRun}); err == nil {
+		t.Fatal("want the fresh page's error")
+	}
+	if u := b.load(t); !handledRun(u, b.unit, firstRun) || owedRecovery(u, b.unit, firstRun) || !episodeOpen(u, b.unit) {
+		t.Fatalf("want the old recovery delivered and the new episode open: %v %v", u.sent, u.repeats)
+	}
+	var urgent int
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+		if a.Severity == report.Urgent {
+			urgent++
+		}
+		return nil
+	}}}
+	if err := b.sample(at.Add(time.Hour), unitSample{failed: true, invocation: firstRun}); err != nil || urgent != 1 {
+		t.Fatalf("want the open episode paged once: %v, urgent %d", err, urgent)
+	}
+}
+
+// A later run recorded in an episode whose recovery no channel took is
+// handled with it, yet a new failure naming that run still pages while the
+// recovery is owed (alerts-and-dashboard.md, "Paging invariant").
+func TestALaterRunOfAnOwedEpisodePagesWhenItFailsAgain(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(report.Alert) error { return errors.New("unavailable") }}}
+	_ = b.sample(b.at.Add(time.Minute), unitSample{failed: true, invocation: secondRun})
+	if err := b.well(b.at.Add(2 * time.Minute)); err == nil {
+		t.Fatal("want the undelivered recovery's error")
+	}
+	if u := b.load(t); !handledRun(u, b.unit, secondRun) || !owedRecovery(u, b.unit, firstRun) {
+		t.Fatalf("want a handled later run of an owed episode: %v %v", u.sent, u.repeats)
+	}
+	var urgent int
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+		if a.Severity == report.Urgent {
+			urgent++
+		}
+		return nil
+	}}}
+	if err := b.sample(b.at.Add(time.Hour), unitSample{failed: true, invocation: secondRun}); err != nil || urgent != 1 {
+		t.Fatalf("want the later run's failure paged once: %v, urgent %d", err, urgent)
+	}
+}
+
+// A resolve-only job's failed sample naming a handled run whose recovery no
+// channel took still pages the failure: the run is not taken for a stale
+// repeat while its page is owed (alerts-and-dashboard.md, "Paging invariant").
+func TestAResolveOnlyFailureOfAnOwedRunPages(t *testing.T) {
+	const job = "ti-data.service"
+	b := newRecoveryBench(t, job, lockSaturday)
+	step := func(at time.Time, s unitSample) error {
+		soft, hard := unitStep(b.path, nil, []string{job}, map[string]unitSample{job: s}, at, b.systemd.journalctl(), nil,
+			b.senders, nil, at, nil, sessionNear(at), time.Hour, b.window, func(string) (unitSample, error) { return s, nil }, nil, b.policy)
+		return errors.Join(soft, hard)
+	}
+	b.missedHook(t)
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(report.Alert) error { return errors.New("unavailable") }}}
+	if err := step(b.at.Add(time.Minute), unitSample{state: "active"}); err == nil {
+		t.Fatal("want the undelivered recovery's error")
+	}
+	if u := b.load(t); !handledRun(u, job, firstRun) || !owedRecovery(u, job, firstRun) {
+		t.Fatalf("want a handled run with an owed recovery: %v %v", u.sent, u.repeats)
+	}
+	var failed int
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+		if !report.IsUnitFailedRecovered(a) {
+			failed++
+		}
+		return nil
+	}}}
+	_ = step(b.at.Add(time.Hour), unitSample{failed: true, invocation: firstRun})
+	if failed != 1 {
+		t.Fatalf("want the failure paged once, got %d", failed)
+	}
+}
+
+// A hook with no working channel still records the failure it was given,
+// so a recovery before the next firing pages it then (alerts-and-dashboard.md,
+// "Paging invariant").
+func TestAHookWithNoChannelKeepsTheFailureForItsRecovery(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
+	if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), b.at, b.unit, "-channel", "nosuch"); err == nil {
+		t.Fatal("want the channel error")
+	}
+	n := &policyRecorder{channel: "ntfy"}
+	b.senders = []sender{n}
+	if err := b.well(b.at.Add(time.Minute)); err != nil || len(n.alerts) != 1 || !report.IsUnitFailedRecovered(n.alerts[0]) {
+		t.Fatalf("want the recovery paged once: %v, %v", err, n.alerts)
 	}
 }

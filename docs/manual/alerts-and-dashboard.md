@@ -77,6 +77,8 @@ sent, says the state could not be saved, and the error is returned.
 A new failure pages first. If it reuses the invocation ID of an episode
 whose recovery page is still owed, the new episode uses a time-based key
 and keeps the real invocation ID for maintenance holds and delayed hooks.
+A later failure naming any run of an episode that is still open or still
+owes its page pages again rather than being taken for a stale repeat.
 
 For a failed unit, the reporter skips the Pushover delay on each firing
 when it cannot save the escalation start and cannot reconstruct it from

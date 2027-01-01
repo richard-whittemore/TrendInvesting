@@ -635,7 +635,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   channel has a recorded send of its failure page, the reporter marks the
   episode over and sends “failed and recovered” once under the
   [usual paging rules](docs/manual/alerts-and-dashboard.md#paging-invariant),
-  keeping the episode until a channel takes the page.
+  keeping the episode until a phone channel takes the page (an issue alone
+  keeps it owed).
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
   reset wait ends early, the reporter moves the saved end time back to

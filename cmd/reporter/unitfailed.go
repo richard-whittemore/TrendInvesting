@@ -432,8 +432,18 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		if len(senders) == 0 {
 			// No channel works: buildSenders' error, already among
 			// failures, fails the hook, and the unit's held records are
-			// kept for a later firing.
-			return nil
+			// kept for a later firing. The failure is still recorded, so a
+			// recovery before that firing pages it then
+			// (alerts-and-dashboard.md, "Paging invariant").
+			if episodeOpen(u, unit) || owedRecovery(u, unit, run) {
+				return nil
+			}
+			key := report.UnitFailedKey(unit, run)
+			if episodeOver(u, unit, run) {
+				reopenRun(u, key, setAside)
+			}
+			u.sent[channelKey("observed", key)] = at
+			return u.record()
 		}
 		// Released for delivery: every held record of the unit is dropped and
 		// none is marked handled, as a firing's release does, so a stale held
@@ -1601,7 +1611,7 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				// firing (alerts-and-dashboard.md, "Paging invariant").
 				routed := policy.classified(decided)
 				switch {
-				case resolves && handledRun(u, unit, sample.invocation):
+				case resolves && suppressedRun(u, unit, sample.invocation):
 				default:
 					fail("page", failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, readAt, pageSampledAt, every, routed))
 				}
@@ -1722,12 +1732,26 @@ func handledRun(u *unitState, unit, invocation string) bool {
 }
 
 // suppressedRun is whether a failure of run of unit is not paged: it is
-// handled and its episode owes no recovery page. While that page is owed the
-// run was never reported, so a failure naming it pages (pageRun gives it an
-// episode of its own) rather than be taken for a stale redelivery (ADR 0019,
-// "Alerting": a duplicate is better than a missed failure).
+// handled and no recorded episode it belongs to, as opener or as a recorded
+// run (failedRunKey), is still open or still owes its page. While such an
+// episode is, the run's failure was never fully reported, so a failure naming
+// it pages (pageRun gives it an episode of its own, or it joins the open one)
+// rather than be taken for a stale redelivery: a repeated page, never one
+// silently dropped (alerts-and-dashboard.md, "Maintenance windows").
 func suppressedRun(u *unitState, unit, run string) bool {
-	return handledRun(u, unit, run) && !owedRecovery(u, unit, run)
+	if !handledRun(u, unit, run) {
+		return false
+	}
+	for invocation := range unitRecords(u, unit) {
+		key := report.UnitFailedKey(unit, invocation)
+		if invocation != run && u.sent[failedRunKey(run, key)].IsZero() {
+			continue
+		}
+		if !episodeOver(u, unit, invocation) || owesPage(u, key) {
+			return false
+		}
+	}
+	return true
 }
 
 // handleRuns marks the opener of the episode keyed key and its latest
