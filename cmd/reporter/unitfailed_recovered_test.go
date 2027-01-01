@@ -353,3 +353,113 @@ func TestRecoveryReusedInvocationKeepsBothObligations(t *testing.T) {
 		})
 	}
 }
+
+// A recovery no channel took leaves its run handled; a later failure of the
+// same invocation, sampled or hooked, still pages while that recovery is
+// owed (ADR 0019, "Alerting": a duplicate is better than a missed failure).
+func TestAReusedInvocationPagesAfterAnUndeliveredRealRecovery(t *testing.T) {
+	for _, tc := range []string{"sample", "hook"} {
+		t.Run(tc, func(t *testing.T) {
+			b := newRecoveryBench(t, lockUnit, lockSaturday)
+			b.missedHook(t)
+			down := &recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(report.Alert) error { return errors.New("unavailable") }}
+			b.senders = []sender{down}
+			if err := b.well(b.at.Add(time.Minute)); err == nil {
+				t.Fatal("want the undelivered recovery's error")
+			}
+			if u := b.load(t); !handledRun(u, b.unit, firstRun) || !owedRecovery(u, b.unit, firstRun) {
+				t.Fatalf("want a handled run with an owed recovery, got %v %v", u.sent, u.repeats)
+			}
+			at := b.at.Add(time.Hour)
+			if tc == "hook" {
+				r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
+				_ = notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), at, b.unit)
+				if count(r.to(ntfyHost), b.unit+" failed") < 1 {
+					t.Fatalf("hook paged nothing: %v", r.to(ntfyHost))
+				}
+				return
+			}
+			var urgent int
+			b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+				if a.Severity == report.Urgent {
+					urgent++
+				}
+				return nil
+			}}}
+			_ = b.sample(at, unitSample{failed: true, invocation: firstRun})
+			if urgent != 1 {
+				t.Fatalf("want the new failure paged once, got %d", urgent)
+			}
+		})
+	}
+}
+
+// An earlier failed save in the firing does not hold back the close of an
+// episode whose page was delivered and whose recovery marker saved: only this
+// resolution's own saves gate its close (ADR 0019, "Alerting").
+func TestAnEarlierFailedSaveDoesNotHoldBackADeliveredClose(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}}
+	if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), b.at, b.unit); err != nil {
+		t.Fatal(err)
+	}
+	u := b.load(t)
+	if owesPage(u, b.key) {
+		t.Fatalf("want a delivered page, got %v", u.sent)
+	}
+	u.unsaved = true
+	n := &policyRecorder{channel: "ntfy"}
+	if err := resolveKey(u, b.unit, firstRun, b.systemd.journalctl(), nil, []sender{n}, nil, b.at.Add(time.Minute), time.Hour, b.policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := unitRecords(b.load(t), b.unit)[firstRun]; ok {
+		t.Fatalf("close skipped for an earlier unrelated save failure: %v", b.load(t).sent)
+	}
+}
+
+type recoveryTracker struct{ recoverySender }
+
+func (recoveryTracker) tracksIssues() {}
+
+// An issue tracker's answer to a recovery page does not discharge it: an
+// already open issue takes it without posting anything, so with every phone
+// down the page stays owed and the episode kept (ADR 0019, "Alerting").
+func TestAnIssueTrackerDoesNotDischargeARecoveryPage(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	b.senders = []sender{
+		&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(report.Alert) error { return errors.New("unavailable") }},
+		&recoveryTracker{recoverySender{policyRecorder: policyRecorder{channel: "incidents"}, onSend: func(report.Alert) error { return nil }}},
+	}
+	if err := b.well(b.at.Add(time.Minute)); err == nil {
+		t.Fatal("want an error: no phone took the recovery page")
+	}
+	if u := b.load(t); !owesPage(u, b.key) {
+		t.Fatalf("issue tracker discharged the recovery page: %v", u.sent)
+	}
+	b.checkKept(t, true)
+}
+
+// A unit newly failed is paged before any earlier unit's owed recovery page,
+// so a channel that gives out during the step has tried the failure first
+// (alerts-and-dashboard.md, "Paging invariant").
+func TestANewFailureIsPagedBeforeAnOwedRecovery(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	other := "ti-engine@momentum.service"
+	var order []report.Alert
+	b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+		order = append(order, a)
+		return nil
+	}}}
+	at := b.at.Add(time.Minute)
+	soft, hard := unitStep(b.path, []string{lockUnit, other}, nil,
+		map[string]unitSample{lockUnit: {state: "active"}, other: {failed: true, invocation: secondRun}}, at, b.systemd.journalctl(), nil,
+		b.senders, nil, at, nil, sessionNear(at), time.Hour, nil, nil, nil, b.policy)
+	if err := errors.Join(soft, hard); err != nil {
+		t.Fatal(err)
+	}
+	if len(order) != 2 || order[0].Key != report.UnitFailedKey(other, secondRun) || order[1].Key != b.key {
+		t.Fatalf("want the new failure first, then the recovery, got %v", order)
+	}
+}

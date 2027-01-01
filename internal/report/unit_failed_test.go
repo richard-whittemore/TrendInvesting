@@ -249,3 +249,22 @@ func TestUnitFailedRecoveredAlert(t *testing.T) {
 		t.Errorf("journal visibility: private %q public %q", a.Body, a.PublicBody)
 	}
 }
+
+// Only the recovery page is a unit recovery: another routine unit-failed
+// alert is not, so it keeps the usual due check.
+func TestIsUnitFailedRecovered(t *testing.T) {
+	at := time.Date(2026, 10, 31, 16, 0, 0, 0, time.UTC)
+	rec := report.UnitFailedRecoveredAlert("host", "u.service", "run", "", at, at)
+	if !report.IsUnitFailedRecovered(rec) {
+		t.Fatal("recovery page not recognised")
+	}
+	rec.Title = report.StateNotSavedTitle + rec.Title
+	if !report.IsUnitFailedRecovered(rec) {
+		t.Fatal("recovery page with the not-saved prefix not recognised")
+	}
+	other := report.UnitFailedAlert("host", "u.service", "run", "", at)
+	other.Severity = report.Routine
+	if report.IsUnitFailedRecovered(other) {
+		t.Fatal("a routine failure page taken for a recovery")
+	}
+}

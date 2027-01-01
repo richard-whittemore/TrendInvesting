@@ -161,6 +161,19 @@ func UnitFailedRecoveredAlert(host, unit, invocation, reason string, observedAt,
 	}
 }
 
+// unitFailedRecoveredSuffix ends the title of every recovery page
+// (UnitFailedRecoveredAlert, whose title literal must end with it), whatever
+// prefix a not-saved note adds.
+const unitFailedRecoveredSuffix = " failed and recovered"
+
+// IsUnitFailedRecovered is whether a is an owed unit recovery page
+// (UnitFailedRecoveredAlert): a routine unit-failed alert with its title. No
+// other alert is one, so no other skips the usual due check
+// (alerts-and-dashboard.md, "Paging invariant").
+func IsUnitFailedRecovered(a Alert) bool {
+	return a.Kind == KindUnitFailed && a.Severity == Routine && strings.HasSuffix(a.Title, unitFailedRecoveredSuffix)
+}
+
 // UnitStillFailedAlert is the reminder for a failure episode that goes on: the
 // unit is still failing since the page of since, the episode's first. runs is
 // the episode's failed runs known, its first included (1 plus the later runs

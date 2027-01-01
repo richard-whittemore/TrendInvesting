@@ -3316,8 +3316,13 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   unit is still failed when it asks systemd: an engine, adapter or Gateway
   (paged, then reminded) or a data job, Flex reader or other job that pages
   once (paged once). A job that ran again and ended well before that firing
-  is not paged. The reporter's own failure is paged again only by the hook of
-  a later firing that fails too. The hook can also fail after delivering an
+  is paged at recovery instead, once, as "<unit> failed and recovered", if
+  the hook recorded the failure before its page failed; a failure the hook
+  never recorded is not paged. The same holds for the reporter's own failure:
+  its next firing that finishes sends the owed recovery page, and otherwise
+  the reporter is paged again only by the hook of a later firing that fails
+  too. An issue alone never counts as delivering a recovery page: it stays
+  owed, and the firing fails, until a phone channel takes it. The hook can also fail after delivering an
   unrecorded page, when the record's lock was not got or the record could not
   be read.
 

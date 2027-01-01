@@ -409,7 +409,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		// A run the reporter already saw well (a held failure that recovered, or
 		// an episode resolved) is not paged by a delayed hook (ADR 0019,
 		// "Alerting": each incident once).
-		if handledRun(u, unit, run) {
+		if suppressedRun(u, unit, run) {
 			return nil
 		}
 		// The run's own last line can reach the journal after systemd's
@@ -508,7 +508,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 	// A run already resolved does not page again, whichever unit and however
 	// old the sample that names it (the Gateway is sampled by every instance,
 	// and one's stale sample can be applied after another resolved the episode).
-	if handledRun(u, unit, run) && (!remindsUnit(unit) || !sampledAt.IsZero()) {
+	if suppressedRun(u, unit, run) && (!remindsUnit(unit) || !sampledAt.IsZero()) {
 		return nil
 	}
 	episode, opened := "", time.Time{}
@@ -991,9 +991,14 @@ func pageAlert(u *unitState, unit, invocation, journalctl string, secrets []stri
 	// For an owed recovery, deliverClassified stamps the actual send,
 	// including a notification on such an incident.
 	before := maps.Clone(u.seen)
+	recovery := report.IsUnitFailedRecovered(a)
 	record := func() error {
 		var now time.Time
 		for _, s := range senders {
+			// A tracker never stamps a recovery page (deliverClassified).
+			if _, tracker := s.(issueTracking); recovery && tracker {
+				continue
+			}
 			if ck := channelKey(s.name(), key); u.seen[ck] && !before[ck] && u.sent[ck].IsZero() {
 				u.sent[ck] = readAt
 				if deliverAt.After(readAt) {
@@ -1408,7 +1413,21 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 		// or of a unit this instance does not sample, is left exactly as it is
 		// (maintenance.go).
 		changed := false
-		for _, unit := range append(append([]string{}, units...), resolveOnly...) {
+		// Units sampled failed go first, so an owed recovery page of an
+		// earlier unit never uses up a channel before a new failure is tried
+		// (alerts-and-dashboard.md, "Paging invariant"). Otherwise the order
+		// is the configuration's.
+		order := append([]string{}, units...)
+		slices.SortStableFunc(order, func(a, b string) int {
+			switch fa, fb := samples[a].failed, samples[b].failed; {
+			case fa && !fb:
+				return -1
+			case fb && !fa:
+				return 1
+			}
+			return 0
+		})
+		for _, unit := range append(order, resolveOnly...) {
 			sample := samples[unit]
 			resolves := slices.Contains(resolveOnly, unit)
 			// A resolve-only unit's soft error names the unit and what could
@@ -1702,6 +1721,15 @@ func handledRun(u *unitState, unit, invocation string) bool {
 	return invocation != unnamedRun && !u.sent[handledKey(unit, invocation)].IsZero()
 }
 
+// suppressedRun is whether a failure of run of unit is not paged: it is
+// handled and its episode owes no recovery page. While that page is owed the
+// run was never reported, so a failure naming it pages (pageRun gives it an
+// episode of its own) rather than be taken for a stale redelivery (ADR 0019,
+// "Alerting": a duplicate is better than a missed failure).
+func suppressedRun(u *unitState, unit, run string) bool {
+	return handledRun(u, unit, run) && !owedRecovery(u, unit, run)
+}
+
 // handleRuns marks the opener of the episode keyed key and its latest
 // later run handled; the runs in between are not recorded (failedRunKey),
 // so they are not remembered (ADR 0019, "Alerting"). The caller must know
@@ -1935,14 +1963,17 @@ func resolveKey(u *unitState, unit, invocation, journalctl string, secrets []str
 			return report.UnitFailedRecoveredAlert(hostName(), unit, invocation, reason, observed, notified)
 		})
 	}
-	// A failed save anywhere under this lock leaves the close pending.
-	// In particular, an in-memory stamp after a failed delivery save
-	// cannot authorize a close (ADR 0019, "Alerting").
+	// A failed save of this resolution, its marker or its own page's
+	// delivery, leaves the close pending: an in-memory stamp after a failed
+	// delivery save cannot authorize a close. A save that failed earlier
+	// under the lock, for another step, does not (ADR 0019, "Alerting").
+	var pageSave persistError
+	unsaved := saveErr != nil || errors.As(pageErr, &pageSave)
 	owed = owesPage(u, key)
 	if owed && pageErr == nil {
 		pageErr = fmt.Errorf("reporter: no channel took the recovery page for %s", unit)
 	}
-	if u.unsaved || owed {
+	if unsaved || owed {
 		return errors.Join(saveErr, pageErr, u.record())
 	}
 	counts := reminderCounts(u, key)

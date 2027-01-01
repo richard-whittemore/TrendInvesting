@@ -879,9 +879,9 @@ cannot save never stops its page: the page says the unit-failure record could
 not be saved, and the hook then fails. Neither does the record's lock. The
 Pushover title of a page or reminder started after a failed save of the record
 in the same firing starts "Reporter state not saved." (with the unit's
-instruction kept). This is decided once, before its first channel, so if a
-save fails while it is going out, the copies its later channels get are not
-marked.
+instruction kept). This is checked before each channel, for failure and
+recovery pages alike, so if a save fails while a page is going out, the copies
+its later channels get are marked too. Reminders keep their own rule below.
 
 The reporter saves a unit's recovery before closing its incident, every
 time it tries the close: a recovery it marked earlier counts only once a
@@ -1828,11 +1828,11 @@ cannot cancel it when the unit recovers:
 
 - A page sent unrecorded. Its instruction ends with "acknowledge it by hand"
   or adds a troubleshooting reference after those words.
-- A page whose own save to the record failed. It carries no mark of its own,
-  not even on the channels it reaches after the failure; only the pages and
-  reminders started after that failed save in the same firing do (if none
-  follows, nothing on the phone is marked, though the hook or the check still
-  fails with `reporter: write state`). Their Pushover title starts "Reporter state not saved." (the instruction carries
+- A page whose own save to the record failed. Its copies on the channels it
+  reaches after the failure are marked, as are the pages and reminders started
+  after that failed save in the same firing (if the failed save was the last
+  one, no copy is marked, though the hook or the check still fails with
+  `reporter: write state`). Their Pushover title starts "Reporter state not saved." (the instruction carries
   no extra ending) and their full notice ends "acknowledge it by hand." Such a
   later page may itself still be recorded, and is then cancelled as usual.
 

@@ -390,12 +390,17 @@ func TestPagingUndeliveredWindowIncidentCanResolve(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.alerts) != 0 {
-		t.Fatal("stale hook escalated incident resolved inside window")
+	// The recovery page is still owed, so the run was never reported and a
+	// late hook for it pages rather than be taken for a stale redelivery: a
+	// page is never withheld, and a repeated page is accepted where a missed
+	// one is not (alerts-and-dashboard.md, "Maintenance windows": "a repeated
+	// page, never one silently dropped").
+	if len(p.alerts) != 1 || !strings.HasSuffix(p.alerts[0].Title, "failed and recovered") {
+		t.Fatalf("late hook for a run whose recovery page is owed: pages %v", p.alerts)
 	}
 	eligible := start.Add(4 * time.Hour)
 	soft, hard = unitStep(path, []string{unit}, nil, healthy, eligible, systemd.journalctl(), nil, []sender{p}, nil, eligible, nil, sessionNear(eligible), time.Hour, nil, nil, nil, policy)
-	if soft != nil || hard != nil || len(p.alerts) != 1 || !strings.HasSuffix(p.alerts[0].Title, "failed and recovered") {
+	if soft != nil || hard != nil || len(p.alerts) != 1 {
 		t.Fatalf("later eligible firing: soft %v, hard %v, pages %v", soft, hard, p.alerts)
 	}
 }
