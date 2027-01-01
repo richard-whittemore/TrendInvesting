@@ -574,14 +574,14 @@ func firstDifference(want, got any, path string) string {
 	return path + ": recorded " + show(want) + ", candidate " + show(got)
 }
 
-// show renders a JSON value briefly: masked whole first (Mask), so an
-// account ID the cut would split is never printed in part, then cut on a
-// character boundary.
+// show masks the entire JSON value before cutting on a character boundary
+// so a split account cannot show a false ending (docs/manual/shadow-replay.md,
+// "What it never prints").
 func show(v any) string {
 	// v was decoded from JSON, so it encodes.
 	raw, _ := json.Marshal(v)
 	const most = 160
-	s := Mask(string(raw))
+	s := MaskService(string(raw))
 	if len(s) <= most {
 		return s
 	}
