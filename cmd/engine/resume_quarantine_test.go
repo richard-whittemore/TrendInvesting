@@ -312,7 +312,8 @@ func TestAMomentumResumeRefusesASetAsideEntryNotShownWithinIt(t *testing.T) {
 		s := &setAside{dir: t.TempDir(), stopped: s.stopped, full: s.full, groups: s.groups, strategy: s.strategy}
 		s.crashed(t, s.groups/2, filepath.Join(s.dir, "run-1.log"))
 		writeEntry(t, filepath.Join(s.dir, "quarantine"), "x")
-		refusedResume(t, s.resume(t, modeDryRun), []string{"not a plain folder, so no IRA resume goes on"}, nil)
+		refusedResume(t, s.resume(t, modeDryRun), []string{"not a plain folder, so no IRA resume goes on", "Stop for a person", "move nothing"},
+			[]string{"before that fresh run", "and resume."})
 	})
 }
 

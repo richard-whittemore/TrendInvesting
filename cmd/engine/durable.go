@@ -435,9 +435,9 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 		}
 		var layout *restart.QuarantineLayoutError
 		if errors.As(err, &layout) {
-			return fmt.Errorf("engine: %s is a %s, not a plain folder, so no IRA resume goes on: %s", layout.Path, layout.Kind, setAsideUnprovenWayOn(resumePath))
+			return fmt.Errorf("engine: %s is a %s, not a plain folder, so no IRA resume goes on: %s", layout.Path, layout.Kind, quarantineUnreadableWayOn(resumePath))
 		}
-		return fmt.Errorf("engine: %w; no IRA resume goes on: %s", err, setAsideUnprovenWayOn(resumePath))
+		return fmt.Errorf("engine: %w; no IRA resume goes on: %s", err, quarantineUnreadableWayOn(resumePath))
 	}
 	var continues, repeats, unproven []string
 	for _, blocker := range blockers {
@@ -506,6 +506,13 @@ func refuseSetAsideContinuation(logPath, resumePath string, resumed journal.Reco
 // log is set aside", note of 2026-12-26).
 func setAsideUnprovenWayOn(resumePath string) string {
 	return fmt.Sprintf(`Stop for a person and keep every log unchanged. If an entry may be a run that continued or followed %s (a fresh run approved from it, or a resume of it), or you cannot tell, never resume %s: start a fresh run from a reconciled baseline (docs/runbooks/durable-log.md, "An unrecoverable log", step 3). Move every entry in quarantine, unchanged, to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") before that fresh run, or its own crash resume is refused too. Only once a person has established, from its records, that no run after %s released an order or recorded a decision, move every entry to an evidence folder outside the state directory (docs/manual/restart.md, "A log set aside in quarantine") and resume.`, resumePath, resumePath, resumePath)
+}
+
+// quarantineUnreadableWayOn is the way on from an IRA resume refused because
+// the quarantine folder is not a plain folder that can be listed: nothing is
+// moved (docs/manual/restart.md, "A log set aside in quarantine", step 1).
+func quarantineUnreadableWayOn(resumePath string) string {
+	return fmt.Sprintf(`Stop for a person and keep every log unchanged; move nothing until the quarantine folder is a plain folder that can be listed (docs/manual/restart.md, "A log set aside in quarantine", step 1). Never resume %s before then.`, resumePath)
 }
 
 // beforeSetAsideOpen runs between classifySetAside's Lstat of a quarantine
