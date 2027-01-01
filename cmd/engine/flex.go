@@ -216,7 +216,7 @@ func (l *flexLedger) say(said *string, text string) {
 		return
 	}
 	*said = text
-	_, _ = fmt.Fprintln(l.out, text)
+	_ = servicePrintf(l.out, "%s\n", text)
 }
 
 func (l *flexLedger) envelope(id, eventType string, version uint32, at time.Time, payload any) event.Envelope {
@@ -283,9 +283,9 @@ func (l *flexLedger) deliver(ctx context.Context, engine *replay.Engine, input e
 			return next + 1, fmt.Errorf("engine: Flex input %s was recorded at sequence %d with incomplete decisions, so the run stops: %w", in.ID, next, err)
 		}
 		l.delivered[in.ID] = loggedInput{input: committed.Input, log: l.logName}
-		_, _ = fmt.Fprintf(l.out, "engine: recorded Flex input %s at sequence %d\n", in.ID, next)
+		_ = servicePrintf(l.out, "engine: recorded Flex input %s at sequence %d\n", in.ID, next)
 		if err != nil {
-			_, _ = fmt.Fprintf(l.out, "engine: the run refused Flex input %s: %v\n", in.ID, err)
+			_ = servicePrintf(l.out, "engine: the run refused Flex input %s: %v\n", in.ID, err)
 		}
 		next++
 	}

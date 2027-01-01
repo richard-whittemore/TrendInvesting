@@ -2493,8 +2493,13 @@ every other input does ([re-delivery](redelivery.md)). So:
 have the same ID in two runs. When the drain chooses a stream entry whose
 ID names a settled input in `.run-ended`, it checks the envelope against
 every such input before striking it off unsent. Both sides must identify
-the same supported market-data kind. A new configuration or rules version
-is fine if the repeated sessions' data is identical. Only the five
+the same supported market-data kind. The adapter checks the queued
+envelope's payload in the order it would send it. If the hash is missing,
+invalid or wrong, the adapter stops with "outbox ... fails its payload
+hash, kept unsent", even if both copies give the same hash.
+
+A new configuration or rules version is fine if the repeated sessions'
+data is identical. Only the five
 [run and send fields](redelivery.md#what-it-does) may differ.
 
 A corrected close, a change to the session's `instrument_ids` or a change
