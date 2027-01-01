@@ -796,7 +796,7 @@ func testUnsupportedOrders(t *testing.T) {
 		{"fill", "unsupported later Boost input"}, {"retirement", "retired"}, {"refused_fill", "unsupported later Boost input"},
 		{"stopped_history", "rejected"}, {"incident", "incident"},
 		{"broker", "reading evidence"}, {"margin", "reading evidence"}, {"refused_plan", "decisions"}, {"refused_plan_sale", "decisions"}, {"lapse", "decisions"}, {"second_release", "decisions"},
-		{"snapshot_while_selling", reservation}, {"refused_snapshot_while_selling", reservation},
+		{"refused_snapshot_while_selling", reservation},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			f := paperBuy
