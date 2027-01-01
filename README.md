@@ -972,14 +972,14 @@ plan are explicitly satisfied. The engine and adapter refuse live trading.
 In this build the engine's service output, the
 [shadow replay](docs/manual/shadow-replay.md#what-it-never-prints)'s report
 and errors, and the operator tool's
-[inbox receipts and errors](docs/manual/operator.md#checking-the-switch)
-replace JSON `account_id` values with `<account>`. Elsewhere they show only
-the last two characters of an IBKR account number, as in `<account …01>`:
-every number written as a whole word, and, inside a longer word such as a
-file name, only a `DU` or `DF` account run or a `U` followed by seven or more
-digits. Only upper-case letters are read, so a lower-case hash such as a
-sha256 digest prints whole. Other
-account shapes inside a longer word stay visible. The inbox files, private
+[inbox receipts, flag diagnostics and errors](docs/manual/operator.md#checking-the-switch)
+replace JSON `account_id` values with `<account>`. Elsewhere they keep the
+last two characters of a recognised account number, as in `<account …01>`.
+Upper-case account shapes match both whole words and IDs inside longer
+words. Lower- and mixed-case matches require a word starting with `du` or
+`df` followed by a digit, or `u` followed by at least seven digits. Check
+file names before sharing output. Inbox timestamps and lower-case SHA-256
+hashes print whole. The inbox files, private
 refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.

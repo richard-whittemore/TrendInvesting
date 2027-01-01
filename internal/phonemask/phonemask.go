@@ -63,15 +63,52 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
-// ReplaceInWords applies the phone's in-word rule to service text after
-// whole tokens and escape tails have been masked. The caller chooses how
-// to display each number (docs/manual/operator.md, "Checking the switch").
+// A service word starts after punctuation or a parsed escape. Fold case
+// only at a numeric account prefix (docs/manual/operator.md, "Checking the switch").
+var (
+	serviceWord  = regexp.MustCompile(`\\?[A-Za-z0-9]{5,}`)
+	foldedPrefix = regexp.MustCompile(`^(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`)
+	// Delivery keys, order IDs, build hashes and SHA-256 digests can start
+	// with df and digits. The inbox timestamp contains T and six digits.
+	serviceLiteral = regexp.MustCompile(`^(?:[0-9a-f]{16,}|\d{8}T\d{6}Z)$`)
+)
+
+// ReplaceInWords masks service account shapes on the original bytes, after
+// whole tokens and escape tails have been masked (docs/manual/operator.md,
+// "Checking the switch"). The phone's in-word rule stays separate (ADR 0028).
 func ReplaceInWords(text string, repl func(string) string) string {
-	return inWordAccount.ReplaceAllStringFunc(text, func(id string) string {
-		if !accountid.Is(id) {
-			return id
+	return serviceWord.ReplaceAllStringFunc(text, func(token string) string {
+		word := token
+		if token[0] == '\\' {
+			word = token[max(1, parsedEscapeEnd(token)):]
 		}
-		return repl(id)
+		if len(word) < 5 || !strings.ContainsAny(word, "0123456789") || serviceLiteral.MatchString(word) {
+			return token
+		}
+		var ends []int
+		record := func(start, end int) {
+			if ends == nil {
+				ends = make([]int, len(word))
+			}
+			ends[start] = max(ends[start], end)
+		}
+		// A complete upper-case ID followed only by lower-case prose
+		// already has an ending. Otherwise a mixed paper ID can end in
+		// letters too, and repl must see them in their original case.
+		if id := foldedPrefix.FindString(word); id != "" &&
+			!accountid.Is(strings.TrimRight(id, "abcdefghijklmnopqrstuvwxyz")) && accountid.Is(asciiUpper(id)) {
+			record(0, len(id))
+		}
+		// Every offset can bound an upper-case ID. Merge overlaps before
+		// rendering so a shorter match cannot supply a false ending.
+		if strings.ContainsAny(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			edge := make([]bool, len(word)+1)
+			for i := range edge {
+				edge[i] = true
+			}
+			accountid.Bounded(word, edge, record)
+		}
+		return token[:len(token)-len(word)] + replaceSpans(word, ends, repl)
 	})
 }
 
@@ -424,21 +461,29 @@ func escapedAccountTail(token string) int {
 // accountSpans on this same, unchanged text: an index from any other text
 // masks the wrong bytes.
 func redactSpans(text string, ends []int) string {
+	return replaceSpans(text, ends, func(string) string { return report.Redacted })
+}
+
+// replaceSpans passes each union of strictly overlapping matches to repl.
+// Touching matches retain their own endings (docs/manual/operator.md,
+// "Checking the switch").
+func replaceSpans(text string, ends []int, repl func(string) string) string {
 	if ends == nil {
 		return text
 	}
 	var masked strings.Builder
-	end := 0
-	for start, stop := range ends {
-		if stop == 0 {
+	copied := 0
+	for start, end := range ends {
+		if end == 0 || start < copied {
 			continue
 		}
-		if start >= end {
-			masked.WriteString(text[end:start])
-			masked.WriteString(report.Redacted)
+		for i := start + 1; i < end; i++ {
+			end = max(end, ends[i])
 		}
-		end = max(end, stop)
+		masked.WriteString(text[copied:start])
+		masked.WriteString(repl(text[start:end]))
+		copied = end
 	}
-	masked.WriteString(text[end:])
+	masked.WriteString(text[copied:])
 	return masked.String()
 }

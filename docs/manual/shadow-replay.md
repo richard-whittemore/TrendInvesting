@@ -907,21 +907,24 @@ before any install.
 
 ## What it never prints
 
-Production logs name the broker accounts. The replay masks every IBKR
-account ID in everything it prints and in its error messages (`DU`, `DF` or
-`U` followed by the ID's digits, or any of the other shapes the alerts and
-the adapter mask, by the one shared pattern in `internal/accountid`, keeping
-the last two characters: `<account …67>`), including one written right after
-an escape such as `\n` in a reason a handler quoted, and every `account_id` value in a record it quotes
-(`docs/live-trading/lessons-2026-10.md`, L12). Inside a longer word, such as
-a copied log's file name, it masks only the two shapes the
-[operator tool](operator.md#checking-the-switch) does, a `DU` or `DF`
-account run and a `U` followed by seven or more digits, in upper case only:
-`boost/runDU0000001.log` prints as
-`boost/run<account …01>.log`. Any other account shape inside a longer word
-stays visible, so check file names before sharing a report. The copied
-logs themselves still hold the IDs: keep them out of the repository, issues
-and iCloud.
+The replay uses the [operator tool's mask](operator.md#checking-the-switch)
+in the report and in errors (`docs/live-trading/lessons-2026-10.md`, L12).
+It replaces a quoted JSON `account_id` value with `<account>`. Elsewhere
+it keeps the last two characters of a recognised number.
+
+The upper-case account shapes in `internal/accountid` match both whole words
+and IDs inside longer words. For example, `boost/runDU0000001.log` prints
+as `boost/run<account …01>.log`. Lower- and mixed-case matches must start
+a word with `du` or `df` immediately followed by a digit, or `u` followed by
+at least seven digits. An escape ends before the next word, so `\ndu0000001`
+prints as `\n<account …01>`. The inbox timestamp and lower-case hex words
+of 16 or more characters, including SHA-256 digests, stay whole.
+
+The replay compares the original values and masks each complete display
+value before shortening it to 160 bytes at a character boundary. Check
+names before sharing a report, since a lower-case ID inside a file name
+such as `rundu0000001.log` can still show in full. The copied logs keep
+the full IDs. Keep them out of the repository, issues and iCloud.
 
 ## What it does not check
 

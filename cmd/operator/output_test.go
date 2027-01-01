@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,9 +22,9 @@ func TestOperatorCommand(t *testing.T) {
 	main()
 }
 
-// operatorRefusal runs the operator with args and returns its stderr, failing
-// the test unless it exits 1 with nothing on stdout.
-func operatorRefusal(t *testing.T, args ...string) string {
+// operatorFailure captures both streams from a refused command
+// (docs/manual/operator.md, "Checking the switch").
+func operatorFailure(t *testing.T, args ...string) (standardOut, standardErr string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestOperatorCommand$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), "TEST_OPERATOR_MAIN=1")
@@ -31,10 +32,53 @@ func operatorRefusal(t *testing.T, args ...string) string {
 	cmd.Stderr = &stderr
 	stdout, err := cmd.Output()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(stdout) != 0 {
-		t.Errorf("want a refusal on stderr only, got %v, stdout %q, stderr %q", err, stdout, stderr.String())
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("want exit 1, got %v, stdout %q, stderr %q", err, stdout, stderr.String())
 	}
-	return stderr.String()
+	return string(stdout), stderr.String()
+}
+
+func operatorRefusal(t *testing.T, args ...string) string {
+	t.Helper()
+	stdout, stderr := operatorFailure(t, args...)
+	if stdout != "" {
+		t.Errorf("want a refusal on stderr only, got stdout %q", stdout)
+	}
+	return stderr
+}
+
+// Flag errors quote user input in the usage and again on stderr
+// (docs/manual/operator.md, "Checking the switch").
+func TestOperatorMasksFlagDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ command, arg, want string }{
+		{"acknowledge", "-runDU0000001.log", "-run<account …01>.log"},
+		{"kill-switch", "-runAB00001", "-run<account …01>"},
+		{"rebalance-cleared", "-du0000001", "-<account …01>"},
+		{"approve", "-first-run=DU0000001", "<account …01>"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			stdout, stderr := operatorFailure(t, tc.command, tc.arg)
+			if !strings.Contains(stdout, "Usage of operator "+tc.command+":") {
+				t.Errorf("missing usage on stdout: %q", stdout)
+			}
+			for stream, got := range map[string]string{"stdout": stdout, "stderr": stderr} {
+				if strings.Contains(got, "00001") || !strings.Contains(got, tc.want) {
+					line, _, _ := strings.Cut(got, "\n")
+					t.Errorf("%s: got %q, want masked diagnostic containing %q", stream, line, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestOperatorPreservesHelpAndWriteError(t *testing.T) {
+	r, w := io.Pipe()
+	_ = r.Close()
+	defer func() { _ = w.Close() }()
+	err := run([]string{"approve", "-h"}, w)
+	if !errors.Is(err, flag.ErrHelp) || !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("want help and write error, got %v", err)
+	}
 }
 
 // The tool's refusals are masked like its receipts: an error can quote the
