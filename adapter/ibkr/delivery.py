@@ -333,6 +333,10 @@ def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=No
     exactly, stated once and one folder name, or the adapter stops
     (ADR 0015, fail closed). waiting_text is the pending file's text, so a
     tag stated twice is seen.
+
+    A pending input that states source must state it once, spelled exactly
+    that way, or the adapter stops (ADR 0015, fail closed;
+    docs/manual/market-data.md, "What happens to the file").
     """
     # Only an adapter entry can be untagged. Go matches field names
     # case-insensitively, but a stream line must use the exact spelling
