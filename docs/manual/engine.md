@@ -1356,9 +1356,32 @@ the recorder stops before committing the approval or its acceptance. An
 incident's ID and order scope belong to the earlier run, and a reference
 across runs must name the earlier group (ADR 0030 §§2, 4). The previous log's name and
 final hash alone cannot identify the group that supplied each fact.
-Only the configuration remains. Other inputs that reach this builder
-also stop before commit. For example, after a successful opening, a failed
-build at input 3 leaves the log unchanged through `account-state:2`.
+Only the configuration remains.
+
+Only a successful dry calendar opening lets the Momentum test writer
+record later states. The run must stay in dry-run mode with no evidence
+of an accepted approval, including after resume. A bar, a quiet session
+close or a price mark gets one state linked to the last state built.
+A quiet close is a non-decision session with no pending or missed
+decision and no emissions. Even a decision session that emits nothing
+during warm-up stops the builder.
+
+A second bar for the same instrument and session keeps its original
+error. So does a new mark whose `as_of` is equal to or earlier than
+the last committed mark for that instrument. Neither replaces the
+price. The group contains just the input and its state, with no refusal
+mark. The next state links to it. Asking again for that input after
+resume returns the same refusal without another group (ADR 0030 §§1–4).
+
+In all these later states, `start` and `report` are null, the replacement
+lists are empty and Momentum has no rebalance, outcome or buy budget.
+The builder checks the run identity and payload keys again. It requires
+an empty order history, including ended orders, and no rebalance,
+snapshot, universe, close history, retraction, unavailable mark or sell
+fill. The gate must still match a fresh Normal gate. Even a switch set
+to off, a book or a pending sell on another instrument stops the build.
+Any other input reaching the builder stops before commit. For example,
+a second calendar at input 3 leaves the log at `account-state:2`.
 
 The startup tests below use a synthetic writer for inherited sales,
 carried rebalances and accepted Momentum openings. The clean stop after

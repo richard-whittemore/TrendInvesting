@@ -1,0 +1,403 @@
+package targetweight
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
+)
+
+type momentumLaterRun struct {
+	*Handler
+	writer *stateWriter
+	rec    *journal.Recorder
+	log    durableLog
+	result StateResult
+}
+
+// Replay uses the configuration's recorded decision boundary (ADR 0027 §6).
+func startMomentumLater(t *testing.T, resume []byte, approved bool) *momentumLaterRun {
+	t.Helper()
+	cfg := momentumOpeningConfig()
+	cfg.Mode = event.TradingModeDryRun
+	h, _, config := newMomentumOpening(t, cfg, false)
+	var recovered journal.Recovery
+	if resume != nil {
+		var err error
+		recovered, err = journal.RecoverLog(bytes.NewReader(resume))
+		if err != nil || recovered.Torn != nil {
+			t.Fatalf("recover: %v, torn %v", err, recovered.Torn)
+		}
+		config = recovered.Entries[0].Envelope
+		h, err = New(config.StrategyVersion, cfg, Options{DecideFrom: config.EventTime})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &momentumLaterRun{Handler: h}
+	build := MomentumState(h)
+	r.writer = WithAccountState(h, func(s StateResult) (event.AccountStatePayload, error) {
+		r.result = s
+		return build(s)
+	})
+	if approved {
+		r.writer.AwaitApproval()
+	}
+	log, err := journal.CreateLog(&r.log, journal.NewLogHeader(h.hash, h.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.rec = journal.NewAccountStateRecorder(r.writer, log, journal.DefaultMaxRecords)
+	if resume != nil {
+		if err := journal.Resume(t.Context(), r.rec, r.rec, recovered); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(resume, r.log.Bytes()) || !h.decideFrom.Equal(config.EventTime) {
+			t.Fatal("resume changed prefix or decision boundary")
+		}
+		return r
+	}
+	if _, err := r.rec.Apply(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	in, disposition := openingCalendar(t, h), "dry"
+	if approved {
+		in, disposition = momentumApprovalInput(t, h, openingIRAApproval()), "accepted"
+	}
+	out, err := r.rec.Apply(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkMomentumStart(t, h, in, out, disposition)
+	return r
+}
+
+func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in event.Envelope, reason string) {
+	t.Helper()
+	switch kind {
+	case "bar", "second_bar":
+		view := func(name string) event.PriceView {
+			return event.PriceView{View: name, Open: 100, High: 101, Low: 99, Close: 100, Volume: 1e6}
+		}
+		bar := event.CompletedBarAdjustedPayload{CompletedBarPayload: event.CompletedBarPayload{InstrumentID: "SPY", PeriodEnd: refusalAt,
+			SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
+			Adjusted: view(event.ViewAdjusted), AdjustedBase: "2024-12-31"}
+		id := "bar"
+		if kind == "second_bar" {
+			id = "bar:second"
+			bar.Raw.Close = 101
+			reason = "targetweight: a second bar for SPY before its session closed"
+		}
+		in = reportOf(t, h, id, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
+	case "session":
+		in = reportOf(t, h, kind, event.SessionClosedEventType, event.SessionClosedSchemaVersion,
+			event.SessionClosedPayload{PeriodEnd: refusalAt, InstrumentIDs: []string{"SPY"}})
+	case "mark", "stale_mark", "earlier_mark", "successor":
+		first := refusalAt.Add(time.Minute)
+		p := event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, Source: event.AdapterIBKR, AsOf: first}
+		if kind == "successor" {
+			p.AsOf = first.Add(time.Hour)
+		}
+		if kind == "stale_mark" || kind == "earlier_mark" {
+			p.Price = 101
+			if kind == "earlier_mark" {
+				p.AsOf = first.Add(-time.Second)
+			}
+			reason = fmt.Sprintf("targetweight: mark for SPY as of %s does not follow the last, %s", p.AsOf, first)
+		}
+		in = reportOf(t, h, kind, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, p)
+	default:
+		t.Fatalf("unknown input %s", kind)
+	}
+	in.Sequence = seq
+	return in, reason
+}
+
+func TestMomentumLaterState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kinds []string
+	}{
+		{"quiet/bar", []string{"bar"}},
+		{"quiet/session", []string{"bar", "session"}},
+		{"quiet/mark", []string{"bar", "session", "mark"}},
+		{"unmarked/second_bar", []string{"bar", "second_bar"}},
+		{"unmarked/stale_mark", []string{"mark", "stale_mark"}},
+		{"unmarked/earlier_mark", []string{"mark", "earlier_mark"}},
+	} {
+		for _, path := range []string{"replay", "resume_then_next"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				live := startMomentumLater(t, nil, false)
+				for i, kind := range tc.kinds {
+					live.applyLater(t, kind, uint64(i+3))
+				}
+				resumed := startMomentumLater(t, live.log.Bytes(), false)
+				if path == "resume_then_next" {
+					seq := uint64(len(tc.kinds) + 3)
+					live.applyLater(t, "successor", seq)
+					resumed.applyLater(t, "successor", seq)
+					if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
+						t.Fatal("resume changed continuation")
+					}
+				}
+			})
+		}
+	}
+	t.Run("boundary", momentumLaterBoundary)
+	for _, fault := range []string{"same_id", "unbuilt_mark"} {
+		t.Run("boundary/"+fault, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			first, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+			stale, _ := momentumLaterInput(t, r.Handler, "stale_mark", 4)
+			if fault == "same_id" {
+				r.applyLater(t, "mark", 3)
+				stale.ID = first.ID
+			} else if _, err := r.Apply(t.Context(), first); err != nil {
+				t.Fatal(err)
+			}
+			out, err := r.writer.Apply(t.Context(), stale)
+			if len(out) != 0 || !errors.Is(err, errUnsupportedOpening) {
+				t.Fatalf("expected construction failure, got %d decisions, %v", len(out), err)
+			}
+		})
+	}
+	t.Run("remembered_link", func(t *testing.T) {
+		r := startMomentumLater(t, nil, false)
+		r.applyLater(t, "bar", 3)
+		in, _ := momentumLaterInput(t, r.Handler, "mark", 5)
+		out, err := r.writer.Apply(t.Context(), in)
+		if err != nil || len(out) != 1 {
+			t.Fatalf("later mark: %v, %v", out, err)
+		}
+		p, err := event.DecodeAccountState(out[0].Payload, out[0].SchemaVersion)
+		if err != nil || p.PreviousStateID == nil || *p.PreviousStateID != "account-state:3" {
+			t.Fatalf("lost last built predecessor: %+v, %v", p, err)
+		}
+	})
+}
+
+// Check the entire replacement set and the handler's original refusal (ADR 0030 §§1–3).
+func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
+	t.Helper()
+	in, reason := momentumLaterInput(t, r.Handler, kind, seq)
+	m := r.momentum
+	bars, bases, marks, markAt := maps.Clone(m.bars), maps.Clone(m.bases), maps.Clone(m.marks), maps.Clone(m.markAt)
+	before := r.rec.Entries()
+	prior := before[len(before)-1].Envelope
+	out, err := r.rec.Apply(t.Context(), in)
+	if (err != nil) != (reason != "") || err != nil && (err.Error() != reason || !errors.Is(err, r.result.Err)) {
+		t.Fatalf("%s: want original reason %q, got %v", kind, reason, err)
+	}
+	if reason != "" && (!reflect.DeepEqual(bars, m.bars) || !maps.Equal(bases, m.bases) ||
+		!reflect.DeepEqual(marks, m.marks) || !maps.Equal(markAt, m.markAt)) {
+		t.Fatal("refusal changed prices or their provenance")
+	}
+	group, ok := r.rec.Committed(in.ID)
+	if !ok || r.rec.Failed() || group.Refusal != reason || !reflect.DeepEqual(group.Input, in) ||
+		len(r.result.Decisions) != 0 || len(out) != 1 || len(group.Decisions) != 1 ||
+		!bytes.Equal(group.Decisions[0].Payload, out[0].Payload) || len(r.rec.Entries()) != len(before)+2 {
+		t.Fatalf("%s: want just input and state", kind)
+	}
+	state := group.Decisions[0]
+	if state.Type != event.AccountStateEventType || state.ID != fmt.Sprintf("account-state:%d", seq) {
+		t.Fatal("missing final state")
+	}
+	got, err := event.DecodeAccountState(state.Payload, state.SchemaVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := event.AccountStatePayload{AccountID: r.cfg.AccountID, StrategyID: "momentum", InputID: in.ID, InputType: in.Type, InputSequence: seq,
+		PreviousStateID: &prior.ID,
+		Strategy:        event.StateStrategy{Momentum: &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}},
+		Orders:          []event.StateOrder{}, WorkingSells: []event.StateWorkingSell{}, Fills: []event.StateFill{},
+		Standing: []event.StateStanding{}, Sales: []event.StateSale{}, Releases: []event.StateRelease{},
+		CashAccount: []event.StateCashAccount{}, Book: []event.StateBook{}, PendingCash: []event.StatePendingCash{}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s: state %+v, want %+v", kind, got, want)
+	}
+}
+
+// A dry calendar is the only opening that can support empty replacements.
+// Isolate the builder's memory from the handler's approval flags (ADR 0030 §§1–2).
+func momentumLaterBoundary(t *testing.T) {
+	for _, kind := range []string{"non_dry", "accepted_opening", "approved_flag", "approval_evidence", "no_opening"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run(kind+"/"+path, func(t *testing.T) {
+				approved := kind == "accepted_opening"
+				r := startMomentumLater(t, nil, approved)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), approved)
+				}
+				switch kind {
+				case "non_dry":
+					r.cfg.Mode = event.TradingModePaper
+				case "accepted_opening":
+					r.approved, r.awaiting, r.momentum.accepted = false, false, acceptedApproval{}
+				case "approved_flag":
+					r.approved = true
+				case "approval_evidence":
+					r.momentum.accepted = acceptedApproval{id: "approval", schemaVersion: 1, payloadHash: "accepted"}
+				case "no_opening":
+					r.writer.build = MomentumState(r.Handler)
+				}
+				in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+				r.refuse(t, in, "dry calendar")
+			})
+		}
+	}
+	for _, kind := range []string{"orders_nil", "orders_zero", "orders_working", "orders_ended",
+		"rebalance", "carried", "pending", "snapshot", "universe", "histories", "retracted", "unavailable", "sell_fills",
+		"gate_book", "gate_reservation", "switch", "incident", "broker"} {
+		t.Run("history_"+kind, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			m := r.momentum
+			o := event.OrderReleasedPayload{AccountID: r.cfg.AccountID, ClientOrderID: "tw-other", InstrumentID: "IEF",
+				Side: event.OrderSideSell, Quantity: 10000, QuantityScale: m.exec.QuantityScale(), LimitPrice: 100}
+			var err error
+			switch kind {
+			case "orders_nil":
+				m.orders = nil
+			case "orders_zero":
+				m.orders = &event.OrderReports{}
+			case "orders_working", "orders_ended":
+				m.orders.Release(o)
+				if kind == "orders_ended" {
+					_, err = m.orders.Lifecycle(event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+						Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice, OccurredAt: refusalAt,
+						Synthetic: true, Status: event.OrderLifecycleStatusCanceled})
+				}
+			case "rebalance":
+				m.rebalance = &rebalance{}
+			case "carried":
+				m.carried = &event.RebalanceInProgress{}
+			case "pending":
+				m.pending = &pendingDecision{}
+			case "snapshot":
+				m.snapshot = &event.AccountCashSnapshotPayload{}
+			case "universe":
+				m.universe = &event.UniverseSnapshotPayload{}
+			case "histories":
+				m.histories["IEF"] = event.CloseHistoryPayload{}
+			case "retracted":
+				m.retracted["2025-01-01"] = true
+			case "unavailable":
+				m.unavailable["IEF"] = event.MarkUnavailablePayload{}
+			case "sell_fills":
+				m.sellFills = []event.TargetWeightFillPayload{{}}
+			case "gate_book":
+				err = r.gate.SetBook(reconcile.Book{AnchorID: "snapshot", AsOf: refusalAt, QuantityScale: o.QuantityScale})
+			case "gate_reservation":
+				err = r.gate.RestoreReleased(o, nil, time.Time{}, "")
+				if _, book := r.gate.BookSnapshot(); book || r.gate.PendingSells("IEF") != o.Quantity || r.gate.State() != event.EngineStateNormal {
+					t.Fatal("expected a reservation alone")
+				}
+			case "switch":
+				err = r.gate.SetKillSwitch("off", event.KillSwitchPayload{AccountID: r.cfg.AccountID, AsOf: refusalAt, Operator: "owner", Detail: "off"})
+			case "incident":
+				err = r.gate.RestoreIncident(*openingIncident(true))
+			case "broker":
+				_, err = r.gate.ObserveBroker("reading", event.BrokerSnapshotPayload{AccountID: r.cfg.AccountID, AsOf: refusalAt,
+					NetLiquidation: 10000, ExcessLiquidity: 100, QuantityScale: o.QuantityScale,
+					Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}, Unreadable: []string{}})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+			r.refuse(t, in, "history")
+		})
+	}
+	for _, kind := range []string{"foreign_config", "other_build", "nested", "decisions", "missing_mark_version", "changed_bar", "bad_mark", "bad_bar", "failed_session",
+		"warmup_decision", "different_session", "different_base", "calendar", "switch_input"} {
+		t.Run(kind, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+			want := "cannot state this input"
+			switch kind {
+			case "foreign_config":
+				in.ConfigurationHash = event.HashPayload([]byte("other"))
+				want = "does not match"
+			case "other_build":
+				in.StrategyVersion = "momentum/" + MomentumRulesVersion + "+other"
+				want = "does not match"
+			case "nested":
+				in.Payload = bytes.Replace(in.Payload, []byte("{"), []byte(`{"nested":{"a":1,"a":2},`), 1)
+				in.PayloadHash = event.HashPayload(in.Payload)
+				want = "more than once"
+			case "decisions":
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					s.Decisions = []event.Envelope{{Type: event.InputRefusedEventType}}
+					return build(s)
+				}
+				want = "decisions"
+			case "missing_mark_version":
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					delete(r.momentum.markAt, "SPY")
+					return build(s)
+				}
+			case "changed_bar":
+				in, _ = momentumLaterInput(t, r.Handler, "bar", 3)
+				build := r.writer.build
+				r.writer.build = func(s StateResult) (event.AccountStatePayload, error) {
+					delete(r.momentum.bars, "SPY")
+					return build(s)
+				}
+			case "bad_mark":
+				in.SchemaVersion = 999
+			case "bad_bar":
+				in, _ = momentumLaterInput(t, r.Handler, "bar", 3)
+				in.SchemaVersion = 999
+			case "failed_session":
+				in, _ = momentumLaterInput(t, r.Handler, "session", 3)
+			case "warmup_decision":
+				r.momentum.calendar = []string{"2025-01-02", "2025-02-03"}
+				r.decideFrom = refusalAt.Add(time.Hour)
+				r.applyLater(t, "bar", 3)
+				in, _ = momentumLaterInput(t, r.Handler, "session", 4)
+			case "different_session", "different_base":
+				r.applyLater(t, "bar", 3)
+				bar := r.momentum.bars["SPY"]
+				if kind == "different_base" {
+					bar.AdjustedBase = "2024-12-30"
+				} else {
+					bar.PeriodEnd = bar.PeriodEnd.Add(24 * time.Hour)
+				}
+				in = reportOf(t, r.Handler, "bar:second", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
+				in.Sequence = 4
+			case "calendar":
+				in = openingCalendar(t, r.Handler)
+				in.ID, in.Sequence = "later", 3
+			case "switch_input":
+				in = reportOf(t, r.Handler, "switch", event.KillSwitchEventType, event.KillSwitchSchemaVersion,
+					event.KillSwitchPayload{AccountID: r.cfg.AccountID, Operator: "owner", Detail: "off", AsOf: refusalAt})
+				in.Sequence = 3
+			}
+			r.refuse(t, in, want)
+			if kind == "warmup_decision" && (r.result.Err != nil || len(r.result.Decisions) != 0 || !r.momentum.lastEnd.Equal(refusalAt)) {
+				t.Fatal("expected a silent decision close")
+			}
+		})
+	}
+}
+
+func (r *momentumLaterRun) refuse(t *testing.T, in event.Envelope, want string) {
+	t.Helper()
+	before := bytes.Clone(r.log.Bytes())
+	out, err := r.rec.Apply(t.Context(), in)
+	if len(out) != 0 || err == nil || !strings.Contains(err.Error(), want) || !r.rec.Failed() || !bytes.Equal(before, r.log.Bytes()) {
+		t.Fatalf("want construction failure %q with no commit, got %d decisions, %v", want, len(out), err)
+	}
+	if _, ok := r.rec.Committed(in.ID); ok || want == "cannot state this input" && !errors.Is(err, errUnsupportedOpening) {
+		t.Fatalf("unexpected commit or refusal: %v", err)
+	}
+}
