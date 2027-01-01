@@ -113,10 +113,19 @@ Position
   engagement. The broker snapshot ID and read time appear together.
 - The original report stays in its input. A repeat names the original
   input and a refusal names the refusal decision. Possible venue naming
-  is separate from affected orders. The Boost test writer records a
-  refused paper order status only before the first release. An ordinary
-  refused retirement in dry-run, paper or live mode names no orders,
-  even after a release (ADR 0030 §§2–3).
+  is separate from affected orders. For a refused Boost paper status,
+  `possible_venue_order_ids` lists the earlier client order IDs the
+  report may name. An unreadable or unknown ID sets `all_earlier_releases`
+  even when that list is empty. Each named order keeps the input ID in
+  `possible_naming_input_ids`. A refused retirement or clearance names none.
+- For a paper Boost buy, the first applied status supplies `venue_id` and
+  `first_acknowledgement`, including on submission. The first terminal
+  report supplies the venue end. Both times use the report's `occurred_at`
+  in UTC. A later report can be `applied` with no order replacement.
+  An applied owner clearance supplies both `owner_clearance_id` and the
+  end's `cause_id`. Its status is `cleared` and its `ended_at` is the
+  clearance's `as_of` in UTC. It preserves possible naming and any sell
+  reservation (ADR 0030 §§2–3).
 - An ordinary paper release or a dry buy starts with delivery `committed`.
   The next stated input sets `released` and `releasing_input_id` once.
   A dry buy's synthetic end is recorded separately in the release group.
