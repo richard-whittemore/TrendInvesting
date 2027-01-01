@@ -193,9 +193,11 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		}
 		// A processing failure stops resume even when the group matches,
 		// and the first one is authoritative, so an outer error that
-		// hides, replaces, reorders, repeats or alters one stops it before
-		// the group is written (ADR 0030 §3).
-		if !slices.Equal(r.stagedFailures, failures) || !unchangedFailures(r.stagedFailures, r.stagedFacts) {
+		// hides, replaces, reorders, repeats or alters one, or whose cause
+		// now reads differently, stops it before the group is written
+		// (ADR 0030 §3).
+		if !slices.Equal(r.stagedFailures, failures) || !unchangedFailures(r.stagedFailures, r.stagedFacts) ||
+			!slices.Equal(r.stagedTexts, failureTexts(failures, &walk)) {
 			r.unstage()
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error does not carry the processing failures the recorder saw"}
 			return r.failed

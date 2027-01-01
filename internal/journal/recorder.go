@@ -131,12 +131,15 @@ type Recorder struct {
 	// when it was inspected (ADR 0027 §6, docs/manual/engine.md, "Apply
 	// error inspection").
 	// stagedFailures are the processing failures the inner error carried,
-	// in order, and stagedFacts copies of their fields when validated: a
-	// failure changed after that stops resume (ADR 0030 §3).
+	// in order, stagedFacts copies of their fields and stagedTexts their
+	// and their causes' messages as the inner walk formatted them: a
+	// failure changed after that, even by a cause changed in place, stops
+	// resume (ADR 0030 §3).
 	staged         []Entry
 	stagedRefusal  string
 	stagedFailures []*event.ProcessingFailedError
 	stagedFacts    []event.ProcessingFailedError
+	stagedTexts    []failureText
 	// failed is set once the Recorder cannot keep its records in step with
 	// its handler, and refuses every later input.
 	failed error
@@ -541,6 +544,7 @@ func (r *Recorder) stage(input event.Envelope, group []Entry, applyErr error, wa
 	}
 	r.staged = group
 	r.stagedRefusal, r.stagedFailures, r.stagedFacts = "", failures, failureFacts(failures)
+	r.stagedTexts = failureTexts(failures, walk)
 	if applyErr != nil {
 		r.stagedRefusal = walk.text
 	}
@@ -571,7 +575,7 @@ func (r *Recorder) commitStaged() error {
 
 // unstage drops the staged group and everything validated with it.
 func (r *Recorder) unstage() {
-	r.staged, r.stagedRefusal, r.stagedFailures, r.stagedFacts = nil, "", nil, nil
+	r.staged, r.stagedRefusal, r.stagedFailures, r.stagedFacts, r.stagedTexts = nil, "", nil, nil, nil
 }
 
 // failureFacts copies each failure's fields as they were validated.
@@ -582,6 +586,26 @@ func failureFacts(failures []*event.ProcessingFailedError) []event.ProcessingFai
 		facts = append(facts, *f)
 	}
 	return facts
+}
+
+// failureText is a failure's message and its cause's, as one walk
+// formatted them; ok is false when the walk did not format both once
+// consistently.
+type failureText struct {
+	failure, cause string
+	ok             bool
+}
+
+// failureTexts reads each failure's texts from walk, so no method of the
+// handler's error is called (ADR 0027 §6, ADR 0030 §3).
+func failureTexts(failures []*event.ProcessingFailedError, walk *errorWalk) []failureText {
+	texts := make([]failureText, 0, len(failures))
+	for _, f := range failures {
+		failure, failureOK := walk.formattedText(f)
+		cause, causeOK := walk.formattedText(f.Err)
+		texts = append(texts, failureText{failure, cause, failureOK && causeOK})
+	}
+	return texts
 }
 
 // record holds the group for the end-of-run journal and appends it to the

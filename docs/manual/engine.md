@@ -1772,9 +1772,10 @@ through a custom `As` method that matches a journal error but supplies
 none, or when the inner handler reported a durability failure or
 divergence. It also stops when the outer error does not carry exactly the
 processing failures the inner error did, in the same order and with the
-same fields (input, type, refused or counted, and cause) they had when
-inspected, so it neither hides, replaces, reorders, repeats, changes nor
-adds one. It stops when the outer handler refuses an input the inner
+same fields (input, type, refused or counted, and cause) and the same
+text for each failure and its cause as when they were inspected, so it
+neither hides, replaces, reorders, repeats, changes nor adds one, even
+through a cause whose message changes in place. It stops when the outer handler refuses an input the inner
 Apply accepted. It stops when the outer error's text is not the refusal
 as inspected, either alone or after a wrapper's `: ` prefix, or when it
 holds fmt's `(PANIC=` diagnostic, as happens when a wrapper such as the
@@ -1790,7 +1791,12 @@ An Apply made while the group is being written or flushed is refused,
 releases nothing and stops resume, but the group it interrupts is already
 being appended. If that flush succeeds, the group is durable and indexed
 as committed, and the restart that follows reads it. If the flush fails,
-the group is neither.
+the group is not indexed and its durability is unknown: the bytes
+appended before the flush may survive, so recovering that log may still
+find the complete group (ADR 0027 §4). That recovers the copied bytes
+only: the new log is still an abandoned resume attempt, not the run a
+restart resumes (ADR 0027, amendment of 2026-10-17 on abandoned resume
+attempts).
 
 None of these failures releases decisions. Apart from that write or
 flush case, the group stays out of the durable log unless a decision also

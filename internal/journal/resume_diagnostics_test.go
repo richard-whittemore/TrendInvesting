@@ -846,7 +846,10 @@ func resumeRefusesAnApplyDuringTheWrite(t *testing.T, failSync bool) {
 		t.Error("the input applied during the write is indexed as committed")
 	}
 	// The original group was already being appended: a flush that succeeds
-	// leaves it durable and committed, and a failed flush leaves it neither.
+	// leaves it durable and committed. A failed flush leaves it uncommitted;
+	// that it is also absent from recovery is a property of this simulated
+	// disk, which drops unflushed bytes. A real disk may keep them (ADR 0027
+	// §4).
 	_, committed := r.Committed(testEnvelope(1).ID)
 	durable := len(recoverLog(t, d.durable).Entries)
 	if committed == failSync || (durable == len(recovery.Entries)) == failSync {
@@ -1023,6 +1026,30 @@ func TestResumeRefusesAProcessingFailureChangedAfterStaging(t *testing.T) {
 			})
 		})
 	}
+}
+
+// mutableCause is a processing-failure cause whose message can change in
+// place, keeping its identity.
+type mutableCause struct{ message string }
+
+func (e *mutableCause) Error() string { return e.message }
+
+// A wrapper can cache the failure's text and then change the cause in
+// place: the outer text still states the refusal and the cause keeps its
+// identity, but the failure no longer reads as it did when the group was
+// staged, so resume stops before the group is written (ADR 0030 §3).
+func TestResumeRefusesAProcessingFailureWhoseCauseChangedInPlace(t *testing.T) {
+	cause := &mutableCause{message: "synthetic failure"}
+	failed := &event.ProcessingFailedError{InputID: testEnvelope(1).ID, InputType: testEnvelope(1).Type, Err: cause}
+	inner, recovery := matchingLog(t, failed)
+	resumeStopsWritingNothing(t, inner, recovery, func(r *journal.Recorder) replay.Handler {
+		return replay.HandlerFunc(func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+			out, err := r.Apply(ctx, in)
+			wrapped := fmt.Errorf("wrapped: %w", err)
+			cause.message = "a different failure"
+			return out, wrapped
+		})
+	})
 }
 
 // firstMatch keeps the wrapped error's text and tree but makes its own As
