@@ -463,7 +463,7 @@ account's sale back to 98%.
    | After `tw-` in a client order ID | 24 |
    | After `:delivery:` in an `incomplete-read` key with an instance and a real UTC start time (an impossible time such as month 13 or second 60 leaves the value masked) | 16 |
    | After `build ` in a full commit ID | 40 |
-   | After `-dirty-` in a dirty build stamp after `build ` or `build "`, where the stamp before `-dirty-` is a 7–40 digit hex commit, a `vMAJOR.MINOR.PATCH` release tag, or such a tag followed by `-<count>-g<commit>` (as in `build "v0.1.375-5-g58863d011-dirty-<fingerprint>"`); with a tag in any other form the fingerprint is masked | 12 |
+   | After `-dirty-` in a dirty build stamp after `build ` or `build "`, where the stamp before `-dirty-` is a 7–40 digit hex commit, a `vMAJOR.MINOR.PATCH` release tag, or such a tag followed by `-<count>-g<commit>` (as in `build "v0.1.375-5-g58863d011-dirty-<fingerprint>"`), each number as `git describe` prints it (no leading zero, a count of at least 1, at most nine digits); with a tag in any other form the fingerprint is masked if it is account-shaped (`df` followed by a digit) | 12 |
 
    The inbox file and durable log keep the full ID.
    The engine reads the file only before its next input from the adapter.

@@ -927,8 +927,10 @@ in recognised contexts. These include `sha256:` digests and the 12 hex
 digits after `-dirty-` in the heading's dirty build stamp, when the stamp
 before `-dirty-` is a hex commit, a `vMAJOR.MINOR.PATCH` release tag, or
 such a tag followed by `-<count>-g<commit>` (as in
-`build v0.1.375-5-g58863d011-dirty-<fingerprint>`). With a tag in any other
-form the fingerprint is masked if it starts with `df`. An `incomplete-read`
+`build v0.1.375-5-g58863d011-dirty-<fingerprint>`), each number as
+`git describe` prints it: no leading zero, a count of at least 1, and at
+most nine digits. With a tag in any other form the fingerprint is masked
+if it is account-shaped: `df` followed by a digit. An `incomplete-read`
 delivery key keeps its value only when its start time is a real UTC time.
 Ambiguous backslashes can cause masking even in these formats. A long
 `df` account still gets masked even if it has the same length as a hash.

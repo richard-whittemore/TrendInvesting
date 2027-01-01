@@ -64,6 +64,10 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
+// tagNumber is one canonical, bounded part of a vMAJOR.MINOR.PATCH tag
+// (docs/manual/server.md, "Tagging a release").
+const tagNumber = `(?:0|[1-9]\d{0,8})`
+
 const foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
 
 // A service word starts after punctuation. Read a run of backslashes both
@@ -80,10 +84,13 @@ var (
 	// a vMAJOR.MINOR.PATCH release tag, or such a tag, a commit count and g
 	// and the commit; docs/manual/server.md, "Tagging a release"), then
 	// "-dirty-", after "build " and an optional opening quote, as the replay
-	// report and the engine's build errors print it. A tag in any other form
-	// is not exempt, so its fingerprint is masked if it looks like an
-	// account (fail closed).
-	dirtyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build "?(?:[0-9a-f]{7,40}|v\d+\.\d+\.\d+(?:-\d+-g[0-9a-f]{7,40})?)-dirty-$`)
+	// report and the engine's build errors print it. Each tag number is one
+	// git describe can print: no leading zero, a commit count of at least 1,
+	// and at most nine digits, so the whole stamp fits well inside the
+	// 128-byte window and "^" can never match where the window was cut. A
+	// tag in any other form is not exempt, so its fingerprint is masked if
+	// it looks like an account (fail closed).
+	dirtyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build "?(?:[0-9a-f]{7,40}|v` + tagNumber + `\.` + tagNumber + `\.` + tagNumber + `(?:-[1-9]\d{0,8}-g[0-9a-f]{7,40})?)-dirty-$`)
 	// deliveryKey captures the key's time, which must also parse as a real
 	// UTC time (deliveryKeyTime).
 	deliveryKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z):delivery:$`)

@@ -36,6 +36,16 @@ func TestServiceLiteral(t *testing.T) {
 		{"build v0.1.375-5-g58863d011-dirty-x-dirty-", hex(12), false},
 		{`build 'abc1234-dirty-`, hex(12), false},
 		{`build ""abc1234-dirty-`, hex(12), false},
+		// Each tag part is a canonical number git describe can print, and
+		// bounded, so a long tag cannot push the window's cut onto "build".
+		{"xrebuild v" + strings.Repeat("1", 110) + ".0.0-dirty-", hex(12), false},
+		{"build v0.01.375-dirty-", hex(12), false},
+		{"build v00.1.375-dirty-", hex(12), false},
+		{"build v0.1.0375-dirty-", hex(12), false},
+		{"build v0.1.375-0-g58863d011-dirty-", hex(12), false},
+		{"build v0.1.375-05-g58863d011-dirty-", hex(12), false},
+		{"build v0.0.0-dirty-", hex(12), true},
+		{"build v999999999.999999999.999999999-999999999-g58863d011-dirty-", hex(12), true},
 		{"incomplete-read:boost:2026-03-07T15:00:00Z:delivery:", hex(16), true},
 		{"key=incomplete-read:trad-ira:2026-03-07T15:00:00.123456Z:delivery:", hex(16), true},
 		// The key's time must be a real UTC time, not only its digit shape.
@@ -76,6 +86,7 @@ func TestServiceLiteral(t *testing.T) {
 func TestReplaceInWords(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"", ""},
+		{"xrebuild v" + strings.Repeat("1", 110) + ".0.0-dirty-df0000000000", "xrebuild v" + strings.Repeat("1", 110) + ".0.0-dirty-[df0000000000]"},
 		{"DUPLICATE DURATION xDFABCy xDU12y xU000001y", "DUPLICATE DURATION xDFABCy xDU12y x[U000001]y"},
 		{"aAB12345bX123456789c", "a[AB12345]b[X123456789]c"},
 		{"dU12345a678", "[dU12345a678]"},
