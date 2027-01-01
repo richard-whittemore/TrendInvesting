@@ -441,44 +441,143 @@ func (m manualInstance) checkFailedLookups(t *testing.T) {
 }
 
 // flagValue is the value of flag in one operator call, which must name it
-// exactly once with a value.
+// exactly once, as its own argument followed by a value. The other spellings
+// Go's flag parser accepts count as naming it.
 func flagValue(t *testing.T, call []string, flag string) string {
 	t.Helper()
-	i := slices.Index(call, flag)
-	if i < 0 || i+1 >= len(call) || slices.Index(call[i+1:], flag) >= 0 {
+	value, ok := soleFlagValue(call, flag)
+	if !ok {
 		t.Fatalf("operator call %q does not name %s exactly once with a value", call, flag)
 	}
-	return call[i+1]
+	return value
+}
+
+func soleFlagValue(call []string, flag string) (string, bool) {
+	named := func(arg string) bool {
+		if strings.HasPrefix(arg, "--") {
+			arg = arg[1:]
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		return name == flag
+	}
+	i := slices.IndexFunc(call, named)
+	if i < 0 || call[i] != flag || i+1 >= len(call) || slices.IndexFunc(call[i+1:], named) >= 0 {
+		return "", false
+	}
+	return call[i+1], true
 }
 
 // manualProse returns the submatches of the one instruction in text that
 // reads as sentence, word for word but for line breaks and spacing. Each {}
 // in sentence captures a code span's text; {i} captures an instance name.
+// Text in a fenced code block is not an instruction.
 // No match, or more than one, fails: the rehearsal runs only what the
 // manual says, never a guess at it.
 func manualProse(t *testing.T, text, sentence string) []string {
 	t.Helper()
-	words := strings.Fields(sentence)
-	for i, w := range words {
-		w = regexp.QuoteMeta(w)
-		w = strings.ReplaceAll(w, `\{i\}`, "([^/`\\s]+)")
-		words[i] = strings.ReplaceAll(w, `\{\}`, "([^`]+)")
-	}
-	matches := regexp.MustCompile(strings.Join(words, `\s+`)).FindAllStringSubmatch(text, -1)
+	matches := proseMatches(text, sentence)
 	if len(matches) != 1 {
 		t.Fatalf("want exactly one instruction reading %q, the manual has %d", sentence, len(matches))
 	}
 	return matches[0]
 }
 
+func proseMatches(text, sentence string) [][]string {
+	words := strings.Fields(sentence)
+	for i, w := range words {
+		w = regexp.QuoteMeta(w)
+		w = strings.ReplaceAll(w, `\{i\}`, "([^/`\\s]+)")
+		words[i] = strings.ReplaceAll(w, `\{\}`, "([^`]+)")
+	}
+	var prose strings.Builder
+	fenced := false
+	for _, line := range strings.SplitAfter(text, "\n") {
+		switch {
+		case isFence(line):
+			fenced = !fenced
+			// No sentence reads across a code block.
+			prose.WriteString("\x00\n")
+		case !fenced:
+			prose.WriteString(line)
+		}
+	}
+	return regexp.MustCompile(strings.Join(words, `\s+`)).FindAllStringSubmatch(prose.String(), -1)
+}
+
+func isFence(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " "), "```")
+}
+
+// shownToReader is markdown without its HTML comments. A comment marker in a
+// code block or code span is text the reader sees. An unclosed comment hides
+// everything after it.
+func shownToReader(markdown string) string {
+	var shown strings.Builder
+	fenced, commented := false, false
+	for _, line := range strings.SplitAfter(markdown, "\n") {
+		if !commented && (fenced || isFence(line)) {
+			if isFence(line) {
+				fenced = !fenced
+			}
+			shown.WriteString(line)
+			continue
+		}
+		var kept strings.Builder
+		for rest := line; rest != ""; {
+			if commented {
+				_, after, closed := strings.Cut(rest, "-->")
+				if !closed {
+					if strings.HasSuffix(rest, "\n") {
+						kept.WriteString("\n")
+					}
+					break
+				}
+				rest, commented = after, false
+				continue
+			}
+			switch {
+			case strings.HasPrefix(rest, "<!--"):
+				// The opening dashes may also close it: <!-->.
+				rest, commented = rest[2:], true
+			case rest[0] == '`':
+				ticks := rest[:len(rest)-len(strings.TrimLeft(rest, "`"))]
+				n := len(ticks)
+				if end := strings.Index(rest[n:], ticks); end >= 0 {
+					n += end + len(ticks)
+				}
+				kept.WriteString(rest[:n])
+				rest = rest[n:]
+			default:
+				kept.WriteByte(rest[0])
+				rest = rest[1:]
+			}
+		}
+		if isFence(kept.String()) {
+			fenced = !fenced
+		}
+		shown.WriteString(kept.String())
+	}
+	return shown.String()
+}
+
 // manualSection is the chapter's one section under heading, up to the
-// next heading of the same or a higher level. Lines inside code blocks are
+// next heading of the same or a higher level, without HTML comments. Lines inside code blocks are
 // never headings. A missing or repeated heading fails.
 func manualSection(t *testing.T, chapter, heading string) string {
 	t.Helper()
-	lines := strings.SplitAfter(string(readFile(t, "../../docs/manual/"+chapter+".md")), "\n")
+	section, found := sectionsIn(string(readFile(t, "../../docs/manual/"+chapter+".md")), heading)
+	if found != 1 {
+		t.Fatalf("%s.md has %d sections %q, want exactly one", chapter, found, heading)
+	}
+	return section
+}
+
+// sectionsIn returns markdown's last section under heading and how many
+// sections carry that heading.
+func sectionsIn(markdown, heading string) (section string, found int) {
+	lines := strings.SplitAfter(shownToReader(markdown), "\n")
 	level := strings.Index(heading, " ")
-	start, end, found, fenced := 0, len(lines), 0, false
+	start, end, fenced := 0, len(lines), false
 	for i, line := range lines {
 		if strings.HasPrefix(line, "```") {
 			fenced = !fenced
@@ -490,14 +589,11 @@ func manualSection(t *testing.T, chapter, heading string) string {
 		if strings.TrimSuffix(line, "\n") == heading {
 			found++
 			start, end = i+1, len(lines)
-		} else if found > 0 && end == len(lines) && i > start && hashes <= level {
+		} else if found > 0 && end == len(lines) && hashes <= level {
 			end = i
 		}
 	}
-	if found != 1 {
-		t.Fatalf("%s.md has %d sections %q, want exactly one", chapter, found, heading)
-	}
-	return strings.Join(lines[start:end], "")
+	return strings.Join(lines[start:end], ""), found
 }
 
 // manualCommand is the one code block in the chapter's section under
@@ -506,7 +602,15 @@ func manualSection(t *testing.T, chapter, heading string) string {
 // between two.
 func manualCommand(t *testing.T, chapter, heading, start string) string {
 	t.Helper()
-	blocks := strings.Split(manualSection(t, chapter, heading), "```")
+	found := commandsIn(manualSection(t, chapter, heading), start)
+	if len(found) != 1 {
+		t.Fatalf("%s.md %q has %d commands starting with %q, want exactly one", chapter, heading, len(found), start)
+	}
+	return found[0]
+}
+
+func commandsIn(section, start string) []string {
+	blocks := strings.Split(section, "```")
 	var found []string
 	for i := 1; i < len(blocks)-1; i += 2 {
 		_, body, _ := strings.Cut(blocks[i], "\n")
@@ -514,10 +618,7 @@ func manualCommand(t *testing.T, chapter, heading, start string) string {
 			found = append(found, body)
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("%s.md %q has %d commands starting with %q, want exactly one", chapter, heading, len(found), start)
-	}
-	return found[0]
+	return found
 }
 
 func manualStateDir(t *testing.T, instance string) string {
