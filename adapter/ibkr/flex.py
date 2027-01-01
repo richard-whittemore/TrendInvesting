@@ -431,6 +431,11 @@ DIVIDEND_PAYLOAD_FIELDS = ("kind", "posting", "symbol", "effective_at", "cash_am
 # restatement's number (1, 2, ...) appended, holding the value IBKR now states and a note naming both; the latest
 # counts (internal/report, ParseCostLedger).
 RESTATED = ":restated:"
+# No new cost record may hold this anywhere in its transaction ID: the engine splits a cost record's ID at the
+# first RESTATED after ID_PREFIX (internal/event FlexCostID), so an ID such as "restated:7", or a correction of
+# "restated" or "T:restated", is one it refuses. Wider than that split on purpose, so no cost record the reader
+# writes can be refused (ADR 0019, note of 2027-01-01). Recorded lines are still read by _own_transaction_id.
+COST_ID_REFUSED = "restated"
 RESTATED_NOTE = "restated: was "
 OPTIONAL_PAYLOAD_FIELDS = ("equity_before_basis",)
 
@@ -1427,7 +1432,8 @@ def costs_path(ledger_path):
 def _own_transaction_id(value):
     """Whether value is a transaction ID a cash, costs or dividends record can state: text, not empty, and not
     holding RESTATED, at which the engine splits a restatement's record ID (internal/event FlexCostID), so it
-    refuses a ledger holding one."""
+    refuses a ledger holding one. Recorded lines and the cash ledger are read by this test alone; a new cost is
+    held to the wider COST_ID_REFUSED rule before it is written (_checked_cost)."""
     return isinstance(value, str) and bool(value) and RESTATED not in value
 
 
@@ -1522,10 +1528,19 @@ def _pending_postings(postings, ledger, approved_at, kinds, skipped):
                   and stated["effective_at"] == _stamp(posting.as_of) and stated["posting"] == posting.kind
                   and stated["symbol"] == posting.symbol):
                 continue
+        elif posting.kind == DIVIDEND and not posting.symbol.strip():
+            # A dividend always names its security, so a new one with no symbol is pending whatever its day or
+            # amount, and refused in its step (_dividend_record); checked before the pre-approval and zero skips
+            # (ADR 0019, note of 2027-01-01).
+            pass
         elif posting.as_of.astimezone(NEW_YORK).date() < first_day:
             if posting.kind in COST_KINDS:
                 skipped.append(posting.transaction_id)
             continue
+        elif posting.kind in COST_KINDS and COST_ID_REFUSED in posting.transaction_id:
+            # Pending whatever its amount, so _checked_cost refuses it before the zero skip (ADR 0019, note of
+            # 2027-01-01).
+            pass
         elif posting.amount == 0:
             continue
         elif posting.kind == WITHHOLDING_TAX and not posting.symbol.strip() and _exactly_written(posting.amount):
@@ -1538,7 +1553,9 @@ def new_costs(statement, costs, approved_at):
     """(records to write, IDs of costs before the first run's approval day not written, restatements): each
     commission, fee and broker interest posting of statement not yet in costs, in time order. A posting costs
     already holds is compared with what IBKR now states (the latest record of it), and where they differ its
-    restatement record (RESTATED) is among the restatements instead: the ledger's records are never changed."""
+    restatement record (RESTATED) is among the restatements instead: the ledger's records are never changed.
+    A pending cost, new or a restatement, whose transaction ID contains COST_ID_REFUSED is StatementRefused whatever
+    its amount, zero included, so it is set aside with coverage held back (ADR 0019, note of 2027-01-01)."""
     written, before, restatements = [], [], []
     for posting, recorded in _pending_postings(statement.postings, costs, approved_at, COST_KINDS, before):
         if recorded is None:
@@ -1554,6 +1571,12 @@ def _checked_cost(posting, restates=None):
     otherwise, so a cost the ledger cannot hold exactly (or a new cost of nothing) is set aside with its reason and
     never appended as a line both readers then refuse, or as a figure other than IBKR's."""
     record = _cost_record(posting, restates)
+    if COST_ID_REFUSED in posting.transaction_id:
+        raise StatementRefused("cost {} is stated as {} {}, which is not a cost this reader can write: its "
+                               "transaction ID contains {!r}, so the engine could read its record, first or a "
+                               "correction, as a restatement and refuse the whole costs ledger; nothing is written "
+                               "for it{}".format(posting.transaction_id, posting.amount, posting.currency,
+                                                 COST_ID_REFUSED, _recorded_said(record)))
     if not _exactly_written(posting.amount):
         raise AmountRefused("cost {} is stated as {} {}, which is not a cost this reader can write exactly "
                             "as a JSON number. Nothing is written for it{}".format(
@@ -2244,7 +2267,8 @@ def new_dividends(statement, dividends, approved_at):
     in dividends, in time order, one record per row; a row already recorded that IBKR now states differently is
     its restatement instead, never a change. A row dated before the New York day of the first run's approval is
     not written: it belongs to the account before the book was stated. A new dividend row with no symbol is
-    StatementRefused: a dividend always names its security, so the statement is not as required (the query lacks
+    StatementRefused whatever its amount or day, checked before the zero and pre-approval skips (ADR 0019, note of
+    2027-01-01): a dividend always names its security, so the statement is not as required (the query lacks
     Symbol, docs/manual/reconciliation.md, "What you set up once") and the dividends are set aside with coverage
     held back. A new exact withholding row with no symbol (tax withheld on broker interest names no
     security) is not written and its transaction ID is among unattributed: the reading goes on, and its cash stays
