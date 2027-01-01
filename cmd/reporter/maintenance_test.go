@@ -793,7 +793,7 @@ func TestCleaningTheReportersOwnUnitMarksItsHeldRunsHandled(t *testing.T) {
 	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), start, unit); err != nil {
 		t.Fatal(err)
 	}
-	if err := clearUnit(path, unit, "", nil, nil, start.Add(5*time.Minute)); err != nil {
+	if err := clearUnit(path, unit, "", nil, nil, start.Add(5*time.Minute), nil); err != nil {
 		t.Fatal(err)
 	}
 	rec := recordText(t, dir, "unit-failures.json")

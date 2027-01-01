@@ -132,12 +132,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). A
   refused snapshot commits no book and leaves the previous books in force.
-  In direct tests, the Boost book writer stops a reconciliation that
-  would change the cumulative basis or pending cash until slice 1b-6b.
-  A matched comparison without cash can complete just the daily pair,
-  unless a newer refused snapshot is the latest with its pair missing. No
-  applied reconciliation commits an account state in this composition; a
-  refused one still stops the run with its input and refusal mark.
+  The test writer checks a reconciliation's original cash figure, the
+  pair's currency and the result against the gate. A cash comparison
+  stops before commit because the writer cannot yet update cumulative
+  or pending cash. In direct tests a matched holdings comparison without
+  cash can complete just the daily pair, unless a newer refused snapshot
+  has a missing pair. No applied reconciliation commits an account state
+  yet. A handler refusal still stops the run with its input and refusal mark.
   Quiet session closes, bars, marks and Flex transfers leave the
   replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
@@ -151,12 +152,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   Interleaved runs keep separate logs even when both starts use
   `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
-  configured cash rule after a dry session calendar or a refused start.
-  The Momentum handler keeps the accepted approval's input ID, schema
-  version and SHA-256 hash of the payload bytes in memory. The builder
-  checks the approval and its acceptance but does not yet use that
-  identity to verify the starting book. An accepted approval still stops
-  the test recorder before commit for a person to review.
+  configured cash rule. A dry calendar or refused start leaves the books
+  empty. For an accepted approval, the builder checks the input ID, schema
+  version and SHA-256 hash of the payload bytes against the handler's
+  in-memory record. The writer also identifies which handler accepted it.
+  A missing record or mismatch stops the recorder before commit. On a
+  match, the owner's book starts the cumulative and daily comparisons at
+  approval time. The gate book stays empty.
   Like Boost's, a dry calendar or accepted approval must match the run's
   build, and only an accepted approval must come from the engine. The
   gate must hold no switch, reading, alarm or incident, and the handler
@@ -436,15 +438,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   If a line already settles an earlier run's pending status report or
   fill as its input, [startup stops for a person](docs/manual/redelivery.md#an-interrupted-report-settlement)
   before refreshing the book basis, resuming delivery or contacting IBKR.
+  `resolve --run-ended` refuses a repeat of that interrupted settlement
+  for any run, changing nothing. Keep the adapter stopped and
+  [reconcile by hand](docs/runbooks/reconciliation.md).
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
-  why the same checks can also stop `resolve --run-ended`. That command
+  the checks on past settlements. The command
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string or whose run record names
   an empty run, a run record (`PENDING_FILE.run`) that is not a regular
   file (a link, dangling or not, a FIFO or a folder), and a settlement too
-  deeply nested to write or read back; only a missing pending file
-  counts as an input already settled. The line it appends is the one it
+  deeply nested to write or read back. Only a missing pending file
+  counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
@@ -894,11 +899,11 @@ exactly one of nine shards. It also runs
 the Go and adapter suites on arm64. On both architectures, CI splits
 `cmd/engine` into [five shards balanced by measured test time](docs/development.md#sharded-go-tests)
 and gives each shard its own runner. When a shard's tests pass but take
-more than 12 minutes, the job log and a warning annotation on the GitHub
-Actions run page ask for a rebalance or a split of the slow test. The check
-stays green through 16 minutes (raised from 14 until the engine shards are
-rebalanced from CI times). Over 16 minutes the annotation is an error
-and the check fails. A shard whose tests fail gets the ordinary failure report.
+more than 12 minutes, the job log and a GitHub Actions annotation ask for
+a rebalance or a split of the slow test. Through 14 minutes, the annotation
+is a warning and the check stays green. Over 14 minutes, the annotation is
+an error and the check fails. A shard whose tests fail gets the ordinary
+failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is
 zero or no listed test has a timing.

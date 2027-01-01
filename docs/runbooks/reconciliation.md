@@ -1,5 +1,12 @@
 # Runbook: when reconciliation fails
 
+**If `resolve --run-ended` refuses a repeat of an interrupted report
+settlement, stop here.** The message says “line N of .run-ended already
+settles input …”. Do not edit any adapter file, run the command again or
+start the adapter. Call the supervisor or owner with the message for
+[manual reconciliation](../manual/redelivery.md#an-interrupted-report-settlement).
+There is no procedure yet to clear this stop.
+
 This is the procedure for when IBKR's figures and the engine's record of an
 account disagree: the morning reconciliation found a difference, or the
 alert says an account went **Degraded** or **Halted** and names a

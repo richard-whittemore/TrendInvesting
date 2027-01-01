@@ -679,7 +679,7 @@ class MainTest(unittest.TestCase):
     def assert_warned(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, before +
-                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 16m): "
+                         f"warning: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertIn("engine.go:1.1,2.2 1 1", self.profile.read_text())
         self.assertTrue((self.dir / f"engine-{shard}.json").exists())
@@ -687,7 +687,7 @@ class MainTest(unittest.TestCase):
     def assert_failed_budget(self, result, shard, minutes, before=""):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, before +
-                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 16m): "
+                         f"FAIL: shard {shard} took {minutes}m (warn above 12m, fail above 14m): "
                          "rebalance engine-times.json or split the slow test\n")
         self.assertFalse(self.profile.exists())
         self.assertFalse((self.dir / f"engine-{shard}.json").exists())
@@ -698,7 +698,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertTrue((self.dir / "engine-1.json").exists())
 
-    def test_shard_between_twelve_and_sixteen_minutes_warns_and_keeps_its_artifacts(self):
+    def test_shard_between_twelve_and_fourteen_minutes_warns_and_keeps_its_artifacts(self):
         self.assert_warned(self.timed_run(2, 754), 2, "12.6")
 
     def test_actions_annotates_a_slow_shard_as_a_warning(self):
@@ -741,12 +741,13 @@ class MainTest(unittest.TestCase):
     def test_shard_warning_rounds_an_overrun_up_so_it_never_reads_as_within_budget(self):
         self.assert_warned(self.timed_run(1, 720.1), 1, "12.1")
 
-    def test_shard_of_exactly_sixteen_minutes_only_warns(self):
-        self.assert_warned(self.timed_run(1, 960), 1, "16.0")
+    def test_shard_of_exactly_fourteen_minutes_only_warns(self):
+        self.assert_warned(self.timed_run(1, 840), 1, "14.0")
 
-    def test_shard_over_sixteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
-        self.assert_failed_budget(self.timed_run(2, 960.1), 2, "16.1")
-        self.assert_failed_budget(self.timed_run(2, 1000), 2, "16.7")
+    def test_shard_over_fourteen_minutes_fails_with_rebalance_message_and_no_artifacts(self):
+        for seconds, minutes in [(840.1, "14.1"), (900, "15.0"), (960, "16.0"), (960.1, "16.1"), (1000, "16.7")]:
+            with self.subTest(seconds=seconds):
+                self.assert_failed_budget(self.timed_run(2, seconds), 2, minutes)
 
     def test_shard_budget_holds_with_empty_or_missing_timings(self):
         empty = self.dir / "empty-times.json"
@@ -773,10 +774,12 @@ class MainTest(unittest.TestCase):
                      "--timeout", "-tags", "-covermode", "-p", "-exec", "-blockprofilerate"):
             with (self.subTest(flag=flag), mock.patch.object(run, "go", side_effect=self.fail),
                   mock.patch.object(signal, "signal")):
-                args = self.command(select=1, flags=[*FLAGS, flag])[2:]
+                args = self.command(select="all", flags=[*FLAGS, flag])[2:]
                 with self.assertRaises(run.ShardError) as error:
                     run.main(args)
                 self.assertIn(flag, str(error.exception))
+                if flag in ("-skip", "-tags"):
+                    self.assertIn("requires a value", str(error.exception))
 
     def test_flags_that_would_skip_the_shards_tests_fail_before_any_go_command(self):
         # Each would pass a shard without running its own tests, or name a bool
@@ -822,30 +825,43 @@ class MainTest(unittest.TestCase):
                     else:
                         self.assertFalse(self.log.exists())
 
-    def test_ci_refuses_enabled_short_and_overlay_before_listing(self):
-        # -short skips testing.Short() tests and -overlay can drop test files, neither
-        # changing what the shards agree on (docs/development.md, "Sharded Go tests").
+    def test_ci_refuses_short_overlays_and_build_tag_changes_before_listing(self):
+        # -short skips testing.Short() tests. With overlays or extra build tags, every shard
+        # can agree on a smaller test list (docs/development.md, "Sharded Go tests").
         for select in ("rest", 1):
             for flags, env, named in ((["-short"], {}, "short"), (["--test.short=true"], {}, "short"),
                                       (["-test.short=1"], {}, "short"), ([], {"GOFLAGS": "--short"}, "short"),
                                       ([], {"STANDIN_GOENV": "-test.short=T"}, "short"),
                                       (["-overlay", "o.json"], {}, "overlay"), (["--overlay=o.json"], {}, "overlay"),
                                       ([], {"GOFLAGS": "-overlay=o.json"}, "overlay"),
-                                      ([], {"STANDIN_GOENV": "--overlay=o.json"}, "overlay")):
+                                      ([], {"STANDIN_GOENV": "--overlay=o.json"}, "overlay"),
+                                      (["-tags", "x"], {}, "tags"), (["--tags=x"], {}, "tags"),
+                                      ([], {"GOFLAGS": "-tags=x"}, "tags"),
+                                      ([], {"STANDIN_GOENV": "--tags=x"}, "tags"),
+                                      (["-asan"], {}, "asan"), ([], {"GOFLAGS": "--asan=true"}, "asan"),
+                                      ([], {"STANDIN_GOENV": "-asan=1"}, "asan"),
+                                      (["-msan"], {}, "msan"), ([], {"GOFLAGS": "-msan=1"}, "msan"),
+                                      ([], {"STANDIN_GOENV": "--msan=true"}, "msan"),
+                                      (["-compiler", "gc"], {}, "compiler"), (["-compiler=gccgo"], {}, "compiler"),
+                                      ([], {"GOFLAGS": "--compiler=gccgo"}, "compiler"),
+                                      ([], {"STANDIN_GOENV": "-compiler=gc"}, "compiler")):
                 with self.subTest(select=select, flags=flags, env=env):
                     self.log.unlink(missing_ok=True)
                     result = self.run_main(select=select, flags=flags, **env)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(named, result.stderr)
+                    if named != "short":
+                        self.assertIn("could drop checked-in test files in CI", result.stderr)
                     if "STANDIN_GOENV" in env:
                         self.assertEqual([args[0] for args in self.invocations()], ["env"])
                     else:
                         self.assertFalse(self.log.exists())
 
-    def test_ci_accepts_short_when_explicitly_false(self):
+    def test_ci_accepts_race_with_short_and_sanitizers_explicitly_false(self):
         for select in ("rest", 1):
             with self.subTest(select=select):
-                result = self.run_main(select=select, flags=[*FLAGS, "-short=false", "--test.short=0"])
+                result = self.run_main(select=select, flags=[*FLAGS, "-short=false", "--test.short=0",
+                                                            "-asan=false", "--msan=0"])
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_unsafe_goflags_fail_before_any_go_command(self):
@@ -911,7 +927,7 @@ class MainTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_supported_goflags_pass(self):
-        result = self.run_main(select="all", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v")
+        result = self.run_main(select="all", GOFLAGS="-p=2 -count=2 -trimpath -skip=-v -compiler=gc")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_go_boolean_flags_and_explicit_values(self):
@@ -945,15 +961,16 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_listing_keeps_flag_values_that_look_like_output_flags(self):
-        result = self.run_main(select="all", flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v"])
+        result = self.run_main(select="all", flags=["-v", "-skip", "-json", "-json", "--test.skip", "-v",
+                                                    "-tags", "-json"])
         self.assertEqual(result.returncode, 0, result.stderr)
         listing, = [args for args in self.invocations() if "-list" in args]
-        self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v"])
+        self.assertEqual(listing[1:-4], ["-skip", "-json", "--test.skip", "-v", "-tags", "-json"])
 
     def test_a_selected_shard_runs_its_tests_even_with_a_cached_result(self):
         # -count=1 comes first, where no caller flag can take it as a value; a
         # caller's own count comes later and wins.
-        for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-tags", "count"],
+        for extra in ([], ["-count=3"], ["-count", "2"], ["-test.count=4"], ["-outputdir", "count"],
                       ["-bench", "-count=2"], ["-buildvcs", "-bench", "-count=2"], ["-bench", "--"],
                       ["--bench", "-c"], ["-test.bench", "--args"], ["--test.bench", "-args"]):
             with self.subTest(extra=extra):
@@ -1059,7 +1076,7 @@ class MainTest(unittest.TestCase):
                   '{"Action":"output","Test":"BenchmarkD","Output":"BenchmarkD-2  42  10 ns/op\\n"}\n'
                   '{"Action":"pass","Test":"TestB","Elapsed":2}\n')
         full = "=== RUN   TestB\nBenchmarkD-2  42  10 ns/op\n"
-        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-tags", "-json"], full),
+        for flags, want in ((["-json", "-bench=."], events), (["--test.v", "-outputdir", "-json"], full),
                             (["-v=false", "--test.v=T"], full), (["-bench", "."], full),
                             (["--test.bench=BenchmarkD"], full), (["-test.bench", "-v"], full),
                             (["-bench=.", "--test.bench=", "-v", "-test.v=0"], "")):

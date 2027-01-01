@@ -327,7 +327,7 @@ func TestAReopenedRunRemindsItsKeptIssueOfTheNewEpisode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := clearUnit(state, unit, "", senders, setAside, at(minutes)); err != nil {
+		if err := clearUnit(state, unit, "", senders, setAside, at(minutes), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
