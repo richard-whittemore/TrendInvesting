@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +62,7 @@ func (m manualInstance) checkSwitches(t *testing.T) {
 		}
 		// A switch dated an hour back sets the gate up, so the one under
 		// test never shares its ID.
-		earlier := strings.Replace(engage, "-detail", "-at "+time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)+" -detail", 1)
+		earlier := replaceOnce(t, engage, " -detail ", " -at "+time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)+" -detail ")
 		for _, action := range []struct {
 			name, before, script string
 			engaged, refused     bool
@@ -110,6 +112,14 @@ func (m manualInstance) checkSwitches(t *testing.T) {
 					t.Fatalf("switch for %q, want %q accepted: %v", r.AccountID, m.account, err)
 				}
 
+				// The running gate, not only the journal, must hold the
+				// switch: an engaged one refuses an otherwise eligible order
+				// (states-and-kill-switch.md, "The kill switch").
+				refused, released := m.decide(t, engine, comp, sequence+1)
+				if killed := slices.Contains(refused, event.RefusedKillSwitch); killed != action.engaged || !action.engaged && released == 0 {
+					t.Fatalf("after the switch the running gate refused %v and released %d orders, want kill-switch refusal %t", refused, released, action.engaged)
+				}
+
 				recovered, err := journal.RecoverLog(bytes.NewReader(buffer.Bytes()))
 				if err != nil {
 					t.Fatal(err)
@@ -123,14 +133,81 @@ func (m manualInstance) checkSwitches(t *testing.T) {
 	}
 }
 
+// decide feeds the running engine, from input sequence next, the adapter's
+// inputs for one decision that orders from cash: Boost's first session, or
+// the IRA's synthetic month. It returns the refusal reasons and the number
+// of orders released.
+func (m manualInstance) decide(t *testing.T, engine *replay.Engine, comp composition, next uint64) (refused []string, released int) {
+	t.Helper()
+	var inputs []fixtureInput
+	if comp.strategyID == "momentum" {
+		inputs = readMonth(t, momentumMonthPath)
+	} else {
+		at, price := boostSession(0), boostClose(0)
+		view := func(label string) event.PriceView {
+			return event.PriceView{View: label, Open: price, High: price, Low: price, Close: price, Volume: 1e6}
+		}
+		add := func(kind string, version uint32, id string, payload any) {
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs = append(inputs, fixtureInput{Type: kind, SchemaVersion: version, ID: id, EventTime: at, Payload: raw})
+		}
+		add(event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "bar:0", event.CompletedBarAdjustedPayload{
+			CompletedBarPayload: event.CompletedBarPayload{InstrumentID: "SPY", PeriodEnd: at, SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
+			Adjusted:            view(event.ViewAdjusted), AdjustedBase: "2024-01-02",
+		})
+		add(event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, "snapshot:0",
+			event.AccountPositionsSnapshotPayload{AccountID: fixtureAccount, AsOf: at, Currency: "USD", NetLiquidation: 4000})
+		add(event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, "mark:0",
+			event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: price, Source: event.AdapterIBKR})
+		add(event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:0",
+			event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}})
+	}
+	for _, in := range inputs {
+		raw := bytes.ReplaceAll(in.Payload, []byte(`"account_id":"`+fixtureAccount+`"`), []byte(`"account_id":"`+m.account+`"`))
+		out, err := engine.Apply(t.Context(), event.Envelope{
+			ID: in.ID, Type: in.Type, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: in.SchemaVersion,
+			EventTime: in.EventTime, RecordedAt: in.EventTime, Sequence: next, Source: feedSource(t, in.Type),
+			StrategyVersion: comp.strategyVersion, ConfigurationHash: comp.configurationHash, PayloadHash: event.HashPayload(raw), Payload: raw,
+		})
+		if err != nil {
+			t.Fatalf("decide %s: %v", in.ID, err)
+		}
+		next++
+		for _, d := range out {
+			switch d.Type {
+			case event.OrderReleasedEventType:
+				released++
+			case event.OrderRefusedEventType:
+				var p event.OrderRefusedPayload
+				if err := json.Unmarshal(d.Payload, &p); err != nil {
+					t.Fatal(err)
+				}
+				refused = append(refused, p.Reason)
+			}
+		}
+	}
+	return refused, released
+}
+
 // engageCommand is the chapter's engagement for this instance. Operator's
-// "The kill switch" gives the IRA as a change to the first line.
+// "The kill switch" gives only Boost's block and the IRA as a change to its
+// first line, so the IRA's first line is the one that instruction states.
 func (m manualInstance) engageCommand(t *testing.T, chapter string) string {
 	t.Helper()
-	if chapter == "operator" {
-		return strings.Replace(manualCommand(t, chapter, "instance=boost\n"), "instance=boost", "instance="+m.name, 1)
+	if chapter != "operator" {
+		return manualCommand(t, chapter, "instance="+m.name+"\n")
 	}
-	return manualCommand(t, chapter, "instance="+m.name+"\n")
+	boost := manualCommand(t, chapter, "instance=boost\n")
+	if m.name == "boost" {
+		return boost
+	}
+	section := manualSection(t, chapter, "## The kill switch")
+	line := manualProse(t, section, "For the Traditional IRA, change the first line to `{}`")
+	_, rest, _ := strings.Cut(boost, "\n")
+	return line[1] + "\n" + rest
 }
 
 // Each example has its own inbox and gate since two switch records in
@@ -235,15 +312,28 @@ func (m manualInstance) approvalCommands(t *testing.T) (lookup, first, fresh str
 	if m.name == "boost" {
 		return lookup, first, fresh
 	}
-	chapter := string(readFile(t, "../../docs/manual/operator.md"))
-	throughout := manualProse(t, chapter, "For the Traditional IRA replace `([^`]+)` with `([^`]+)` throughout")
+	throughout := manualProse(t, manualSection(t, "operator", "## An approval"),
+		"For the Traditional IRA replace `{}` with `{}` throughout:")
 	fresh = strings.ReplaceAll(fresh, throughout[1], throughout[2])
-	ira := manualProse(t, chapter, "For an IRA, add\\s+`([^`]+)`[^.]*?leave out\\s+`([^`]+)`[\\s\\S]*?use\\s+`([^`]+)`\\s+and put the same instance in\\s+`-out`\\s+\\(`engines/([^/`]+)/")
-	first = regexp.MustCompile(`\s`+regexp.QuoteMeta(ira[2])+` \S+`).ReplaceAllString(first, "")
-	first = strings.Replace(first, "-first-run", "-first-run "+ira[1], 1)
-	first = regexp.MustCompile(`-account "[^"]*"`).ReplaceAllLiteralString(first, ira[3])
-	first = regexp.MustCompile(`(-out \S*/engines/)[^/]+/`).ReplaceAllString(first, "${1}"+ira[4]+"/")
+	ira := manualProse(t, manualSection(t, "operator", "### An account's first run"),
+		"For an IRA, add `{}` (the default is `boost`), leave out `{}` (it is refused with `-strategy momentum`), "+
+			"use `{}` and put the same instance in `-out` (`engines/{i}/...`).")
+	first = replaceOnce(t, first, "-first-run ", "-first-run "+ira[1]+" ")
+	first = replaceOnce(t, first, regexp.MustCompile(` `+regexp.QuoteMeta(ira[2])+` \S+`).FindString(first), "")
+	first = replaceOnce(t, first, regexp.MustCompile(`-account "[^"]*"`).FindString(first), ira[3])
+	first = replaceOnce(t, first, "/engines/boost/first-run-approval.json", "/engines/"+ira[4]+"/first-run-approval.json")
 	return lookup, first, fresh
+}
+
+// replaceOnce replaces old with replacement in s, which must hold old
+// exactly once, so a manual command that changed shape fails rather than
+// passing unchanged.
+func replaceOnce(t *testing.T, s, old, replacement string) string {
+	t.Helper()
+	if old == "" || strings.Count(s, old) != 1 {
+		t.Fatalf("want %q exactly once in the manual's command:\n%s", old, s)
+	}
+	return strings.Replace(s, old, replacement, 1)
 }
 
 // A failed account lookup stops the manual's command before anything is
@@ -277,9 +367,13 @@ func (m manualInstance) checkFailedLookups(t *testing.T) {
 				if err := os.Mkdir(inbox, 0o750); err != nil {
 					t.Fatal(err)
 				}
-				err := broken.run(t, dir, m.engageCommand(t, chapter))
-				if files, _ := os.ReadDir(inbox); err == nil || len(files) != 0 {
-					t.Fatalf("%s: switch with a failed lookup wrote %v (%v)", chapter, files, err)
+				calls, err := broken.runCalls(t, dir, m.engageCommand(t, chapter))
+				files, readErr := os.ReadDir(inbox)
+				if readErr != nil {
+					t.Fatalf("%s: read the inbox: %v", chapter, readErr)
+				}
+				if err == nil || len(files) != 0 || len(calls) != 0 {
+					t.Fatalf("%s: switch with a failed lookup wrote %v, ran operator %q (%v)", chapter, files, calls, err)
 				}
 			}
 
@@ -305,23 +399,58 @@ func (m manualInstance) checkFailedLookups(t *testing.T) {
 				{first, opts.approvalPath},
 				{fresh, filepath.Join(dir, "approval-next.json")},
 			} {
-				err := broken.run(t, dir, lookup+c.script)
+				calls, err := broken.runCalls(t, dir, lookup+c.script)
 				if _, statErr := os.Stat(c.out); err == nil || !errors.Is(statErr, os.ErrNotExist) {
 					t.Fatalf("approval with a failed lookup: %v, %s: %v", err, c.out, statErr)
+				}
+				// "Reading the account": the failed read passes an empty
+				// -account, which operator refuses, never a fallback.
+				for _, call := range calls {
+					if i := slices.Index(call, "-account"); i < 0 || i+1 >= len(call) || call[i+1] != "" {
+						t.Fatalf("approval with a failed lookup ran operator %q, want an empty -account", call)
+					}
 				}
 			}
 		})
 	}
 }
 
-// manualProse returns the submatches of pattern in the chapter's text.
-func manualProse(t *testing.T, chapter, pattern string) []string {
+// manualProse returns the submatches of the one instruction in text that
+// reads as sentence, word for word but for line breaks and spacing. Each {}
+// in sentence captures a code span's text; {i} captures an instance name.
+// No match, or more than one, fails: the rehearsal runs only what the
+// manual says, never a guess at it.
+func manualProse(t *testing.T, text, sentence string) []string {
 	t.Helper()
-	match := regexp.MustCompile(pattern).FindStringSubmatch(chapter)
-	if match == nil {
-		t.Fatalf("the manual has no instruction matching %q", pattern)
+	words := strings.Fields(sentence)
+	for i, w := range words {
+		w = regexp.QuoteMeta(w)
+		w = strings.ReplaceAll(w, `\{i\}`, "([^/`\\s]+)")
+		words[i] = strings.ReplaceAll(w, `\{\}`, "([^`]+)")
 	}
-	return match
+	matches := regexp.MustCompile(strings.Join(words, `\s+`)).FindAllStringSubmatch(text, -1)
+	if len(matches) != 1 {
+		t.Fatalf("want exactly one instruction reading %q, the manual has %d", sentence, len(matches))
+	}
+	return matches[0]
+}
+
+// manualSection is the chapter's section under heading, up to the
+// next heading of the same or a higher level.
+func manualSection(t *testing.T, chapter, heading string) string {
+	t.Helper()
+	text := string(readFile(t, "../../docs/manual/"+chapter+".md"))
+	if strings.Count(text, "\n"+heading+"\n") != 1 {
+		t.Fatalf("%s.md has no one section %q", chapter, heading)
+	}
+	_, section, _ := strings.Cut(text, "\n"+heading+"\n")
+	level := heading[:strings.Index(heading, " ")+1]
+	for _, h := range regexp.MustCompile(`\n#+ `).FindAllStringIndex(section, -1) {
+		if h[1]-h[0]-1 <= len(level) {
+			return section[:h[0]]
+		}
+	}
+	return section
 }
 
 func manualCommand(t *testing.T, chapter, start string) string {
@@ -354,6 +483,13 @@ func manualStateDir(t *testing.T, instance string) string {
 // through sudo. Redirect the two server roots and fill the printed blanks.
 func (m manualInstance) run(t *testing.T, dir, script string) error {
 	t.Helper()
+	_, err := m.runCalls(t, dir, script)
+	return err
+}
+
+// runCalls is run, also returning the arguments of each operator call.
+func (m manualInstance) runCalls(t *testing.T, dir, script string) ([][]string, error) {
+	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +505,7 @@ func (m manualInstance) run(t *testing.T, dir, script string) error {
 sudo() {
   case "$1 $2 $3 $4" in
     "-u ti-trader python3 -I") shift 3; "$python" "$@" ;;
-    "-u ti-operator operator kill-switch"|"-u ti-trader operator approve") shift 3; "$operator" "$@" ;;
+    "-u ti-operator operator kill-switch"|"-u ti-trader operator approve") shift 3; printf '%s\n' "$#" "$@" >>"$calls"; "$operator" "$@" ;;
     *) return 97 ;;
   esac
 }
@@ -377,9 +513,27 @@ sudo() {
 	cmd := exec.Command("/bin/sh", "-c", sudo+script)
 	// Outside both instance roots, so a relative path in the manual misses.
 	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"PATH=", "python=" + python, "operator=" + m.binary, "configs=" + filepath.Dir(m.config), "states=" + filepath.Dir(dir)}
+	calls := filepath.Join(t.TempDir(), "calls")
+	cmd.Env = []string{"PATH=", "python=" + python, "operator=" + m.binary, "configs=" + filepath.Dir(m.config), "states=" + filepath.Dir(dir), "calls=" + calls}
+	var runErr error
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("manual command: %w\n%s", err, out)
+		runErr = fmt.Errorf("manual command: %w\n%s", err, out)
 	}
-	return nil
+	raw, err := os.ReadFile(calls)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, runErr
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	// Each call is its argument count, then one argument per line.
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	var out [][]string
+	for len(lines) > 0 {
+		n, err := strconv.Atoi(lines[0])
+		if err != nil || n < 0 || n >= len(lines) {
+			t.Fatalf("unreadable operator calls %q", raw)
+		}
+		out, lines = append(out, lines[1:n+1]), lines[n+1:]
+	}
+	return out, runErr
 }
