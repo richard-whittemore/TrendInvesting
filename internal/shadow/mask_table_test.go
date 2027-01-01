@@ -98,6 +98,9 @@ func TestMaskServiceLongDFAccounts(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"-dirty-df1234567890", "-dirty-<account …90>"},
 		{"logs:delivery:df12345678901234.log", "logs:delivery:<account …34>.log"},
+		{"incomplete-read:boost:2026-99-99T25:61:61Z:delivery:df12345678901234",
+			"incomplete-read:boost:2026-99-99T25:61:61Z:delivery:<account …34>"},
+		{"build v0.1.375-5-dirty-df1234567890", "build v0.1.375-5-dirty-<account …90>"},
 		{`\\ntw-df1234567890123456789012`, `\\ntw-<account …12>`},
 	} {
 		if got := MaskService(tc.text); got != tc.want {
@@ -129,13 +132,23 @@ func TestMaskServiceLongDFAccounts(t *testing.T) {
 // The candidate's tree fingerprint distinguishes dirty builds at one
 // commit (scripts/build-stamp.sh, ADR 0027).
 func TestWriteReportKeepsDirtyBuildFingerprint(t *testing.T) {
-	const build = "abc1234-dirty-df1234567890"
-	var out strings.Builder
-	if _, err := WriteReport(&out, build, nil); err != nil {
-		t.Fatal(err)
+	for _, build := range []string{
+		"abc1234-dirty-df1234567890",
+		"v0.1.375-dirty-df1234567890",
+		"v0.1.375-5-g58863d011-dirty-df1234567890",
+	} {
+		var out strings.Builder
+		if _, err := WriteReport(&out, build, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, _ := strings.Cut(out.String(), "\n"); got != "shadow replay of build "+build+" against 0 durable log(s)" {
+			t.Errorf("lost build stamp in %q", got)
+		}
 	}
-	if got, _, _ := strings.Cut(out.String(), "\n"); got != "shadow replay of build "+build+" against 0 durable log(s)" {
-		t.Errorf("lost build stamp in %q", got)
+	// An engine error quotes the stamp.
+	quoted := `engine: the durable log was recorded by build "v0.1.375-5-g58863d011-dirty-df1234567890", not`
+	if got := MaskService(quoted); got != quoted {
+		t.Errorf("lost quoted build stamp: %q", got)
 	}
 	if got := MaskService("account df1234567890"); got != "account <account …90>" {
 		t.Errorf("account outside the stamp: %q", got)

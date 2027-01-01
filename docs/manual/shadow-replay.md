@@ -924,7 +924,12 @@ hide the whole run, even when letters follow a lower-case live number.
 
 The mask preserves inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
 in recognised contexts. These include `sha256:` digests and the 12 hex
-digits after `-dirty-` in a `build <commit>-dirty-<fingerprint>` heading.
+digits after `-dirty-` in the heading's dirty build stamp, when the stamp
+before `-dirty-` is a hex commit, a `vMAJOR.MINOR.PATCH` release tag, or
+such a tag followed by `-<count>-g<commit>` (as in
+`build v0.1.375-5-g58863d011-dirty-<fingerprint>`). With a tag in any other
+form the fingerprint is masked if it starts with `df`. An `incomplete-read`
+delivery key keeps its value only when its start time is a real UTC time.
 Ambiguous backslashes can cause masking even in these formats. A long
 `df` account still gets masked even if it has the same length as a hash.
 

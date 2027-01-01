@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -74,9 +75,32 @@ var (
 	foldedAfterEscape = regexp.MustCompile(foldedAccount + `$|u\d{7,}`)
 	inboxTime         = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
 	lowerHex          = regexp.MustCompile(`^[0-9a-f]+$`)
-	dirtyBuild        = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build [0-9a-f]{7,40}-dirty-$`)
-	deliveryKey       = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z:delivery:$`)
+	// dirtyBuild is the stamp scripts/build-stamp.sh prints for a dirty tree,
+	// up to its 12-hex tree fingerprint: git describe output (a bare commit,
+	// a vMAJOR.MINOR.PATCH release tag, or such a tag, a commit count and g
+	// and the commit; docs/manual/server.md, "Tagging a release"), then
+	// "-dirty-", after "build " and an optional opening quote, as the replay
+	// report and the engine's build errors print it. A tag in any other form
+	// is not exempt, so its fingerprint is masked if it looks like an
+	// account (fail closed).
+	dirtyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build "?(?:[0-9a-f]{7,40}|v\d+\.\d+\.\d+(?:-\d+-g[0-9a-f]{7,40})?)-dirty-$`)
+	// deliveryKey captures the key's time, which must also parse as a real
+	// UTC time (deliveryKeyTime).
+	deliveryKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z):delivery:$`)
 )
+
+// deliveryKeyTime reports whether context ends in an incomplete-read
+// delivery key prefix whose time is a real UTC time, so an impossible time
+// such as month 99 or second 61 leaves the value after it masked (fail
+// closed; docs/manual/operator.md, "Checking the switch").
+func deliveryKeyTime(context string) bool {
+	m := deliveryKey.FindStringSubmatch(context)
+	if m == nil {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, m[1])
+	return err == nil
+}
 
 // serviceLiteral recognises the inbox timestamp and the service's labelled
 // hex formats (docs/manual/operator.md, "Checking the switch"). Length alone
@@ -106,7 +130,7 @@ func serviceLiteral(before, word string) bool {
 	case 12:
 		return dirtyBuild.MatchString(context)
 	case 16:
-		return deliveryKey.MatchString(context)
+		return deliveryKeyTime(context)
 	case 24:
 		return afterLabel("tw-")
 	case 40:
