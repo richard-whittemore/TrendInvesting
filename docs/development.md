@@ -839,17 +839,20 @@ including the `test.` aliases that Go supports. It rejects the following.
   that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
   and digit separators are allowed. Surrounding whitespace is refused.
 - In CI modes (`--select rest` and `--select K`), any caller-supplied
-  `-skip` or `-test.skip`, `-overlay`, and `-short` or `-test.short` unless
-  explicitly set to false. A skip pattern or `-short` (which skips tests
-  that check `testing.Short()`) can suppress assigned tests without
-  changing the list that `go test -list` reports. An overlay can replace
-  checked-in test files, dropping their tests from both the listing and
-  the run.
+  `-skip`, `-test.skip`, `-overlay`, `-tags` or `-compiler`. The runner also
+  rejects `-short`, `-test.short`, `-asan` and `-msan` unless explicitly set
+  to false. A skip pattern or `-short` (which skips tests that check
+  `testing.Short()`) can suppress assigned tests without changing the list
+  that `go test -list` reports. An overlay can replace checked-in test files.
+  Build tags set by `-tags`, `-compiler`, `-asan` or `-msan` can exclude files
+  from both the listing and the run. The runner accepts `-race` because CI
+  requires the race detector.
 
 On the command line, a flag that requires a value and has no `=` takes the
 next argument even if it looks like a flag. Local runs (`--select all`, the
-default) still accept `-short`, `-overlay` and a `-skip` pattern, so `-skip --` and `-skip -c` keep
-their literal patterns. The listing drops every spelling of `-json` and `-v`.
+default) still accept these CI-restricted flags. For example, `-skip --`
+and `-skip -c` keep their literal patterns. The listing drops every spelling
+of `-json` and `-v`.
 
 For a single engine shard (`--select K`), the runner injects `-json` to
 collect timings from the same invocation that writes coverage. This runs

@@ -1801,6 +1801,24 @@ fi
 
 if section verification; then
 
+# A stop after the pid is gone must not split the lock removal
+# (docs/manual/server.md, "Installing a build"). rmdir stops only itself, so
+# the child that removes the folder must ignore TERM.
+mkdir "$work/stop-cleanup"
+cat >"$work/stop-cleanup/rmdir" <<'STUB'
+#!/bin/bash
+if test "${*: -1}" = "$TI_PREFIX/releases/.lock"; then
+  echo "sending TERM during lock removal" >&2
+  kill -TERM "$$"
+fi
+exec /bin/rmdir "$@"
+STUB
+chmod +x "$work/stop-cleanup/rmdir"
+fresh_server
+expect "rollback without a previous release" nonzero "$(nonzero "$(PATH=$work/stop-cleanup:$PATH run --rollback)")"
+says "release cleanup" "sending TERM during lock removal"
+test ! -e "$TI_PREFIX/releases/.lock" || fail "TERM during rmdir left the release lock folder behind"
+
 # Losing the shared lock must leave the new owner's pid in place, both
 # before and after the .replaced check (server.md, Installing a build).
 mkdir "$work/takeover"

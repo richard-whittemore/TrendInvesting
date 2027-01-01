@@ -1500,6 +1500,9 @@ cleanup_release() {
     fi
   fi
   require_install_lock || return 1
+  # All callers are exiting. Both children inherit ignored signals so a stop
+  # cannot split the removals (docs/manual/server.md, "Installing a build").
+  trap '' HUP INT TERM
   rm -f "$lock/pid" && rmdir "$lock"
 }
 
