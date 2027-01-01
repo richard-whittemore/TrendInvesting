@@ -17,6 +17,16 @@ func TestManualSectionStopsAtAnAdjacentHeading(t *testing.T) {
 	}
 }
 
+// An indented fence opens a code block too, so a # line inside it is never a
+// heading and a heading after it still ends the section.
+func TestManualSectionReadsIndentedFences(t *testing.T) {
+	block := "  ```sh\n# a shell comment\nrun\n  ```\n"
+	section, found := sectionsIn("## Wanted\n"+block+"## Other\n```sh\nother\n```\n", "## Wanted")
+	if found != 1 || section != block {
+		t.Errorf("found %d, section %q, want one section %q", found, section, block)
+	}
+}
+
 func TestManualFlagCountsEverySpelling(t *testing.T) {
 	for _, flag := range []string{"-account", "-out"} {
 		for _, call := range [][]string{

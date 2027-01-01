@@ -561,8 +561,9 @@ func shownToReader(markdown string) string {
 }
 
 // manualSection is the chapter's one section under heading, up to the
-// next heading of the same or a higher level, without HTML comments. Lines inside code blocks are
-// never headings. A missing or repeated heading fails.
+// next heading of the same or a higher level, without HTML comments.
+// Lines inside code blocks, indented fences included, are never headings.
+// A missing or repeated heading fails.
 func manualSection(t *testing.T, chapter, heading string) string {
 	t.Helper()
 	section, found := sectionsIn(string(readFile(t, "../../docs/manual/"+chapter+".md")), heading)
@@ -579,7 +580,7 @@ func sectionsIn(markdown, heading string) (section string, found int) {
 	level := strings.Index(heading, " ")
 	start, end, fenced := 0, len(lines), false
 	for i, line := range lines {
-		if strings.HasPrefix(line, "```") {
+		if isFence(line) {
 			fenced = !fenced
 		}
 		hashes := len(line) - len(strings.TrimLeft(line, "#"))
