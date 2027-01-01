@@ -2843,7 +2843,10 @@ Choose between them only with help.
   before the session close. If it had committed part of the batch, the
   result is the same as after an uninterrupted drop. The adapter skips
   stream lines already in the log. The fresh reconciliation, snapshots
-  and marks have new IDs and can repeat earlier readings.
+  and marks have new IDs and can repeat earlier readings. A repeated mark
+  keeps the session close of the mark the old run already committed, so
+  Boost refuses it ("does not follow the last") and keeps the earlier
+  mark; that refusal is expected here.
 - **More than one stream folder of one run** (a warm-up run for a resumed
   `TI_RUN` while the first run's log was missing, then the log restored,
   say: "A crash resume", above): the adapter refuses to start, naming both
