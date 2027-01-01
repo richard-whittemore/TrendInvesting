@@ -23,7 +23,13 @@ The engine shards on both architectures, their summaries (including the
 coverage floor), `marketdata-amd64` and `go-arm64` show as skipped.
 Some tests in `go-arm64` read the manual, runbooks, glossary and development
 guide. CI skips that second run on docs-only changes because `go-amd64`
-still runs the same documentation audits. A draft also skips deploy.
+still runs the documentation audits. CI checks that the margin alarm
+test still contains its directory walk. Outside the engine, CI checks
+the amd64 build for files that match its documentation and directory
+patterns, along with the test files in those packages. It also checks for test filters
+and overrides of the shard command. Review changes to computed paths
+and helper calls separately. The file list alone cannot show whether a
+test reaches a particular read. A draft also skips deploy.
 It runs the first three checks and `go (draft)`.
 
 Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
@@ -45,6 +51,18 @@ reads the configuration templates it finds there. It excludes the
 [IBKR adapter](ibkr-adapter.md) chapter, because adapter tests run shell
 commands printed in it.
 
+CI checks the list of excluded chapters and runbooks against engine
+source and replay declarations. An `unresolved documentation` failure
+means the check could not verify a path. When adding a read under `docs/`,
+keep the path in one string and pass it directly to `os.ReadFile` or
+`os.Open`. The inventory refuses standalone Markdown paths outside
+`docs/`, such as `../../CONTEXT.md`. An `unexpected directory access`
+failure means an engine directory operation, helper use or checked
+directory assignment needs review against the docs-only exclusions.
+Keep heading anchors in replay declarations. A `#` in a filesystem
+path is part of the filename, so the inventory rejects it in recognized
+documentation paths.
+
 CI checks both the pull request's changes since the branches diverged and
 the changes the merge would make to the base branch. Both names of a moved
 file count. A rename or permission change on the base branch can therefore
@@ -65,3 +83,4 @@ See [What CI runs](../development.md#what-ci-runs) for the full job list.
 | Only `go (draft)` is green | The merge gate still waits for `go`. | Mark the pull request ready and check the new run on the current head. |
 | All jobs run for a documentation edit | CI runs the full set if it cannot confirm every path. | Check both sides of any rename and the changed-paths step in `rule-surface-append-only`. Let the full run finish. |
 | `go` fails after a job skipped unexpectedly or a shard failed | The gate blocks the merge. A partial rerun may lack shards for the current attempt. | Inspect the failed job on the latest run. After fixing the cause, rerun **all jobs** so the summaries see a complete attempt. |
+| An engine shard's tests pass, but the job warns or fails on time | Over 12 minutes, the shard warns and stays green. Over 14 minutes, it fails, writes no coverage profile or manifest, and the gate blocks the merge. | Check whether the slow shard's changes added test time. If so, rebalance `engine-times.json` or split the slow test ([Sharded Go tests](../development.md#sharded-go-tests)). If the PR adds no test time, file the job as `flaky` with the run link. Then rerun **all jobs**. |
