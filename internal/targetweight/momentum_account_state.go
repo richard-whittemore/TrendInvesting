@@ -19,7 +19,8 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 	var later momentumLater
 	return func(r StateResult) (event.AccountStatePayload, error) {
 		in := r.Input
-		if in.Sequence > 2 && (in.Type == event.CompletedBarEventType || in.Type == event.SessionClosedEventType || in.Type == event.MarkRecordedEventType) {
+		if in.Sequence > 2 && (in.Type == event.CompletedBarEventType || in.Type == event.SessionClosedEventType || in.Type == event.MarkRecordedEventType ||
+			in.Type == event.OrderLifecycleEventType || in.Type == event.OrderRetiredEventType) {
 			p, err := h.momentumLaterState(r, &later)
 			if err == nil {
 				later.previous = fmt.Sprintf("account-state:%d", in.Sequence)

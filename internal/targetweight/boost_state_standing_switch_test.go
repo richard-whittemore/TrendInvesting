@@ -319,7 +319,7 @@ func (r *laterRun) prepareSwitchClose(t *testing.T, buy bool) {
 		at := refusalAt.Add(-time.Hour)
 		first = reportOf(t, r.Handler, "gap", event.SessionClosedEventType, event.SessionClosedSchemaVersion,
 			event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"OTHER"}})
-		first.Sequence, first.EventTime = 3, at
+		first.Sequence, first.EventTime, first.Source = 3, at, "marketdata"
 	}
 	bar := boostOpeningBar(t, r.Handler, "SPY")
 	bar.Sequence = 4
