@@ -62,7 +62,7 @@ observes its cause. Closing a GitHub issue by hand does not prove recovery.
 
 Recovery before eligibility normally sends no Pushover message. **An
 undelivered unit failure is paged at recovery.** If the reporter recorded the
-failure but has no confirmed delivery of its page or a reminder, it marks
+failure but has no confirmed delivery of its page, it marks
 the episode over and sends `HOST: UNIT failed and recovered` to the
 channels eligible then. Pushover gets the page when eligible if delivery
 is still owed. It is one priority 1 message with no emergency receipt.
@@ -71,14 +71,21 @@ returns a delivery error and retries on later checks. That stops the
 heartbeat ping except for jobs checked only for recovery, such as the
 data job, whose delivery errors go to the journal.
 
-A confirmed delivery on any delivery channel ends the need for this page.
-Finding an earlier GitHub issue alone does not count. The reporter can
-post the recovery as a comment on that open issue and verify the comment
-on retry. A missing or manually closed issue receives no reminder. For
-each unit, the reporter tries older recoveries first by observation time,
-breaking ties by invocation ID. A new failure pages first. If it reuses
-an invocation ID whose recovery is still owed, the new failure gets a
-time-based key so the original observation and recovery stay together.
+A delivery counts only when the record names a delivery channel and
+dates its page from the first observation of this episode through the
+current time under the lock. A reminder or an earlier GitHub issue alone
+cannot confirm delivery. If GitHub is the only eligible channel and
+confirms no new notification, the reporter returns a delivery error and
+tries again on the next check, even for a job with no reminders. It can
+comment on an open issue at recovery and verify that comment on retry.
+If the issue is missing or closed by hand, the next attempt checks again.
+The reporter can create a missing issue and leaves a hand-closed one closed.
+
+For each unit, the reporter tries older recoveries first by observation
+time, breaking ties by invocation ID. A new failure pages first. If it
+reuses an invocation ID whose recovery is still owed, the new episode
+uses a time-based key and keeps the actual invocation ID for maintenance
+holds and delayed hooks. The first run counts once.
 
 For a failed unit, the reporter skips the Pushover delay on each firing
 when it cannot save the escalation start and cannot reconstruct it from
@@ -881,9 +888,9 @@ cannot save never stops its page: the page says the unit-failure record could
 not be saved, and the hook then fails. Neither does the record's lock. The
 Pushover title of a page or reminder started after a failed save of the record
 in the same firing starts "Reporter state not saved." (with the unit's
-instruction kept). This is decided once, before its first channel, so if a
-save fails while it is going out, the copies its later channels get are not
-marked.
+instruction kept). The reporter checks before each send. If saving one
+channel's delivery fails, every later channel gets the warning once, even
+for the same recovery page.
 
 The reporter saves a unit's recovery before closing its incident, every
 time it tries the close: a recovery it marked earlier counts only once a
@@ -1838,13 +1845,13 @@ cannot cancel it when the unit recovers:
 
 - A page sent unrecorded. Its instruction ends with "acknowledge it by hand"
   or adds a troubleshooting reference after those words.
-- A page whose own save to the record failed. It carries no mark of its own,
-  not even on the channels it reaches after the failure; only the pages and
-  reminders started after that failed save in the same firing do (if none
-  follows, nothing on the phone is marked, though the hook or the check still
-  fails with `reporter: write state`). Their Pushover title starts "Reporter state not saved." (the instruction carries
-  no extra ending) and their full notice ends "acknowledge it by hand." Such a
-  later page may itself still be recorded, and is then cancelled as usual.
+- A page whose own save to the record failed. A copy already sent cannot
+  warn about that failure. Each later send in the same firing carries the
+  warning, including copies of that page sent to other channels. If no send
+  follows, the hook or check still fails with `reporter: write state`.
+  The Pushover title starts "Reporter state not saved." and the full notice
+  ends "acknowledge it by hand." A later page may itself still be recorded,
+  and is then cancelled as usual.
 
 **Acknowledge each page marked either way in the Pushover app**, and after a
 "Reporter state not saved." page also any failed-unit emergency from the same
@@ -2186,10 +2193,11 @@ The reason for closing an issue depends on the alert.
   and time are the first fault's, and the new one is told only by the page. A
   failed unit is different: each failure has its own issue, so the new failure
   is paged and opens another, and then the earlier one is closed. Only when
-  the very same failed run is reported again does its old issue stand for it:
-  the issue then gets a reminder in the first firing in which the channel
-  works, and every reminder says "still failing since" the new report, not the
-  first one. Before it closes the issue of a Gateway that logs in again or a
+  the very same failed run is reported again can its old issue stand for it.
+  If another channel took the new page and the unit gets reminders, the
+  reporter tries a reminder when GitHub works again. Its "still failing
+  since" time is the new report's. If no channel took the page, the reporter
+  retries the page itself. Before it closes the issue of a Gateway that logs in again or a
   clock check that passes again, the reporter saves to disk that your phone
   channels have forgotten the page, together with the passing check or the
   login. If that save fails it closes nothing, the firing fails, and a later

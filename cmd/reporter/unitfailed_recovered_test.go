@@ -102,7 +102,7 @@ func TestAnUndeliveredFailureIsPagedOnceWhenItRecovers(t *testing.T) {
 	}
 }
 
-func TestADeliveredEpisodeGetsNoRecoveryPage(t *testing.T) {
+func TestRecoveryRequiresAnEpisodeDeliveryStamp(t *testing.T) {
 	for _, tc := range []string{"first delivery", "reminder", "pending close"} {
 		t.Run(tc, func(t *testing.T) {
 			b := newRecoveryBench(t, lockUnit, lockSaturday)
@@ -135,8 +135,8 @@ func TestADeliveredEpisodeGetsNoRecoveryPage(t *testing.T) {
 			}
 			switch tc {
 			case "reminder":
-				// A retained issue without a first delivery stamp must have
-				// actually received a reminder (ADR 0019, "Alerting").
+				// Even a posted reminder can match another episode's
+				// ordinal. Only the page stamp counts (ADR 0019, "Alerting").
 				delete(u.sent, channelKey(issuesChannel, b.key))
 				if err := remindRun(u, b.unit, firstRun, firstRun, issues, b.at.Add(time.Minute), b.policy); err != nil {
 					t.Fatal(err)
@@ -159,7 +159,11 @@ func TestADeliveredEpisodeGetsNoRecoveryPage(t *testing.T) {
 				t.Fatal(err)
 			}
 			check.want(t, "recovery", b.unit+" failed", false)
-			if len(phone.alerts) != 0 {
+			if tc == "reminder" {
+				if len(phone.alerts) != 1 || phone.alerts[0].Severity != report.Routine {
+					t.Fatalf("reminder suppressed recovery: %v", phone.alerts)
+				}
+			} else if len(phone.alerts) != 0 {
 				t.Fatalf("unexpected page: %v", phone.alerts)
 			}
 			b.checkClosed(t)
@@ -792,7 +796,7 @@ func TestRecoveryTrackerNoOpLeavesThePageOwed(t *testing.T) {
 				t.Fatalf("missing phone failure: %v", err)
 			}
 			u = b.load(t)
-			if !owesPage(u, b.key) || !u.sent[ck].IsZero() || !u.sent[remindedKey(issuesChannel, b.key)].IsZero() {
+			if !owesPage(u, b.key, b.at.Add(time.Minute)) || !u.sent[ck].IsZero() || !u.sent[remindedKey(issuesChannel, b.key)].IsZero() {
 				t.Fatalf("tracker no-op counted as delivery: %v", u.sent)
 			}
 			b.senders = []sender{phone}
@@ -916,7 +920,7 @@ func TestRecoveryReusedInvocationKeepsBothObligations(t *testing.T) {
 				}
 			}
 			b.checkKept(t, true)
-			if u := b.load(t); !episodeOpen(u, b.unit) || !owesPage(u, b.key) {
+			if u := b.load(t); !episodeOpen(u, b.unit) || !owesPage(u, b.key, at) {
 				t.Fatalf("lost episode: %v, %v", u.sent, u.repeats)
 			}
 			n := &policyRecorder{channel: "ntfy"}
@@ -1060,5 +1064,181 @@ func TestRecoveryHookPendingCloseDoesNotCreateAnOwedPage(t *testing.T) {
 	u = b.load(t)
 	if episodeOver(u, b.unit, firstRun) || !u.sent[channelKey("observed", b.key)].Equal(at) || len(r.to(ntfyHost)) != 1 {
 		t.Fatalf("want only the reopened failure: pages %d, state %v", len(r.to(ntfyHost)), u.sent)
+	}
+}
+
+func TestRecoveryRejectsInvalidDeliveryTimes(t *testing.T) {
+	for _, tc := range []string{"future reminder", "future delivery", "zero delivery", "earlier delivery"} {
+		t.Run(tc, func(t *testing.T) {
+			b := newRecoveryBench(t, lockUnit, lockSaturday)
+			u := b.load(t)
+			u.sent[channelKey("observed", b.key)] = b.at
+			ck := channelKey(issuesChannel, b.key)
+			u.seen[ck] = true
+			now := b.at.Add(time.Minute)
+			b.clock = func() time.Time { return now }
+			switch tc {
+			case "future reminder":
+				u.sent[remindedKey(issuesChannel, b.key)] = now.Add(time.Hour)
+			case "future delivery":
+				u.sent[ck] = now.Add(time.Hour)
+			case "zero delivery":
+				u.sent[ck] = time.Time{}
+			case "earlier delivery":
+				u.sent[ck] = b.at.Add(-time.Minute)
+			}
+			if err := u.record(); err != nil {
+				t.Fatal(err)
+			}
+			n := &policyRecorder{channel: "ntfy"}
+			b.senders = []sender{n}
+			if err := b.well(now); err != nil || len(n.alerts) != 1 {
+				t.Fatalf("want recovery on reload, got %v, pages %d", err, len(n.alerts))
+			}
+			b.checkClosed(t)
+		})
+	}
+}
+
+func TestUnitResolveOnlyRetriesAnUnconfirmedIssue(t *testing.T) {
+	b := newRecoveryBench(t, dataJob, lockSaturday)
+	tr := &fakeTracker{}
+	if err := newIssues(tr).send(report.UnitFailedAlert("host", b.unit, firstRun, "", b.at.Add(-time.Hour)), 0); err != nil {
+		t.Fatal(err)
+	}
+	current := func(string) (unitSample, error) {
+		return unitSample{failed: true, state: "failed", invocation: firstRun}, nil
+	}
+	for i := range 3 {
+		at := b.at.Add(time.Duration(i) * time.Minute)
+		if i == 1 {
+			// An older record may already link the issue without a stamp.
+			u := b.load(t)
+			u.seen[channelKey(issuesChannel, b.key)] = true
+			u.seen[channelKey("retired", b.key)] = true
+			if err := u.record(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if i == 2 {
+			tr.issues = nil
+		}
+		soft, hard := unitStep(b.path, nil, []string{b.unit}, nil, at, b.systemd.journalctl(), nil,
+			[]sender{newIssues(tr)}, nil, at, nil, false, time.Hour, nil, current, nil, b.policy)
+		u := b.load(t)
+		ck := channelKey(issuesChannel, b.key)
+		if i < 2 {
+			if hard != nil || !errors.Is(soft, errUnitIssueUnconfirmed) || u.seen[ck] || !u.sent[ck].IsZero() {
+				t.Errorf("attempt %d: want a retryable delivery error, got %v, %v, %v, %v", i, soft, hard, u.seen, u.sent)
+			}
+		} else if soft != nil || hard != nil || len(tr.issues) != 1 || !u.sent[ck].Equal(at) {
+			t.Errorf("missing retry: %v, %v, %v", soft, hard, u.sent)
+		}
+	}
+}
+
+func TestRecoveryRetriesOpeningAnUnconfirmedIssue(t *testing.T) {
+	for _, inherited := range []bool{false, true} {
+		b := newRecoveryBench(t, lockUnit, lockSaturday)
+		b.missedHook(t)
+		tr := &fakeTracker{}
+		if err := newIssues(tr).send(report.UnitFailedAlert("host", b.unit, firstRun, "", b.at), 0); err != nil {
+			t.Fatal(err)
+		}
+		tr.issues[0].open = false
+		ck := channelKey(issuesChannel, b.key)
+		if inherited {
+			u := b.load(t)
+			u.seen[ck] = true
+			if err := u.record(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.senders = []sender{newIssues(tr)}
+		if err := b.well(b.at.Add(time.Minute)); err == nil || b.load(t).seen[ck] {
+			t.Errorf("inherited=%v: hand-closed issue retained, error %v", inherited, err)
+		}
+		b.checkKept(t, true)
+		tr.issues = nil
+		b.senders = []sender{newIssues(tr)}
+		if err := b.well(b.at.Add(2 * time.Minute)); err != nil || len(tr.issues) != 1 || tr.issues[0].open {
+			t.Errorf("inherited=%v: recovery did not open and close the missing issue: %v", inherited, err)
+		}
+	}
+}
+
+func TestRecoveryWarnsEachChannelAfterAFailedDeliverySave(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	first := &policyRecorder{channel: "ntfy"}
+	second := &policyRecorder{channel: "incidents"}
+	tr := &fakeTracker{}
+	b.senders = []sender{newIssues(tr), first, second}
+	fault := errors.New("delivery save failed")
+	withDurableSync(t)
+	syncFile = func(f *os.File) error {
+		if len(first.alerts) == 1 && len(second.alerts) == 0 {
+			return fault
+		}
+		return durableSync(f)
+	}
+	err := b.well(b.at.Add(time.Minute))
+	if !errors.Is(err, fault) || len(first.alerts) != 1 || len(second.alerts) != 1 || len(tr.issues) != 1 || !tr.issues[0].open {
+		t.Fatalf("delivery or save error lost: %v, pages %d/%d, issues %d", err, len(first.alerts), len(second.alerts), len(tr.issues))
+	}
+	if strings.Contains(first.alerts[0].Title, report.StateNotSavedTitle) {
+		t.Error("first channel warned before the save failed")
+	}
+	a := second.alerts[0]
+	for _, title := range []string{a.Title, tr.issues[0].title} {
+		if !strings.HasPrefix(title, report.StateNotSavedTitle) || strings.Count(title, report.StateNotSavedTitle) != 1 {
+			t.Errorf("want one title warning: %q", title)
+		}
+	}
+	for _, body := range []string{a.Body, a.PublicBody, tr.issues[0].body} {
+		if strings.Count(body, unitRecordUnsavedNote) != 1 {
+			t.Errorf("want one body warning: %q", body)
+		}
+	}
+}
+
+func TestRecoveryReusedInvocationHonorsItsHoldAndDelayedHook(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	u := b.load(t)
+	u.repeats[recoveredKey(b.key)] = 1
+	if err := u.record(); err != nil {
+		t.Fatal(err)
+	}
+	at := b.at.Add(time.Hour)
+	n := &policyRecorder{channel: "ntfy"}
+	b.senders = []sender{n}
+	if err := b.sample(at, unitSample{failed: true, invocation: firstRun}); err != nil || len(n.alerts) != 2 || n.alerts[0].Severity != report.Urgent || n.alerts[1].Severity != report.Routine {
+		t.Fatalf("reopening: %v, pages %v", err, n.alerts)
+	}
+	u = b.load(t)
+	if !runRecordedAt(u, b.unit, firstRun).Equal(at) || u.repeats[runsKey(n.alerts[0].Key)] != 0 {
+		t.Errorf("opener lost or counted twice: %v %v", u.sent, u.repeats)
+	}
+	if err := b.sample(at.Add(time.Second), unitSample{failed: true, invocation: secondRun}); err != nil {
+		t.Fatal(err)
+	}
+	u = b.load(t)
+	if u.repeats[runsKey(n.alerts[0].Key)] != 1 || !runRecordedAt(u, b.unit, firstRun).Equal(at) {
+		t.Errorf("later run displaced the opener or changed the count: %v %v", u.sent, u.repeats)
+	}
+	holdAlert(u.sent, at.Add(time.Hour), at.Add(2*time.Minute), b.key)
+	if err := u.record(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.well(at.Add(time.Minute)); err != nil || !episodeOpen(b.load(t), b.unit) {
+		t.Errorf("stale sample ended the held episode: %v", err)
+	}
+	if err := b.well(at.Add(3 * time.Minute)); err != nil || episodeOpen(b.load(t), b.unit) {
+		t.Fatalf("later recovery: %v", err)
+	}
+	r := &relay{sent: map[string][]string{}}
+	if err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), at.Add(4*time.Minute), b.unit); err != nil || len(r.sent) != 0 {
+		t.Fatalf("delayed hook: %v, sends %v", err, r.sent)
 	}
 }

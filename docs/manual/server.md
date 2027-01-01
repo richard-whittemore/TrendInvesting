@@ -3314,9 +3314,10 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
   no channel may have taken the page. systemd does not run that failed hook
   invocation again. The reporter retries the failure page if the unit is
-  still failed. If the unit recovered first, a recorded failure with no
-  confirmed page or reminder gets a "failed and recovered" page, even for a
-  job that ended well before the check. The reporter checks its own earlier
+  still failed. If the unit recovered first and the reporter has no valid
+  delivery time for that episode's failure page, it sends "failed and
+  recovered", even for a job that ended well before the check. A GitHub
+  issue or reminder alone cannot confirm delivery. The reporter checks its own earlier
   failures at the end of an otherwise clean firing. An error sending that
   page fails the firing and stops the heartbeat ping.
   The reporter keeps the ended episode until a channel takes the page

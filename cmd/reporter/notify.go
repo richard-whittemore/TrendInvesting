@@ -535,12 +535,21 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			failures = append(failures, err)
 		}
 	}
-	// Keep the incident for reminder or close only after the callbacks
-	// that stamp new deliveries. pageAlert saves it in finish.
-	if unconfirmed != "" && !seen[unconfirmed] {
-		// Linking the issue must not validate an orphan reminder.
+	// Keep an issue for reminders and close only when another channel
+	// took the active page. Otherwise retry open on the next firing,
+	// including after a recovery found a missing or hand-closed issue
+	// (ADR 0019, "Alerting").
+	if unconfirmed != "" {
+		delete(sent, unconfirmed)
 		delete(sent, remindedKey(issuesChannel, a.Key))
-		seen[unconfirmed] = true
+		delete(seen, unconfirmed)
+		if !recovery {
+			if unitPageDelivered(seen, sent, a.Key, now) {
+				seen[unconfirmed] = true
+			} else {
+				failures = append(failures, fmt.Errorf("%s: %w", issuesChannel, errUnitIssueUnconfirmed))
+			}
+		}
 	}
 	return errors.Join(failures...)
 }
