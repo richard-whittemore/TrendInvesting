@@ -1079,10 +1079,11 @@ before the end. It ends with one final line: `inputs=N answered=A struck=S
 outcome=delivered` once every input it queued is answered by the engine or
 struck off as already committed (a retraction a later file repeats, say),
 A + S = N, an input a stop left awaiting its reply and asked for again
-included. A fresh run that drops an earlier run's batch reports
-`outcome=dropped` for a batch it was tracking. Dropping the earlier run's
-batch never closes the fresh run's batch. The `marked dropped` line
-confirms the change to `.delivered`. Any inputs in the outbox
+included. An `outcome=dropped` line closes a tracked batch only when it
+is the dropped run's own: a fresh run that drops an earlier run's batch
+never closes its own tracked batch, which still ends with its
+`outcome=delivered` line. The `marked dropped` line confirms the change
+to `.delivered`. Any inputs in the outbox
 remain queued until the adapter removes them in one write. Only then
 does it log `struck off unsent`. If the outbox lock refuses the write,
 the adapter logs `still queued` and stops for a person. These four
