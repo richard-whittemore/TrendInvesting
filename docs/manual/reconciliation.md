@@ -931,6 +931,12 @@ posting by New York date. That includes valid new or changed rows lost
 from the same reading. The last accepted amount of a refused correction
 keeps counting.
 
+If the reader cannot tell that day, or cannot save the reduced coverage,
+it removes that ledger's coverage file and refuses the reading. The next
+reading is then treated as a first reading: it has to reach back to the
+first run's approval day. That may need a custom Flex period, which you
+set (the first-reading `coverage-gap` row in the table below).
+
 A statement starting too late then stops with a **coverage gap**. Widen
 the period to reach the day named in the status. The reader will refuse
 the row again if it is still invalid. Once corrected, it can be recorded
