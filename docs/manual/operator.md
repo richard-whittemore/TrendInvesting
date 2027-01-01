@@ -222,9 +222,11 @@ key, the error names the repeat before checking that order IDs are strings.
 One the engine refuses (for another account, backdated before a later kill
 switch, or a clearance that does not match) is recorded with no effect. The engine prints
 `engine: refused operator record <file>` and the reason on its output
-(`sudo journalctl -u ti-engine@<instance>`). It then tries to write the reason
-in its notes folder as `<file>.refused`. If that fails, the refusal still
-stands. See [What can go wrong](#what-can-go-wrong) before restarting.
+(`sudo journalctl -u ti-engine@<instance>`). The engine masks IBKR account
+numbers in its output, including both numbers in a wrong-account refusal.
+It tries to write the full reason in its private notes folder as
+`<file>.refused`. If that fails, the refusal still stands.
+See [What can go wrong](#what-can-go-wrong) before restarting.
 
 If the engine cannot write an instruction to the durable log (a disk fault
 while it is being written or flushed, or a log that has reached the most
@@ -406,7 +408,7 @@ switch is never turned off by a typing slip. `-at` sets the time (RFC 3339);
 without it the tool uses the current time, to the second. It prints:
 
 ```
-recorded operator.kill-switch:<account>:2026-10-17T14:30:05Z (engaged) in <inbox>/20261017T143005Z-operator.kill-switch.json; the engine delivers it before the adapter's next input and journals it in its durable log
+recorded operator.kill-switch:<account …01>:2026-10-17T14:30:05Z (engaged) in <inbox>/20261017T143005Z-operator.kill-switch.json; the engine delivers it before the adapter's next input and journals it in its durable log
 ```
 
 An [engaged switch](states-and-kill-switch.md#the-kill-switch) refuses
@@ -423,14 +425,28 @@ and [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely).
 Even an engaged switch cannot recall a released order or block the margin
 account's sale back to 98%.
 
-1. **Received in the inbox.** The tool's `recorded` line gives the ID and
-   file name. Keep both. The engine reads the file only before its next
-   input from the adapter.
-2. **Journalled.** Find `engine: recorded operator input <id> at sequence <N>`
-   in the engine's output. The `<file>.delivered` marker points to that input
-   too. Both can appear **before a refusal**. Check the current run's
-   durable log with the commands below. If the log has no refusal marks,
-   match the account, time, action and detail in `journal-query operator`.
+1. **Received in the inbox.** Keep the ID and file name from the tool's
+   `recorded` line. The tool's receipt and errors and the engine's output
+   replace a JSON `account_id` value with `<account>`, hiding the entire
+   number. Elsewhere they show only the last two characters of an IBKR
+   account number, as in `<account …01>`. They mask every account number
+   written as a whole word. Inside a longer word, such as a file name, they
+   mask only two shapes: a `DU` or `DF` account run (`DU` and four or more
+   digits, or `DU` or `DF` and five or more letters and digits, at least
+   one a digit), and a `U` followed by seven or more digits. Any other
+   account shape inside a longer word stays visible. Letters are read in
+   upper case only, so a lower-case hash such as a sha256 digest prints
+   whole. The inbox file
+   and durable log keep the full ID. The engine reads the file only before
+   its next input from the adapter.
+2. **Journalled.** Look for the same masked ID and the input sequence in
+   the engine's output, for example
+   `engine: recorded operator input operator.kill-switch:<account …01>:2026-10-17T14:30:05Z at sequence 2`.
+   The `<file>.delivered` marker points to that input too. Both can appear
+   **before a refusal**. Two accounts can share an ending. Check the instance
+   and the current run's durable log with the commands below. If the log
+   has no refusal marks, match the full account, time, action and detail in
+   `journal-query operator`.
 
    If the log holds **any** refusal mark (from rules 1.43.0), the report
    withholds all four fields, the input type and who recorded it for every
@@ -456,7 +472,8 @@ account's sale back to 98%.
 
 For Boost, use these commands. For the IRA, change `boost` to `trad-ira`
 throughout. Replace `<run>` with `TI_RUN` from that instance's `run.env`,
-and `<id>` and `<file>` with the ones the tool printed. If the first command
+and `<id>` and `<file>` with the masked ID and file name exactly as the tool
+printed them, including the angle brackets and ellipsis. If the first command
 shows nothing, that proves nothing by itself: after a crash, or once old
 journal entries are gone, an instruction can be in the log without that line.
 The third command shows whether it was recorded.
@@ -717,7 +734,7 @@ shell would otherwise read. `-detail` is optional here; `-at` works as for
 the other commands. It prints:
 
 ```
-recorded operator.alert.acknowledged:<account>:2026-10-17T14:30:05Z (alert engine-state:halted:…@<account>) in <inbox>/20261017T143005Z-operator.alert.acknowledged.json; the engine delivers it before the adapter's next input and journals it in its durable log
+recorded operator.alert.acknowledged:<account …01>:2026-10-17T14:30:05Z (alert engine-state:halted:…@<account …01>) in <inbox>/20261017T143005Z-operator.alert.acknowledged.json; the engine delivers it before the adapter's next input and journals it in its durable log
 ```
 
 What you see next: the engine writes the acknowledgement to its durable log
@@ -1065,9 +1082,11 @@ reports ([journal-query](journal-query.md)).
 
 ## What can go wrong
 
-Every message below is what the tool prints, or what the engine writes in a
-`.refused` note in its notes folder and on its output (`journalctl -u ti-engine@<instance>`).
-When the tool refuses, it writes nothing; run it again once fixed.
+Look for these messages in the tool's output, the engine's private
+`.refused` notes or the service journal (`journalctl -u ti-engine@<instance>`).
+The service journal and the tool's errors mask account numbers as
+[the receipt does](#checking-the-switch), even when the note shows them in
+full. When the tool refuses, it writes nothing. Run it again once fixed.
 
 ### When you run the tool
 
