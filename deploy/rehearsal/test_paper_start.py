@@ -180,7 +180,7 @@ class PastedBlocks(unittest.TestCase):
         # flag.<name> changes one answer: start-exits (start returns 5), start-fails (the unit is
         # failed at once), invocation-empty, stop-fails, stop-blocks (stop waits for a release
         # file), reset-fails, stays-active, stays-failed, and show-fails, show-empty,
-        # show-unknown, show-two-lines, show-active-exit-1 for the ActiveState read, whose odd
+        # show-unknown, show-upper, show-two-lines, show-active-exit-1 for the ActiveState read, whose odd
         # answers carry SECRET-STATE. journalctl prints journal.txt as the adapter's journal.
         # The call logs and the state use an external printf and a read without a fork: after a failed
         # write to a broken stderr, Bash 3.2 keeps the unwritten text and flushes it with its next write,
@@ -219,6 +219,7 @@ class PastedBlocks(unittest.TestCase):
               if stub_flag show-fails; then echo SECRET-STATE; return 1; fi
               if stub_flag show-empty; then return 0; fi
               if stub_flag show-unknown; then echo SECRET-STATE; return 0; fi
+              if stub_flag show-upper; then echo INACTIVE; return 0; fi
               if stub_flag show-two-lines; then printf 'inactive\\nSECRET-STATE\\n'; return 0; fi
               if stub_flag show-active-exit-1; then echo active; return 1; fi
               echo "$now" ;;
@@ -526,7 +527,10 @@ class AdapterBlockTest(PastedBlocks):
                 self.fresh(*(("stop-blocks",) if target.startswith("second") else ()),
                            journal="ibkr adapter starting mode=paper\n")
                 (self.root / "sleep.seconds").write_text("30" if target == "stub child" else "3")
-                out, err = (open(self.root / name, "w+") for name in ("out.txt", "err.txt"))
+                out = open(self.root / "out.txt", "w+")
+                self.addCleanup(out.close)
+                err = open(self.root / "err.txt", "w+")
+                self.addCleanup(err.close)
                 # SIGINT set back to its default in the child: bash cannot trap a signal ignored on entry.
                 proc = subprocess.Popen(["bash", "-c", script], stdout=out, stderr=err, text=True,
                                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
@@ -547,6 +551,8 @@ class AdapterBlockTest(PastedBlocks):
                         (self.root / "release").touch()
                     status = proc.wait(timeout=30)
                 finally:
+                    # A stop stub still waiting would outlive bash: release it on every path.
+                    (self.root / "release").touch()
                     try:
                         proc.wait(timeout=30)
                     except subprocess.TimeoutExpired:
@@ -558,6 +564,28 @@ class AdapterBlockTest(PastedBlocks):
                 self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, *CLEANUP])
                 self.assertEqual(self.state(), "inactive")
                 self.assertEqual((self.root / "err.txt").read_text().splitlines()[-1], trap_line(130))
+
+    def test_inherited_readonly_handler_variable_refuses_before_start(self):
+        # The block runs in the operator's shell: a read-only name the handler assigns would abort
+        # the cleanup, so the block must refuse before start instead.
+        self.paper()
+        for name in ("b4_status", "b4_stop_exit", "b4_reset_exit", "b4_state", "b4_read_exit"):
+            with self.subTest(name=name):
+                self.fresh(journal=self.READY)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=f"readonly {name}=333\n")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls(), "")
+                self.assertEqual(self.state(), "inactive")
+
+    def test_inherited_nocasematch_does_not_accept_a_state_in_another_case(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        self.fresh("show-upper", journal=stream)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix="shopt -s nocasematch\n")
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                            trap_line(1, state="ActiveState unreadable"))
 
     def test_unset_variables_make_no_systemctl_call(self):
         self.paper()

@@ -648,22 +648,24 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       trap '' INT PIPE
       trap - EXIT
       set +e
-      status=$1
-      test "$status" != 0 || status=1
+      shopt -u nocasematch
+      b4_status=$1
+      test "$b4_status" != 0 || b4_status=1
       sudo systemctl stop ti-adapter-boost
-      stop_exit=$?
+      b4_stop_exit=$?
       sudo systemctl reset-failed ti-adapter-boost
-      reset_exit=$?
-      state=$(systemctl show -p ActiveState --value ti-adapter-boost)
-      read_exit=$?
-      case "$read_exit $state" in
+      b4_reset_exit=$?
+      b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost)
+      b4_read_exit=$?
+      case "$b4_read_exit $b4_state" in
         "0 active" | "0 inactive" | "0 failed" | "0 activating" | "0 deactivating" | "0 reloading")
-          state="ActiveState=$state" ;;
-        *) state="ActiveState unreadable" ;;
+          b4_state="ActiveState=$b4_state" ;;
+        *) b4_state="ActiveState unreadable" ;;
       esac
-      echo "STOP: the paper start failed (exit $status). stop exit $stop_exit, reset-failed exit $reset_exit, $state (exit $read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person." >&2
-      exit "$status"
+      echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person." >&2
+      exit "$b4_status"
     }
+    b4_status= b4_stop_exit= b4_reset_exit= b4_state= b4_read_exit=
     trap '' PIPE
     trap 'stop_adapter "$?"' EXIT
     trap 'stop_adapter 130' INT
