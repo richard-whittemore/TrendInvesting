@@ -394,6 +394,36 @@ func TestAnEarlyPageSaysWhyOnThePhone(t *testing.T) {
 	}
 }
 
+// A first failure whose save fails while the earlier incident's GitHub close
+// is pending opens the page with both notes, the earlier issue's first, and
+// the phone carries both in that order, since Pushover sends no body (ADR
+// 0019, "Alerting"; alerts-and-dashboard.md, "Pushover details").
+func TestBothNotesReachThePhoneInOrder(t *testing.T) {
+	now := t0.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	key := report.ClockDriftKey(syntheticHost)
+	writeClockState(t, path, []string{channelKey(issuesChannel, key)}, &report.ClockCheck{At: now, Passed: true}, 0)
+	ntfy, tracker := clockSenders()
+	phone, calls := phoneSender()
+	check := newStandInCheck(t)
+	check.fail(clockFailure)
+	d := newDurableDisk(t, path)
+	d.failTemp = func() bool { return true }
+	at := now.Add(5 * time.Minute)
+	if _, err := clockStep(path, check.path(), syntheticHost, []sender{ntfy, tracker, phone}, nil, func() time.Time { return at }, time.Hour); !errors.Is(err, errSyntheticDisk) {
+		t.Fatalf("got %v, want the failed write", err)
+	}
+	if len(calls.messages) != 1 {
+		t.Fatalf("the phone got %d messages, want the page once", len(calls.messages))
+	}
+	msg := calls.messages[0]
+	earlier := strings.Index(msg, strings.TrimSpace(earlierCloseNotKept))
+	early := strings.Index(msg, strings.TrimSpace(clockPagedEarly))
+	if earlier < 0 || early < 0 || earlier > early || closeByHand.MatchString(msg) {
+		t.Fatalf("the phone's page must carry the earlier issue's warning, then that the run could not be saved, and no close by hand: %q", msg)
+	}
+}
+
 // The phone carries only the notes clockStep opened the page with: a check
 // whose output, quoted in the body, happens to hold a note's words adds no
 // warning to the phone (ADR 0019, "Alerting"; alerts-and-dashboard.md,
