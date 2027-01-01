@@ -6,6 +6,7 @@ forwarding is wired to the adapter's callback names, including both
 signatures IBKR has shipped for EWrapper.error.
 """
 import importlib
+import re
 import sys
 import threading
 import time
@@ -939,23 +940,25 @@ class PlacingOrdersTests(unittest.TestCase):
         client._client.conn = None
         self.assertFalse(client.is_connected())
 
-    def test_a_socket_closed_before_placeorder_says_nothing_was_handed_over_and_to_resend(self):
-        # placeOrder was never called, so IBKR cannot have the order: the
-        # owner is told so and that resolve --resend settles it today.
+    def test_a_socket_closed_before_placeorder_calls_for_a_history_check_before_resend(self):
         client = self.client(paper_config())
         client._client.conn.socket = None
         with self.assertRaises(HandoverUnconfirmed) as caught:
             client.place_order(7, *request_shape(paper_request()))
         message = str(caught.exception)
         self.assertIn("nothing was handed to IB Gateway", message)
-        self.assertIn("--resend", message)
         self.assertNotIn("is not known", message)
-        # The relay records that nothing reached IBKR, so the owner can
-        # settle it on a later day with the one decision resolve accepts for
-        # it; --never-sent is refused for any marked order.
         self.assertIs(caught.exception.handed_over, False)
-        self.assertIn("--not-handed-over", message)
         self.assertNotIn("--never-sent", message)
+        with self.subTest(check="history first"):
+            self.assertLess(message.index("IBKR's order history"), message.index("--resend"))
+            self.assertLess(message.index("orderRef is tw-paper-1"), message.index("--resend"))
+        commands = re.findall(r'python3 adapter/ibkr/relay\.py resolve PENDING_FILE tw-paper-1 (\S+) '
+                              r'--reason "[^"]*[^"\s][^"]*"', message)
+        self.assertCountEqual(commands, ["--resend", "--not-handed-over", "--sent"])
+        self.assertEqual(message.count("relay.py resolve"), len(commands))
+        self.assertIn("permission is dated", message)
+        self.assertNotIn("\n", message)
 
     def test_an_order_whose_socket_closed_during_placeorder_is_unconfirmed_never_taken_as_sent(self):
         client = self.client(paper_config())

@@ -83,14 +83,17 @@ class HandoverNotConfirmed(HandoverUnconfirmed):
     def __init__(self, client_order_id, when):
         if when == "before":
             text = ("order {0}: IB Gateway's socket was closed before placeOrder, so nothing was handed to IB "
-                    "Gateway and IBKR cannot have the order; it is not taken as sent and nothing else is sent. "
-                    "With the adapter stopped, settle it with python3 adapter/ibkr/relay.py resolve PENDING_FILE "
-                    "{0} --resend --reason \"socket closed before placeOrder\" in the session the order was "
-                    "committed (New York date), and it goes out once the link is back on that same day; on a "
-                    "later day the adapter stops again (the permission is dated) and the order is settled with "
-                    "--not-handed-over. On a later day, or if it is not to go out, check IBKR's order history "
-                    "shows no order whose orderRef is {0}, then settle it with the same command and "
-                    "--not-handed-over in place of --resend "
+                    "Gateway in this attempt. The order is not taken as sent and nothing else is sent. With the "
+                    "adapter stopped, first check IBKR's order history for an order whose orderRef is {0}. "
+                    "If there is no trace and the order was committed in today's session (New York date) and is "
+                    "still wanted, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve PENDING_FILE {0} "
+                    "--resend --reason \"Socket closed before placeOrder and IBKR shows no order\". Add --journal "
+                    "ENGINE_LOG if a fill, cancel or refusal released the order. The permission is dated. The link "
+                    "must be back that day or the adapter stops again. If there is no trace and either it is a later day "
+                    "or the order is no longer wanted, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve "
+                    "PENDING_FILE {0} --not-handed-over --reason \"Socket closed before placeOrder and IBKR shows no "
+                    "order\". If IBKR shows the order at all, run sudo -u ti-trader python3 adapter/ibkr/relay.py "
+                    "resolve PENDING_FILE {0} --sent --reason \"IBKR shows the order\" "
                     "(docs/manual/paper-trading.md)")
         else:
             text = ("order {0}: IB Gateway's socket was closed {1} placeOrder, so whether IBKR has the order is "
