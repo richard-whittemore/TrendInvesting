@@ -851,14 +851,21 @@ def _stream_envelope(raw, n, kinds):
     if fault is not None:
         raise StreamFault("line {} {}".format(n, fault))
     try:
-        payload = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
+        matches = stream_payload_hash_matches(envelope)
     except ValueError:
         raise StreamFault("line {} has a payload holding a number JSON cannot carry (NaN or infinity)".format(
             n)) from None
-    if (not isinstance(envelope["payload_hash"], str) or not PAYLOAD_HASH.fullmatch(envelope["payload_hash"])
-            or hashlib.sha256(payload).hexdigest() != envelope["payload_hash"]):
+    if not matches:
         raise StreamFault("line {} has a payload that does not match its payload_hash".format(n))
     return envelope
+
+
+def stream_payload_hash_matches(envelope):
+    """Check the compact payload in its original key order (ADR 0017). Non-finite numbers raise ValueError."""
+    payload = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
+    digest = envelope["payload_hash"]
+    return (isinstance(digest, str) and PAYLOAD_HASH.fullmatch(digest) is not None
+            and hashlib.sha256(payload).hexdigest() == digest)
 
 
 class LastCloses:

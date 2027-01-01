@@ -468,6 +468,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   read back. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
+  Before settling, the owner's `resolve --run-ended` command checks any
+  outbox copy under the waiting input's ID against its source and contents
+  and never sets that copy aside, even with `--set-aside-malformed`.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
   checks the pending input, the entire outbox and this run's whole staged

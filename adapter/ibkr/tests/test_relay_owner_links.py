@@ -990,11 +990,11 @@ class RunEndedPendingReadTests(unittest.TestCase):
                     expected = dict(snapshot(Path(path).parent), **{Path(path).name: data})
                     calls = []
 
-                    def load(pending, inspected):
+                    def load(pending, inspected, **options):
                         calls.append(inspected)
                         if len(calls) == read:
                             Path(pending.path).write_bytes(data)
-                        return real(pending, inspected)
+                        return real(pending, inspected, **options)
 
                     scanner = (mock.patch.object(json.scanner, "make_scanner", json.scanner.py_make_scanner)
                                if case == "c" else contextlib.nullcontext())
