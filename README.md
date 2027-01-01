@@ -863,7 +863,11 @@ says which release each program is on.
 build, use `--engine` at an owner-approved fresh run with all engines
 stopped. It brings `operator` along. Even without `--engine`, the installer
 can restore the installed engine's own `operator`, which writes the approval
-the engine reads. The first release installed on the server was
+the engine reads. If the source check fails, `--status` reports `UNPROVED`.
+When repeating a tag, `ti-release` prints a repair command only for a kept
+program that matches its recorded checksum. Otherwise, follow the
+[manual repair guidance](docs/manual/server.md#upgrading-the-programs).
+The first release installed on the server was
 v0.1.68, on 2026-12-17, without `--engine`; until the first `--engine` install,
 the engine and `operator` stay on the hand-installed build. Nothing installs
 releases automatically, by the owner's decision of 2026-12-17: each install is

@@ -1162,16 +1162,22 @@ group with one state. It names the preceding state in that run, repeats
 the full Boost strategy state and replaces only entries that changed
 (ADR 0030 §§1–3). A later state has no `start`. A quiet session close,
 a later bar and a mark leave every replacement list empty unless an
-order's delivery changes. A second bar before the close keeps its
-original error and gets a state with no refusal mark or report. The next input links to that state.
+order's delivery changes.
+
+Bars and closes must come from `marketdata` and marks from the configured
+adapter. A wrong source stops construction even if Boost refused the input.
+In that case the recorder reports both errors. It commits no group for
+that input and leaves earlier orders' delivery unchanged. With the right source,
+a second bar before the close keeps its original error and gets a state
+with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
+Recorded bars and marks that Boost accepts must match the handler's
+values, including the mark's schema version.
+
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
 A quiet close with a SPY bar pending for its period must name SPY. A gap
 with neither SPY nor that bar stays quiet.
-Bars and closes must come from `marketdata` and marks from the configured
-adapter. The recorded bars and marks must match what the handler accepted,
-including the mark's schema version.
 If Boost advances the session and then fails to build the target, the
 recorder stops before committing the close, even if Boost returned no
 decisions. Replay ends at the previous commit, with any bar consumed
@@ -1194,10 +1200,14 @@ unfilled, watched and awaiting a verdict. An exit sell also replaces
 and snapshot ID. The writer checks the contributor against the handler's
 release history and checks both its remaining quantity and the total
 reservation against the gate. The gate must still hold the sell as open,
-unlisted and without a venue order ID. An applied sell status stops
-construction with "cannot state a venue report on a Boost sell until its
-reservation is stated (ADR 0030 §2)". An empty later list leaves the
+unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
+
+If an applied sell status starts a rejection count, the writer's
+rejection-history check stops construction first with "cannot state
+rejected Boost orders". Otherwise, an applied sell status stops
+construction with "cannot state how an applied venue status changes a
+Boost sell reservation (ADR 0030 §2)".
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.

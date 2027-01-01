@@ -89,7 +89,7 @@ func (l *boostOrders) stateLifecycle(in event.Envelope) (*event.StateReport, boo
 		return nil, false, fmt.Errorf("the Boost order status does not describe a stated release %s", p.ClientOrderID)
 	}
 	if l.entries[i].release.Side == event.OrderSideSell {
-		return nil, false, errors.New("cannot state a venue report on a Boost sell until its reservation is stated (ADR 0030 §2)")
+		return nil, false, errors.New("cannot state how an applied venue status changes a Boost sell reservation (ADR 0030 §2)")
 	}
 	e := &l.entries[i]
 	first := e.state.FirstAcknowledgement == nil
