@@ -169,7 +169,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   across bars, quiet session closes and price marks. A second bar for
   the same instrument and session or a stale mark keeps its original
   error and gets a state without a refusal mark. The next input links
-  to that state. Other later inputs stop the builder before commit.
+  to that state. With no order history, a refused order status or dry
+  retirement keeps its version 1 mark before a state whose report names
+  only that mark. The builder checks the mark's source, times,
+  configuration hash and full strategy version first. Other later inputs
+  stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
