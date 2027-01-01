@@ -555,7 +555,7 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, reco
 	_, err := engine.Apply(ctx, input)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		g.stopMu.Lock()
-		g.poisoned = fmt.Errorf("engine: this decision's deadline passed while it was still running against the reducer, so the wire had already abandoned it; this engine's state can no longer be vouched for, and no further decisions will be made: %w", ctxErr)
+		g.poisoned = fmt.Errorf("engine: this decision's deadline passed while it was still running against the reducer, so the wire had already abandoned it; this engine's state can no longer be vouched for; follow the stop sentence (docs/manual/restart.md) first, check the log and every order at IBKR, and never resume this run; no further decisions will be made: %w", ctxErr)
 		g.stopMu.Unlock()
 		if err != nil {
 			return input.Sequence, fmt.Errorf("%w; applying it returned: %w", g.poisoned, err)
@@ -611,9 +611,10 @@ func (g *wireGuard) failure() error {
 // records could not be made durable takes the ordinary path's form
 // (unconfirmed), naming no sequence (ADR 0027 §§4-5). It never replaces the
 // stop cause or arms a stop: the first cause alone decides both, and the
-// recovery it directs, a fresh run the operator approves (ADR 0027). Call it
-// holding mu: every other stop is armed holding mu, so a stop cause set
-// during this decision can only be the wire's refusal.
+// recovery it directs: the stop sentence first, never a resume
+// (docs/manual/restart.md, "The stop sentence"; ADR 0027). Call it holding
+// mu: every other stop is armed holding mu, so a stop cause set during this
+// decision can only be the wire's refusal.
 func (g *wireGuard) noteLateFailure(err error, recording bool) {
 	g.stopMu.Lock()
 	defer g.stopMu.Unlock()
