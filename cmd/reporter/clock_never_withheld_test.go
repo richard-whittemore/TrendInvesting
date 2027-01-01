@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -164,4 +165,79 @@ func TestAnUnsavedPageAtTheThresholdStatesTheKnownCount(t *testing.T) {
 	if !strings.HasPrefix(a.Title, report.StateNotSavedTitle) || strings.Contains(a.Body, "paging immediately") || !strings.Contains(a.Body, "2 checks in a row have failed") {
 		t.Fatalf("want a marked page stating the known count of 2, got %+v", a)
 	}
+}
+
+// A lock that cannot be taken still lets the check page, but the step writes
+// no shared state and closes nothing: only the lock's holder may.
+func TestAClockLockFaultWritesNothingAndClosesNothing(t *testing.T) {
+	now := t0.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	key := report.ClockDriftKey(syntheticHost)
+	writeClockState(t, path, []string{channelKey(issuesChannel, key)}, &report.ClockCheck{At: now.Add(-5 * time.Minute), Output: clockFailure}, 2)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".lock", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ntfy, tracker := clockSenders()
+	check := newStandInCheck(t)
+	check.pass()
+	if _, err := clockStep(path, check.path(), syntheticHost, []sender{ntfy, tracker}, nil, func() time.Time { return now }, time.Hour); err == nil {
+		t.Fatal("want the lock fault returned")
+	}
+	if len(tracker.resolutions) != 0 {
+		t.Fatalf("resolutions %v, want none without the lock", tracker.resolutions)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatalf("the state was rewritten without the lock:\n%s", after)
+	}
+}
+
+// A new page due while the earlier incident's GitHub close is still
+// outstanding, whose tracker send fails, gives the tracker its earlier
+// record back: the open issue stands for the new incident and is closed at
+// the next pass (alerts-and-dashboard.md, "How an issue closes").
+func TestAnOutstandingCloseIsKeptWhenTheNewPageComesDue(t *testing.T) {
+	now := t0.Add(time.Hour)
+	path := filepath.Join(t.TempDir(), "host-clock.json")
+	key := report.ClockDriftKey(syntheticHost)
+	writeClockState(t, path, []string{channelKey(issuesChannel, key)}, &report.ClockCheck{At: now, Passed: true}, 0)
+	ntfy := &policyRecorder{channel: "ntfy"}
+	tracker := &flakyTracker{gatewayIntentSender: gatewayIntentSender{policyRecorder: policyRecorder{channel: issuesChannel}}, fails: 1}
+	senders := []sender{ntfy, tracker}
+	check := newStandInCheck(t)
+	check.fail(clockFailure)
+	for i := 1; i <= 2; i++ {
+		at := now.Add(time.Duration(i) * 5 * time.Minute)
+		_, _ = clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return at }, time.Hour)
+	}
+	if len(ntfy.alerts) != 1 {
+		t.Fatalf("ntfy got %d pages, want 1", len(ntfy.alerts))
+	}
+	check.pass()
+	at := now.Add(20 * time.Minute)
+	_, _ = clockStep(path, check.path(), syntheticHost, senders, nil, func() time.Time { return at }, time.Hour)
+	if len(tracker.resolutions) == 0 {
+		t.Fatal("the outstanding close was forgotten: the earlier issue stays open")
+	}
+}
+
+// flakyTracker fails its first fails sends, then records.
+type flakyTracker struct {
+	gatewayIntentSender
+	fails int
+}
+
+func (s *flakyTracker) send(a report.Alert, n int) error {
+	if s.fails > 0 {
+		s.fails--
+		return errors.New("synthetic send failure")
+	}
+	return s.gatewayIntentSender.send(a, n)
 }

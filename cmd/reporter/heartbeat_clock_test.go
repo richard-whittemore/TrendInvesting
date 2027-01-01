@@ -712,3 +712,18 @@ func TestOwnPassReplacedByASiblingsFailureWithholds(t *testing.T) {
 		t.Fatalf("check runs = %d, replacements = %d; want 1 and 1", check.runs(), replaced)
 	}
 }
+
+// The writer emits resolving only beside a failed check, so a resolving
+// member of any value is refused (alerts-and-dashboard.md, "The clock at the
+// ping": the record must be one the reporter writes).
+func TestAResolvingMemberNeverLetsThePingGo(t *testing.T) {
+	for _, v := range []string{`true`, `false`, `"yes"`, `{}`} {
+		path := filepath.Join(t.TempDir(), "host-clock.json")
+		rec := cleanClock(gateAt.Add(-10*time.Second), true, 0)
+		rec = rec[:len(rec)-1] + `,"resolving":` + v + `}`
+		writeClock(t, path, rec)
+		if got := clockAtPing("/bin/true", path, func() time.Time { return gateAt }); got != "the clock record is not one the reporter writes" {
+			t.Fatalf("resolving %s: reason = %q, want the record refused", v, got)
+		}
+	}
+}
