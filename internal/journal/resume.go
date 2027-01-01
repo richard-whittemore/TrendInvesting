@@ -142,6 +142,7 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 // diagnostics from the untrusted Apply error. The diagnostic origins are
 // used only to count reports for this input (ADR 0027 §6, ADR 0030 §3).
 type resumeReport struct {
+	refusal     error // custom leaf whose text was staged
 	divergence  error
 	recording   error
 	panicked    bool
@@ -157,11 +158,22 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 	r.report = resumeReport{}
 	staged := r.staged
 	walk := errorWalk{target: r.failed, allowance: resumeWrapperAllowance}
+	if report.refusal != nil && sameError(applyErr, report.refusal) {
+		walk.rootText = r.stagedRefusal
+	}
 	if report.panicked {
 		walk.met = true
 		walk.diagnostics = slices.Clip(report.diagnostics)
 	}
 	handler, failures, problem := walk.inspectApplyError(in, applyErr)
+	// Even if another Apply has already stopped the recorder, joining
+	// the original refusal would call Error again when the person reads
+	// the report. Keep the captured message instead (ADR 0027 §6).
+	if problem == nil && walk.rootText != "" {
+		reason := fmt.Sprintf("cannot verify the shared %T refusal without calling Error() again: %s", applyErr, walk.rootText)
+		r.failed = errors.Join(r.failed, &ResumeDivergenceError{Input: in.ID, Reason: reason})
+		return r.failed
+	}
 	if problem == nil && r.failed == nil && r.expected == nil {
 		// Inspecting the outer error must not apply anything: an Apply it
 		// makes would supply the group the handler never did. A durability
