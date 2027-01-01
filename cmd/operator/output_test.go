@@ -51,6 +51,9 @@ func operatorRefusal(t *testing.T, args ...string) string {
 // (docs/manual/operator.md, "Checking the switch").
 func TestOperatorMasksFlagDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ command, arg, want string }{
+		{"acknowledge", `-logs\u1234567.log`, `-logs\<account …67>.log`},
+		{"acknowledge", `-logs\U0000001copy.log`, `-logs\<account …01>copy.log`},
+		{"acknowledge", `-logs\\u1234567.log`, `-logs\\<account …67>.log`},
 		{"acknowledge", "-runDU0000001.log", "-run<account …01>.log"},
 		{"kill-switch", "-runAB00001", "-run<account …01>"},
 		{"rebalance-cleared", "-du0000001", "-<account …01>"},
@@ -92,6 +95,8 @@ func TestOperatorMasksStderr(t *testing.T) {
 	}{
 		{"mismatched account", []string{"acknowledge", "-account", "DU0000001", "-alert", "recon@DU0000002", "-inbox", dir, "-by", "owner"},
 			`-account "<account …01>" is not the account the alert key ends with "<account …02>"`},
+		{"long DF accounts", []string{"acknowledge", "-account", "df12345678901234", "-alert", "recon@df12345678901235", "-inbox", dir, "-by", "owner"},
+			`-account "<account …34>" is not the account the alert key ends with "<account …35>"`},
 		{"missing log", []string{"approve", "-account", "DU0000001", "-log", filepath.Join(dir, "runDU0000002.log"), "-out", filepath.Join(dir, "approval.json"), "-by", "owner"},
 			"run<account …02>.log"},
 	} {

@@ -441,9 +441,26 @@ account's sale back to 98%.
    For example, `DU12345a678` prints as `<account …78>`, but
    `rundu0000001.log` stays visible. Check names before sharing output.
 
-   The inbox timestamp and lower-case hex words of 16 or more characters
-   stay whole, including `tw-` order IDs and SHA-256 hashes you compare with
-   `sha256sum`. The inbox file and durable log keep the full ID.
+   A literal backslash can look like the start of an escape. The mask
+   checks both readings, even when quoting doubles the backslash.
+   For example, `\u1234567.log` prints as `\<account …67>.log` and
+   `\u2028du1234567` prints as `\u2028<account …67>`. If an escape cannot
+   be parsed and the run ends in an account, the mask takes the whole
+   run after the backslash. For example, `\qdu0000001` prints as
+   `\<account …01>`.
+
+   A long `df` account can look like a hash. The mask keeps the inbox
+   timestamp and these lower-case hexadecimal values whole in context.
+
+   | Where the value appears | Hex digits |
+   | --- | ---: |
+   | After `sha256:`, for comparison with `sha256sum` | 64 |
+   | After `tw-` in a client order ID | 24 |
+   | After `:delivery:` in an alert key | 16 |
+   | After `build ` in a full commit ID | 40 |
+   | After `-dirty-` in a build stamp | 12 |
+
+   The inbox file and durable log keep the full ID.
    The engine reads the file only before its next input from the adapter.
 2. **Journalled.** Look for the same masked ID and the input sequence in
    the engine's output, for example

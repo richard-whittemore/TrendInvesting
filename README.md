@@ -976,10 +976,12 @@ and errors, and the operator tool's
 replace JSON `account_id` values with `<account>`. Elsewhere they keep the
 last two characters of a recognised account number, as in `<account …01>`.
 Upper-case account shapes match both whole words and IDs inside longer
-words. Lower- and mixed-case matches require a word starting with `du` or
-`df` followed by a digit, or `u` followed by at least seven digits. Check
-file names before sharing output. Inbox timestamps and lower-case SHA-256
-hashes print whole. The inbox files, private
+words. Lower- and mixed-case matches start with `du` or `df` followed by a
+digit, or `u` followed by at least seven digits. The mask checks word
+starts, including after a literal backslash or an escape. A malformed
+escape with an account-shaped tail can hide the whole run. Check file
+names before sharing output. Inbox timestamps, labelled `sha256:` digests
+and dirty-build fingerprints print whole. The inbox files, private
 refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.

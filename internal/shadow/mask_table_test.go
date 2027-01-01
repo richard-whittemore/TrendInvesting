@@ -43,6 +43,19 @@ func TestMaskServiceAccountCase(t *testing.T) {
 // (docs/manual/shadow-replay.md, "What it never prints").
 func TestMaskServiceEscapedAccounts(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
+		{`\u1234567.log`, `\<account …67>.log`},
+		{`\U0000001copy.log`, `\<account …01>copy.log`},
+		{`\\u1234567.log`, `\\<account …67>.log`},
+		{`\\du0000001`, `\\<account …01>`},
+		{`\\U0001F600`, `\\<account …01>F600`},
+		{`\\\U0001F600`, `\\\U0001F600`},
+		{`\DU0000001end`, `\<account …01>end`},
+		{`\\ndu0000001`, `\\n<account …01>`},
+		{`\\qdu0000001`, `\\<account …01>`},
+		{`\qdu123`, `\qdu123`},
+		{`\qdu0000001`, `\<account …01>`},
+		{`\qDf12345a7`, `\<account …a7>`},
+		{`\ud83d\ude00du0000001`, `\ud83d\<account …01>`},
 		{`\nDU12345`, `\n<account …45>`},
 		{`\u2028DU1234567`, `\u2028<account …67>`},
 		{`\ndU12345`, `\n<account …45>`},
@@ -55,13 +68,63 @@ func TestMaskServiceEscapedAccounts(t *testing.T) {
 	}
 }
 
+// Only the formats the service prints identify hex as a key, order,
+// build or digest (docs/manual/operator.md, "Checking the switch").
 func TestMaskServiceKeepsHexStartingWithDF(t *testing.T) {
-	for _, size := range []int{16, 24, 40, 64} {
-		hex := "df00001" + strings.Repeat("a", size-8) + "9"
-		text := hex + " sha256:" + hex + " tw-" + hex + " DU0000001"
-		if got, want := MaskService(text), strings.TrimSuffix(text, "DU0000001")+"<account …01>"; got != want {
+	for _, tc := range []struct {
+		prefix string
+		size   int
+	}{
+		{"incomplete:delivery:", 16},
+		{"tw-", 24},
+		{"build ", 40},
+		{"sha256:", 64},
+		{`\nsha256:`, 64},
+		{`\u2028tw-`, 24},
+	} {
+		hex := "df00001" + strings.Repeat("a", tc.size-8) + "9"
+		text := tc.prefix + hex + " DU0000001"
+		if got, want := MaskService(text), tc.prefix+hex+" <account …01>"; got != want {
 			t.Errorf("MaskService(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+func TestMaskServiceLongDFAccounts(t *testing.T) {
+	for _, size := range []int{16, 17, 24, 40, 64, 65} {
+		id := "df" + strings.Repeat("1", size-4) + "34"
+		for _, prefix := range []string{"", "account ", `-account "`, "recon@", "operator.alert.acknowledged:"} {
+			if got, want := MaskService(prefix+id), prefix+"<account …34>"; got != want {
+				t.Errorf("MaskService(%q) = %q, want %q", prefix+id, got, want)
+			}
+		}
+	}
+	for _, prefix := range []string{"sha256:", "tw-", "build ", "path/", "dirty-"} {
+		if got, want := MaskService(prefix+"df12345678901234"), prefix+"<account …34>"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	for _, prefix := range []string{"notw-", "account ", "recon@", "log/"} {
+		id := "df00001" + strings.Repeat("a", 16) + "9"
+		if got, want := MaskService(prefix+id), prefix+"<account …a9>"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+// The candidate's tree fingerprint distinguishes dirty builds at one
+// commit (scripts/build-stamp.sh, ADR 0027).
+func TestWriteReportKeepsDirtyBuildFingerprint(t *testing.T) {
+	const build = "abc1234-dirty-df1234567890"
+	var out strings.Builder
+	if _, err := WriteReport(&out, build, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := strings.Cut(out.String(), "\n"); got != "shadow replay of build "+build+" against 0 durable log(s)" {
+		t.Errorf("lost build stamp in %q", got)
+	}
+	if got := MaskService("account df1234567890"); got != "account <account …90>" {
+		t.Errorf("account outside the stamp: %q", got)
 	}
 }
 

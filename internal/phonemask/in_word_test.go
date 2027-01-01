@@ -1,6 +1,43 @@
 package phonemask
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// A long df account can look like a service value. Only the inbox timestamp
+// and labelled lower-case hex formats are exempt from the in-word mask
+// (docs/manual/operator.md, "Checking the switch").
+func TestServiceLiteral(t *testing.T) {
+	hex := func(n int) string { return "df" + strings.Repeat("0", n-2) }
+	for _, tc := range []struct {
+		before, word string
+		want         bool
+	}{
+		{"", "20260101T000000Z", true},
+		{"", "20260101T000000", false},
+		{"abc-dirty-", hex(12), true},
+		{"dirty-", hex(12), false},
+		{"alert:delivery:", hex(16), true},
+		{"alert:", hex(16), false},
+		{"tw-", hex(24), true},
+		{"order:", hex(24), false},
+		{"notw-", hex(24), false},
+		{"(build ", hex(40), true},
+		{"rebuild ", hex(40), false},
+		{"sha256:", hex(64), true},
+		{"sha256:", hex(63), false},
+		{"sha256:", strings.ToUpper(hex(64)), false},
+		{`\nsha256:`, hex(64), true},
+		{`\u2028tw-`, hex(24), true},
+		{`\u2028xtw-`, hex(24), false},
+		{`\qtw-`, hex(24), false},
+	} {
+		if got := serviceLiteral(tc.before, tc.word); got != tc.want {
+			t.Errorf("serviceLiteral(%q, %q) = %t, want %t", tc.before, tc.word, got, tc.want)
+		}
+	}
+}
 
 // The service mask needs the complete account match to keep its last two
 // characters (docs/manual/operator.md, "Checking the switch").
@@ -12,6 +49,13 @@ func TestReplaceInWords(t *testing.T) {
 		{"dU12345a678", "[dU12345a678]"},
 		{`\u2028du0000001`, `\u2028[du0000001]`},
 		{`\x1DF0000001end`, `\x1D[F0000001]end`},
+		{`\\x1DF0000000end`, `\\x1[DF0000000]end`},
+		{`\u1234567.log`, `\[u1234567].log`},
+		{`\\u0000000.log`, `\\[u0000000].log`},
+		{`\\u2028du0000000`, `\\u2028[du0000000]`},
+		{`\U0000001copy.log`, `\[U0000001]copy.log`},
+		{`\u1234567U0000001`, `\[u1234567][U0000001]`},
+		{`\qdu12345a678`, `\[qdu12345a678]`},
 		{"DU0000001end", "[DU0000001]end"},
 		{"startDFX0000002", "start[DFX0000002]"},
 		{"aU000000003bDU0000004c", "a[U000000003]b[DU0000004]c"},

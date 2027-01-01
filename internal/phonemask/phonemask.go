@@ -65,51 +65,111 @@ var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
 // A service word starts after punctuation or a parsed escape. Fold case
 // only at a numeric account prefix (docs/manual/operator.md, "Checking the switch").
+const foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
+
 var (
-	serviceWord  = regexp.MustCompile(`\\?[A-Za-z0-9]{5,}`)
-	foldedPrefix = regexp.MustCompile(`^(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`)
-	// Delivery keys, order IDs, build hashes and SHA-256 digests can start
-	// with df and digits. The inbox timestamp contains T and six digits.
-	serviceLiteral = regexp.MustCompile(`^(?:[0-9a-f]{16,}|\d{8}T\d{6}Z)$`)
+	serviceWord  = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
+	foldedPrefix = regexp.MustCompile("^" + foldedAccount)
+	foldedTail   = regexp.MustCompile(foldedAccount + "$")
+	inboxTime    = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
+	lowerHex     = regexp.MustCompile(`^[0-9a-f]+$`)
 )
+
+// serviceLiteral recognises the inbox timestamp and the service's labelled
+// hex formats (docs/manual/operator.md, "Checking the switch"). Length alone
+// cannot distinguish a digest from a DF account, which has no upper bound.
+func serviceLiteral(before, word string) bool {
+	if !lowerHex.MatchString(word) {
+		return inboxTime.MatchString(word)
+	}
+	afterLabel := func(label string) bool {
+		prefix, ok := strings.CutSuffix(before, label)
+		if !ok || prefix == "" || !isWordByte(prefix[len(prefix)-1]) {
+			return ok
+		}
+		// A quoted newline or Unicode escape can also end at the label.
+		i := len(prefix) - 1
+		for i >= 0 && isWordByte(prefix[i]) {
+			i--
+		}
+		return i >= 0 && prefix[i] == '\\' && parsedEscapeEnd(prefix[i:]) == len(prefix)-i
+	}
+	switch len(word) {
+	case 12:
+		return strings.HasSuffix(before, "-dirty-")
+	case 16:
+		return strings.HasSuffix(before, ":delivery:")
+	case 24:
+		return afterLabel("tw-")
+	case 40:
+		return afterLabel("build ")
+	case 64:
+		return afterLabel("sha256:")
+	}
+	return false
+}
 
 // ReplaceInWords masks service account shapes on the original bytes, after
 // whole tokens and escape tails have been masked (docs/manual/operator.md,
 // "Checking the switch"). The phone's in-word rule stays separate (ADR 0028).
 func ReplaceInWords(text string, repl func(string) string) string {
-	return serviceWord.ReplaceAllStringFunc(text, func(token string) string {
-		word := token
-		if token[0] == '\\' {
-			word = token[max(1, parsedEscapeEnd(token)):]
+	var ends []int
+	record := func(start, end int) {
+		if ends == nil {
+			ends = make([]int, len(text))
 		}
-		if len(word) < 5 || !strings.ContainsAny(word, "0123456789") || serviceLiteral.MatchString(word) {
-			return token
+		ends[start] = max(ends[start], end)
+	}
+	for _, loc := range serviceWord.FindAllStringIndex(text, -1) {
+		token := text[loc[0]:loc[1]]
+		if !strings.ContainsAny(token, "0123456789") {
+			continue
 		}
-		var ends []int
-		record := func(start, end int) {
-			if ends == nil {
-				ends = make([]int, len(word))
+		word := strings.TrimLeft(token, `\`)
+		start := loc[1] - len(word)
+		if slashes := start - loc[0]; slashes > 0 {
+			if cut := parsedEscapeEnd(text[start-1 : loc[1]]); cut > 0 {
+				// A pair quotes a literal backslash. Even a single
+				// backslash and a live ID can parse as Unicode. Merge
+				// that reading with matches after the possible escape.
+				if slashes%2 == 0 {
+					serviceAccounts(word, start, record)
+				} else if id := foldedPrefix.FindString(word); id != "" {
+					record(start, start+len(id))
+				}
+				start += cut - 1
+				word = text[start:loc[1]]
+			} else if tail := foldedTail.FindString(word[1:]); tail != "" && accountid.Is(asciiUpper(tail)) {
+				// A malformed escape has no reliable end. As in shadow.Mask,
+				// withhold the whole ambiguous run, including mixed case.
+				record(start, loc[1])
+				continue
 			}
-			ends[start] = max(ends[start], end)
 		}
-		// A complete upper-case ID followed only by lower-case prose
-		// already has an ending. Otherwise a mixed paper ID can end in
-		// letters too, and repl must see them in their original case.
-		if id := foldedPrefix.FindString(word); id != "" &&
-			!accountid.Is(strings.TrimRight(id, "abcdefghijklmnopqrstuvwxyz")) && accountid.Is(asciiUpper(id)) {
-			record(0, len(id))
+		if len(word) >= 5 && !serviceLiteral(text[:start], word) {
+			serviceAccounts(word, start, record)
 		}
-		// Every offset can bound an upper-case ID. Merge overlaps before
-		// rendering so a shorter match cannot supply a false ending.
-		if strings.ContainsAny(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-			edge := make([]bool, len(word)+1)
-			for i := range edge {
-				edge[i] = true
-			}
-			accountid.Bounded(word, edge, record)
+	}
+	return replaceSpans(text, ends, repl)
+}
+
+// serviceAccounts records folded prefixes and all upper-case account spans
+// at their original offsets (docs/manual/operator.md, "Checking the switch").
+func serviceAccounts(word string, start int, record func(int, int)) {
+	// A complete upper-case ID followed only by lower-case prose
+	// already has an ending. Otherwise a mixed paper ID can end in
+	// letters too, and repl must see them in their original case.
+	if id := foldedPrefix.FindString(word); id != "" &&
+		!accountid.Is(strings.TrimRight(id, "abcdefghijklmnopqrstuvwxyz")) && accountid.Is(asciiUpper(id)) {
+		record(start, start+len(id))
+	}
+	if strings.ContainsAny(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+		edge := make([]bool, len(word)+1)
+		for i := range edge {
+			edge[i] = true
 		}
-		return token[:len(token)-len(word)] + replaceSpans(word, ends, repl)
-	})
+		accountid.Bounded(word, edge, func(i, j int) { record(start+i, start+j) })
+	}
 }
 
 // matchAccountLiteral reports every occurrence of a nonempty account ID or
