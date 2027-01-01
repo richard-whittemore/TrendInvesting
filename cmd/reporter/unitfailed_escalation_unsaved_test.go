@@ -120,6 +120,28 @@ func TestUnitFailureEscalationStart(t *testing.T) {
 		}
 	})
 
+	t.Run("backward clock step", func(t *testing.T) {
+		phone := &failingOnce{policyRecorder: policyRecorder{channel: "pushover"}}
+		policy := &pagingPolicy{after: delay, near: true}
+		page := newPage(t, policy, phone)
+		// A near firing saves only the observation and its Pushover
+		// attempt fails; the clock then reads an hour earlier.
+		start := tuesday(5, 31)
+		if err := page(start); err == nil || !phone.failed {
+			t.Fatalf("near firing: err=%v, want a failed Pushover attempt", err)
+		}
+		policy.near = false
+		writeErr := errors.New("disk full")
+		failStateWrites(t, writeErr)
+		for _, elapsed := range []time.Duration{0, delay + time.Minute} {
+			phone.alerts = nil
+			at := start.Add(-time.Hour).Add(elapsed)
+			if err := page(at); !errors.Is(err, writeErr) || len(phone.alerts) != 1 {
+				t.Errorf("at %v: err=%v Pushover=%d, want the failed save and one page", at, err, len(phone.alerts))
+			}
+		}
+	})
+
 	// A missed window advances the saved start to its scheduled end
 	// on every reload (alerts-and-dashboard.md, "Paging invariant").
 	for _, tc := range []struct {

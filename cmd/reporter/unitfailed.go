@@ -859,8 +859,15 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 			// firing. A closed window's end, in contrast, is reproducible.
 			// Waive only this page's delay (alerts-and-dashboard.md,
 			// "Paging invariant").
-			lostStart := loadedEscalation.IsZero() && loadedObserved.IsZero()
-			resetFuture := loadedEscalation.After(deliverAt) && u.sent[escalation].Before(loadedEscalation)
+			// Route starts from the saved observation when no escalation
+			// start was saved, so a future one (a backward clock step) is
+			// reset the same way.
+			savedStart := loadedEscalation
+			if savedStart.IsZero() {
+				savedStart = loadedObserved
+			}
+			lostStart := savedStart.IsZero()
+			resetFuture := savedStart.After(deliverAt) && u.sent[escalation].Before(savedStart)
 			if policy.after > 0 && (lostStart || resetFuture) {
 				immediate := *policy
 				immediate.after = 0
