@@ -485,9 +485,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
-  not, a FIFO or a folder) or whose run ID is empty or has leading or
-  trailing whitespace, and a settlement too deeply nested to write or
-  read back. Only a missing pending file
+  not, a FIFO or a folder), and a settlement too deeply nested to write or
+  read back. The run record must give a nonempty run ID without leading
+  or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
   Before settling, the owner's `resolve --run-ended` command checks any
