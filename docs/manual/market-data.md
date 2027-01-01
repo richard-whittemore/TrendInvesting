@@ -1247,12 +1247,14 @@ number of resumes:
   recorded (it is in the copied log) is struck off and never sent again,
   the input it was waiting on is asked for again and answered from the
   copied log, and the rest of the batch goes to the resumed run, behind the
-  snapshot already taken, once. One exception: if the copied log holds the
+  snapshot already taken, once. If the copied log holds the
   batch's account snapshot but its paired reconciliation is still queued
   (the crash fell between the two), the adapter does not carry on. Its
   start stops with `... has no readable total_cash (unpaired)` before it
   sends anything; follow [the IBKR adapter](ibkr-adapter.md), "The book
-  basis", for that stop.
+  basis", for that stop. If a fresh run marked the batch dropped but
+  stopped before clearing it from the outbox, **restart the fresh run
+  once** to finish the strike before resuming the old run.
 
 Keep the first run's log (`<first TI_RUN>.log`) in the engine's folder
 while its resumes run: the folder is matched to the run through it. If it
@@ -2468,10 +2470,13 @@ every other input does ([re-delivery](redelivery.md)). So:
   if more than one part of it is left there, the rest moves to the staged
   file once (the log says `... moved from the outbox to its staged file`)
   and goes on in parts;
-- a fresh run that finds an earlier run's last batch with parts still
-  staged drops that batch, whether or not a part of it is still in the
-  outbox. The adapter strikes that earlier run's batch off unsent.
-  A resume of that run gets its files again behind a fresh snapshot.
+- a fresh run marks an earlier run's batch dropped before striking its
+  remaining entries off the outbox unsent. It also drops a batch with
+  parts still staged, even if the outbox is empty. If the strike is
+  interrupted, the earlier run stops and pages while the outbox still
+  holds entries tagged with that run. **Restart the fresh run once**
+  to finish the strike. The earlier run can then resume and get its files
+  again behind a fresh snapshot.
 
 **When a warm-up repeats a settled input.** A bar or session close can
 have the same ID in two runs. When the drain chooses a stream entry whose
@@ -2815,18 +2820,26 @@ Choose between them only with help.
   relay retires it automatically and goes on. See
   [expiry and refusal](../runbooks/first-paper-order.md#d1-expiry-and-refusal).
   Keep the adapter running on a paper day.
-- **A fresh run with the old run's file still in the outbox** (you started a
-  new `TI_RUN` before the old file was all sent): its snapshot and lines are
-  dropped unsent together, in one write, with one log line, so a stop
-  partway never leaves the lines without their snapshot; the new run's own
-  warm-up carries
-  the whole history again. The old run's files are then marked "dropped" in
-  `.delivered`, not delivered, as they are when a stop left them written
-  down but not yet in the outbox. If you later resume the old run (its own
-  under a new `TI_RUN` with its log's copy, after a crash: [durable
-  log](../runbooks/durable-log.md), and "A crash resume", above), the
-  adapter hands its dropped files over again behind a fresh snapshot; any
-  line its engine had already recorded is skipped, never sent twice.
+- **A fresh run with the old run's file still in the outbox.** If you start
+  a new `TI_RUN` before the adapter finishes sending the old file, the
+  fresh run's own warm-up carries the whole history again. The adapter
+  first marks the old batch "dropped" in `.delivered`, just as it does for
+  an old batch that never reached the outbox. It then strikes the remaining
+  entries off the outbox unsent in one write, so a stop partway never
+  leaves the lines without their snapshot.
+
+  If the adapter stops between those writes and you resume the old run,
+  the adapter stops and pages with `DeliveryRecordInvalid` saying the last
+  batch is marked dropped but the outbox still holds entries tagged with
+  this run. It sends, strikes and stages nothing from that batch.
+  **Restart the fresh run once** (the run that marked the batch dropped)
+  to finish the strike. Leave the outbox, delivery record and staged file
+  intact.
+
+  If you later [resume the old run](../runbooks/durable-log.md#resume-after-a-crash)
+  with a copy of its durable log under a new `TI_RUN`, the
+  adapter hands its dropped files over again behind a fresh snapshot.
+  It skips each line the old run's engine already recorded.
 - **More than one stream folder of one run** (a warm-up run for a resumed
   `TI_RUN` while the first run's log was missing, then the log restored,
   say: "A crash resume", above): the adapter refuses to start, naming both

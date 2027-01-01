@@ -354,6 +354,19 @@ class DeliveryTests(unittest.TestCase):
         self.settle(loop)
         self.assertEqual(self.types(), [])
 
+    def test_an_ordinary_mark_submitted_without_streams_goes_once_without_a_run_tag(self):
+        loop = self.loop(streams=False)
+        loop.start()
+        close = "2027-01-14T21:00:00Z"
+        payload = dict(instrument_id="SPY", price=400.5, as_of=close, source="test",
+                       contract=dict(con_id=SPY_CON_ID, exchange="SMART", primary_exchange="ARCA", currency="USD"))
+        loop.submit(MARK, 3, payload, close, input_id="ordinary-mark")
+        self.assertNotIn("run", loop.outbox.load()[0])
+        self.settle(loop)
+        self.assertEqual(self.types(), [MARK])
+        self.assertEqual(self.ids(), ["ordinary-mark"])
+        self.assertEqual(loop.outbox.load(), [])
+
     def test_a_run_with_no_stream_folder_yet_stops_at_start_naming_the_warm_up(self):
         self.folder.rmdir()
         loop = self.loop()
@@ -1024,7 +1037,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertLessEqual(as_of, e["recorded_at"], "the snapshot is never after the input it serves")
 
     # -- an earlier run's batch ---------------------------------------------
-    def queue_unsent(self):
+    def queue_unsent(self, count=6):
         """This run's batch recorded in the outbox, and the adapter stopped before sending any of it."""
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         loop = self.loop()
@@ -1032,7 +1045,7 @@ class DeliveryTests(unittest.TestCase):
         with mock.patch.object(AdapterLoop, "_drain"):
             loop.step()
         loop.close()
-        self.assertEqual(len(loop.outbox.load()), 6)
+        self.assertEqual(len(loop.outbox.load()), count)
 
     def fresh_run(self, name="run-b"):
         """A fresh run after this one: its own Run approval, so its own identity, and its warm-up's folder."""
@@ -1066,7 +1079,7 @@ class DeliveryTests(unittest.TestCase):
         resumed = self.loop()
         resumed.start()
         self.settle(resumed)
-        self.assertEqual(self.types(), FIRST + DAY)
+        self.assert_day_once(self.engine, 3)
         batches = json.loads(Path(self.pending + DELIVERED_SUFFIX).read_text())["batches"]
         self.assertEqual([(b["run"], b["state"]) for b in batches],
                          [(RUN, "dropped"), ("run-b", "queued"), (RUN, "queued")])
@@ -1885,8 +1898,9 @@ class DeliveryTests(unittest.TestCase):
         self.assertGreater(fake.connects, 1, "the link was made again, not taken back as Gateway restored it")
 
     # -- a fresh run strikes an earlier run's batch -------------------------
-    def test_a_stop_while_a_fresh_run_strikes_an_earlier_batch_never_parts_its_snapshot_from_its_stream(self):
-        self.queue_unsent()
+    def interrupt_drop(self, count=6):
+        """Stop the fresh run after the dropped write, before the strike replaces the outbox."""
+        self.queue_unsent(count)
         outbox = self.pending + ".outbox"
         earlier = [e["id"] for e in Outbox(outbox).load()]
         log, engine = self.fresh_run()
@@ -1913,11 +1927,125 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(len(struck), 1, "the earlier batch's strike was made, and stopped")
         self.assertEqual([e["id"] for e in Outbox(outbox).load()], earlier,
                          "the earlier batch is whole in the outbox")
+        self.assertEqual(self.records(), [(RUN, "dropped")])
+        return log, engine
+
+    def assert_drop_refused(self, resumed):
+        files = [Path(self.pending + ".outbox"), Path(self.pending + DELIVERED_SUFFIX),
+                 Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)]
+        before = [p.read_bytes() for p in files]
+        with contextlib.closing(resumed):
+            resumed.start()
+            with self.assertRaises(DeliveryRecordInvalid) as stopped:
+                resumed.step()
+        page = str(stopped.exception).splitlines()[-1][:300]
+        self.assertIn("restart the fresh run once", page.lower())
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(self.types(), [])
+        self.assertEqual([p.read_bytes() for p in files], before)
+
+    def test_an_interrupted_drop_stops_its_own_run_before_sending_or_striking(self):
+        self.interrupt_drop()
+        self.assert_drop_refused(self.loop())
+
+    def test_an_interrupted_drop_stops_its_own_run_even_without_streams(self):
+        self.interrupt_drop()
+        self.assert_drop_refused(self.loop(streams=False))
+
+    def test_an_interrupted_drop_stops_even_while_a_reconciliation_is_due(self):
+        self.interrupt_drop()
+        resumed = self.loop()
+        resumed._reconciliation_due = True
+        with mock.patch.object(resumed, "_send_reconciliation", return_value=False) as reconcile, \
+                mock.patch.object(resumed.delivery, "deliver") as deliver:
+            self.assert_drop_refused(resumed)
+        reconcile.assert_called_once()
+        deliver.assert_not_called()
+
+    def test_an_interrupted_drop_with_parts_still_staged_stops_its_own_run(self):
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            self.interrupt_drop(count=4)
+            resumed = self.loop()
+            staged = resumed.delivery.record.load()[-1]["staged"]
+            self.assertLess(staged["queued"], staged["entries"])
+            self.assert_drop_refused(resumed)
+
+    def test_an_interrupted_drop_with_only_the_head_in_the_outbox_never_restages_the_file(self):
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", len(FIRST)):
+            self.queue_unsent(count=len(FIRST))
+        log, engine = self.fresh_run()
+        with contextlib.closing(self.loop(engine=engine, engine_log=log)) as fresh:
+            fresh.start()
+            drop = fresh.delivery.dropped
+
+            def stop_after_drop(run):
+                drop(run)
+                raise OSError("power loss")
+
+            with mock.patch.object(fresh.delivery, "dropped", stop_after_drop), self.assertRaisesRegex(
+                    OSError, "power loss"):
+                fresh.step()
+        self.assertEqual(self.records(), [(RUN, "dropped")])
+        self.assert_drop_refused(self.loop())
+
+    def assert_day_once(self, engine, number):
+        snapshot = "ibkr:account.broker.snapshot:{}".format(number)
+        expected = [snapshot + ":account.snapshot", snapshot, snapshot + ":account.reconciliation",
+                    "marketdata:bar:SPY:2027-01-14", snapshot + ":market.mark.recorded:SPY",
+                    "marketdata:session-closed:2027-01-14"]
+        # The fresh engine's first input is its Run approval (ADR 0027).
+        start = 0 if engine is self.engine else 1
+        self.assertEqual([e["type"] for e in engine.inputs()[start:]], FIRST + DAY)
+        self.assertEqual([e["id"] for e in engine.inputs()[start:]], expected)
+        self.assertEqual([e["id"] for e in engine.received[start:]], expected)
+
+    def assert_fresh_restart_finishes_drop(self, log, engine):
+        with contextlib.closing(self.loop(engine=engine, engine_log=log)) as fresh:
+            fresh.start()
+            self.settle(fresh)
+            self.assertEqual(fresh.outbox.load(), [])
+        self.assertEqual(self.records(), [(RUN, "dropped"), ("run-b", "queued")])
+        self.assertEqual(self.engine.received, [])
+        self.assert_day_once(engine, 2)
+
+    def test_an_interrupted_drop_finishes_when_the_fresh_run_restarts(self):
+        log, engine = self.interrupt_drop()
+        self.assert_fresh_restart_finishes_drop(log, engine)
+
+    def test_one_fresh_restart_after_an_interrupted_drop_refusal_allows_one_delivery_on_resume(self):
+        log, engine = self.interrupt_drop()
+        self.assert_drop_refused(self.loop())
+        self.assert_fresh_restart_finishes_drop(log, engine)
         resumed = self.loop()
         resumed.start()
         self.settle(resumed)
-        self.assertEqual(self.types()[:6], FIRST + DAY, "the resumed run gets its stream behind its snapshot")
-        self.assertEqual([i for i in self.ids() if i in earlier], earlier, "each of the batch's inputs once, in order")
+        self.assert_day_once(self.engine, 3)
+        self.assertEqual(resumed.outbox.load(), [])
+
+    def test_a_stop_before_the_drop_write_leaves_the_batch_queued_for_its_own_run_once(self):
+        self.queue_unsent()
+        log, engine = self.fresh_run()
+        with contextlib.closing(self.loop(engine=engine, engine_log=log)) as fresh:
+            fresh.start()
+            with mock.patch.object(fresh.delivery.record, "_write", side_effect=OSError("power loss")), \
+                    self.assertRaisesRegex(OSError, "power loss"):
+                fresh.step()
+        self.assertEqual(self.records(), [(RUN, "queued")])
+        resumed = self.loop()
+        resumed.start()
+        self.settle(resumed)
+        self.assert_day_once(self.engine, 1)
+
+    def test_an_unreadable_delivery_record_stops_the_drain_before_sending_or_striking(self):
+        self.queue_unsent()
+        resumed = self.loop()
+        resumed.start()
+        before = resumed.outbox.load()
+        Path(self.pending + DELIVERED_SUFFIX).write_text("{")
+        with self.assertRaises(DeliveryRecordInvalid):
+            resumed._drain()
+        self.assertEqual(self.engine.received, [])
+        self.assertEqual(resumed.outbox.load(), before)
 
     # -- a compact stream repeats each retraction its calendar covers --------
     def compact_files(self, reason=None):

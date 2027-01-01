@@ -84,10 +84,12 @@ before its outbox write when a fresh run then started (nothing of it was
 recorded or sent), one whose entries a fresh run struck off the outbox
 unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
 with parts still staged (deliver), whether or not a part of it is still in
-the outbox, which the loop then strikes off unsent. Its files are not
-delivered: if that run is resumed (a crash resumes the same run, ADR 0027,
+the outbox, which the loop then strikes off unsent. Until the strike
+finishes, that batch's own run stops for a person (docs/manual/market-data.md,
+"What happens to the file"). After the strike, if that run is resumed
+(a crash resumes the same run, ADR 0027,
 under its identity, stream_run),
-they are queued for it again behind a fresh snapshot, and any of their
+its files are queued for it again behind a fresh snapshot, and any of their
 inputs its engine already committed is struck off unsent, as every
 committed outbox entry is.
 
@@ -262,6 +264,12 @@ def read_stream(path, run, configuration_hash, strategy_version):
     except engine_log.StreamFault as err:
         raise _refused(path, str(err)) from None
     return Stream(read.name, read.session, read.first, read.sha256, envelopes)
+
+
+def last_batch_dropped(batches, run):
+    """Whether run's last batch was dropped, even if another run followed it (ADR 0027)."""
+    last = next((b for b in reversed(batches) if b["run"] == run), None)
+    return last is not None and last["state"] == DROPPED
 
 
 class DeliveryRecord:
@@ -949,7 +957,14 @@ class Deliverer:
             batches = self.record.load()
         # Only whether a stream entry is there is kept: the outbox an earlier
         # adapter left whole is parsed again below, so this copy goes first.
-        sending = any("envelope" in e for e in self._outbox.load())
+        entries = self._outbox.load()
+        # A first part can hold just the snapshots and reconciliation.
+        # Leave an interrupted drop for _drain before a new batch can
+        # replace its staged file (docs/manual/market-data.md, "What happens to the file").
+        if last_batch_dropped(batches, self.run) and any(_entry_run(e) == self.run for e in entries):
+            return
+        sending = any("envelope" in e for e in entries)
+        del entries
         if sending:
             if batches and batches[-1]["state"] == QUEUED and "staged" not in batches[-1]:
                 self._stage_rest(batches[-1])
