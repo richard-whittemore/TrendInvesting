@@ -185,7 +185,7 @@ func TestUnitIncidentKeptByTheUnitStepWithholdsThePing(t *testing.T) {
 	f := newUnitPingFiring(t)
 	_, hookServer := newStandInEndpoint(t)
 	f.systemd.fail(pingUnit)
-	f.hook(t, hookServer.URL, pingUnit, f.at.Add(time.Second))
+	f.hook(t, hookServer.URL, pingUnit, f.at)
 	f.systemd.fail()
 	e, out, err := f.fire(t)
 	wantUnitWithheld(t, e, out, err, reasonOpen)

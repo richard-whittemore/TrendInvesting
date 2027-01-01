@@ -3176,8 +3176,9 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   reporter firing finds the engine or the adapter not failed, or, for the
   reporter itself, a firing finishes without a fault. Every run that fails
   before that (a unit you restart that fails again, a reporter that fails on
-  each 5-minute firing) is the same failure. Each eligible channel retries
-  until it has a valid delivery time for that failure. While it goes
+  each 5-minute firing) is the same failure. A suspect delivery time
+  [fails the check and pages for review](alerts-and-dashboard.md#paging-invariant).
+  While the failure goes
   on, at most once an hour, a reminder `<host>: <unit> still failing` is sent
   (by a later failed run, or by a reporter firing that finds the unit still
   failed), saying since when and, once two or more runs have failed, how
@@ -3314,13 +3315,14 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
 - If the hook itself fails (`systemctl status ti-unit-failed@<unit>.service`),
   no channel may have taken the page. systemd does not run that failed hook
   invocation again. The reporter retries the failure page if the unit is
-  still failed. If the unit recovered first and the reporter has no valid
-  delivery time for that episode's failure page, it sends "failed and
+  still failed. If the unit recovered first and no channel confirmed
+  delivery of that episode's failure page, it sends "failed and
   recovered", even for a job that ended well before the check. A GitHub
   issue or reminder alone cannot confirm delivery. If no channel has taken
-  the page and an earlier GitHub issue is still open, each eligible retry
-  also tries to post a reminder there, even for a data job. The delivery
-  error stays in effect. The reporter checks its own earlier
+  the page and an earlier GitHub issue is still open, the reporter can
+  post a reminder there, even for a data job. It respects quiet windows
+  and waits at least an hour between reminders. The delivery error stays
+  in effect. The reporter checks its own earlier
   failures at the end of an otherwise clean firing. An error sending that
   page fails the firing and stops the heartbeat ping.
   The reporter keeps the ended episode until a channel takes the page

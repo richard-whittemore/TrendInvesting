@@ -112,7 +112,7 @@ func TestUnitStepRecoverySkipsReceiptThatExpiredDuringLockWait(t *testing.T) {
 	receipt := channelKey(receiptChannel("pushover", "synthetic", took)+":"+string(report.Operational), key)
 	// Only the initial prune touches the unsampled job's receipt.
 	other := channelKey(receiptChannel("pushover", "other", took)+":"+string(report.Operational), report.UnitFailedKey("ti-data.service", firstRun))
-	if err := saveState(path, map[string]bool{ck: true, receipt: true, other: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
+	if err := saveState(path, map[string]bool{ck: true, receipt: true, other: true}, map[string]time.Time{ck: took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	release := heldLock(t, path)
@@ -150,7 +150,7 @@ func TestUnitStepRecoverySkipsReceiptThatExpiredAfterPrune(t *testing.T) {
 	key := report.UnitFailedKey(job, firstRun)
 	ck := channelKey("pushover", key)
 	receipt := channelKey(receiptChannel("pushover", "synthetic", took)+":"+string(report.Operational), key)
-	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
+	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	now := at
@@ -307,7 +307,7 @@ func TestUnitSelfRecoverySkipsReceiptThatExpiredDuringLockWait(t *testing.T) {
 	key := report.UnitFailedKey(self, firstRun)
 	ck := channelKey("pushover", key)
 	receipt := channelKey(receiptChannel("pushover", "expired", took)+":"+string(report.Operational), key)
-	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took}, map[string]int{}, nil); err != nil {
+	if err := saveState(path, map[string]bool{ck: true, receipt: true}, map[string]time.Time{ck: took, channelKey("observed", key): took}, map[string]int{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	release := heldLock(t, path)

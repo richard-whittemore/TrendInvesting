@@ -460,6 +460,13 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 	// Only an owed unit recovery reaches delivery. An inherited key
 	// identifies an incident, not a delivery (ADR 0019, "Alerting").
 	recovery := a.Kind == report.KindUnitFailed && a.Severity == report.Routine
+	// A GitHub key can own a close without confirming this page. Retry
+	// the first send with ownership intact through every save (ADR 0019,
+	// "Alerting").
+	var retryIssue string
+	if key := channelKey(issuesChannel, a.Key); a.Kind == report.KindUnitFailed && seen[key] && sent[key].IsZero() {
+		retryIssue = key
+	}
 	var pending []sender
 	for _, s := range senders {
 		_, echo := s.(echoOnly)
@@ -472,7 +479,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
 			last = time.Time{}
 		}
-		if echo || recovery || report.Due(a, seen[key], last, now, every) {
+		if echo || recovery || key == retryIssue || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -497,7 +504,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			continue
 		}
 		repeat := 0
-		if seen[key] && !recovery {
+		if seen[key] && !recovery && key != retryIssue {
 			repeat = nextCount(repeats[key])
 		}
 		page := a
@@ -525,7 +532,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 		keepReceipt(s, a, seen, now, near)
 		seen[key] = true
-		if a.Repeat || policy != nil || recovery {
+		if a.Repeat || policy != nil || recovery || key == retryIssue {
 			sent[key] = now
 		}
 		if repeat > 0 {
@@ -535,20 +542,13 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			failures = append(failures, err)
 		}
 	}
-	// Preserve the reminder interval when another channel took the active
-	// page. Otherwise keep the page owed and the issue reminder due now.
-	// A missing or hand-closed issue at recovery still needs another open
-	// attempt (ADR 0019, "Alerting").
-	if unconfirmed != "" {
-		delete(sent, unconfirmed)
-		if !recovery && unitPageDelivered(seen, sent, a.Key, now) {
-			seen[unconfirmed] = true
-		} else {
-			delete(seen, unconfirmed)
-			delete(sent, remindedKey(issuesChannel, a.Key))
-			if !recovery {
-				failures = append(failures, fmt.Errorf("%s: %w", issuesChannel, errUnitIssueUnconfirmed))
-			}
+	// Keep ownership and the reminder baseline. Linking the issue after
+	// the delivery saves cannot stamp a no-op (ADR 0019, "Alerting",
+	// alerts-and-dashboard.md, "Paging invariant").
+	if unconfirmed != "" && !recovery {
+		seen[unconfirmed] = true
+		if !unitPageDelivered(seen, sent, a.Key) {
+			failures = append(failures, fmt.Errorf("%s: %w", issuesChannel, errUnitIssueUnconfirmed))
 		}
 	}
 	return errors.Join(failures...)

@@ -71,21 +71,29 @@ returns a delivery error and retries on later checks. That stops the
 heartbeat ping except for jobs checked only for recovery, such as the
 data job, whose delivery errors go to the journal.
 
-A delivery counts only when the record names a delivery channel and
-dates its page from the first observation of this episode through the
-current time under the lock. The reporter discards zero, malformed,
-earlier and future delivery times. While the unit is failed, it retries
-each eligible channel that lacks a valid time, even if another took the page.
-A discarded future time stays invalid after the clock catches up.
+**A suspect delivery time stops the unit check.** Before changing
+`unit-failures.json`, the reporter checks the whole record under its lock.
+Each page time must name a known channel and unit episode, have a matching
+observation and fall between that observation and the current time,
+inclusive. A missing observation, an unknown key or a zero, malformed,
+earlier or future delivery time makes the check fail. The reporter leaves
+the file untouched and pages that the unit-failure state could not be
+trusted, even if the unit now looks healthy. Check the server clock,
+the record and the journal before relying on the delivery history.
+Each check uses its own clock reading. A warning can repeat. Once the
+clock reaches a future time, that time alone no longer triggers refusal.
+Investigate the warning even if the next check succeeds.
 
 A reminder or an earlier GitHub issue alone cannot confirm delivery.
 If no channel has taken the page and GitHub finds an earlier issue
-still open, the reporter returns a delivery error and retries on the
-next check. On each eligible attempt it also tries to comment that the
-unit is still failing, even for a job without hourly reminders. At
-recovery it can comment on the open issue and verify that comment on retry.
-If the issue is missing or closed by hand, the next attempt checks again.
-The reporter can create a missing issue and leaves a hand-closed one closed.
+still open, the reporter returns a delivery error and retries the page
+on the next check. It can comment that the unit is still failing, even
+for a job without regular reminders. These comments respect quiet windows
+and are at least an hour apart. A retry keeps the last reminder time
+and the obligation to close the issue. At recovery the reporter can
+post the recovery on that issue and verify the comment on retry.
+If the linked issue is missing or closed by hand, the page stays due
+until a channel confirms delivery.
 
 For each unit, the reporter tries older recoveries first by observation
 time, breaking ties by invocation ID. A new failure pages first. If it
@@ -390,6 +398,7 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: delivery <name> waits for a complete IBKR reading`, or `<account>: <n> deliveries wait for a complete IBKR reading` | Class: capital-safety |
 | `<account>: the reporter cannot read the adapter's incomplete-read record` | Class: operational |
 | `<host>: <unit> still failing` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session |
+| `<host>: unit-failure state could not be trusted` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session |
 
 ## What they read
 
@@ -1001,23 +1010,20 @@ the lock. A `unit-failures.json` that cannot be read under the lock (damaged,
 not the record's format, or not a regular file: a FIFO or device in its
 place is opened without blocking and refused, so it cannot hold the page) is
 treated the same way: the hook and the
-periodic check page the failed unit unrecorded, the page says the record
-could not be read (on Pushover, its what to do ends "Not recorded (the
-unit-failure record could not be read): it may repeat and no all-clear may
+periodic check page the failed unit unrecorded. If there is no sampled
+failure to page, the check sends a warning about the record itself.
+On Pushover, the instruction ends "Not recorded (the
+unit-failure state could not be trusted): it may repeat and no all-clear may
 follow; acknowledge it by hand, and see alerts-and-dashboard.md,
-troubleshooting."), the file is left as it is (moved aside by you if it is
+troubleshooting." The file is left as it is (moved aside by you if it is
 damaged, or left in place while you fix access; see the troubleshooting row "the state file is unreadable"), and the hook or the
 check then fails with the read's error. While the record cannot be read,
 every reporter firing (each account's reporter, about every five minutes)
 tries the unrecorded page again on every channel, Pushover included at any
-hour, so ntfy and Pushover notify you again each time. The alerts repository
-keys its issue by the failed run, so a unit's failed run keeps one issue
-rather than one per firing. But every unit a timer runs again (the reporter
-itself, and every timer-run job the hook pages) fails as a new run each time,
-and a failed run systemd named no invocation for is named by the time of its
-page: each of those can open a new issue at every failing run, as often as its
-timer fires (every minute for `ti-network-watchdog`, about every five minutes
-for the reporter), until the record is readable. Making the record readable again (moving it
+hour. The warning uses the time of the check so an existing GitHub issue
+for the unit cannot silence it. Each warning can open a separate issue.
+Check the original incident and close the warning issues by hand when the
+record is trustworthy again. Making the record readable again (moving it
 aside, or fixing its access) ends this unrecorded delivery; a unit that is
 still failed is then paged and reminded through the record as usual. Every
 firing that has otherwise finished without a fault also resolves the
@@ -1592,10 +1598,8 @@ The delivery rules:
   channel start times (`baselines`).
 - **An unreadable state file stops the run.** The reporter refuses incomplete
   JSON, a missing `keys` list, a `null` value, a field of the wrong type,
-  or an unknown or repeated field. The one exception for a malformed value
-  is a unit page's channel delivery time in `sent`, which leaves the page
-  due as described under [Paging invariant](#paging-invariant).
-  Each key in `keys`, `sent` and `repeats`
+  or an unknown or repeated field. This includes malformed delivery times
+  in `sent`. Each key in `keys`, `sent` and `repeats`
   must have a channel or bookkeeping name before the first `|` and a
   nonempty identifier after it. Each channel send time needs a matching
   delivery in `keys`. In this file, a channel's repeat count also needs that
@@ -1643,9 +1647,11 @@ The delivery rules:
   the file's contents. The reporter checks the account's file before
   setting a new baseline or sending anything. It checks the shared
   `unit-failures.json` (below) against the same delivery rules after
-  delivering the log's alerts. A refusal there still pages each failed
-  trading unit unrecorded first, on every channel, and the firing goes on to
-  the clock and Gateway checks and fails at the end. The Gateway check still
+  delivering the log's alerts. The [unit delivery time checks](#paging-invariant)
+  also apply there. A refusal still pages each failed trading unit
+  unrecorded on every channel. If none was sampled failed, the reporter
+  pages about the record itself. The firing goes on to the clock and
+  Gateway checks and fails at the end. The Gateway check still
   pages an outage; only its bookkeeping of a maintenance hold in the shared
   record fails, and its own error is reported. The two files fail
   differently: an unreadable account file stops the whole firing before
@@ -4250,7 +4256,7 @@ the other cards are unaffected.
 | "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (<file>): ...", or "reporter: read state: ..." (the account's own state file, such as `boost.reporter.json`, could not be read at all: damaged, not the state's format, permission denied, a disk error) | The run stops, every firing, before anything is sent or recorded: none of the log's alerts, no failed-unit check, no clock check, no Gateway check, and no heartbeat ping. The reporter's own unit fails and its failure hook pages that. This file holds only this account's delivery state (which alerts are open, what each channel took, the baseline), not the failed-unit record; nothing is resolved or held until the file can be read again | If the file is damaged or not the state's format, move it aside; if it cannot be read for access or I/O reasons (permission denied, a disk error), the state may be valid: fix the access or the disk and leave the file in place. To move it aside, for example: `sudo -u ti-trader mv /var/lib/trend-investing/reports/boost.reporter.json /var/lib/trend-investing/reports/boost.reporter.json.bad`. The next firing starts a new state file, which sends none of the log's routine history but pages, once per channel, the state at reporter start and every open alert (see "The delivery rules"); the open alerts then repeat until acknowledged. `unit-failures.json` is not touched by this |
 | "reporter: the host clock state <file> is unreadable and is not reset, since a reset forgets a page already sent: ... count out of range" | A repeat count or the consecutive failure count in `host-clock.json` is negative or at the largest number the reporter can hold. The clock check still runs and its page still goes, and the refused count is kept in the file. A refused consecutive failure count makes a failed check page at once, with a page that says the run of failures is not known. A refused repeat count alone keeps the rule of two failed checks in a row. A refused repeat count under the GitHub issues channel sets that channel aside: it gets no comment until the count is corrected, while the other channels page. Every reporter on the host shares the file, so every firing on the host fails and no heartbeat ping is sent until it is corrected. The same line without "count out of range" is a file that cannot be read at all: then the clock check is not made | Correct the count in place if you know its value. Otherwise move the file aside, for example `sudo -u ti-trader mv /var/lib/trend-investing/reports/host-clock.json /var/lib/trend-investing/reports/host-clock.json.bad`, and accept that the next failure may page again and that the failure count starts again. For an access or disk error, fix that and leave the file in place. Run the clock check by hand meanwhile ([server](server.md), "The clock") |
 | "reporter: the gateway state <file> is unreadable and is not reset, since a reset forgets a page already sent: ... count out of range" | A repeat count in `host-gateway.json` or `host-gateway-<instance>.json` is negative or at the largest number the reporter can hold. The Gateway check still runs and a due Gateway page still goes, and the refused count is kept in the file. A refused count under the GitHub issues channel sets that channel aside: it gets no comment until the count is corrected, while the other channels page. The firings of the reporter that checks that Gateway fail until it is corrected. The same line without "count out of range" is a file that cannot be read at all: then the Gateway check is not made | Prefer correcting the count in place: as `ti-trader`, set the refused count to the number of repeats that channel has had (count the "Still open (repeat N)" comments on the open issue for `github-issues`; if unsure, use a lower number, which may repeat a page but never misses one), and keep every other field. A firing saving at the same moment can overwrite the edit, so check that the next firing no longer reports the error. Moving the whole file aside is a last resort, and it loses far more than the count: the open outage and its start (`logged_out_since`), whether it was opened by the restart rule alone (`restart_only`), the guarded remedy for an IBKR outage (`ibkr_unreachable`), a pending resolution (`resolving`), every channel's delivery record and every Pushover emergency receipt. The next firing then treats any outage as new (its timing and the restart baseline restart), may never close or resolve the incident already paged, and cannot cancel its emergency. Before moving it aside, check the Gateway by hand ([server](server.md), "The Gateway is logged out"), and after, close by hand any alert issue the reporter can no longer resolve and acknowledge any Pushover emergency still sounding. For an access or disk error, fix that and leave the file in place |
-| "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (<file>): ...", or "reporter: read state: ..." where `<file>` is `unit-failures.json` (the shared failed-unit record could not be read: damaged, not the record's format, not a regular file, permission denied, a disk error) | The firing is not stopped: the account's own state file is read as usual, the log's alerts are delivered and recorded, and the clock and Gateway checks still run (a Gateway outage still pages; only its maintenance-hold bookkeeping in this file fails, and the error is reported). The firing's unit check and the failure hook, though, cannot use the record: each still pages every failed trading unit unrecorded, on every channel, saying the record could not be read (no all-clear follows). The firing then fails with the read's error and sends no heartbeat ping, and the reporter's own failure hook pages that. Every reporter firing (each account's reporter, about every five minutes) tries these pages again, so ntfy and Pushover (at any hour) notify you each time. The alerts repository keeps one issue per failed run of a unit, but every unit a timer runs again (the reporter itself and every timer-run job the hook pages) fails as a new run each time, and a run systemd named no invocation for is named by its page's time, so each of those can open a new issue at every failing run, as often as its timer fires (every minute for `ti-network-watchdog`); the hook pages the reporter's own failure too. Nothing is resolved or held until the file can be read again; that ends the unrecorded pages, and a unit still failed is then paged through the record as usual | If the file is damaged or not the record's format, move it aside; if it cannot be read for access or I/O reasons (permission denied, a disk error), the record may be valid: fix the access or the disk and leave the file in place. To move it aside, for example: `sudo -u ti-trader mv /var/lib/trend-investing/reports/unit-failures.json /var/lib/trend-investing/reports/unit-failures.json.bad`. The next unit check or hook starts a new record, which forgets every open unit failure, held failure and handled run: a unit that is still failed is paged again as a new failure, and a late hook for a run that already recovered may page once more (a repeat, never a missed page). It also forgets what each channel took for the unit pages sent before the file broke. A unit still failed on the same run that systemd named an invocation for is paged again under the same key: its open issue in the alerts repository is taken up again and closed as usual when it recovers, so never close an issue by hand while its unit is still failed. A run that is not paged again under its earlier key (one that recovered while the file could not be read, a timer-run job whose next failure is a new run, or a run systemd named no invocation for, which is paged again under a new name taken from its page time) has nothing left to close its issue or cancel its Pushover emergency: once its unit is running again, close that issue yourself and acknowledge any such emergency in the Pushover app (it also ends by itself after 30 minutes). Do not replace it with an empty or hand-made file, and do not expect it to reset anything in the account's state file: the account's baseline and open alerts stay as they are |
+| "reporter: the state file is unreadable and is not reset, since a new file forgets which alerts are open (<file>): ...", or "reporter: read state: ..." where `<file>` is `unit-failures.json` (the shared failed-unit record could not be read: damaged, not the record's format, not a regular file, permission denied, a disk error) | The firing is not stopped: the account's own state file is read as usual, the log's alerts are delivered and recorded, and the clock and Gateway checks still run (a Gateway outage still pages; only its maintenance-hold bookkeeping in this file fails, and the error is reported). The firing's unit check and the failure hook, though, cannot use the record: each still pages every failed trading unit unrecorded, on every channel, saying the unit-failure state could not be trusted. With no sampled failure to page, the check warns about the record itself. No all-clear follows. The firing then fails with the read's error and sends no heartbeat ping, and the reporter's own failure hook pages that. Every reporter firing (each account's reporter, about every five minutes) tries these pages again, so ntfy and Pushover (at any hour) notify you each time. Each warning can open a new issue in the alerts repository, even for the same failed run. Close those warning issues by hand after checking the record. Nothing is resolved or held until the file can be read again; that ends the unrecorded pages, and a unit still failed is then paged through the record as usual | If the file is damaged or not the record's format, move it aside; if it cannot be read for access or I/O reasons (permission denied, a disk error), the record may be valid: fix the access or the disk and leave the file in place. To move it aside, for example: `sudo -u ti-trader mv /var/lib/trend-investing/reports/unit-failures.json /var/lib/trend-investing/reports/unit-failures.json.bad`. The next unit check or hook starts a new record, which forgets every open unit failure, held failure and handled run: a unit that is still failed is paged again as a new failure, and a late hook for a run that already recovered may page once more (a repeat, never a missed page). It also forgets what each channel took for the unit pages sent before the file broke. For a unit still failed under the same invocation ID, the reporter can take up its original incident again and close it when the unit recovers. Leave that incident open while the unit is still failed. A run that is not paged again under its earlier key (one that recovered while the file could not be read, a timer-run job whose next failure is a new run, or a run systemd named no invocation for, which is paged again under a new name taken from its page time) has nothing left to close its issue or cancel its Pushover emergency: once its unit is running again, close that issue yourself and acknowledge any such emergency in the Pushover app (it also ends by itself after 30 minutes). Do not replace it with an empty or hand-made file, and do not expect it to reset anything in the account's state file: the account's baseline and open alerts stay as they are |
 | "reporter: write state: ..." | Alerts may have gone, but were not recorded, so the next firing sends them again. A write that failed before or between the account's alerts, or between two channels of one alert, did not hold them back: those sent after it, on every channel, went with titles starting "Reporter state not saved." (row below). The same error can come from a firing that sent nothing (every channel unavailable, or `run.env` unreadable) whose clock-step correction could not be saved, or from a folder flush that lost no delivery record ([server](server.md), "After a clock step"). If the reporter cannot save a failed clock check, it pages immediately. The title starts with "Reporter state not saved.". Below two failures in a row, the full text also says the run of failures could not be saved. This avoids a one-firing delay if only the first write is lost and the next check starts the count at one again. At two or more, the page states the known count and carries only the usual save warning. A Gateway session notice also goes on time with the save warning. These pages may repeat while writes fail. The firing fails and sends no heartbeat ping | Free disk space, or fix the folder's owner (`ti-trader`) |
 | An alert whose full notice and Pushover title start "Reporter state not saved.", and whose text ends "The reporter's state could not be saved. Its folder could not be flushed to disk, ..." or "The reporter's state could not be saved. A write to its state file failed, ...", or, for the clock page, "The reporter could not take the host clock state's lock, ...", or, for a unit-failure page or reminder, ends "The unit-failure record could not be saved, so this page may repeat and no all-clear may follow; acknowledge it by hand." | The alert itself is real: handle it by its own row, with the prefix left off. The reporter could not flush its state folder to disk, or could not write its state file (a clock-step correction, an expired receipt pruned, a channel added, a clock check, a Gateway session cursor, or a delivery record), before this alert, which can be an account alert, the clock page or a Gateway session notice, so it may be sent again, and if a channel's start time was reset after a clock step the earlier time could return and hide later alerts; the firing fails without pinging the outside heartbeat. An issue opened during such a firing keeps the prefix in its title for the incident's life, even after the folder is healthy again | Check the reporter's output and the state folder's free space and owner (`ti-trader`). A later page may repeat this one. For a unit-failure page or reminder, the unit-failure record (`unit-failures.json`) could not be saved, so the page may repeat and no all-clear may follow: acknowledge it by hand. A Pushover emergency sent by such a firing may not be cancelled when its incident ends, since its receipt was not saved: acknowledge it in the Pushover app |
 | "<account>: the daily summary has no channel: name your own ntfy server" on your channels, and "reporter: Incident alerts are unaffected, but the daily summary is not sent ..." in the unit's output | Every alert still goes. The summary does not: no ntfy server of your own takes it (ntfy is not in `-channel`, or `TI_NTFY_SERVER` is empty or the public ntfy.sh relay, or the ntfy channel was set aside). Said once. The run does not fail for this, but a channel set aside fails the run naming it, as in the rows above. Pushover never takes the summary | Set up your own ntfy server ([server](server.md), "Your own ntfy server"), put its URL in `TI_NTFY_SERVER` and keep `ntfy` in the unit's `-channel`. Until then read the summary on the dashboard |
