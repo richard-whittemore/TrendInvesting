@@ -2110,8 +2110,8 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
     recorded as its restatement beside the reading's other costs, and said once as a notice (the status's
     "restated"): the reading goes on and advances the period, so a cost restated every day cannot grow the ledger
     without the period moving. A restatement that is not a cost this reader can write sets the costs aside, no cost
-    written. The costs status says "running" first, as the cash status does, as the reporter reads it
-    alone (internal/report, LoadCostLedgerFor)."""
+    written. Like the cash status, the costs status is written as "running" before the reading starts because
+    the reporter reads the costs status on its own (internal/report, LoadCostLedgerFor)."""
     costs_status = {"state": "read", "checked_at": status["checked_at"]}
     coverage_path = costs_file + COVERAGE_SUFFIX
     try:
