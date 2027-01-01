@@ -293,6 +293,11 @@ def _pending_tags(waiting, waiting_text):
     waiting_text is the pending file's text: a plain JSON reader
     keeps only the last of two exact repeats (engine_log._Pairs keeps both).
     """
+    return _pending_fields(waiting, waiting_text, "correlation_id")
+
+
+def _pending_fields(waiting, waiting_text, name):
+    """Every top-level field the pending input states whose name casefolds to name, repeats included."""
     pairs = None
     if waiting_text is not None:
         try:
@@ -301,7 +306,7 @@ def _pending_tags(waiting, waiting_text):
             pairs = None
     if not isinstance(pairs, engine_log._Pairs):
         pairs = list(waiting.items())
-    return [(key, value) for key, value in pairs if key.casefold() == "correlation_id"]
+    return [(key, value) for key, value in pairs if key.casefold() == name]
 
 
 def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=None):
@@ -332,9 +337,10 @@ def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=No
             f"folder name for input {_shown_id(waiting.get('id'))}")
     # The adapter can also submit a session close (loop.AdapterLoop._envelope,
     # ADR 0025 point 3). Its source is ibkr and it has no correlation_id. An
-    # input that states no source, or any other, is a stream input (fail closed).
-    sources = [] if waiting is None else [value for key, value in waiting.items() if key.casefold() == "source"]
-    stream = waiting is not None and (bool(tags) or not sources or any(value != "ibkr" for value in sources))
+    # input that states no source, states it more than once, or states any
+    # other, is a stream input (fail closed).
+    sources = [] if waiting is None else _pending_fields(waiting, waiting_text, "source")
+    stream = waiting is not None and (bool(tags) or sources != [("source", "ibkr")])
     runs = set()
     for entry in entries:
         named = _entry_run(entry)

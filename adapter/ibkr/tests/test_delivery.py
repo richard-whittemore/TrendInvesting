@@ -2024,6 +2024,16 @@ class DeliveryTests(unittest.TestCase):
         Path(first.pending.path).write_text(json.dumps(waiting))
         self.assert_drop_refused(self.loop(), page="disagree")
 
+    def test_an_untagged_close_that_states_its_source_twice_stops_while_running(self):
+        loop = self.loop()
+        self.pending_adapter_close(loop)
+        path = Path(loop.pending.path)
+        text = path.read_text()
+        stated = re.findall(r'"source"\s*:\s*"ibkr"', text)
+        self.assertEqual(len(stated), 1)
+        path.write_text(text.replace(stated[0], '"source": "marketdata", ' + stated[0]))
+        self.assert_running_refused(loop, page="disagree")
+
     def conflicting_close(self, loop, *, envelope=True):
         """Leave just the pending close in the outbox, tagged for the fresh run there alone."""
         close = loop.outbox.load()[-1]
