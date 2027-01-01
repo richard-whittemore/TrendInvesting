@@ -113,10 +113,14 @@ Position
   engagement. The broker snapshot ID and read time appear together.
 - The original report stays in its input. A repeat names the original
   input and a refusal names the refusal decision. Possible venue naming
-  is separate from affected orders. For ordinary refusals before the first
-  release, the Boost test writer records a refused order status in paper
-  mode and a refused retirement in dry-run, paper or live mode. A retirement
-  names no venue orders (ADR 0030 §§2–3).
+  is separate from affected orders. The Boost test writer records a
+  refused paper order status only before the first release. An ordinary
+  refused retirement in dry-run, paper or live mode names no orders,
+  even after a release (ADR 0030 §§2–3).
+- An ordinary paper release or a dry buy starts with delivery `committed`.
+  The next stated input sets `released` and `releasing_input_id` once.
+  A dry buy's synthetic end is recorded separately in the release group.
+  It leaves the whole quantity unfilled and supplies no acknowledgement.
 - A null end means open. A null working sell quantity means unknown.
   Order quantities share one scale.
   Filled and remaining units together cannot exceed the release. A filled

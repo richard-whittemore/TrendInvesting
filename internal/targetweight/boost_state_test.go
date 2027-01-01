@@ -143,7 +143,7 @@ func boostOpeningBar(t *testing.T, h *Handler, instrument string) event.Envelope
 		SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
 		Adjusted: view(event.ViewAdjusted), AdjustedBase: "2024-12-31"}
 	in := reportOf(t, h, "bar", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
-	in.Sequence = 2
+	in.Sequence, in.Source = 2, "marketdata"
 	return in
 }
 
