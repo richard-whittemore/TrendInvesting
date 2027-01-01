@@ -490,7 +490,11 @@ jobs:
         # job's single floor check (docs/development.md, "What CI runs").
         run: ./scripts/isolated-tmp/run.sh make check-main-ci
 
+      # A failed upload is retried once; a second failure fails the job
+      # (docs/development.md, "What CI runs").
       - name: Upload coverage for the other packages
+        id: upload-rest
+        continue-on-error: true
         if: ${{ github.event_name == 'push' || github.event.pull_request.draft != true }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -498,6 +502,16 @@ jobs:
           path: rest.out
           if-no-files-found: error
           retention-days: 1
+
+      - name: Upload coverage for the other packages again
+        if: ${{ (github.event_name == 'push' || github.event.pull_request.draft != true) && steps.upload-rest.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-profile-${{ github.run_attempt }}-rest
+          path: rest.out
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   go-amd64-engine-shard:
     name: go-amd64-engine-shard (${{ matrix.shard }})
@@ -531,7 +545,11 @@ jobs:
       - name: Run the engine shard
         run: ./scripts/isolated-tmp/run.sh make engine-shard-test SHARD=${{ matrix.shard }}
 
+      # A failed upload is retried once; a second failure fails the job
+      # (docs/development.md, "What CI runs").
       - name: Upload engine coverage
+        id: upload-engine
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-profile-${{ github.run_attempt }}-engine-${{ matrix.shard }}
@@ -540,6 +558,18 @@ jobs:
             engine-${{ matrix.shard }}.json
           if-no-files-found: error
           retention-days: 1
+
+      - name: Upload engine coverage again
+        if: ${{ steps.upload-engine.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-profile-${{ github.run_attempt }}-engine-${{ matrix.shard }}
+          path: |
+            engine-${{ matrix.shard }}.out
+            engine-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   go-amd64-coverage:
     concurrency:

@@ -216,6 +216,21 @@ def artifact_step(step, action, inputs, condition=None):
             and step.get("if") == condition and step.get("with") == inputs)
 
 
+def retried_upload(steps, inputs, condition=None):
+    """Check that the last two steps upload one profile and retry a failed upload once, the retry's failure
+    failing the job (docs/development.md, "What CI runs")."""
+    first, retry = steps[-2:]
+    ident = first.get("id", "")
+    failed = f"steps.{ident}.outcome == 'failure'"
+    if condition is not None:
+        failed = "({}) && {}".format(condition.removeprefix("${{ ").removesuffix(" }}"), failed)
+    plain = {key: value for key, value in first.items() if key not in ("id", "continue-on-error")}
+    return (re.fullmatch(r"[a-z][a-z-]*", ident) is not None and first.get("continue-on-error") == "true"
+            and artifact_step(plain, "upload", inputs, condition)
+            and artifact_step(retry, "upload", {**inputs, "overwrite": "true"}, "${{ " + failed + " }}")
+            and retry["uses"] == first["uses"])
+
+
 def engine_coverage(found):
     """Count the split tests only with five runners and the current attempt's gate and floor."""
     shard = found["go-amd64-engine-shard"]
@@ -231,11 +246,11 @@ def engine_coverage(found):
     prefix = "go-profile-${{ github.run_attempt }}-"
     engine = "engine-${{ matrix.shard }}"
     upload = {"if-no-files-found": "error", "retention-days": "1"}
-    if not artifact_step(found["go-amd64"]["steps"][-1], "upload",
-                         {**upload, "name": prefix + "rest", "path": "rest.out"}, REST_UPLOAD):
+    if not retried_upload(found["go-amd64"]["steps"],
+                          {**upload, "name": prefix + "rest", "path": "rest.out"}, REST_UPLOAD):
         return False
-    if not artifact_step(shard["steps"][-1], "upload",
-                         {**upload, "name": prefix + engine, "path": f"{engine}.out\n{engine}.json\n"}):
+    if not retried_upload(shard["steps"],
+                          {**upload, "name": prefix + engine, "path": f"{engine}.out\n{engine}.json\n"}):
         return False
     fetch = {"name": "Download Go modules", "run": "./scripts/go-mod-download.sh"}
     listing = expected_deploy_gate()["steps"][-2].copy()
@@ -848,6 +863,44 @@ class CIJobsTest(unittest.TestCase):
                     "        run: ./scripts/isolated-tmp/run.sh make coverage-merge"):
             with self.subTest(old=old):
                 self.assertIn("coverage", unrun(self.makefile, self.changed(self.workflow, old, "")))
+
+    def test_a_failed_profile_upload_is_retried_once_and_fails_closed(self):
+        uploads = 0
+        for job, body in jobs(self.workflow).items():
+            steps = body["steps"]
+            for index, first in enumerate(steps):
+                if (not first.get("uses", "").startswith("actions/upload-artifact@")
+                        or not first["with"]["name"].startswith("go-profile-")
+                        or "overwrite" in first["with"]):
+                    continue
+                uploads += 1
+                with self.subTest(job=job):
+                    self.assertIn("id", first)
+                    self.assertEqual(first.get("continue-on-error"), "true")
+                    retry = steps[index + 1]
+                    self.assertEqual(retry.get("uses"), first["uses"])
+                    self.assertEqual(retry.get("with"), {**first["with"], "overwrite": "true"})
+                    failed = f"steps.{first['id']}.outcome == 'failure'"
+                    condition = first.get("if")
+                    if condition is not None:
+                        failed = "({}) && {}".format(condition.removeprefix("${{ ").removesuffix(" }}"), failed)
+                    self.assertEqual(retry.get("if"), "${{ " + failed + " }}")
+                    self.assertNotIn("continue-on-error", retry)
+        self.assertEqual(uploads, 2)
+
+    def test_amd64_coverage_requires_each_profile_upload_retry(self):
+        for job in ("go-amd64", "go-amd64-engine-shard"):
+            for change in (lambda steps: steps.pop(),
+                           lambda steps: steps.pop(-2),
+                           lambda steps: steps[-1].update({"continue-on-error": "true"}),
+                           lambda steps: steps[-1].pop("if"),
+                           lambda steps: steps[-1]["with"].pop("overwrite"),
+                           lambda steps: steps[-2].pop("id")):
+                with self.subTest(job=job, change=change):
+                    found = jobs(self.workflow)
+                    self.assertTrue(engine_coverage(found))
+                    change(found[job]["steps"])
+                    self.assertFalse(engine_coverage(found))
 
     def test_coverage_requires_attempt_scoped_artifacts(self):
         for job, action, fields in (
@@ -2155,6 +2208,12 @@ def shell_spelled_downloads(command):
     return problems
 
 
+# The one place a step may go on after an error: an artifact upload, which runs no command and whose failure a
+# later step retries (docs/development.md, "What CI runs").
+RETRIED_UPLOAD = re.compile(r"(?m)^(        id: [a-z-]+\n)        continue-on-error: true$"
+                            r"(?=\n(?:        if: .*\n)?        uses: actions/upload-artifact@[0-9a-f]{40}\b)")
+
+
 class DownloadRetryTest(unittest.TestCase):
     """Every fetch of a pinned linter or tool is tried again after a failure, and a checksum mismatch still fails
     (docs/development.md, "Retried downloads")."""
@@ -2169,7 +2228,7 @@ class DownloadRetryTest(unittest.TestCase):
         """Count fetches and flag missing retries or verification (docs/development.md, "Retried downloads")."""
         raw = workflow.splitlines()
         unsafe = re.compile(r"continue-on-error|\bshell\s*:|\bset\b.*\+[A-Za-z]*e|\bset\b.*\+o\s+errexit|\bshopt\b.*\berrexit\b")
-        bad = [line.strip() for line in raw if unsafe.search(line)]
+        bad = [line.strip() for line in RETRIED_UPLOAD.sub(r"\1", workflow).splitlines() if unsafe.search(line)]
         bad.extend(refused(workflow))
         count = len(DOWNLOAD.findall(workflow))
         if bad:
