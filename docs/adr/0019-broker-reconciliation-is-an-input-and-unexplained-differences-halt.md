@@ -2029,15 +2029,19 @@ amount, a reserved transaction ID or a missing required symbol. A new
 cost whose transaction ID contains `restated` is checked before a new row
 of amount 0 is skipped, and a new dividend with no symbol before both that
 skip and the skip of a row dated before the approval day. Each is refused
-whatever its amount. The costs rule is wider than the engine's
+whatever its amount. A new cost dated before the approval day is skipped
+before that check and never written, so the costs rule covers the costs
+the reader would write. The costs rule is wider than the engine's
 `FlexCostID` split so that no new cost record, first or corrected, can be
 one the engine refuses; recorded lines are read as before. A new
 withholding without a symbol remains unattributed only if its amount is
 exact. A malformed amount still refuses the whole statement.
 
 Each affected ledger keeps the earlier of its previous `covered_to` and
-the day before its earliest discarded posting, by New York date. This
-includes valid new or changed rows discarded with the refusal. A later
+the day before its earliest discarded posting, by New York date. A new
+row dated before the approval day counts as on the approval day, as no
+record is written earlier. This includes valid new or changed rows
+discarded with the refusal. A later
 statement must start no later than the day after the reduced bound or
 the existing coverage gap check refuses it. The check tests the period.
 It does not catch a later statement that omits the refused row.

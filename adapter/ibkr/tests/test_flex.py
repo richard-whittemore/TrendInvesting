@@ -2048,7 +2048,7 @@ class ReadOnceTests(ReadOnceHarness):
         self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
 
     def test_a_statement_reaching_the_held_day_without_the_row_advances_coverage(self):
-        # The documented S0 limit (ADR 0019, note of 2027-01-01): coverage checks the period, not the rows, so a
+        # A documented limit (ADR 0019, note of 2027-01-01): coverage checks the period, not the rows, so a
         # statement reaching the held day that omits the refused row is accepted. Pinned as today's behaviour.
         kept = self.engine_files()
         omitted = re.sub(rb'        <CashTransaction[^\n]*transactionID="900000107"[^\n]*\n', b"",
@@ -3899,13 +3899,32 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual((costs.read_bytes(), self.dividends_file.read_bytes()), kept, "nothing is written")
         for ledger in (costs, self.dividends_file):
             self.assertEqual(self.coverage(ledger)["covered_to"], "20270115", "and coverage advances")
-        self.assertFalse(self.read_dividends(statement("1e-400", "1e-400", "1e-400")))
-        self.assertEqual((self.costs_status_at(costs)["state"], self.dividends_status()["state"]),
-                         ("set-aside", "set-aside"))
+        after_zero = {p.name: p.read_bytes() for p in self.dir.iterdir()}
+        valid = ["-2", "5.00", "-0.75"]
+        # Each formerly-zero row stated inexactly on its own, the others valid, so no other row's refusal masks it.
+        for i, (ident, ledger, status_of) in enumerate((
+                ("900000320", costs, lambda: self.costs_status_at(costs)),
+                ("900000321", self.dividends_file, self.dividends_status),
+                ("900000322", self.dividends_file, self.dividends_status))):
+            with self.subTest(ident):
+                for p in self.dir.iterdir():
+                    if p.name not in after_zero:
+                        p.unlink()
+                for name, data in after_zero.items():
+                    (self.dir / name).write_bytes(data)
+                amounts = list(valid)
+                amounts[i] = "1e-400"
+                held = ledger.read_bytes()
+                self.assertFalse(self.read_dividends(statement(*amounts)))
+                status = status_of()
+                self.assertEqual(status["state"], "set-aside")
+                self.assertIn(ident, status["reason"])
+                self.assertEqual(ledger.read_bytes(), held, "nothing is written to the refusing ledger")
+                self.assertEqual(self.coverage(ledger)["covered_to"], "20270112", "held before the row's day")
+        for name, data in after_zero.items():
+            (self.dir / name).write_bytes(data)
         self.assertEqual((costs.read_bytes(), self.dividends_file.read_bytes()), kept)
-        for ledger in (costs, self.dividends_file):
-            self.assertEqual(self.coverage(ledger)["covered_to"], "20270112", "held before the row's day")
-        self.assertTrue(self.read_dividends(statement("-2", "5.00", "-0.75")), self.out.getvalue())
+        self.assertTrue(self.read_dividends(statement(*valid)), self.out.getvalue())
         ids = [json.loads(x)["id"] for x in costs.read_text().splitlines()]
         ids += [r["id"] for r in self.dividends()]
         for ident in ("900000320", "900000321", "900000322"):
@@ -3930,7 +3949,7 @@ class DividendTests(ReadOnceHarness):
               ("900000305", "Withholding Tax", "20270114", "-0.40", "")], "20270113", "20270115"),
             ("pre-approval dividend beside an exact withholding with no symbol",
              [("900000306", "Dividends", "20270111", "5.00", ""),
-              ("900000305", "Withholding Tax", "20270113", "-0.40", "")], "20270110", "20270112"),
+              ("900000305", "Withholding Tax", "20270113", "-0.40", "")], "20270111", "20270113"),
         )
         for name, rows, covered_to, gap_from in cases:
             with self.subTest(name):
@@ -3940,11 +3959,15 @@ class DividendTests(ReadOnceHarness):
                 self.seed_dividends()
                 self.out.seek(0)
                 self.out.truncate(0)
-                self.assert_dividends_held(self.with_dividends(recorded, *rows), covered_to, gap_from,
-                                           rows[0][0], "names no symbol")
+                self.assert_dividends_alone_set_aside(self.with_dividends(recorded, *rows), rows[0][0],
+                                                      "names no symbol")
+                # The refused reading itself, before any following reading rewrites the status.
                 self.assertNotIn("unattributed", self.dividends_status())
                 self.assertNotIn("withholding 900000305 names no symbol", self.out.getvalue(),
                                  "the withholding is not reported unattributed: the dividends batch is refused")
+                self.assertEqual(self.coverage(self.dividends_file)["covered_to"], covered_to)
+                self.assertFalse(self.read_dividends(self.empty_statement(gap_from, "20270116")))
+                self.assertEqual(self.dividends_status()["state"], "coverage-gap")
 
     def test_the_cli_switch_is_off_unless_asked_for(self):
         from cli import _parser as parser
