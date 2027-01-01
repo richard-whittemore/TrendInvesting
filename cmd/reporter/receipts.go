@@ -196,6 +196,11 @@ func pruneReceipts(seen map[string]bool, sent map[string]time.Time, repeats map[
 		}
 	}
 	for alert := range alerts {
+		// A unit observation can outlive an old receipt. Only resolution
+		// can discharge its owed page (ADR 0019, "Alerting").
+		if strings.HasPrefix(alert, string(report.KindUnitFailed)+":") && !sent[channelKey("observed", alert)].IsZero() {
+			continue
+		}
 		if !deliveredAnywhere(seen, alert) {
 			forgetAlert(alert, nil, seen, sent, repeats)
 		}

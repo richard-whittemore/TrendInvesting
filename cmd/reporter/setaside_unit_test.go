@@ -74,7 +74,7 @@ func (k *keptEpisode) channels(t *testing.T, aside bool) ([]sender, []channelFau
 func (k *keptEpisode) well(t *testing.T, aside bool, at time.Time) error {
 	t.Helper()
 	senders, setAside := k.channels(t, aside)
-	return clearUnit(k.state, keptUnit, "", senders, setAside, at, nil)
+	return clearUnit(k.state, keptUnit, "", k.systemd.journalctl(), nil, senders, setAside, at, nil, time.Hour, nil)
 }
 
 func (k *keptEpisode) pages() int { return count(k.relay.to("ntfy.private.test"), keptUnit+" failed") }

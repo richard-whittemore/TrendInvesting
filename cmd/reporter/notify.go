@@ -457,6 +457,10 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 	}
 
+	// An owed unit recovery page goes to every routed channel, whatever it
+	// took before: a retained key identifies an incident, not a delivery,
+	// and each send is stamped (ADR 0019, "Alerting").
+	recovery := a.Kind == report.KindUnitFailed && a.Severity == report.Routine
 	var pending []sender
 	for _, s := range senders {
 		_, echo := s.(echoOnly)
@@ -469,7 +473,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
 			last = time.Time{}
 		}
-		if echo || report.Due(a, seen[key], last, now, every) {
+		if echo || recovery || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -493,7 +497,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			continue
 		}
 		repeat := 0
-		if seen[key] {
+		if seen[key] && !recovery {
 			repeat = nextCount(repeats[key])
 		}
 		page := a
@@ -512,7 +516,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 		keepReceipt(s, a, seen, now, near)
 		seen[key] = true
-		if a.Repeat || policy != nil {
+		if a.Repeat || policy != nil || recovery {
 			sent[key] = now
 		}
 		if repeat > 0 {

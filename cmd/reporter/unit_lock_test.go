@@ -488,7 +488,7 @@ func TestTheSelfResolveFailsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
 	path, key, before := selfResolveRecord(t, unit)
 	release := heldLock(t, path)
 	done := make(chan error, 1)
-	go func() { done <- clearUnit(path, unit, "", nil, nil, lockSaturday, nil) }()
+	go func() { done <- clearUnit(path, unit, "", "", nil, nil, nil, lockSaturday, nil, time.Hour, nil) }()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -503,7 +503,7 @@ func TestTheSelfResolveFailsOnAHeldLockAndALaterFiringResolves(t *testing.T) {
 		t.Errorf("the record changed (%v):\nbefore %s\nafter  %s", err, before, after)
 	}
 	release()
-	if err := clearUnit(path, unit, "", nil, nil, lockSaturday.Add(5*time.Minute), nil); err != nil {
+	if err := clearUnit(path, unit, "", "", nil, nil, nil, lockSaturday.Add(5*time.Minute), nil, time.Hour, nil); err != nil {
 		t.Fatalf("the later self-resolve failed: %v", err)
 	}
 	if after, err := os.ReadFile(path); err != nil || strings.Contains(string(after), key) {
@@ -528,7 +528,7 @@ func TestTheSelfResolveGetsALockReleasedWithinItsBound(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		release()
 	}()
-	err := clearUnit(path, unit, "", nil, nil, lockSaturday, nil)
+	err := clearUnit(path, unit, "", "", nil, nil, nil, lockSaturday, nil, time.Hour, nil)
 	<-released
 	if err != nil {
 		t.Fatalf("a lock released within the bound failed the self-resolve: %v", err)
@@ -547,7 +547,7 @@ func TestTheSelfResolveFailsWhenTheLockCannotBeOpened(t *testing.T) {
 	if err := os.Mkdir(path+".lock", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday, nil); err == nil {
+	if err := clearUnit(path, "ti-adapter-boost.service", "", "", nil, nil, nil, lockSaturday, nil, time.Hour, nil); err == nil {
 		t.Fatal("a lock that cannot be opened let the firing succeed; want it failed")
 	}
 }
@@ -561,7 +561,7 @@ func TestTheSelfResolveFailsOnAnUnreadableRecord(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{not the record"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := clearUnit(path, "ti-adapter-boost.service", "", nil, nil, lockSaturday, nil); err == nil {
+	if err := clearUnit(path, "ti-adapter-boost.service", "", "", nil, nil, nil, lockSaturday, nil, time.Hour, nil); err == nil {
 		t.Fatal("an unreadable record let the firing succeed; want it failed")
 	}
 }

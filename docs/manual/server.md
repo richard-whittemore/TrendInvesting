@@ -3189,7 +3189,10 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   runs it again at the next firing, so a failed data job is paged once by the
   hook and never reminded: a retry that fails again is the same failure, with
   no second page. If the hook could not deliver its page (a channel was down),
-  the reporter's next firing sends it once; it never reminds. The reporter
+  the reporter's next firing sends it once; it never reminds. If the job has
+  already ended well by then, the reporter instead pages `<host>: <unit>
+  failed and recovered` once ([alerts and
+  dashboard](alerts-and-dashboard.md#paging-invariant)). The reporter
   does not name the data job in a state-at-start page. The data job being
   failed never holds back the outside heartbeat (only the engine, the
   adapter or the Gateway being failed does), and a page the reporter cannot deliver for it

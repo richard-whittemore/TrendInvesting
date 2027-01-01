@@ -1,0 +1,355 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
+)
+
+// Each sample loads the record afresh, as a firing after the hook does
+// (ADR 0019, "Alerting"; alerts-and-dashboard.md, "Paging invariant").
+type recoveryBench struct {
+	path, unit, key string
+	systemd         standInSystemd
+	at              time.Time
+	senders         []sender
+	aside           []channelFault
+	policy          *pagingPolicy
+	clock, window   func() time.Time
+	note            func(string)
+}
+
+func newRecoveryBench(t *testing.T, unit string, at time.Time) *recoveryBench {
+	t.Helper()
+	return &recoveryBench{path: filepath.Join(t.TempDir(), "unit-failures.json"), unit: unit,
+		key: report.UnitFailedKey(unit, firstRun), systemd: newStandInSystemd(t), at: at, policy: &pagingPolicy{session: true}}
+}
+
+func (b *recoveryBench) load(t *testing.T) *unitState {
+	t.Helper()
+	seen, sent, repeats, baselines, err := loadUnitRecord(b.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &unitState{path: b.path, seen: seen, sent: sent, repeats: repeats, baselines: baselines}
+}
+
+func (b *recoveryBench) missedHook(t *testing.T) {
+	t.Helper()
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}, failHost: "*"}
+	err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), b.at, b.unit)
+	if err == nil || !strings.Contains(err.Error(), "ntfy") || !strings.Contains(err.Error(), "incidents") {
+		t.Fatalf("both hook sends must fail, got %v", err)
+	}
+	u := b.load(t)
+	if !u.sent[channelKey("observed", b.key)].Equal(b.at) || deliveredAnywhere(u.seen, b.key) {
+		t.Fatalf("hook state = %v %v", u.seen, u.sent)
+	}
+}
+
+func (b *recoveryBench) sample(at time.Time, sample unitSample) error {
+	soft, hard := unitStep(b.path, []string{b.unit}, nil, map[string]unitSample{b.unit: sample}, at, b.systemd.journalctl(), nil,
+		b.senders, b.aside, at, b.clock, sessionNear(at), time.Hour, b.window, nil, b.note, b.policy)
+	return errors.Join(soft, hard)
+}
+
+func (b *recoveryBench) well(at time.Time) error {
+	return b.sample(at, unitSample{state: "active"})
+}
+
+func (b *recoveryBench) checkKept(t *testing.T, over bool) {
+	t.Helper()
+	u := b.load(t)
+	if !u.sent[channelKey("observed", b.key)].Equal(b.at) || episodeOver(u, b.unit, firstRun) != over {
+		t.Fatalf("want original observation, over=%v, got %v %v", over, u.sent, u.repeats)
+	}
+}
+
+func (b *recoveryBench) checkClosed(t *testing.T) {
+	t.Helper()
+	u := b.load(t)
+	if _, ok := unitRecords(u, b.unit)[firstRun]; ok || episodeOver(u, b.unit, firstRun) || !handledRun(u, b.unit, firstRun) {
+		t.Fatalf("want only handled history for the first run, got %v %v %v", u.seen, u.sent, u.repeats)
+	}
+}
+
+func TestAnUndeliveredFailureIsPagedOnceWhenItRecovers(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	r := &relay{sent: map[string][]string{}}
+	for _, dt := range []time.Duration{time.Minute, 2 * time.Minute} {
+		if err := firing(t, r, filepath.Dir(b.path), b.systemd, b.at.Add(dt), b.unit); err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{ntfyHost, pdHost} {
+			if n := count(r.to(host), b.unit+" failed and recovered"); n != 1 {
+				t.Errorf("%s after %v: %d recovery pages", host, dt, n)
+			}
+		}
+		if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 1 {
+			t.Errorf("after %v: %d closes", dt, n)
+		}
+		b.checkClosed(t)
+	}
+}
+
+func TestARecoveryPageNoChannelTookIsKeptAndRetried(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	r := &flakyRelay{relay: &relay{sent: map[string][]string{}}, failHost: "*", failBody: b.unit}
+	at := b.at.Add(time.Minute)
+	out, err := b.fire(t, r, at, at, "ntfy,incidents")
+	if err == nil || !strings.Contains(err.Error(), "ntfy:") || !strings.Contains(err.Error(), "incidents:") || len(r.to(recoveryHeartbeat)) != 0 {
+		t.Fatalf("want both hard errors without a ping, got %v, pings %v, output %s", err, r.to(recoveryHeartbeat), out)
+	}
+	b.checkKept(t, true)
+	var order []string
+	for _, channel := range []string{"ntfy", "incidents"} {
+		b.senders = append(b.senders, &recoverySender{policyRecorder: policyRecorder{channel: channel}, onSend: func(a report.Alert) error {
+			order = append(order, a.Key)
+			if (a.Key == b.key) != strings.HasSuffix(a.Title, "failed and recovered") {
+				t.Errorf("wrong page for %s: %s", a.Key, a.Title)
+			}
+			return nil
+		}})
+	}
+	for _, dt := range []time.Duration{2 * time.Minute, 3 * time.Minute} {
+		if err := b.sample(b.at.Add(dt), unitSample{failed: true, invocation: secondRun}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := report.UnitFailedKey(b.unit, secondRun)
+	if !slices.Equal(order, []string{next, next, b.key, b.key}) {
+		t.Fatalf("delivery order: %v", order)
+	}
+	b.checkClosed(t)
+}
+
+type recoverySender struct {
+	policyRecorder
+	onSend func(report.Alert) error
+}
+
+func (s *recoverySender) send(a report.Alert, repeat int) error {
+	if err := s.onSend(a); err != nil {
+		return err
+	}
+	return s.policyRecorder.send(a, repeat)
+}
+
+const recoveryHeartbeat = "heartbeat.test"
+
+func (b *recoveryBench) fire(t *testing.T, r http.RoundTripper, sample, delivery time.Time, channels string, extra ...string) (string, error) {
+	t.Helper()
+	dir := filepath.Dir(b.path)
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", channels,
+		"-units", lockUnit, "-systemctl", b.systemd.systemctl(), "-journalctl", b.systemd.journalctl()}
+	getenv := withSettings(map[string]string{"TI_HEARTBEAT_URL": "https://" + recoveryHeartbeat + "/ping", "INVOCATION_ID": secondRun,
+		"TI_ESCALATE_AFTER": "session", "TI_REPORTER_CONFIG": filepath.Join(dir, "reporter.env"), "TI_IBKR_MAINTENANCE_FILE": filepath.Join(dir, "windows.json")}, withPushover)
+	first := true
+	clock := func() time.Time {
+		if first {
+			first = false
+			return sample
+		}
+		return delivery
+	}
+	var out bytes.Buffer
+	err := run(withPassingClock(t, append(args, extra...)), getenv, clock, &out, &http.Client{Transport: r})
+	return out.String(), err
+}
+
+// A resolve-only job whose failure page no channel took gets its first page
+// when it is seen inactive, once; a repeat sample sends none. A phone key
+// with no delivery stamp counts as owed, not delivered (ADR 0019, "Alerting").
+func TestAResolveOnlyJobGetsItsFirstPageAtRecovery(t *testing.T) {
+	b := newRecoveryBench(t, dataJob, lockSaturday)
+	b.missedHook(t)
+	b.systemd.state(dataJob, "inactive")
+	r := &relay{sent: map[string][]string{}}
+	for _, dt := range []time.Duration{time.Minute, 2 * time.Minute} {
+		when := b.at.Add(dt)
+		if out, err := b.fire(t, r, when, when, "ntfy,incidents", "-resolve-units", dataJob); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		if n := count(r.to(ntfyHost), dataJob+" failed and recovered"); n != 1 {
+			t.Fatalf("after %v: %d recovery pages on ntfy", dt, n)
+		}
+	}
+	b.checkClosed(t)
+}
+
+// An unstamped phone key is a retained record, not proof of delivery: the
+// page stays owed (alerts-and-dashboard.md, "Paging invariant").
+func TestAnUnstampedPhoneKeyLeavesThePageOwed(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	u := b.load(t)
+	u.seen[channelKey("ntfy", b.key)] = true
+	if err := u.record(); err != nil {
+		t.Fatal(err)
+	}
+	r := &relay{sent: map[string][]string{}}
+	if err := firing(t, r, filepath.Dir(b.path), b.systemd, b.at.Add(time.Minute), b.unit); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(r.to(ntfyHost), b.unit+" failed and recovered"); n != 1 {
+		t.Fatalf("%d recovery pages on ntfy: %v", n, r.to(ntfyHost))
+	}
+}
+
+func TestAnExpiredReceiptDoesNotEraseAnOwedEpisode(t *testing.T) {
+	b := newRecoveryBench(t, lockUnit, lockSaturday)
+	b.missedHook(t)
+	u := b.load(t)
+	receipt := receiptKey("old", b.at, b.key)
+	u.seen[receipt], u.seen["cancel:"+receipt] = true, true
+	if err := u.record(); err != nil {
+		t.Fatal(err)
+	}
+	late := b.at.Add(pushoverExpire + receiptMargin + time.Minute)
+	if err := withUnitState(b.path, late, func(*unitState) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	u = b.load(t)
+	if len(u.seen) != 0 {
+		t.Fatalf("expired receipt survived: %v", u.seen)
+	}
+	b.checkKept(t, false)
+	n := &policyRecorder{channel: "ntfy"}
+	b.senders = []sender{n}
+	if err := b.well(late.Add(time.Minute)); err != nil || len(n.alerts) != 1 || !strings.HasSuffix(n.alerts[0].Title, "failed and recovered") {
+		t.Fatalf("reload: %v %v", err, n.alerts)
+	}
+	b.checkClosed(t)
+}
+
+func TestARecoveryPageIsNotWithheldByAFailedSave(t *testing.T) {
+	for _, tc := range []string{"first file", "every file", "directory", "delivery callback"} {
+		t.Run(tc, func(t *testing.T) {
+			b := newRecoveryBench(t, lockUnit, lockSaturday)
+			b.missedHook(t)
+			tracker := &gatewayIntentSender{policyRecorder: policyRecorder{channel: issuesChannel}}
+			b.senders = []sender{tracker}
+			fault := errors.New("recovery flush failed")
+			withDurableSync(t)
+			var interrupted []byte
+			failed := false
+			syncFile = func(f *os.File) error {
+				dir := f.Name() == filepath.Dir(b.path)
+				switch {
+				case tc == "every file" && !dir,
+					tc == "first file" && !dir && !failed,
+					tc == "directory" && dir && !failed:
+				case tc == "delivery callback" && !dir && len(tracker.alerts) == 1 && !failed:
+					interrupted = readBytes(t, b.path)
+				default:
+					return durableSync(f)
+				}
+				failed = true
+				return fault
+			}
+			tries := 1
+			if tc == "every file" {
+				tries = 2
+			}
+			for i := 1; i <= tries; i++ {
+				err := b.well(b.at.Add(time.Duration(i) * time.Minute))
+				if !errors.Is(err, fault) || len(tracker.alerts) != i {
+					t.Fatalf("attempt %d: error %v, pages %v", i, err, tracker.alerts)
+				}
+				a := tracker.alerts[i-1]
+				if tc != "delivery callback" {
+					if len(tracker.resolutions) > 0 || !strings.HasPrefix(a.Title, report.StateNotSavedTitle) || !strings.HasSuffix(a.Body, unitRecordUnsavedNote) || !strings.HasSuffix(a.PublicBody, unitRecordUnsavedNote) {
+						t.Fatalf("failed marker save: closes %v, page %+v", tracker.resolutions, a)
+					}
+					if tc != "every file" {
+						b.checkKept(t, true)
+						if b.load(t).sent[channelKey(issuesChannel, b.key)].IsZero() {
+							t.Fatal("missing delivery stamp")
+						}
+					}
+				}
+			}
+			syncFile = durableSync
+			want := 1
+			if tc == "every file" {
+				want = tries + 1
+			}
+			if err := b.well(b.at.Add(3 * time.Minute)); err != nil || len(tracker.alerts) != want || len(tracker.resolutions) != 1 {
+				t.Fatalf("reload: %v, pages %d, closes %v", err, len(tracker.alerts), tracker.resolutions)
+			}
+			b.checkClosed(t)
+			if tc == "delivery callback" {
+				// Replay the disk image before finish could repair the
+				// callback save (ADR 0019, "Alerting").
+				b.path = filepath.Join(t.TempDir(), "interrupted.json")
+				if err := os.WriteFile(b.path, interrupted, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				b.checkKept(t, true)
+				if err := b.well(b.at.Add(4 * time.Minute)); err != nil || len(tracker.alerts) != 2 {
+					t.Fatalf("interrupted reload: %v %v", err, tracker.alerts)
+				}
+				b.checkClosed(t)
+			}
+		})
+	}
+}
+
+func TestRecoveryReusedInvocationKeepsBothObligations(t *testing.T) {
+	for _, tc := range []string{"failed fresh page", "successful fresh page", "hook"} {
+		t.Run(tc, func(t *testing.T) {
+			b := newRecoveryBench(t, lockUnit, lockSaturday)
+			b.missedHook(t)
+			u := b.load(t)
+			u.repeats[recoveredKey(b.key)] = 1
+			if err := u.record(); err != nil {
+				t.Fatal(err)
+			}
+			at := b.at.Add(time.Hour)
+			if tc == "hook" {
+				r := &flakyRelay{relay: &relay{sent: map[string][]string{}}, failHost: "*", failBody: "episode has since ended"}
+				err := notifyAt(t, r, filepath.Dir(b.path), b.systemd, monitored(b.unit, firstRun), at, b.unit)
+				if err == nil || count(r.to(ntfyHost), b.unit+" failed") != 1 {
+					t.Errorf("hook: %v, pages %v", err, r.to(ntfyHost))
+				}
+			} else {
+				var attempted []report.Alert
+				b.senders = []sender{&recoverySender{policyRecorder: policyRecorder{channel: "ntfy"}, onSend: func(a report.Alert) error {
+					attempted = append(attempted, a)
+					if tc == "successful fresh page" && a.Severity == report.Urgent {
+						return nil
+					}
+					return errors.New("unavailable")
+				}}}
+				err := b.sample(at, unitSample{failed: true, invocation: firstRun})
+				if err == nil || len(attempted) != 2 || attempted[0].Severity != report.Urgent || attempted[1].Key != b.key || attempted[1].Severity != report.Routine {
+					t.Errorf("reopen: %v, attempts %d", err, len(attempted))
+				}
+			}
+			b.checkKept(t, true)
+			if u := b.load(t); !episodeOpen(u, b.unit) || !owesPage(u, b.key) {
+				t.Fatalf("lost episode: %v, %v", u.sent, u.repeats)
+			}
+			n := &policyRecorder{channel: "ntfy"}
+			b.senders = []sender{n}
+			want := 1
+			if tc == "failed fresh page" {
+				want = 2
+			}
+			if err := b.well(at.Add(time.Minute)); err != nil || len(n.alerts) != want {
+				t.Fatalf("reload: %v, pages %v", err, n.alerts)
+			}
+			b.checkClosed(t)
+		})
+	}
+}
