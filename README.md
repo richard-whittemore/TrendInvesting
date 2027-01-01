@@ -70,10 +70,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   a different set of sessions without a universe.
   If a downloaded sector source maps none of its unambiguous labels, the
   firing stops and saves the first refusal in `sector-refusal_<session>.json`.
-  Stop every data timer and show the owner the error, even if the refusal
-  could not be saved. A download pair that labels no stock is never installed.
-  Later firings do not yet enforce that record before
-  publication. See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras).
+  A standing refusal holds publication for both IRAs, even for an older
+  session run by hand. A verified pair with at least one mapped label
+  or a matching owner decision clears the hold. Replay still has to match
+  byte for byte. Stop and disable every data timer and show the owner
+  the error if this firing's download is refused, evidence cannot be
+  checked or a refusal disappears between checks.
+  See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras) for
+  the download window, the pending owner command and how to restore
+  the timers' previous settings after clearance and replay checks.
   The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
@@ -157,7 +162,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. Applied sell statuses, rejection history,
+  sell reservation in force. A later accepted account snapshot, while the
+  stated sells are open, unnamed and unended and the Boost holding is
+  unchanged, restates `working_sells` with the release quantity and the new
+  snapshot ID; any other history stops for a person. A refused snapshot
+  after a stated sell, applied sell statuses, rejection history,
   deciding closes without a release, dry sells and live releases still
   stop construction.
   A second bar before the close keeps its error without a refusal mark.
@@ -488,9 +497,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
-  not, a FIFO or a folder) or whose run ID is empty or has leading or
-  trailing whitespace, and a settlement too deeply nested to write or
-  read back. Only a missing pending file
+  not, a FIFO or a folder), and a settlement too deeply nested to write or
+  read back. The run record must give a nonempty run ID without leading
+  or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
   Before settling, the owner's `resolve --run-ended` command checks any
@@ -525,6 +534,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   same ID must name the same run. If either check fails, it stops with the
   [saved files intact](docs/manual/market-data.md#what-happens-to-the-file),
   even without a streams folder.
+  When a fresh run drops an earlier run's stream batch, the adapter
+  logs `struck off unsent` only after removing the queued inputs. If the
+  outbox lock refuses the write, it logs `still queued` and stops for a person.
   **Startup stops for a person if any pending input file is present
   alongside a queued margin reading or urgent snapshot input.** Even
   a matching copy stops cleanup before replay or release of held reports.
@@ -649,7 +661,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   The reporter saves a unit's recovery before every try at closing its
   incident. If that save fails, nothing is closed, the check fails and
-  other pages still go out with a warning.
+  other pages still go out with a warning. If the unit recovers before any
+  channel has a recorded send of its failure page, the reporter marks the
+  episode over and sends “failed and recovered” once under the
+  [usual paging rules](docs/manual/alerts-and-dashboard.md#paging-invariant),
+  keeping the episode until a phone channel takes the page (an issue alone
+  keeps it owed). A failure hook with no working channel still records the
+  failure, so a recovery before the next check pages it too.
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
   reset wait ends early, the reporter moves the saved end time back to
@@ -932,7 +950,7 @@ make check          # format check, vet, staticcheck, golangci-lint, the comment
                     # one clock), research-test, deploy-test and tests of the check,
                     # mutation and release scripts
 make mutation       # mutation testing of the order path (slow; weekly in CI, not in check)
-deploy/rehearse.sh  # the first dry-run day and a synthetic IRA month in two containers
+deploy/rehearse.sh  # the first dry-run day, the switch to paper on a fake Gateway and a synthetic IRA month
 ```
 
 Run the rehearsal before merging changes to provisioning or the rehearsal

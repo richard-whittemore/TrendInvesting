@@ -319,7 +319,7 @@ class ResolveTests(Logs):
         report = {"id": "ibkr:report:9", "type": event_type, "schema_version": version, "event_time": at,
                   "recorded_at": at, "payload": payload_of(event_type)}
         waiting = dict(report, id="session:9", type="market.session.closed", payload={}) if queued else report
-        pending.record_run(waiting["id"], relay.run_identity(str(path)) + "-earlier", "a.log")
+        pending.record_run(waiting["id"], relay.run_identity(str(path)), "a.log")
         pending.save(waiting)
         if queued:
             relay.Outbox(pending.path + relay.OUTBOX_SUFFIX).append({

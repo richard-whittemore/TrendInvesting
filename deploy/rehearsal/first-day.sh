@@ -2,10 +2,11 @@
 # shellcheck disable=SC2154  # probe, unlocked and the helpers come from inside-systemd.sh, which sources this
 # Sourced by inside-systemd.sh once the secrets are unlocked (it uses that
 # script's fail, pass, note, with_pass, unlocked, probe and reports). It
-# runs the commands of docs/runbooks/first-dry-run-day.md, as written in that
-# file, in the systemd container, against stand-ins: a synthetic Massive on
-# loopback (massive-standin.py), the adapter's scripted fake gateway in place
-# of ibapi and IB Gateway (gateway-adapter.py), and a clock moved to the
+# runs the commands of docs/runbooks/first-dry-run-day.md and the paper
+# transition of first-paper-order.md B4 as written, in the systemd container,
+# against stand-ins: a synthetic Massive on loopback (massive-standin.py),
+# the adapter's scripted fake gateway in place of ibapi and IB Gateway
+# (gateway-adapter.py), and a clock moved to the
 # evening of the start. The engine, the data job, the reporter, the dashboard
 # and the adapter's own code are the built ones, run by their installed
 # units. Nothing here is a real price, key or account.
@@ -15,10 +16,17 @@ test -f "$doc" || fail "the runbook is not in the container at $doc"
 
 # block KIND NAME: the fenced block after the marker "<!-- KIND: NAME -->".
 block() {
+  local source=$doc
+  case $2 in
+    paper-*) source=/first-paper-order.md ;;
+    engine-account) source=/operator.md ;;
+  esac
+  # A fenced block inside a numbered list has the marker's indentation.
   awk -v marker="<!-- $1: $2 -->" '
-    $0 == marker { want = 1; next }
-    want && /^```/ { if (inside) exit; inside = 1; next }
-    inside { print }' "$doc"
+    !want { indent = match($0, /[^ ]/)-1; if (substr($0, indent+1) == marker) want = 1; next }
+    { $0 = substr($0, indent+1) }
+    /^```/ { if (inside) exit; inside = 1; next }
+    inside { print }' "$source"
 }
 
 # The owner: an ordinary login on the server, not root and not in
@@ -65,22 +73,31 @@ rmdir /var/lib/trend-investing/engines/selftest
 remap_expr='s/^$//'
 remap() { sed -e "$remap_expr"; }
 
-# step NAME [STATUS [EXPECT]]: runs the runbook's NAME block as the owner,
+# step NAME [STATUS [EXPECT [EXAMPLE]]]: runs the runbook's NAME block as the owner,
 # as written, and requires every line of the expected block (EXPECT, else
 # NAME), in order, to appear in the output: a line as a whole, or, marked
 # "~ ", as a pattern. Each match consumes the output through the line it
-# matched. The output is kept in $out.
+# matched. EXAMPLE remaps only the expected lines. The output is kept in $out.
 out=
-withvars=0
+withvars=
 step() {
   local cmds want line status=0 rest found newrest o pat mode
   cmds=$(block rehearsed "$1" | remap)
   test -n "$cmds" || fail "the runbook has no command block 'rehearsed: $1'"
-  # The recovery section's names are set once in the owner's shell and read by
+  # B4's owner checks the book after setting the dates. Only the fake
+  # Gateway has these holdings and cash (gateway-adapter.py).
+  if test "$1" = paper-approve; then
+    cmds="$(block rehearsed engine-account)
+latest=$predecessor
+cash=100000.00
+positions=none
+$cmds"
+  fi
+  # The run names are set once in the owner's shell and read by
   # its later blocks; each block here is a shell of its own, so they are set
   # again in front of it.
-  if test "$withvars" = 1; then cmds=$(block rehearsed recover-vars | remap)$'\n'$cmds; fi
-  want=$(block expect "${3:-$1}" | remap)
+  if test -n "$withvars"; then cmds=$(block rehearsed "$withvars" | remap)$'\n'$cmds; fi
+  want=$(block expect "${3:-$1}" | sed -e "${4:-$remap_expr}")
   test -n "$want" || fail "the runbook has no expected output block 'expect: ${3:-$1}'"
   out=$(run_block "$cmds" 2>&1) || status=$?
   printf 'REHEARSAL step %s output:\n%s\n' "$1" "$out" | sed 's/^/    /'
@@ -240,6 +257,10 @@ TI_REHEARSAL_ANY_ARCH=1 /deploy/provision.sh adapter >/dev/null || fail "provisi
 test -f /opt/trend-investing/adapter/adapter/ibkr/cli.py || fail "provision.sh adapter did not install the adapter's code"
 step preflight
 pass "step 0: the preflight reports the server as the owner described it, and the adapter's code is installed by provision.sh adapter"
+
+# Only this empty state permits B4's never-run exception (ADR 0027).
+out=$(run_block "$(block rehearsed paper-stop)" 2>&1) || fail "B4 failed before the first run: $out"
+grep -qF 'No earlier log' <<<"$out" || fail "B4 did not identify the never-run account"
 
 # --- Steps 1 to 4: the account in the configuration, the first run's
 # approval, the run file, then the engine, started by its own unit.
@@ -438,7 +459,7 @@ rehearse_capital_safety_in_window
 # section's, so halted is run-2026-10-25 and next run-2026-10-25b. asof
 # (19:59) is the section's own.
 remap_expr='s/run-2026-10-24/run-2026-10-25/g'
-withvars=1
+withvars="recover-vars"
 step recover-stop
 # A mistyped halted name: operator's own error is shown and the block stops
 # with the runbook's message, not "it did not halt".
@@ -461,7 +482,7 @@ remap_expr='s/run-2026-10-24/run-2026-10-25/g'
 refetched=$(($(grouped) - before_recovery))
 test "$refetched" -lt 5 || fail "the second warm-up fetched $refetched sessions; the runbook says it fetches only the missing days"
 step recover-adapter
-withvars=0
+withvars=
 pass "recovery: the first run (as of 20:00) halted on a wrong book; the section's names, the approval clearing its incident, run.env with an as-of one minute earlier, and the engine, warm-up and adapter blocks start a new run that stays out of Halted; the second warm-up fetched $refetched sessions (the days missing from the recordings)"
 remap_expr='s/^$//'
 
@@ -543,3 +564,118 @@ journalctl -u ti-adapter@boost.service --no-pager -o cat | grep -q 'has its own 
 systemctl reset-failed ti-adapter@boost.service || true
 systemctl stop ti-engine@trad-ira.service
 pass "the Traditional IRA: the runbook's blocks name its account and birth, approve its first run, start its engine, start ti-adapter@trad-ira (client ID 12) on its stream, which delivers a version-$snapshot_version snapshot selected by its execution rule and marks with their contracts and sends nothing, and the same-day probe passes; a configuration naming another client ID and the boost instance of the template are refused"
+
+# --- First paper order B4. Finish the recovered dry run's Monday delivery
+# with Tuesday's executions proof. Both dry logs stay in the engine folder.
+dry=run-2026-10-25b
+paper=run-paper-2026-10-27
+streams=/var/lib/trend-investing/data/streams/boost
+systemctl stop ti-adapter-boost
+clock_at "2026-10-27 07:10"
+systemctl start ti-data.service
+systemctl start ti-adapter-boost
+for _ in $(seq 120); do grep -q 'session-closed:2026-10-26' "$engines/$dry.log" && break; sleep 1; done
+grep -q 'session-closed:2026-10-26' "$engines/$dry.log" || fail "the recovered dry run did not receive Monday's file"
+systemctl start ti-data.timer ti-reporter@boost.timer
+clock_at "2026-10-27 08:15"
+# Before B4 stops anything, protect both runs' immutable evidence and the
+# running log's existing bytes. A clean stop appends a mark and writes the
+# end-of-run journal (ADR 0027, "The marker", and docs/runbooks/durable-log.md).
+halted=run-2026-10-25
+# Each file the two dry runs must keep, named one by one: a glob that still
+# matches one file (the first run's approval, Friday's warm-up) would hide
+# the loss of another. The globs add any further evidence beside them.
+dry_evidence() {
+  local path
+  for path in "$engines/$halted".{log,journal} "$engines/first-run-approval-$halted.json" \
+    "$engines/approval-$dry.json" "$engines/incident-look-$dry.json" "$streams/$halted/boost-2026-10-23.jsonl" \
+    "$streams/$dry/boost-2026-10-23.jsonl" "$streams/$dry/boost-2026-10-26.jsonl"; do
+    test -s "$path" || { echo "missing dry-run evidence: $path"; return 1; }
+    printf '%s\n' "$path"
+  done
+}
+for path in "$engines/approval-$dry.json" "$streams/$dry/boost-2026-10-26.jsonl"; do
+  mv "$path" "$probe/set-aside"
+  if missing=$(dry_evidence); then
+    mv "$probe/set-aside" "$path"
+    fail "the dry-run manifest accepted a missing $path"
+  fi
+  mv "$probe/set-aside" "$path"
+  grep -qF "missing dry-run evidence: $path" <<<"$missing" || fail "the dry-run manifest did not name $path: $missing"
+done
+required=$(dry_evidence) || fail "$required"
+mapfile -t required <<<"$required"
+sha256sum "${required[@]}" "$engines"/*approval*.json "$streams/$halted"/*.jsonl "$streams/$dry"/*.jsonl >"$probe/dry.sha256"
+dry_bytes=$(wc -c <"$engines/$dry.log")
+dry_prefix() { head -c "$dry_bytes" "$engines/$dry.log" | sha256sum; }
+dry_prefix >"$probe/dry-prefix.sha256"
+step paper-stop
+predecessor=$(sed -n 's/^TI_RUN=//p' <<<"$out")
+test "$predecessor" = "$dry" || fail "B4 named the wrong dry run"
+for unit in ti-adapter-boost ti-engine@boost ti-data.timer ti-reporter@boost.timer; do
+  test "$(systemctl show -p ActiveState --value "$unit")" = inactive || fail "$unit is not stopped"
+done
+test -s "$engines/$dry.journal" || fail "the dry run left no journal"
+dry_prefix | cmp - "$probe/dry-prefix.sha256" || fail "paper-stop changed the running log's prefix"
+sha256sum "$engines/$dry".{log,journal} >>"$probe/dry.sha256"
+sha256sum --check --quiet "$probe/dry.sha256" || fail "paper-stop changed dry-run evidence"
+approval="$engines/approval-$paper.json"
+for path in "$approval" "$engines/$paper.log" "$streams/$paper"; do
+  test ! -e "$path" || fail "paper start would reuse $path"
+done
+
+# A5's manual edits, only in this container with the scripted fake Gateway.
+grep -Fxq 'exec /usr/bin/python3 /opt/rehearsal/gateway-adapter.py "$@"' /opt/trend-investing/adapter-venv/bin/python3 || fail "the adapter is not using the rehearsal wrapper"
+cmp /deploy/rehearsal/gateway-adapter.py /opt/rehearsal/gateway-adapter.py || fail "the fake Gateway is not installed"
+sed -i 's/^TI_MODE=dry-run$/TI_MODE=paper/' /etc/trend-investing/engines/boost.env
+sed -i 's/"mode": "dry-run"/"mode": "paper"/' /etc/trend-investing/engines/boost.config
+sed -i 's/"mode": "dry-run"/"mode": "paper"/;s/"paper_sending_enabled": false/"paper_sending_enabled": true/;s/"con_ids": {}/"con_ids": {"SPY": 800000001}/' /etc/trend-investing/adapters/boost.json
+
+withvars="paper-vars"
+step paper-approve
+test -s "$approval" || fail "no fresh paper approval"
+# B4 reuses the dry-run book's run.env, engine and new-run warm-up blocks.
+example="s/run-2026-10-24b/$paper/g;s/2026-10-26T19:59/2026-10-28T20:00/;s/2026-10-23/2026-10-26/g"
+step recover-run-env 0 recover-run-env "$example"
+step engine 0 engine-again "$example"
+step recover-warmup 0 warmup
+remap_expr='s/10800/900/;s/sleep 30/sleep 1/'
+step recover-warmup-wait 0 recover-warmup-wait "$example"
+remap_expr='s/^$//'
+step paper-stream
+# The login shell reads the host date, unlike the units on clock_at's
+# Tuesday. Check the same B4 block without proof, then with Tuesday's proof.
+# Each proof that does not cover Monday through Tuesday's New York midnight
+# is refused before the adapter starts: none, Monday morning's (ending at
+# Monday's midnight), and one whose period begins after Monday.
+remap_expr='s/^today=.*/today=2026-10-27/'
+mv "$flexdir/executions.json" "$probe/tuesday-proof.json"
+monday='{"account_id":"DUX1234567","checked_at":"2026-10-26T09:30:00Z","covered_until":"2026-10-26T04:00:00Z","executions":[],"fetched_at":"2026-10-26T09:30:00Z","from_date":"20261020","query":"trades","section":"TradeConfirms","state":"read","to_date":"20261026"}'
+late='{"account_id":"DUX1234567","checked_at":"2026-10-27T09:30:00Z","covered_until":"2026-10-27T04:00:00Z","executions":[],"fetched_at":"2026-10-27T09:30:00Z","from_date":"20261027","query":"trades","section":"TradeConfirms","state":"read","to_date":"20261027"}'
+for proof in none "$monday" "$late"; do
+  rm -f "$flexdir/executions.json"
+  if test "$proof" != none; then
+    printf '%s\n' "$proof" >"$flexdir/executions.json"
+    chown ti-trader:ti-trader "$flexdir/executions.json"
+    chmod 0640 "$flexdir/executions.json"
+  fi
+  if badout=$(run_block "$(block rehearsed paper-vars)"$'\n'"$(block rehearsed paper-adapter | remap)" 2>&1); then
+    fail "B4 accepted an executions proof that does not cover Monday through Tuesday's midnight: $proof"
+  fi
+  # The reader's refusal and the coverage check share a prefix. A proof that
+  # the reader accepts must be refused by the coverage check itself.
+  expect='STOP: check ti-flex@boost and the Flex Trade Confirmation query for'
+  test "$proof" != none || expect='STOP: check ti-flex@boost'
+  grep -qF "$expect" <<<"$badout" || fail "B4 did not explain the proof $proof: $badout"
+  test "$(systemctl show -p ActiveState --value ti-adapter-boost)" = inactive || fail "B4 started the adapter with the proof $proof"
+done
+rm -f "$flexdir/executions.json"
+mv "$probe/tuesday-proof.json" "$flexdir/executions.json"
+step paper-adapter
+remap_expr='s/^$//'
+step paper-timers
+withvars=
+python3 /deploy/rehearsal/paper-start.py "$engines/$dry.log" "$approval" "$engines/$paper.log" \
+  "$streams/$paper/boost-2026-10-26.jsonl" || fail "the paper start did not match the approval and warm-up"
+sha256sum --check --quiet "$probe/dry.sha256" || fail "the paper start changed dry-run evidence"
+pass "B4: paper approved the latest completed dry run with the fake Gateway's book, kept the dry logs and delivered its own warm-up"

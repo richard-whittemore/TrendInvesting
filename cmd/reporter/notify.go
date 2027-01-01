@@ -457,6 +457,12 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 	}
 
+	// An owed unit recovery page (report.IsUnitFailedRecovered) goes to
+	// every routed channel, whatever it took before: a retained key
+	// identifies an incident, not a delivery. Each send is stamped except
+	// an issue tracker's, whose open issue takes the page without posting
+	// it, so a tracker alone never discharges it (ADR 0019, "Alerting").
+	recovery := report.IsUnitFailedRecovered(a)
 	var pending []sender
 	for _, s := range senders {
 		_, echo := s.(echoOnly)
@@ -469,7 +475,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		if !correctionsSaved && slices.Contains(unsavedCorrections, key) {
 			last = time.Time{}
 		}
-		if echo || report.Due(a, seen[key], last, now, every) {
+		if echo || recovery || report.Due(a, seen[key], last, now, every) {
 			pending = append(pending, s)
 		}
 	}
@@ -493,7 +499,7 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 			continue
 		}
 		repeat := 0
-		if seen[key] {
+		if seen[key] && !recovery {
 			repeat = nextCount(repeats[key])
 		}
 		page := a
@@ -512,7 +518,9 @@ func deliverClassified(senders []sender, a report.Alert, seen map[string]bool, s
 		}
 		keepReceipt(s, a, seen, now, near)
 		seen[key] = true
-		if a.Repeat || policy != nil {
+		// A tracker keeps ownership only for a recovery page, so its issue
+		// is closed with the episode.
+		if _, tracker := s.(issueTracking); (!recovery || !tracker) && (a.Repeat || policy != nil || recovery) {
 			sent[key] = now
 		}
 		if repeat > 0 {

@@ -109,7 +109,9 @@ the same file contract, with these differences:
   sector labels (sectors.record_sectors: the sources serve only that
   session's files, so a morning whose Massive requests fail still keeps the
   labels a later catch-up needs; a source that fails is named). A vocabulary
-  refusal records the evidence and stops this firing (ADR 0026 point 8);
+  refusal records the evidence and stops this firing. Every IRA publication
+  checks for standing refusals, including on replay or a hand-run older
+  session (ADR 0026 point 8, note of 2026-12-31);
 - per session after the last stream the grouped bars are recorded once
   (history.backfill, the request Boost's job makes; a session either job
   has recorded is not fetched again, and a retracted session is never
@@ -1195,10 +1197,55 @@ def _sector_dates(data, first, last):
     return out, check_listing
 
 
+def _refuse_standing(data, now, seen=None, download=None):
+    """Require the same refusal names throughout a firing. Cleared records are write-once evidence,
+    and a new pair may have arrived after assembly used older labels (ADR 0026, note of 2026-12-31)."""
+    expected = seen or set()
+    remedy = detail = ""
+    if download:
+        name, remedy, detail = download
+        expected = expected | {name}
+    try:
+        names, standing = sectors.standing_refusals(data, now=now)
+    except sectors.RefusedRecording as e:
+        remedy = remedy or _owner_stop("keep the sector evidence as it is")
+        raise Refused("{}; {}{}".format(remedy, e, detail)) from None
+    holds = []
+    for name in sorted(standing):
+        day = sectors.recording_day(name, "sector-refusal")
+        holds.append("{} ({} New York)".format(name, sectors._window(day)[1].strftime("%Y-%m-%d %H:%M")))
+    missing = expected - names
+    if missing:
+        remedy = remedy or _owner_stop("keep the sector evidence as it is")
+        held = ". Held sessions: " + ", ".join(holds) if holds else ""
+        raise Refused("{}; sector refusal missing from a later listing: {}{}{}".format(
+            remedy, ", ".join(sorted(missing)), held, detail))
+    if standing:
+        # Keep the first deadline and recovery instructions within the full alert's 300 characters
+        # of journal text, after any emergency remedy (ADR 0019, Alerting).
+        hold = "every IRA firing is held by " + holds[0]
+        retry = "Retry the download before the close shown or ask the owner"
+        page = remedy + ". " + retry + "; " + hold if remedy else hold + ". " + retry
+        if len(holds) > 1:
+            page += ". Other held sessions ({}): {}".format(len(holds) - 1, ", ".join(holds[1:]))
+        clearance = (". At or after the close shown for each session, the owner can record a decision accepting "
+                     "earlier labels. For a retry to clear the hold, both recordings must verify with at least "
+                     "one mapped label")
+        raise Refused(page + clearance + (detail or ' (docs/manual/market-data.md, "A job for the IRAs")'))
+    if download:
+        # The refusal may already have cleared, but the download itself still failed.
+        raise Refused(remedy + detail)
+    if seen is not None and names - seen:
+        raise Refused("sector refusal recorded during this firing: {}; retry with the verified recordings".format(
+            ", ".join(sorted(names - seen))))
+    return names if seen is None else seen
+
+
 def _record_sectors(data, session, sectors_get, now, settle, warn):
     """The session's sector labels, before any request to Massive, so a morning whose Massive requests fail
     still records the labels a later catch-up's universe needs (the sources serve only the latest session's
-    files). A recording another job writes first is taken as recorded and the other source fetched."""
+    files). Return a recorded refusal's expected name, remedy and diagnostic for the check before
+    publication (ADR 0026, note of 2026-12-31)."""
     for _ in range(3):
         try:
             sectors.record_sectors(data, session, get=sectors_get, now=now, settle=settle)
@@ -1209,9 +1256,13 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             raise
         except sectors.VocabularyRefusal as e:
             # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
-            raise Refused("the sector recording of {} is refused: stop every data timer; {}; "
-                          "keep the recordings and show the owner the error "
-                          '(docs/manual/market-data.md, "A job for the IRAs")'.format(session, e)) from None
+            remedy = ("the sector recording of {} is refused: stop every data timer; "
+                      "keep the recordings and show the owner the error".format(session))
+            detail = '; {} (docs/manual/market-data.md, "A job for the IRAs")'.format(e)
+            # The writer chains a sync or cleanup failure even when the name is already visible.
+            if isinstance(e, sectors.RecordedRefusal) and e.__cause__ is None:
+                return "sector-refusal_{}.json".format(session), remedy, detail
+            raise Refused(remedy + detail) from None
         except sectors.RefusedRecording as e:
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
             # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job
@@ -1275,9 +1326,19 @@ def run_momentum(data, streams, config, engine_log, key, now, settle, instance, 
                 with open(checked, "wb") as f:
                     f.write(raw)
                 ranker = encode.go_ranker([ranker_bin, "-config", checked])
-            return _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session,
-                                 backfill_from, client_factory, sectors_get, warn, cfg, log, reencode_all,
-                                 rebuild_manifest, fx_get)
+            seen = None
+
+            def check_refusals(download=None):
+                nonlocal seen
+                seen = _refuse_standing(data, now, seen, download)
+
+            try:
+                return _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session,
+                                     backfill_from, client_factory, sectors_get, warn, cfg, log, reencode_all,
+                                     check_refusals, rebuild_manifest, fx_get)
+            except NotAvailableYet:
+                check_refusals()
+                raise
     except Busy as e:
         # The latest settled session sets the deadline even for an older --session (docs/manual/market-data.md,
         # "A job for the IRAs"). The holder may be the scheduled service or a manual job without OnFailure,
@@ -1530,7 +1591,7 @@ def _manifest_span(directory, instance, entry, remedy):
     return first, last
 
 
-def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted,
+def _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker, retracted, check_refusals,
                rebuild=False, streams=None):
     """The run's published files as its manifest lists them, checked (AGENTS.md rule 5; ADR 0027: an input
     the engine may have read is never rewritten): every listed file is there with the length and digest the
@@ -1614,6 +1675,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         _refuse_as_adapter(path, path, identity, spans, rebuild)
         manifest["files"].append(_manifest_entry(path, first, last, without))
         if not rebuild:
+            check_refusals()
             encode.sync_stream(path, streams=streams)
             _write_manifest(directory, manifest)
         spans.append((first, last, path))
@@ -1625,6 +1687,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
                           "again")
         manifest["actions"] = checked_actions
         _require_read_through(engine_log, spans)
+        check_refusals()
         _write_manifest(directory, manifest)
     return manifest, spans
 
@@ -1834,7 +1897,8 @@ def _reencode_changed(manifest, spans, data, cfg, base, identity, engine_log, ra
 
 
 def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker, session, backfill_from,
-                  client_factory, sectors_get, warn, cfg, log, reencode_all, rebuild_manifest=False, fx_get=fx.http_get):
+                  client_factory, sectors_get, warn, cfg, log, reencode_all, check_refusals,
+                  rebuild_manifest=False, fx_get=fx.http_get):
     run_id = stream_run(os.path.join(streams, instance), engine_log, log, engine=MOMENTUM)
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, instance, run_id)
@@ -1863,8 +1927,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     settled = latest = settled_session(now(), settle)
     while latest in retracted:
         latest = _session_before(latest)
-    if session == latest:
-        _record_sectors(data, session, sectors_get, now, settle, warn)
+    download = _record_sectors(data, session, sectors_get, now, settle, warn) if session == latest else None
+    check_refusals(download)
     try:
         steps.run_fx(session, data, get=fx_get, now=now, settle=settle)
     except steps.MissingData:
@@ -1872,7 +1936,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     except massive.MarketDataError as e:
         warn("ECB history fetch failed ({}); continuing with recorded fixings".format(e))
     manifest, spans = _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker,
-                                 retracted, rebuild=rebuild_manifest, streams=streams)
+                                 retracted, check_refusals, rebuild=rebuild_manifest, streams=streams)
     previous = spans[-1][1] if spans else None
     after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
     # The cancelled days this firing steps over: those after the last file, up to the session asked for.
@@ -1889,6 +1953,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                                                     reencode_all, now_set=snapshot)
             if cancelled:
                 _confirm_cancelled(client_factory(key), cancelled, settled, now)
+            check_refusals()
             encode.sync_stream(path, streams=streams)
             _write_manifest(directory, manifest)
             entry = next(e for e in manifest["files"] if e["name"] == os.path.basename(path))
@@ -1960,6 +2025,7 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     except OSError as e:
         raise Refused("cannot read recordings for the stream ({}); this stops the job for a person: {}".format(
             e, _owner_stop("keep the recordings as they are"))) from None
+    check_refusals()
     os.makedirs(directory, exist_ok=True)
     if manifest is None:
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
@@ -1970,6 +2036,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
 
     def check(file):
+        # Another instance can still record a refusal before the link. After write_stream succeeds,
+        # this firing updates the manifest without another refusal check. Recovery of an earlier
+        # unlisted file waits in _published while a refusal stands (ADR 0026, note of 2026-12-31; ADR 0027).
+        check_refusals()
         # The adapter takes any file of that name it finds. Check the actual omissions before the link too
         # (ADR 0027).
         _refuse_as_adapter(file, path, identity, spans)

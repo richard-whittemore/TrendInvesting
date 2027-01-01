@@ -118,11 +118,13 @@ sd=$(docker create "${caps[@]}" --cgroupns=private --tmpfs /run --tmpfs /run/loc
 docker cp "$repo/deploy" "$sd:/deploy"
 docker cp "$dist" "$sd:/dist"
 # The adapter's code (provision.sh adapter installs it from beside deploy/)
-# and its scripted fake gateway, and the first-day runbook whose commands
+# and its scripted fake gateway, and the two runbooks whose commands
 # deploy/rehearsal/first-day.sh runs as written.
 docker cp "$repo/adapter" "$sd:/adapter"
 docker cp "$repo/adapter" "$sd:/root/adapter"
 docker cp "$repo/docs/runbooks/first-dry-run-day.md" "$sd:/first-dry-run-day.md"
+docker cp "$repo/docs/runbooks/first-paper-order.md" "$sd:/first-paper-order.md"
+docker cp "$repo/docs/manual/operator.md" "$sd:/operator.md"
 docker start "$sd" >/dev/null
 booted=""
 for _ in $(seq 120); do
