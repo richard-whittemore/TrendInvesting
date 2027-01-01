@@ -2755,8 +2755,10 @@ Choose between them only with help.
   must state it once, spelled exactly that way, as a valid folder name,
   whether or not its outbox copy is still there. The adapter treats a
   pending input as a stream input if it states `correlation_id` in any
-  spelling, or does not state `source` exactly once as `ibkr` (no source,
-  a repeated source, or any other source). A pending stream input
+  spelling, states no `source`, or states a source other than `ibkr`.
+  A pending input that states `source` more than once, or spells it any
+  other way than `source` (for example `Source`), stops the adapter:
+  the adapter cannot tell which copy is meant. A pending stream input
   and its outbox copy under the same ID must both carry the tag and name
   the same run. A missing, misspelled, repeated, invalid or conflicting
   tag stops the adapter before it changes the files or replays a pending

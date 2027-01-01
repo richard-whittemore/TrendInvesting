@@ -297,7 +297,14 @@ def _pending_tags(waiting, waiting_text):
 
 
 def _pending_fields(waiting, waiting_text, name):
-    """Every top-level field the pending input states whose name casefolds to name, repeats included."""
+    """Every top-level field the pending input states whose name casefolds to name, repeats included.
+
+    The engine matches field names case-insensitively, so every spelling and
+    every repeat is returned for the caller to refuse (ADR 0015, fail closed;
+    docs/manual/market-data.md, "What happens to the file"). waiting_text is
+    the pending file's text; when it is absent or unreadable, the already
+    decoded waiting is used, which has lost any exact repeat.
+    """
     pairs = None
     if waiting_text is not None:
         try:
@@ -337,9 +344,16 @@ def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=No
             f"folder name for input {_shown_id(waiting.get('id'))}")
     # The adapter can also submit a session close (loop.AdapterLoop._envelope,
     # ADR 0025 point 3). Its source is ibkr and it has no correlation_id. An
-    # input that states no source, states it more than once, or states any
-    # other, is a stream input (fail closed).
+    # input that states no source, or states any other, is a stream input
+    # (fail closed).
     sources = [] if waiting is None else _pending_fields(waiting, waiting_text, "source")
+    # The pending reader keeps one copy of a repeated field, so a source
+    # stated twice or miscased cannot be classed and stops before any replay
+    # (ADR 0015, fail closed).
+    if sources and (len(sources) != 1 or sources[0][0] != "source"):
+        raise _unverifiable_delivery(
+            "The pending input must state source once, spelled exactly that way, for input "
+            f"{_shown_id(waiting.get('id'))}")
     stream = waiting is not None and (bool(tags) or sources != [("source", "ibkr")])
     runs = set()
     for entry in entries:

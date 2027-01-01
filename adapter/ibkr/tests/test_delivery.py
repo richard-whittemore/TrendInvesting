@@ -2032,7 +2032,35 @@ class DeliveryTests(unittest.TestCase):
         stated = re.findall(r'"source"\s*:\s*"ibkr"', text)
         self.assertEqual(len(stated), 1)
         path.write_text(text.replace(stated[0], '"source": "marketdata", ' + stated[0]))
-        self.assert_running_refused(loop, page="disagree")
+        self.assert_running_refused(loop, page="source once")
+
+    def test_a_pending_input_stating_source_more_than_once_stops_whatever_its_outbox_holds(self):
+        # A repeated or miscased source is ambiguous saved input: the pending
+        # reader keeps one copy, so it stops before any replay (ADR 0015, fail closed).
+        for extra in ('"source": "ibkr", ', '"Source": "ibkr", ', '"source": "marketdata", '):
+            for outbox in ("copy", "empty"):
+                with self.subTest(extra=extra, outbox=outbox):
+                    self.setUp()
+                    loop = self.loop()
+                    self.pending_adapter_close(loop)
+                    if outbox == "empty":
+                        Path(loop.outbox.path).write_text("[]")
+                    path = Path(loop.pending.path)
+                    text = path.read_text()
+                    stated, = re.findall(r'"source"\s*:\s*"ibkr"', text)
+                    path.write_text(text.replace(stated, extra + stated))
+                    self.assert_running_refused(loop, page="source once")
+
+    def test_a_tagged_pending_close_stating_source_twice_stops_even_when_its_run_tags_agree(self):
+        self.queue_unsent()
+        loop = self.loop()
+        loop.start()
+        self.conflicting_close(loop)
+        close = loop.outbox.load()[-1]
+        close["envelope"]["correlation_id"] = RUN
+        Path(loop.outbox.path).write_text(json.dumps([close]))
+        self.rewrite_pending(loop, lambda text: text.replace('"source"', '"source": "marketdata", "source"', 1))
+        self.assert_running_refused(loop, page="source once")
 
     def conflicting_close(self, loop, *, envelope=True):
         """Leave just the pending close in the outbox, tagged for the fresh run there alone."""
