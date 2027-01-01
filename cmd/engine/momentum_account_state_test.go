@@ -26,6 +26,9 @@ type openingStream struct {
 	log    memoryLog
 	rec    *journal.Recorder
 	engine *replay.Engine
+	// substitute, when set, changes the result the builder sees after the
+	// handler has accepted and recorded the original approval.
+	substitute func(*targetweight.StateResult)
 }
 
 // Restore both overrides before any Apply. Each run, including resume,
@@ -43,6 +46,9 @@ func newOpeningStream(t *testing.T, f startFixture, resume bool) *openingStream 
 		build := builder(p.Handler)
 		return targetweight.WithAccountState(p, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
 			p.builds = append(p.builds, r)
+			if s.substitute != nil {
+				s.substitute(&r)
+			}
 			return build(r)
 		})
 	})
@@ -106,8 +112,20 @@ func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
 		want.Standing[0].AcceptedApprovalID = &input.ID
 		compareStartEnvelope(t, input, s.inputs[1])
 	}
+	// Momentum records the acceptance before the opening state; Boost
+	// emits none (ADR 0030 §1).
+	momentumAccepted := accepted && s.cfg.StrategyID != "boost"
+	if momentumAccepted {
+		n++
+	}
 	if len(r.Entries) != n {
 		t.Fatalf("got %d records, want %d", len(r.Entries), n)
+	}
+	if momentumAccepted {
+		if len(s.probe.prefix) != 1 || s.probe.prefix[0].Type != event.RunApprovalAcceptedEventType {
+			t.Fatal("approval never accepted at Apply")
+		}
+		compareStartEnvelope(t, r.Entries[2].Envelope, replay.Stamp(input, s.probe.prefix[0], 1))
 	}
 	d := r.Entries[n-1].Envelope
 	if d.ID != "account-state:2" || d.Type != event.AccountStateEventType || d.ConfigurationHash != event.TargetWeightConfigurationHash(s.cfg) {
@@ -132,6 +150,19 @@ func (s *openingStream) checkOpening(t *testing.T, disposition string) []byte {
 		cash.Settlement = &event.StateSettlement{WindowDays: 7, FillIDs: []string{}}
 	}
 	want.CashAccount = []event.StateCashAccount{cash}
+	if accepted {
+		// The owner's book starts both comparisons at approval time, in
+		// whole shares; the gate book stays empty (ADR 0030 §2).
+		book := s.approval.StartingBook
+		for i := range 2 {
+			b := &want.Book[i]
+			b.SourceID, b.SourceSequence, b.Cutoff = &input.ID, new(uint64(2)), &s.approval.ApprovedAt
+			b.Currency, b.TotalCashRead, b.TotalCash = &book.Currency, true, &book.TotalCash
+			for _, p := range book.Positions {
+				b.Positions = append(b.Positions, event.StatePosition{InstrumentID: p.InstrumentID, Quantity: p.Quantity})
+			}
+		}
+	}
 	if !reflect.DeepEqual(state, want) {
 		t.Fatalf("opening differs from stated facts: got %s, want %s", d.Payload, startJSON(t, want))
 	}
@@ -173,31 +204,49 @@ func (s *openingStream) refuseThird(t *testing.T) {
 	}
 }
 
+// Each handler keeps its own accepted-approval record, so interleaved
+// accepted runs state their own books (ADR 0030 §§1–2).
 func TestMomentumStatePerRun(t *testing.T) {
-	other := dryMomentumOpening(t, true)
-	other.cfg.AccountID = "DUOTHER"
-	other.opts.configPath = writeJSON(t, "other.json", other.cfg)
-	checkOpeningStreams(t, other)
+	t.Run("dry", func(t *testing.T) {
+		other := dryMomentumOpening(t, true)
+		other.cfg.AccountID = "DUOTHER"
+		other.opts.configPath = writeJSON(t, "other.json", other.cfg)
+		checkOpeningStreams(t, dryMomentumOpening(t, false), other)
+	})
+	t.Run("accepted", func(t *testing.T) {
+		other := firstFixture(t, "momentum", "empty")
+		other.cfg.AccountID, other.approval.AccountID = "DUOTHER", "DUOTHER"
+		other.cfg.Execution.CashRule, other.cfg.Execution.AccountType = event.CashRuleCashAccount, event.AccountTypeCash
+		other.opts.configPath = writeJSON(t, "other.json", other.cfg)
+		other.approval.StartingBook.TotalCash = 0
+		other.opts.approvalPath = writeJSON(t, "other-approval.json", other.approval)
+		checkOpeningStreams(t, firstFixture(t, "momentum", "empty"), other)
+	})
 }
 
 func TestStatePerRun(t *testing.T) {
-	t.Run("cross_strategy", func(t *testing.T) { checkOpeningStreams(t, firstFixture(t, "boost", "empty")) })
+	t.Run("cross_strategy", func(t *testing.T) {
+		checkOpeningStreams(t, dryMomentumOpening(t, false), firstFixture(t, "boost", "empty"))
+	})
+	t.Run("cross_strategy_accepted", func(t *testing.T) {
+		checkOpeningStreams(t, firstFixture(t, "momentum", "empty"), firstFixture(t, "boost", "empty"))
+	})
 }
 
-// A Momentum stream opens dry with a calendar: an accepted Momentum
-// opening always stops (ADR 0030 §§1–2). Boost opens accepted.
+// A run with an approval opens accepted; a Momentum run without one opens
+// dry with a calendar (ADR 0030 §§1–2).
 func (s *openingStream) openingInputs(t *testing.T) string {
 	t.Helper()
-	if s.cfg.StrategyID == "boost" {
+	if s.cfg.StrategyID == "boost" || s.opts.approvalPath != "" {
 		return "accepted"
 	}
 	s.inputs = append(s.inputs, s.calendar(t, 2))
 	return "dry"
 }
 
-func checkOpeningStreams(t *testing.T, other startFixture) {
+func checkOpeningStreams(t *testing.T, first, other startFixture) {
 	t.Helper()
-	fixtures := []startFixture{dryMomentumOpening(t, false), other}
+	fixtures := []startFixture{first, other}
 	var isolated [2][]byte
 	for i, f := range fixtures {
 		s := newOpeningStream(t, f, false)
@@ -301,29 +350,63 @@ func priorMomentumOpening(t *testing.T, kind string) startFixture {
 	return f
 }
 
-func replayMomentumOpening(t *testing.T, f startFixture) {
+// A dry calendar or an accepted approval that matches the handler's record
+// commits its opening, and crash replay reproduces it byte for byte
+// (ADR 0030 §§1–2, 4).
+func replayMomentumOpening(t *testing.T, f startFixture, disposition string) []byte {
 	t.Helper()
 	s := newOpeningStream(t, f, false)
 	s.apply(t, s.inputs[0])
-	s.apply(t, s.calendar(t, 2))
-	crash := bytes.Clone(s.checkOpening(t, "dry"))
+	if disposition == "accepted" {
+		s.apply(t, s.inputs[1])
+	} else {
+		s.apply(t, s.calendar(t, 2))
+	}
+	crash := bytes.Clone(s.checkOpening(t, disposition))
 	resumed := newOpeningStream(t, f, true)
 	startCheck(t, resumeRun(t.Context(), resumed.engine, resumed.rec, readStart(t, crash, false, false)))
-	if !bytes.Equal(crash, resumed.checkOpening(t, "dry")) {
+	if !bytes.Equal(crash, resumed.checkOpening(t, disposition)) {
 		t.Fatal("opening changed on crash replay")
+	}
+	return crash
+}
+
+// acceptedMismatch is the refusal of an accepted opening whose approval
+// differs from the one the handler accepted (ADR 0030 §§1–2).
+const acceptedMismatch = "does not match the approval the handler accepted"
+
+// substituteBook hands the builder a different starting book after the
+// handler accepted the original. With keepHash the supplied payload hash
+// stays the original's, so only hashing the bytes can catch it.
+func substituteBook(t *testing.T, keepHash bool) func(*targetweight.StateResult) {
+	return func(r *targetweight.StateResult) {
+		in := &r.Input
+		if in.Type != event.OperatorRunApprovedEventType {
+			return
+		}
+		edited := bytes.Replace(in.Payload, []byte(`"total_cash":10000`), []byte(`"total_cash":10001`), 1)
+		if bytes.Equal(edited, in.Payload) {
+			t.Error("approval payload lacks the starting cash to substitute")
+		}
+		in.Payload = edited
+		if !keepHash {
+			in.PayloadHash = event.HashPayload(edited)
+		}
 	}
 }
 
 func checkMissingGroup(t *testing.T, kind, missing string) {
 	t.Helper()
-	checkAcceptedStops(t, priorMomentumOpening(t, kind), "earlier group undecided for "+missing)
+	checkAcceptedStops(t, priorMomentumOpening(t, kind), "earlier group undecided for "+missing, nil)
 }
 
 // The engine accepts the approval but the opening cannot be stated, so only
 // the configuration is committed and the writer stops (ADR 0030 §§1–3).
-func checkAcceptedStops(t *testing.T, f startFixture, reason string) *openingStream {
+// substitute, when set, changes what the builder sees after acceptance.
+func checkAcceptedStops(t *testing.T, f startFixture, reason string, substitute func(*targetweight.StateResult)) *openingStream {
 	t.Helper()
 	s := newOpeningStream(t, f, false)
+	s.substitute = substitute
 	s.apply(t, s.inputs[0])
 	_ = s.noCommit(t, s.inputs[1], reason)
 	if s.probe.cause != nil || len(s.probe.prefix) != 1 || s.probe.prefix[0].Type != event.RunApprovalAcceptedEventType || len(s.probe.builds) != 1 {
@@ -345,9 +428,9 @@ func checkAcceptedStops(t *testing.T, f startFixture, reason string) *openingStr
 	return s
 }
 
-// Only a synthetic builder can commit this accepted opening. State both
-// comparison books from the cash-only approval and leave the gate book
-// empty (ADR 0030 §2).
+// A synthetic builder states this accepted opening independently of the
+// real one: both comparison books from the cash-only approval and an empty
+// gate book (ADR 0030 §2).
 func statedMomentumOpening(t *testing.T, f startFixture) []byte {
 	t.Helper()
 	c := fsOpen(t, f)
@@ -384,31 +467,42 @@ func statedMomentumOpening(t *testing.T, f startFixture) []byte {
 
 // A cut-short start retries the supplied approval. A committed opening
 // must reproduce its state on replay or stop at that approval (ADR 0027
-// §6 and ADR 0030 §4).
+// §6 and ADR 0030 §4). A builder handed a substituted book stops at the
+// same place on every path, so a mismatch is never committed.
 func TestMomentumAcceptedStopResume(t *testing.T) {
 	f := firstFixture(t, "momentum", "empty")
-	stopped := checkAcceptedStops(t, f, unestablishedBook)
+	stopped := checkAcceptedStops(t, f, acceptedMismatch, substituteBook(t, false))
 	config := stopped.sink.flushed[len(stopped.sink.flushed)-1]
+	stated := statedMomentumOpening(t, f)
+	// The real builder states the same opening the synthetic writer did,
+	// byte for byte, from the same matching approval (ADR 0030 §2).
+	if !bytes.Equal(replayMomentumOpening(t, f, "accepted"), stated) {
+		t.Fatal("the builder's accepted opening differs from the independently stated one")
+	}
 	for _, kind := range []string{"configuration_only", "stated_book"} {
 		t.Run(kind, func(t *testing.T) {
 			o := f.isolated(t)
 			source := config
 			if kind == "stated_book" {
 				o.approvalPath = ""
-				source = statedMomentumOpening(t, f)
+				source = stated
 			}
 			o.resumePath = filepath.Join(filepath.Dir(o.logPath), "source.log")
 			startCheck(t, os.WriteFile(o.resumePath, source, 0o600))
 			var trace startTrace
 			restore := f.installWriter(&trace.sink, true, func(comp composition) replay.Handler {
 				trace.probe = &startProbe{Handler: comp.handler.(*targetweight.Handler)}
-				return targetweight.WithAccountState(trace.probe, targetweight.MomentumState(trace.probe.Handler))
+				build, substitute := targetweight.MomentumState(trace.probe.Handler), substituteBook(t, false)
+				return targetweight.WithAccountState(trace.probe, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
+					substitute(&r)
+					return build(r)
+				})
 			})
 			defer restore()
 			ctx, cancel := context.WithTimeout(t.Context(), testWaitBound(t))
 			defer cancel()
 			err := run(ctx, o, &trace)
-			requireText(t, err, unestablishedBook, "missing final "+event.AccountStateEventType)
+			requireText(t, err, acceptedMismatch, "missing final "+event.AccountStateEventType)
 			p := trace.probe
 			if p == nil || !p.armedAtOpening || len(p.applied) != 2 || p.cause != nil || len(p.prefix) != 1 || p.prefix[0].Type != event.RunApprovalAcceptedEventType {
 				t.Fatalf("resume did not re-arm and accept the approval: %v", err)
@@ -453,9 +547,15 @@ func (s *openingStream) configOnly(t *testing.T) {
 
 func TestMomentumFirstState(t *testing.T) {
 	for _, kind := range []string{"dry", "dry_cash_account"} {
-		t.Run(kind, func(t *testing.T) { replayMomentumOpening(t, dryMomentumOpening(t, kind == "dry_cash_account")) })
+		t.Run(kind, func(t *testing.T) { replayMomentumOpening(t, dryMomentumOpening(t, kind == "dry_cash_account"), "dry") })
 	}
-	t.Run("refused/accepted_first", func(t *testing.T) { checkAcceptedStops(t, firstFixture(t, "momentum", "empty"), unestablishedBook) })
+	t.Run("accepted_first", func(t *testing.T) { replayMomentumOpening(t, firstFixture(t, "momentum", "empty"), "accepted") })
+	t.Run("accepted_cut_short", testMomentumAcceptedCutShort)
+	for _, kind := range []string{"substituted_book", "original_payload_hash"} {
+		t.Run("mismatch_refused/"+kind, func(t *testing.T) {
+			checkAcceptedStops(t, firstFixture(t, "momentum", "empty"), acceptedMismatch, substituteBook(t, kind == "original_payload_hash"))
+		})
+	}
 	for _, kind := range []string{"halted_unscoped", "degraded_scoped"} {
 		t.Run("incident_refused/"+kind, func(t *testing.T) { checkMissingGroup(t, kind, "restored incident") })
 	}
@@ -468,6 +568,27 @@ func TestMomentumFirstState(t *testing.T) {
 			name = kind
 		}
 		t.Run(name, func(t *testing.T) { refuseMomentumStart(t, kind) })
+	}
+}
+
+// A start cut short after the configuration resumes, arms the handler
+// again and records the approval after it. The fresh handler's record
+// matches, so the opening equals an uncrashed run's byte for byte
+// (ADR 0027 §6 and ADR 0030 §§1–2, 4).
+func testMomentumAcceptedCutShort(t *testing.T) {
+	f := firstFixture(t, "momentum", "empty")
+	want := replayMomentumOpening(t, f, "accepted")
+	cut := newOpeningStream(t, f, false)
+	cut.apply(t, cut.inputs[0])
+	config := bytes.Clone(cut.sink.flushed[len(cut.sink.flushed)-1])
+	resumed := newOpeningStream(t, f, true)
+	startCheck(t, resumeRun(t.Context(), resumed.engine, resumed.rec, readStart(t, config, false, true)))
+	if !resumed.probe.armedAtOpening || len(resumed.probe.applied) != 1 || len(resumed.probe.builds) != 0 {
+		t.Fatal("resume must replay the configuration alone into an armed handler")
+	}
+	resumed.apply(t, resumed.inputs[1])
+	if !bytes.Equal(want, resumed.checkOpening(t, "accepted")) {
+		t.Fatal("the resumed accepted opening differs from an uncrashed run's")
 	}
 }
 
@@ -509,7 +630,7 @@ func refuseMomentumStart(t *testing.T, kind string) {
 
 func TestMomentumBookState(t *testing.T) {
 	for _, kind := range []string{"empty", "holdings_d7f"} {
-		t.Run("refused/opening/"+kind, func(t *testing.T) {
+		t.Run("opening/"+kind, func(t *testing.T) {
 			f := firstFixture(t, "momentum", "empty")
 			f.approval.ApprovedAt = f.approval.ApprovedAt.Add(123456789 * time.Nanosecond)
 			if kind == "empty" {
@@ -518,7 +639,7 @@ func TestMomentumBookState(t *testing.T) {
 				f.approval.StartingBook.Positions = []event.AccountPosition{{InstrumentID: "AAA", Quantity: 2}, {InstrumentID: "CCC", Quantity: 5}}
 			}
 			f.opts.approvalPath = writeJSON(t, "book.json", f.approval)
-			checkAcceptedStops(t, f, unestablishedBook)
+			replayMomentumOpening(t, f, "accepted")
 		})
 	}
 	t.Run("refused/prior_basis", func(t *testing.T) { checkMissingGroup(t, "prior_basis", "comparison basis") })
@@ -558,11 +679,6 @@ func TestMomentumBookState(t *testing.T) {
 		})
 	}
 }
-
-// unestablishedBook is the refusal of every accepted Momentum opening: the
-// builder does not yet check the book against the handler's accepted-approval
-// record, so the opening still stops for a person (ADR 0030 §§1–2).
-const unestablishedBook = "cannot establish the accepted approval's starting book"
 
 // A validly stamped opening input with an ambiguous key commits nothing past
 // the configuration and delivers nothing, because recovery would refuse the

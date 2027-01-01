@@ -151,12 +151,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   Interleaved runs keep separate logs even when both starts use
   `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
-  configured cash rule after a dry session calendar or a refused start.
-  The Momentum handler keeps the accepted approval's input ID, schema
-  version and SHA-256 hash of the payload bytes in memory. The builder
-  checks the approval and its acceptance but does not yet use that
-  identity to verify the starting book. An accepted approval still stops
-  the test recorder before commit for a person to review.
+  configured cash rule. A dry calendar or refused start leaves the books
+  empty. For an accepted approval, the builder checks the input ID, schema
+  version and SHA-256 hash of the payload bytes against the handler's
+  in-memory record. The writer also identifies which handler accepted it.
+  A missing record or mismatch stops the recorder before commit. On a
+  match, the owner's book starts the cumulative and daily comparisons at
+  approval time. The gate book stays empty.
   Like Boost's, a dry calendar or accepted approval must match the run's
   build, and only an accepted approval must come from the engine. The
   gate must hold no switch, reading, alarm or incident, and the handler
