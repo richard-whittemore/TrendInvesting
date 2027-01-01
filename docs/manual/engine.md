@@ -1922,11 +1922,14 @@ returns an invalid match, or a decision fails to stamp. An empty
 message in the index would answer a repeated input as a success. The
 same holds when inspection never reads the error's own message because
 a method of one of its causes panicked, failed to unwrap or returned an
-invalid match: that message may be empty too. The recorder reports the
-missing reason without calling the handler's `Error()` again when
-someone reads the failure or retries the input, and so does resume,
-even when the group also diverges, a decision fails to stamp or the
-handler decides too many.
+invalid match: that message may be empty too. It also holds when a
+decision fails to stamp and inspection stopped before that message for
+any other reason, such as a nil journal error or nil processing failure
+among the causes, a cycle, or a chain past the depth or node limit. The
+recorder reports the missing reason without calling the handler's
+`Error()` again when someone reads the failure or retries the input, and
+so does resume, even when the group also diverges, a decision fails to
+stamp or the handler decides too many.
 
 If a decision fails to stamp during live recording without account-state
 checks, the plain durable recorder normally commits the input and the

@@ -445,12 +445,11 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	if walk.emptyRoot {
 		applyErr = fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID)
 	}
-	// A cause that failed inspection left the refusal's own reason
-	// unread, so it may be empty too (ADR 0027 §§4, 6).
-	unread := refused && walk.met && walk.text == "" && !walk.emptyRoot
-	if !resuming && unread {
-		applyErr = fmt.Errorf("journal: event %s was refused, but its reason could not be inspected, so the refusal cannot be recorded", input.ID)
-	}
+	// A cause that stopped inspection, whether it panicked, gave an
+	// invalid match, was a nil journal error, closed a cycle or went past
+	// the depth or node limit, left the refusal's own reason unread, so it
+	// may be empty too (ADR 0027 §§4, 6).
+	unread := refused && !walk.rootRead
 	// Also before the input is recorded, so a run that trips the ceiling
 	// journals whole inputs only, and so the overshoot the input-boundary
 	// check permits has a size this package states rather than one the
@@ -484,6 +483,14 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// keeping even a failed stamp's prefix in memory or in the log,
 	// regardless of other inspection failures. So does a refusal whose
 	// reason inspection could not read (ADR 0027 §§4, 6).
+	// An unread refusal over a whole valid group is still kept as
+	// evidence, as for any rejected refusal (ADR 0030 §3). A sibling
+	// inspection read safely stays in the error.
+	if !resuming && unread && (walk.met || stampErr != nil) {
+		applyErr = errors.Join(applyErr, fmt.Errorf("journal: event %s was refused, but its reason could not be inspected, so the refusal cannot be recorded", input.ID))
+	} else {
+		unread = false
+	}
 	if !resuming && (walk.emptyRoot || unread) {
 		r.failed = errors.Join(stampErr, invalid, applyErr)
 		return nil, r.failed

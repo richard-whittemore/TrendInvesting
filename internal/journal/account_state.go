@@ -372,6 +372,10 @@ type errorWalk struct {
 	// emptyRoot distinguishes a refusal that gave no reason from one
 	// inspection could not format (ADR 0027 §§4, 6).
 	emptyRoot bool
+	// rootRead reports that the walk formatted the refusal's own message.
+	// A cause that stops the walk first, for any reason, leaves it unread
+	// (ADR 0027 §§4, 6).
+	rootRead bool
 	// rootText is the already inspected refusal when both handlers
 	// returned the same error. Still check every cause and matcher
 	// (ADR 0027 §6, ADR 0030 §3).
@@ -437,7 +441,7 @@ func (walk *errorWalk) inspectOnce(in event.Envelope, err error, beforeResumeCom
 	prior := len(walk.diagnostics)
 	walk.budget = maxApplyErrorNodes + walk.allowance
 	walk.exhausted, walk.occurrences, walk.stop, walk.text = false, 0, false, ""
-	walk.emptyRoot = false
+	walk.emptyRoot, walk.rootRead = false, false
 	safe, failures, problem := inspectBranch(err, nil, walk, func(node error) error {
 		if walk.target != nil && sameError(node, walk.target) {
 			walk.occurrences++
@@ -588,6 +592,7 @@ func inspectBranch(node error, path []error, walk *errorWalk, visit func(error) 
 	if len(path) == 1 {
 		walk.text = text
 		walk.emptyRoot = text == ""
+		walk.rootRead = true
 	}
 	defer func() {
 		if recover() != nil {

@@ -170,6 +170,26 @@ type namedWrap struct{ cause error }
 func (namedWrap) Error() string   { return "named refusal" }
 func (e namedWrap) Unwrap() error { return e.cause }
 
+// loopError refuses with no reason and unwraps to itself through next.
+type loopError struct{ next error }
+
+func (*loopError) Error() string   { return "" }
+func (e *loopError) Unwrap() error { return e.next }
+
+func emptyCycle() error {
+	e := &loopError{}
+	e.next = e
+	return e
+}
+
+func emptyChain(depth int) error {
+	var err error = emptyRefusal{}
+	for range depth {
+		err = emptyRefusal{err}
+	}
+	return err
+}
+
 // A cause that fails inspection leaves the refusal's own reason unread.
 // Without it the refusal may be empty, so even a bad stamp's valid prefix
 // is not kept (ADR 0027 §§4, 6).
@@ -182,6 +202,9 @@ func TestLiveUnreadRefusalPreventsStampPrefixCommit(t *testing.T) {
 		{"empty over invalid journal match", emptyRefusal{nilStopMatch{}}, "matches a journal error but supplies none"},
 		{"named over invalid journal match", namedWrap{nilStopMatch{}}, "matches a journal error but supplies none"},
 		{"empty over causeless log read", emptyRefusal{emptyRefusal{&journal.LogReadError{}}}, "LogReadError with nil cause"},
+		{"empty over nil typed journal error", emptyRefusal{(*journal.LogReadError)(nil)}, "nil *journal.LogReadError"},
+		{"empty cycle", emptyCycle(), "cycle through"},
+		{"empty chain beyond depth", emptyChain(100), "inspection depth"},
 	} {
 		for _, writer := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/writer=%t", tc.name, writer), func(t *testing.T) {
