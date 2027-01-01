@@ -782,6 +782,10 @@ class DeliveryTests(unittest.TestCase):
                 loop.outbox.append(dict(id=queued["id"], event_type=queued["type"], event_time=queued["event_time"],
                                         schema_version=queued["schema_version"], payload=queued["payload"],
                                         envelope=queued))
+                if not relay._is_text(queued.get("correlation_id")):
+                    self.assertFalse(loop._is_settled_copy(loop.outbox.load()[0], settled))
+                    self.assert_drop_refused(loop, page="correlation_id")
+                    return
                 loop.start()
                 self.assert_stream_kept(loop, queued["id"], provenance, pending)
                 if tracked:
@@ -1933,14 +1937,16 @@ class DeliveryTests(unittest.TestCase):
     def evidence(self):
         """The outbox, delivery record, staged file and pending input, byte for byte (None when absent)."""
         paths = [self.pending + ".outbox", self.pending + DELIVERED_SUFFIX,
-                 self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX, self.pending]
+                 self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX, self.pending, self.pending + ".run"]
         return [Path(p).read_bytes() if os.path.exists(p) else None for p in paths]
 
     def assert_drop_refused(self, resumed, engine=None, page="restart the fresh run once"):
         """The start stops for a person before any outbox, record or pending write, and nothing is sent."""
         before = self.evidence()
-        with contextlib.closing(resumed), self.assertRaises(DeliveryRecordInvalid) as stopped:
+        with contextlib.closing(resumed), mock.patch.object(resumed, "_exchange", wraps=resumed._exchange) as exchange, \
+                self.assertRaises(DeliveryRecordInvalid) as stopped:
             resumed.start()
+        exchange.assert_not_called()
         self.assertIn(page, str(stopped.exception).lower())
         self.assertEqual((engine or self.engine).received, [])
         self.assertEqual(self.types(), [])
@@ -1950,9 +1956,76 @@ class DeliveryTests(unittest.TestCase):
         self.interrupt_drop()
         self.assert_drop_refused(self.loop())
 
+    def test_an_interrupted_drop_page_keeps_the_remedy_even_for_a_long_run_name(self):
+        run = "run-U1234567\n" + "x" * 300
+        with self.assertRaises(DeliveryRecordInvalid) as stopped:
+            delivery.refuse_interrupted_drop([{"run": run, "state": delivery.DROPPED}], [{"run": run}], run)
+        message = str(stopped.exception)
+        page = ("adapter stopped: DeliveryRecordInvalid: " + message)[:300]
+        remedy = "Restart the fresh run once, with its streams folder, to finish the strike."
+        self.assertIn(remedy, page)
+        self.assertTrue(message.startswith(remedy))
+        self.assertIn(relay._shown_name(run), message)
+        self.assertNotIn("U1234567", message)
+        self.assertNotIn("\n", message)
+
     def test_an_interrupted_drop_stops_its_own_run_even_without_streams(self):
         self.interrupt_drop()
         self.assert_drop_refused(self.loop(streams=False))
+
+    def test_a_dropped_close_with_an_unverifiable_run_stops_before_replay(self):
+        for streams in (True, False):
+            self.setUp()
+            self.interrupt_drop()
+            close = Outbox(self.pending + ".outbox").load()[-1]
+            self.assertEqual(close["event_type"], CLOSED)
+            envelope = close["envelope"].copy()
+            del envelope["correlation_id"]
+            for tag in ({"Correlation_Id": RUN}, {}, {"correlation_id": None},
+                        {"correlation_id": ""}, {"correlation_id": 1}, {"correlation_id": [RUN]},
+                        {"correlation_id": "\ud800"}, {"CORRELATION_ID": RUN}):
+                with self.subTest(streams=streams, tag=tag):
+                    resumed = self.loop(streams=streams)
+                    if "CORRELATION_ID" in tag:
+                        resumed.pending.record_run(close["id"], relay.run_identity(self.engine_log), RUN + ".log")
+                        resumed.pending.save(resumed._envelope(close, read_engine_log(self.engine_log)))
+                    entry = dict(close, envelope=dict(envelope, **tag))
+                    Path(resumed.outbox.path).write_text(json.dumps([entry]))
+                    self.assert_drop_refused(resumed, page="correlation_id")
+
+    def test_a_dropped_close_with_a_miscased_run_stops_before_reconciliation_or_drain(self):
+        for streams in (True, False):
+            with self.subTest(streams=streams):
+                self.setUp()
+                self.queue_unsent()
+                loop = self.loop(streams=streams)
+                loop.start()
+                delivery.DeliveryRecord(self.pending + DELIVERED_SUFFIX).drop_queued(RUN)
+                close = loop.outbox.load()[-1]
+                envelope = close["envelope"]
+                envelope["CORRELATION_ID"] = envelope.pop("correlation_id")
+                Path(loop.outbox.path).write_text(json.dumps([close]))
+                loop._reconciliation_due = True
+                before = self.evidence()
+                with mock.patch.object(loop, "_exchange", wraps=loop._exchange) as exchange:
+                    for action in (loop.step, loop._drain):
+                        with self.assertRaisesRegex(DeliveryRecordInvalid, "correlation_id"):
+                            action()
+                        exchange.assert_not_called()
+                        self.assertEqual(self.evidence(), before)
+
+    def test_an_ordinary_untagged_mark_still_drains_after_a_dropped_batch(self):
+        self.interrupt_drop()
+        loop = self.loop(streams=False)
+        entries = loop.outbox.load()
+        mark = next(e for e in entries if e["event_type"] == MARK)
+        loop.outbox.strike_all([e["id"] for e in entries])
+        loop.submit(MARK, mark["schema_version"], mark["payload"], mark["event_time"], input_id="ordinary-mark")
+        loop.start()
+        self.settle(loop)
+        self.assertEqual(self.ids(), ["ordinary-mark"])
+        self.assertNotIn("correlation_id", self.engine.received[0])
+        self.assertEqual(loop.outbox.load(), [])
 
     def test_an_interrupted_drop_of_a_crash_resume_without_streams_stops_it(self):
         # A crash resume runs under a new TI_RUN: with no streams folder to

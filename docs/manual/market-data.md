@@ -2737,9 +2737,19 @@ Choose between them only with help.
   server and restoring it rolls back both accounts ([server](server.md),
   "Backups"). If the adapter's message still says to restore the log from
   the backup, do not follow that part.
-- **The `.delivered` file cannot be read**: something other than the adapter
-  changed it. The adapter stops before delivering anything. Restore it from
-  the backup as it was ([server](server.md), "Backups"); never edit it.
+- **The `.delivered` file cannot be read.** This includes a field stated
+  twice in the same object, such as two values for a batch's `state`.
+  Every run stops before delivering anything while the record is unreadable.
+  Restore it from the backup as it was ([server](server.md), "Backups").
+  Never edit it.
+- **The adapter cannot verify a stream input's run.** Every stream envelope
+  in the outbox must carry the run name as nonempty UTF-8 text in
+  `correlation_id`. A missing field, a different spelling such as
+  `CORRELATION_ID` or an invalid value stops the adapter before it changes
+  the files or replays a pending input, even without a streams folder.
+  Ordinary inputs the adapter creates outside a batch need no run tag.
+  Check IBKR for orders a pending input may have released. Leave the
+  adapter stopped, keep the files intact and ask the developer.
 - **The staged batch cannot be read** ("the staged batch ... cannot be
   read"): the `.delivered.staged` file is missing, or is not the one the
   `.delivered` file names (its checksum or length differ). At startup the
@@ -2835,16 +2845,16 @@ Choose between them only with help.
   entries off the outbox unsent in one write, so a stop partway never
   leaves the lines without their snapshot.
 
-  If the adapter stops between those writes and is then started against
-  the old run's log (or with no streams folder), it stops at start and
-  pages with `DeliveryRecordInvalid` saying the run's last batch is marked
-  dropped but the outbox still holds entries tagged with that run. It
-  stops before it reconciles, asks again for a waiting input, sends,
-  strikes or stages anything, and a delivery record that states a field
-  twice stops it the same way. **Restart the fresh run once** (the run
-  that marked the batch dropped, with its streams folder) to finish the
-  strike. Leave the outbox, delivery record, staged file and pending
-  input intact.
+  A stop between those writes leaves a valid delivery record marking the
+  batch dropped and entries tagged with the old run still in the outbox.
+  An adapter started against the old log or without a streams folder
+  stops and pages with `DeliveryRecordInvalid` before it reconciles,
+  replays a pending input, sends, strikes or stages anything.
+
+  **Restart the fresh run once** only for this interrupted strike. Use
+  the run that marked the batch dropped, with its streams folder, to
+  finish the strike. Leave the outbox, delivery record, staged file and
+  pending input intact.
 
   The old run cannot be [resumed](../runbooks/durable-log.md#resume-after-a-crash)
   once the fresh run has started: the engine resumes only the latest log

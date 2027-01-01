@@ -471,6 +471,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   already have released. At startup an unreadable delivery record can stop
   the adapter before that warning. Check IBKR for any orders a pending
   input may have released even then.
+  Before replay or delivery, the adapter also checks that every stream
+  envelope in the outbox names its run in `correlation_id`, spelled
+  exactly that way. If it cannot verify the tag, it stops with the
+  [saved files intact](docs/manual/market-data.md#what-happens-to-the-file),
+  even without a streams folder.
   **Startup stops for a person if any pending input file is present
   alongside a queued margin reading or urgent snapshot input.** Even
   a matching copy stops cleanup before replay or release of held reports.

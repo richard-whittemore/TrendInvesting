@@ -86,12 +86,11 @@ unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
 with parts still staged (deliver), whether or not a part of it is still in
 the outbox, which the loop then strikes off unsent. Until the strike
 finishes, that batch's own run stops for a person (docs/manual/market-data.md,
-"What happens to the file"). After the strike, if that run is resumed
-(a crash resumes the same run, ADR 0027,
-under its identity, stream_run),
-its files are queued for it again behind a fresh snapshot, and any of their
-inputs its engine already committed is struck off unsent, as every
-committed outbox entry is.
+"What happens to the file"). After the strike, its files are queued again
+behind a fresh snapshot only if the engine accepts a resume of that run
+under its identity (stream_run). The engine resumes only the latest log
+in its folder (ADR 0027). Any input it already committed is struck off
+unsent, as every committed outbox entry is.
 
 Fail closed (AGENTS.md): every file of a batch is read and checked before
 anything of the batch is written. A file that is not as the data job writes
@@ -124,7 +123,8 @@ from collections import namedtuple
 from datetime import date, datetime, time as clock_time
 
 from relay import (_ReadsAsZero, _StatedTwice, _envelope_fault, _stated_float, _stated_once,
-                   LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _is_count, _is_outbox_entry, _is_text,
+                   LOG_INPUT, OutboxInvalid, ResolveRefused, _committed_groups, _engine_safe_id, _is_count,
+                   _is_outbox_entry, _is_text,
                    _same_json, _shown_id, _shown_name, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
@@ -284,14 +284,26 @@ def refuse_interrupted_drop(batches, entries, run):
     before the adapter writes to the outbox, the delivery record or the
     pending input, so a refusal leaves each as it was.
     """
-    runs = {run} if run is not None else {_entry_run(e) for e in entries} - {None}
-    for named in sorted(runs):
-        if last_batch_dropped(batches, named) and any(_entry_run(e) == named for e in entries):
+    # Only an adapter entry can be untagged. Go matches field names
+    # case-insensitively, but a stream line must use the exact spelling
+    # (engine_log.read_stream, docs/manual/market-data.md, "What happens to the file").
+    runs = set()
+    for entry in entries:
+        named = _entry_run(entry)
+        if "envelope" in entry and not _engine_safe_id(named):
             raise DeliveryRecordInvalid(
-                "Run {}'s last batch is marked dropped, but the outbox still holds entries tagged with that run: "
-                "a fresh run stopped before striking them. Restart the fresh run once, with its streams folder, "
-                "to finish the strike. Leave the outbox, delivery record and staged file intact "
-                "(docs/manual/market-data.md, \"What happens to the file\").".format(named))
+                "Cannot verify the run of outbox stream input {}: its envelope must have a nonempty UTF-8 "
+                "correlation_id spelled exactly that way. Leave the files intact and ask the developer "
+                "(docs/manual/market-data.md, \"What happens to the file\").".format(_shown_id(entry["id"])))
+        if named is not None and (run is None or named == run):
+            runs.add(named)
+    for named in sorted(runs):
+        if last_batch_dropped(batches, named):
+            raise DeliveryRecordInvalid(
+                "Restart the fresh run once, with its streams folder, to finish the strike. "
+                "Leave the outbox, delivery record, staged file and pending input intact. "
+                "Run {}'s last batch is marked dropped, but the outbox still holds entries tagged with that run "
+                "(docs/manual/market-data.md, \"What happens to the file\").".format(_shown_name(named)))
 
 
 class DeliveryRecord:
