@@ -285,7 +285,25 @@ def _unverifiable_delivery(why):
         f"{why} (docs/manual/market-data.md, \"What happens to the file\").")
 
 
-def refuse_interrupted_drop(batches, entries, run, waiting=None):
+def _pending_tags(waiting, waiting_text):
+    """Every correlation_id the pending input states, each with its spelling, as the engine reads them.
+
+    The engine matches field names case-insensitively, so each spelling
+    counts. waiting_text is the pending file's text: a plain JSON reader
+    keeps only the last of two exact repeats (engine_log._Pairs keeps both).
+    """
+    pairs = None
+    if waiting_text is not None:
+        try:
+            pairs = json.loads(waiting_text, object_pairs_hook=engine_log._Pairs)
+        except ValueError:
+            pairs = None
+    if not isinstance(pairs, engine_log._Pairs):
+        pairs = list(waiting.items())
+    return [(key, value) for key, value in pairs if key.casefold() == "correlation_id"]
+
+
+def refuse_interrupted_drop(batches, entries, run, waiting=None, waiting_text=None):
     """Stop for a person when a run's last batch is marked dropped but the outbox still holds entries of that run.
 
     The fresh run that marked it dropped stopped before its strike; only it
@@ -297,23 +315,35 @@ def refuse_interrupted_drop(batches, entries, run, waiting=None):
     before the adapter writes to the outbox, the delivery record or the
     pending input, so a refusal leaves each as it was. A different run
     on a pending stream input's outbox copy could hide the dropped batch
-    even when both names are valid.
+    even when both names are valid, and so could a pending tag the engine
+    reads and the adapter does not: every run tag stated must be spelled
+    exactly, stated once and one folder name, or the adapter stops
+    (ADR 0015, fail closed). waiting_text is the pending file's text, so a
+    tag stated twice is seen.
     """
     # Only an adapter entry can be untagged. Go matches field names
     # case-insensitively, but a stream line must use the exact spelling
     # (engine_log.read_stream, docs/manual/market-data.md, "What happens to the file").
+    tags = _pending_tags(waiting, waiting_text) if waiting is not None else []
+    if tags and (len(tags) != 1 or tags[0][0] != "correlation_id" or not _is_stream_run_name(tags[0][1])):
+        raise _unverifiable_delivery(
+            "The pending input must state correlation_id once, spelled exactly that way, as one UTF-8 "
+            f"folder name for input {_shown_id(waiting.get('id'))}")
+    stream = waiting is not None and (bool(tags) or any(
+        key.casefold() in ("type", "event_type") and isinstance(value, str) and value in _STREAM_TYPES for key, value in waiting.items()))
     runs = set()
     for entry in entries:
         named = _entry_run(entry)
-        if "envelope" in entry and not _is_stream_run_name(named):
+        if ("envelope" in entry or "run" in entry) and not _is_stream_run_name(named):
             raise _unverifiable_delivery(
-                "The outbox stream envelope must spell correlation_id exactly that way and give one UTF-8 "
-                f"folder name for input {_shown_id(entry['id'])}")
+                "The outbox run tag (a stream envelope's correlation_id, spelled exactly that way, or an "
+                f"adapter entry's run) must be one UTF-8 folder name for input {_shown_id(entry.get('id'))}")
         # Adapter inputs have no correlation_id even when their outbox
-        # entry names a batch. A stream copy on either side must agree.
+        # entry names a batch. A stream input on either side, known by its
+        # tag or its type, must carry one exact tag on both, the same.
         if (waiting is not None and entry["id"] == waiting.get("id")
-                and ("envelope" in entry or "correlation_id" in waiting)
-                and waiting.get("correlation_id") != named):
+                and ("envelope" in entry or stream)
+                and (not tags or tags[0][1] != named)):
             raise _unverifiable_delivery(
                 f"The pending correlation_id and outbox run tag disagree for input {_shown_id(entry['id'])}")
         if named is not None and (run is None or named == run):
@@ -1005,7 +1035,8 @@ class Deliverer:
         # Before any write, so a refused resume drops no batch of the fresh
         # run queued behind the interrupted drop.
         waiting = self._pending.load() if self._pending is not None else None
-        refuse_interrupted_drop(batches, self._outbox.load(), self.run, waiting)
+        text = _pending_text(self._pending) if waiting is not None else None
+        refuse_interrupted_drop(batches, self._outbox.load(), self.run, waiting, text)
         if batches and batches[-1]["state"] == QUEUING:
             if not self._finish(batches[-1]):
                 return

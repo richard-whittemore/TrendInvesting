@@ -1961,7 +1961,9 @@ class DeliveryTests(unittest.TestCase):
         self.assert_drop_refused(self.loop())
 
     def test_an_interrupted_drop_page_keeps_the_remedy_even_for_a_long_run_name(self):
-        run = "run-U1234567\n" + "x" * 300
+        # The longest run tag the adapter accepts: one folder name.
+        run = "run-U1234567\n" + "x" * 242
+        self.assertEqual(len(run.encode("utf-8")), 255)
         with self.assertRaises(DeliveryRecordInvalid) as stopped:
             delivery.refuse_interrupted_drop([{"run": run, "state": delivery.DROPPED}], [{"run": run}], run)
         message = str(stopped.exception)
@@ -2019,6 +2021,80 @@ class DeliveryTests(unittest.TestCase):
                 exchange.assert_not_called()
                 self.assertEqual(len(self.fake.calls), calls)
                 self.assertEqual(self.evidence(), before)
+
+    def running_close(self, *, envelope=True):
+        """A started loop whose run's last batch is dropped, its pending close's outbox copy tagged run-b."""
+        self.queue_unsent()
+        loop = self.loop()
+        loop.start()
+        loop.delivery.dropped(RUN)
+        self.conflicting_close(loop, envelope=envelope)
+        loop._reconciliation_due = True
+        return loop
+
+    def assert_running_refused(self, loop, page="correlation_id"):
+        """Each running entry point stops for a person before any write, exchange or broker call."""
+        before = self.evidence()
+        calls = len(self.fake.calls)
+        for action in (loop.step, loop.delivery.deliver, loop._drain, loop._settle_waiting):
+            with self.subTest(action=action.__name__), mock.patch.object(loop, "_exchange") as exchange:
+                with self.assertRaisesRegex(DeliveryRecordInvalid, page):
+                    action()
+                exchange.assert_not_called()
+                self.assertEqual(len(self.fake.calls), calls)
+                self.assertEqual(self.evidence(), before)
+
+    def rewrite_pending(self, loop, change):
+        path = Path(loop.pending.path)
+        path.write_text(change(path.read_text()))
+
+    def test_a_pending_close_with_a_missing_or_miscased_correlation_id_stops_before_replay(self):
+        def missing(text):
+            waiting = json.loads(text)
+            del waiting["correlation_id"]
+            return json.dumps(waiting)
+
+        def miscased(text):
+            return text.replace('"correlation_id"', '"CORRELATION_ID"')
+        for envelope in (True, False):
+            for change in (missing, miscased):
+                with self.subTest(envelope=envelope, change=change.__name__):
+                    self.setUp()
+                    loop = self.running_close(envelope=envelope)
+                    self.rewrite_pending(loop, change)
+                    self.assertNotIn('"correlation_id"', Path(loop.pending.path).read_text())
+                    self.assert_running_refused(loop)
+
+    def test_a_direct_run_tag_must_be_one_folder_name(self):
+        for run in ("run/b", ".."):
+            with self.subTest(run=run):
+                self.setUp()
+                loop = self.running_close(envelope=False)
+                entry = loop.outbox.load()[-1]
+                entry["run"] = run
+                Path(loop.outbox.path).write_text(json.dumps([entry]))
+                self.rewrite_pending(loop, lambda text: text.replace(
+                    '"correlation_id":' + json.dumps(RUN), '"correlation_id":' + json.dumps(run)).replace(
+                    '"correlation_id": ' + json.dumps(RUN), '"correlation_id": ' + json.dumps(run)))
+                self.assertIn(json.dumps(run), Path(loop.pending.path).read_text())
+                self.assert_running_refused(loop)
+
+    def test_a_pending_tag_with_no_outbox_copy_must_be_one_folder_name(self):
+        loop = self.running_close()
+        Path(loop.outbox.path).write_text("[]")
+        self.rewrite_pending(loop, lambda text: json.dumps(dict(json.loads(text), correlation_id="run/b")))
+        self.assert_running_refused(loop)
+
+    def test_a_pending_close_stating_correlation_id_twice_stops_before_replay(self):
+        loop = self.running_close()
+        waiting = json.loads(Path(loop.pending.path).read_text())
+        self.assertEqual(waiting["correlation_id"], RUN)
+        text = json.dumps(waiting)
+        key = '"correlation_id": ' + json.dumps(RUN)
+        self.assertIn(key, text)
+        self.rewrite_pending(loop, lambda _: text.replace(key, key + ', "correlation_id": "run-b"'))
+        self.assertEqual(json.loads(Path(loop.pending.path).read_text())["correlation_id"], "run-b")
+        self.assert_running_refused(loop)
 
     def test_a_dropped_close_with_an_unverifiable_run_stops_before_replay(self):
         for streams in (True, False):

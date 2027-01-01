@@ -198,8 +198,8 @@ from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, DeliveryRecord, PostCloseReading,
-                      SnapshotRefused, check_saved_keys, market_open, nyse_calendar, refuse_interrupted_drop,
-                      run_name)
+                      SnapshotRefused, _pending_text, check_saved_keys, market_open, nyse_calendar,
+                      refuse_interrupted_drop, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
@@ -3329,7 +3329,8 @@ class AdapterLoop:
         record = self.delivery.record if self.delivery is not None else DeliveryRecord(
             self._pending_path + DELIVERED_SUFFIX)
         run = self.delivery.run if self.delivery is not None else None
-        refuse_interrupted_drop(record.load(), self.outbox.load(), run, waiting)
+        text = _pending_text(self.pending) if waiting is not None else None
+        refuse_interrupted_drop(record.load(), self.outbox.load(), run, waiting, text)
 
     def _drain(self):
         try:

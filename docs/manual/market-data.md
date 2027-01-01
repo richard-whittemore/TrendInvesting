@@ -2750,10 +2750,15 @@ Choose between them only with help.
   in the outbox must carry the run name in `correlation_id`, spelled
   exactly that way. It must be one folder name on the server, between
   1 and 255 UTF-8 bytes, with no slash or NUL and neither `.` nor `..`.
-  A pending stream input and its outbox copy under the same ID must name
-  the same run. A missing, misspelled, invalid or conflicting tag stops
-  the adapter before it changes the files or replays a pending input,
-  even without a streams folder.
+  An adapter input's `run` tag in the outbox, when it has one, must be a
+  valid folder name too. A pending input that states `correlation_id`
+  must state it once, spelled exactly that way, as a valid folder name,
+  whether or not its outbox copy is still there. A pending stream input
+  (known by its tag or its data-job type) and its outbox copy under the
+  same ID must both carry the tag and name the same run. A missing,
+  misspelled, repeated, invalid or conflicting tag stops the adapter
+  before it changes the files or replays a pending input, at startup and
+  at every turn while running, even without a streams folder.
   Ordinary inputs the adapter creates outside a batch need no run tag.
   Check IBKR for orders a pending input may have released. Leave the
   adapter stopped, keep the files intact and ask the developer.
