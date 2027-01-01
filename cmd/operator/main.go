@@ -101,9 +101,16 @@ func inboxFlags(name string, out io.Writer) (*flag.FlagSet, common) {
 	}
 }
 
-// parse parses args and checks what every command needs.
+// parse masks the flag package's diagnostic and usage together because
+// either can quote an account (docs/manual/operator.md, "Checking the switch").
 func parse(flags *flag.FlagSet, args []string) error {
+	out := flags.Output()
+	var diagnostic strings.Builder
+	flags.SetOutput(&diagnostic)
 	if err := flags.Parse(args); err != nil {
+		if _, writeErr := io.WriteString(out, shadow.MaskService(diagnostic.String())); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
 		return err
 	}
 	if flags.NArg() > 0 {

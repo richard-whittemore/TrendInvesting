@@ -217,9 +217,13 @@ func TestBoostRefusedApprovalAmbiguousPayload(t *testing.T) {
 func TestBoostOpeningInputIdentity(t *testing.T) {
 	for _, tc := range []struct{ disposition, fault, reason string }{
 		{"dry", "configuration_hash", "dry bar does not match this Boost handler"},
+		{"dry", "configuration_hash_case", "dry bar does not match this Boost handler"},
 		{"dry", "strategy_build", "dry bar does not match this Boost handler"},
+		{"dry", "strategy_build_case", "dry bar does not match this Boost handler"},
 		{"accepted", "strategy_build", "accepted approval does not match this Boost handler"},
+		{"accepted", "strategy_build_case", "accepted approval does not match this Boost handler"},
 		{"accepted", "source", "accepted approval must come from the engine"},
+		{"accepted", "source_case", "accepted approval must come from the engine"},
 	} {
 		t.Run(tc.disposition+"/"+tc.fault, func(t *testing.T) {
 			h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
@@ -231,10 +235,16 @@ func TestBoostOpeningInputIdentity(t *testing.T) {
 			switch tc.fault {
 			case "configuration_hash":
 				in.ConfigurationHash = event.HashPayload([]byte("foreign"))
+			case "configuration_hash_case":
+				in.ConfigurationHash = strings.ToUpper(in.ConfigurationHash)
 			case "strategy_build":
 				in.StrategyVersion = "boost/" + BoostRulesVersion + "+other"
+			case "strategy_build_case":
+				in.StrategyVersion = strings.Replace(in.StrategyVersion, "+fixture", "+Fixture", 1)
 			case "source":
 				in.Source = "operator"
+			case "source_case":
+				in.Source = "Engine"
 			}
 			checkBoostOpeningRefusal(t, h, w, opening, in, tc.disposition, false, tc.reason)
 		})
@@ -450,6 +460,31 @@ func testBoostOpeningBook(t *testing.T) {
 				t.Fatal("fixture must distinguish cutoff from input time")
 			}
 			checkOpeningBooks(t, checkBoostStart(t, h, in, out, "accepted"), &a)
+		})
+	}
+}
+
+func TestBoostOpeningUnreadableInstrument(t *testing.T) {
+	h, w, opening := newBoostOpening(t, event.TradingModeDryRun)
+	w.AwaitApproval()
+	in := boostApprovalInput(t, h, boostApproval(h, "first_holdings"))
+	in.Payload = bytes.Replace(in.Payload, []byte(`"instrument_id":"SPY"`), []byte(`"instrument_id":"S\ud800Y"`), 1)
+	in.PayloadHash = event.HashPayload(in.Payload)
+	checkBoostOpeningRefusal(t, h, w, opening, in, "accepted", false, "cannot build Boost comparison books from an unreadable starting instrument")
+}
+
+func TestStartingBookUnreadableInstrument(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{"replacement_rune", "A\uFFFDC"},
+		{"invalid_utf8", "A\xffC"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book := openingIRAApproval().StartingBook
+			book.Positions = []event.AccountPosition{{InstrumentID: tc.id, Quantity: 2}}
+			errs := startingBookRefusals(book, "Momentum")
+			if len(errs) != 1 || errs[0].Error() != "cannot build Momentum comparison books from an unreadable starting instrument" {
+				t.Fatalf("want Momentum starting instrument refusal, got %v", errs)
+			}
 		})
 	}
 }

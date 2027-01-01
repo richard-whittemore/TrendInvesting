@@ -426,19 +426,48 @@ Even an engaged switch cannot recall a released order or block the margin
 account's sale back to 98%.
 
 1. **Received in the inbox.** Keep the ID and file name from the tool's
-   `recorded` line. The tool's receipt and errors and the engine's output
-   replace a JSON `account_id` value with `<account>`, hiding the entire
-   number. Elsewhere they show only the last two characters of an IBKR
-   account number, as in `<account …01>`. They mask every account number
-   written as a whole word. Inside a longer word, such as a file name, they
-   mask only two shapes: a `DU` or `DF` account run (`DU` and four or more
-   digits, or `DU` or `DF` and five or more letters and digits, at least
-   one a digit), and a `U` followed by seven or more digits. Any other
-   account shape inside a longer word stays visible. Letters are read in
-   upper case only, so a lower-case hash such as a sha256 digest prints
-   whole. The inbox file
-   and durable log keep the full ID. The engine reads the file only before
-   its next input from the adapter.
+   `recorded` line. The tool's receipt, flag diagnostics and errors and the
+   engine's output replace a JSON `account_id` value with `<account>`. An
+   unknown flag can appear twice, in the usage on standard output and the
+   error on standard error. Both copies hide the account the same way.
+
+   Elsewhere the mask keeps the last two characters, as in `<account …01>`.
+   The upper-case shapes in `internal/accountid` count as whole words and
+   inside longer words, so `runAB12345.log` prints as `run<account …45>.log`.
+   Lower- and mixed-case matches must start a word, including just after
+   an escape. They need `du` or `df` followed immediately by a digit, or
+   `u` followed by at least seven digits. The paper number needs four
+   digits after `du` or at least five letters and digits after `du` or `df`.
+   A lower-case suffix after a complete upper-case ID stays visible.
+   For example, `DU12345a678` prints as `<account …78>`, but
+   `rundu0000001.log` stays visible. Check names before sharing output.
+
+   A literal backslash can look like the start of an escape. The mask
+   checks both readings, even when quoting doubles the backslash.
+   For example, `\u1234567.log` prints as `\<account …67>.log` and
+   `\u2028du1234567` prints as `\u2028<account …67>`. A number can also
+   start inside a possible escape, so `\xDF1234567` prints as
+   `\x<account …67>`. If an escape cannot be parsed, the mask takes the
+   whole run after the backslash when it ends in an account or contains
+   a lower-case live number. For example, `\qu1234567copy` prints as
+   `\<account …py>`. Those last two characters belong to the whole run.
+
+   A long `df` account can look like a hash. The mask keeps the inbox
+   timestamp and these lower-case hexadecimal values whole in context.
+   An ambiguous backslash can still cause masking. For example, in
+   `\\ntw-` the `n` can be part of `ntw`, so the mask treats a following
+   `df` number as an account.
+
+   | Where the value appears | Hex digits |
+   | --- | ---: |
+   | After `sha256:`, for comparison with `sha256sum` | 64 |
+   | After `tw-` in a client order ID | 24 |
+   | After `:delivery:` in an `incomplete-read` key with an instance and a real UTC start time (an impossible time such as month 13 or second 60 leaves the value masked) | 16 |
+   | After `build ` in a full commit ID | 40 |
+   | After `-dirty-` in a dirty build stamp after `build ` or `build "`, where the stamp before `-dirty-` is a 7–40 digit hex commit, a `vMAJOR.MINOR.PATCH` release tag, or such a tag followed by `-<count>-g<commit>` (as in `build "v0.1.375-5-g58863d011-dirty-<fingerprint>"`), each number as `git describe` prints it (no leading zero, a count of at least 1, at most nine digits); with a tag in any other form the fingerprint is masked if it is account-shaped (`df` followed by a digit) | 12 |
+
+   The inbox file and durable log keep the full ID.
+   The engine reads the file only before its next input from the adapter.
 2. **Journalled.** Look for the same masked ID and the input sequence in
    the engine's output, for example
    `engine: recorded operator input operator.kill-switch:<account …01>:2026-10-17T14:30:05Z at sequence 2`.

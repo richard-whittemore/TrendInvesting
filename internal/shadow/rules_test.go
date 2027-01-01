@@ -38,6 +38,26 @@ func TestAnInputRecordedTwiceStopsTheLogNamingIt(t *testing.T) {
 	}
 }
 
+// The display limit applies to the masked value, even when the original
+// cut fell inside a file name (docs/manual/shadow-replay.md, "What it never prints").
+func TestShowMasksEmbeddedAccountBeforeCut(t *testing.T) {
+	for _, tc := range []struct {
+		room int
+		want string
+	}{
+		{2, "<a…"},
+		{6, "<accou…"},
+		{8, "<account…"},
+		{10, "<account …"},
+		{15, "<account …01>…"},
+	} {
+		prefix := strings.Repeat("-", 160-1-len("run")-tc.room) + "run"
+		if got, want := show(prefix+"DU0000001.log.example"), `"`+prefix+tc.want; got != want {
+			t.Errorf("with %d bytes left, got %q, want ending %q", tc.room, strings.TrimPrefix(got, `"`+prefix), tc.want)
+		}
+	}
+}
+
 // TestShowMasksTheWholeValueBeforeItShortensIt: a quoted value is masked
 // whole and then cut on a character boundary, so an account ID straddling
 // the cut is never printed in part, and no character is split.
