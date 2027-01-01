@@ -187,11 +187,13 @@ while read -r -a entry; do
 done <<<"$release_programs"
 test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
-# state_entry PATH TYPE [read|digest|record|identity] prints "present" for
+# state_entry PATH TYPE [read|digest|program|record|identity] prints "present" for
 # the requested file or directory, nothing for absence and fails on links
 # or inspection errors. identity returns device:inode for a directory and
 # device:inode:SHA-256 for a file (docs/manual/server.md, "The engine snapshot").
-# read checks the entire file and digest returns its SHA-256. Both snapshot
+# read checks the entire file and digest returns its SHA-256. The program
+# option prefixes that digest with the mode of the same open file
+# (docs/manual/server.md, "Installing by class"). Both snapshot
 # records fit in 256 bytes (at most three named digests). record rejects NUL
 # and appends a dot to preserve final newlines and distinguish an empty list
 # from absence in shell substitution (server.md, "If a release fails part way").
@@ -208,9 +210,9 @@ if not matches[sys.argv[2]](info.st_mode):
 if sys.argv[3] == "identity" and sys.argv[2] == "directory":
     print(f"{info.st_dev}:{info.st_ino}")
     sys.exit(0)
-if sys.argv[3] in ("read", "digest", "record", "identity"):
+if sys.argv[3] in ("read", "digest", "program", "record", "identity"):
     digest = None
-    if sys.argv[3] in ("digest", "identity"):
+    if sys.argv[3] in ("digest", "program", "identity"):
         import hashlib
         digest = hashlib.sha256()
     fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -229,6 +231,8 @@ if sys.argv[3] in ("read", "digest", "record", "identity"):
                 digest.update(block)
     if digest is not None:
         prefix = f"{info.st_dev}:{info.st_ino}:" if sys.argv[3] == "identity" else ""
+        if sys.argv[3] == "program":
+            prefix = f"{stat.S_IMODE(info.st_mode):04o} "
         print(prefix + digest.hexdigest())
         sys.exit(0)
 print("present")
@@ -956,7 +960,7 @@ operator_state() {
 # DIR says nothing of PROGRAM or says it twice.
 recorded() {
   local name=${1##*/}
-  # Status and same-tag installs can ask before check_dir (server.md, Installing by class).
+  # Status can ask before check_dir (server.md, Installing by class).
   test ! -L "$1/.tags" || return 0
   if test -e "$1/.tags"; then
     test -f "$1/.tags" || return 0
@@ -976,17 +980,6 @@ held_back() {
   test -e "$1/.tags" && test "$(class_of "$2")" != engine || return 1
   had=$(recorded "$1" "$2")
   test "${had%% *}" != "${1##*/}"
-}
-
-# differs DIR PROGRAM: the installed PROGRAM is not shown to be the one the
-# build DIR records. A DIR that says nothing of PROGRAM shows nothing, so it
-# differs (fail closed; docs/manual/server.md, "Installing by class").
-differs() {
-  local had now=none
-  had=$(recorded "$1" "$2")
-  test -n "$had" || return 0
-  if test -f "$bin/$2"; then now=$(sha "$bin/$2") || now=; fi
-  test "${had#* }" != "$now"
 }
 
 # tag_of PROGRAM: the release tag the installed PROGRAM is on, or unknown. The
@@ -2690,7 +2683,7 @@ unknown_unit() {
 }
 
 if test "$engine" = 1; then check_engine_entries; fi
-before=$(hashes)
+if test "$mode" = rollback; then before=$(hashes); fi
 
 # Finish the records of a run that died between its two state writes, before
 # anything reads them: the copies it installed go first, as in a rollback that
@@ -2745,12 +2738,8 @@ if test "$mode" = release; then
       fi
     done
   fi
-  # The auto and weekend programs to install that the installed build TAG left
-  # on another build, or whose installed bytes are not shown to be TAG's: a tag
-  # installed with --auto-only is finished by the same tag without it, and so is
-  # one put back over programs the records did not describe, or one whose build
-  # has no record of a program.
-  still_held=0
+  # Only the selected auto and weekend programs move together
+  # (docs/manual/server.md, "Installing by class").
   moving=
   for p in $programs; do
     case $(class_of "$p") in
@@ -2758,26 +2747,54 @@ if test "$mode" = release; then
       weekend) if test "$auto_only" = 1; then untouched="$untouched $p"; continue; fi ;;
     esac
     moving="$moving $p"
-    if test "$cur" = "$tag" && { held_back "$releases/$tag" "$p" || differs "$releases/$tag" "$p"; }; then still_held=1; fi
   done
   untouched=${untouched# }
-  if test "$engine" = 1 && test "$cur" = "$tag"; then check_engine_entries; fi
-  # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
-  # own, else the installed engine's wherever a kept build holds it. With
-  # previous naming the same build the records do not say what is installed.
-  if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test "$still_held" = 0 && test -z "$state_installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
-    || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
-    # Matching bytes cannot vouch for the saved generation or finish a
-    # pending engine install on their own (server.md, Installing by class).
+  # The engine and even a comparison with its own operator require the full
+  # install. Equal build names or an unfinished move cannot prove what is
+  # installed either (docs/manual/server.md, "Installing by class").
+  if test "$cur" = "$tag" && test "$cur" != "$state_previous" && test -z "$state_installing" \
+    && test "$engine" = 0 && ! operator_source >/dev/null; then
+    # No staging or window belongs to this run yet. Leave any earlier
+    # download alone on refusal, and check links before the report hashes.
+    trap cleanup_release EXIT
+    test -d "$releases/$cur" || die "the current build's folder $releases/$cur is missing; nothing installed"
     check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums; nothing installed"
-    if test "$engine" = 1 && test -n "$state_pending"; then
-      flush_engine || die "the installed engine could not be forced to disk, so $releases/.engine-before/pending is kept and the engine install counts as unfinished. Check the disk, then run it again: sudo ti-release --engine $tag"
-      clear_pending || snapshot_changed "$pending_changed" "Refusing to clear pending." "$snapshot_owner_check"
+    still_held=0
+    for p in $moving; do
+      # An older build can list a program it did not keep. A weekday
+      # install can keep one it left on the previous tag. Read that tag
+      # directly because recorded tolerates read errors for status.
+      if test ! -f "$releases/$cur/$p"; then still_held=1; continue; fi
+      if test -e "$releases/$cur/.tags"; then
+        saved_tag=$(awk -v f="$p" '$1 == f { print $2 }' "$releases/$cur/.tags") && test -n "$saved_tag" \
+          || die "the tag of $p could not be read from $releases/$cur/.tags; nothing installed. Check that file before retrying"
+        if test "$saved_tag" != "$cur"; then still_held=1; fi
+      fi
+      want=$(awk -v f="$p" '$2 == f { print $1 }' "$releases/$cur/checksums.txt") && test -n "$want" \
+        || die "the checksum of $p could not be read from $releases/$cur/checksums.txt; nothing installed. Check that file before retrying"
+      why=
+      if test -L "$bin/$p"; then
+        why="is a symbolic link"
+      elif ! got=$(state_entry "$bin/$p" file program); then
+        why="is not a regular file or could not be read"
+      elif test -z "$got"; then
+        still_held=1
+      elif test "${got%% *}" != 0755; then
+        why="has mode ${got%% *}, not 0755"
+      elif test "${got#* }" != "$want"; then
+        still_held=1
+      fi
+      test -z "$why" || die "$bin/$p $why; nothing changed. Reinstall by hand with 'sudo install -m 0755 $releases/$cur/$p $bin/$p' then retry (docs/manual/server.md, Installing by class)"
+    done
+    trap 'close_window || true; cleanup_release full' EXIT
+    if test "$still_held" = 0; then
+      log "$tag is already installed; nothing to do"
+      say_engine_left
+      exit 0
     fi
-    log "$tag is already installed; nothing to do"
-    if test "$engine" = 0; then say_engine_left; fi
-    exit 0
   fi
+  before=$(hashes)
+  if test "$engine" = 1 && test "$cur" = "$tag"; then check_engine_entries; fi
   command -v curl >/dev/null 2>&1 || die "curl is not installed"
   if test "$unverified" = 0; then
     require_gh "nothing installed"
