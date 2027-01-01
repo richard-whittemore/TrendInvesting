@@ -555,7 +555,13 @@ the key while the bytes state another, so nothing in it is trusted.
   the same exchange. If the input was instead committed with an error of
   its own (a refusal committed with it, or its deadline passed after it was
   recorded), that error states the sequence the input was recorded at and
-  never says it was not recorded.
+  never says it was not recorded. One committed with incomplete decisions
+  says `was recorded at sequence N with incomplete decisions`, as it does
+  without the overlap, and the service journal names the stop first. Stop
+  the adapter, investigate the incomplete group and keep the files, the
+  service output and the adapter's pending input as evidence. Follow
+  [the stop sentence](restart.md#the-stop-sentence) before any restart: it
+  overrides the rows that point to a fresh run or a resume.
 - The engine applies no later input. Both programs stop. If the durable
   log contains the ambiguous input, both resume and a fresh start refuse
   that log for a person ([restart](restart.md#the-stop-sentence)).
@@ -1815,9 +1821,59 @@ in the recorder's Apply, the outer handler's error and the writer's
 cause alike. The recorder refuses such an input before committing its
 group.
 
-None of these failures releases decisions. The group stays out of the
-durable log unless a decision also fails to stamp and the recorder runs
-without account-state checks. In that case the plain durable recorder
+On resume the recorder holds a group that matches the source until the
+outer handler's error has passed inspection, and only then writes it to
+the new log. The recorder formats the handler's refusal once, while
+inspecting it in Apply, records that text, and never formats the
+handler's error after the write. A recorder with account-state checks
+compares a refusal's mark with that same text. It compares a processing
+failure's mark with the text the failure and its cause gave when first
+inspected, and the failure's text must be the one its cause's text gives.
+No method of the handler's error runs during that check, so an error whose
+text changes or that panics on a later call neither validates other text
+nor panics through Apply: the mark fails its check instead. Apply
+returns none of the group's decisions on resume. A live refusal with
+empty text is refused too, with nothing released or written. Resume
+stops for a person, with nothing of the group written, flushed or
+committed, when the outer error cannot be inspected or reports a
+durability failure or divergence the recorder did not, including
+through a custom `As` method that matches a journal error but supplies
+none, or when the inner handler reported a durability failure or
+divergence. It also stops when the outer error does not carry exactly the
+processing failures the inner error did, in the same order and with the
+same fields (input, type, refused or counted, and cause) and the same
+text for each failure and its cause as when they were inspected, so it
+neither hides, replaces, reorders, repeats, changes nor adds one, even
+through a cause whose message changes in place. It stops, too, when
+either inspection could not read one text for a failure that has a
+cause, as when the error carries the same failure twice and its cause
+reads differently each time: two texts that were never read consistently
+prove nothing, so they never match. It stops when the outer handler refuses an input the inner
+Apply accepted. It stops when the outer error's text is not the refusal
+as inspected, either alone or after a wrapper's `: ` prefix, or when it
+holds fmt's `(PANIC=` diagnostic, as happens when a wrapper such as the
+replay engine's formats a refusal whose method panics there. It also
+stops when inspecting the outer error applies an input, when the handler
+applies the input a second time or from inside its own Apply, or when
+either the inner or the outer refusal's text is empty, which would read as
+a success. An error whose method passes once and panics on a later call
+stops resume the same way. A failed write or flush after that keeps only
+the log's own message.
+
+An Apply made while the group is being written or flushed is refused,
+releases nothing and stops resume, but the group it interrupts is already
+being appended. If that flush succeeds, the group is durable and indexed
+as committed, and the restart that follows reads it. If the flush fails,
+the group is not indexed and its durability is unknown: the bytes
+appended before the flush may survive, so recovering that log may still
+find the complete group (ADR 0027 §4). That recovers the copied bytes
+only: the new log is still an abandoned resume attempt, not the run a
+restart resumes (ADR 0027, amendment of 2026-10-17 on abandoned resume
+attempts).
+
+None of these failures releases decisions. Apart from that write or
+flush case, the group stays out of the durable log unless a decision also
+fails to stamp and the recorder runs without account-state checks. In that case the plain durable recorder
 commits the input and the valid decisions before the bad stamp as
 evidence only (ADR 0027). That commit does not permit a resume.
 
