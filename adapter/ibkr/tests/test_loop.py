@@ -4378,8 +4378,8 @@ class LoopTests(unittest.TestCase):
                 self.assertEqual(len(self.queued_retirements()), 1)
                 real = getattr(cls, name)
 
-                def stopped(target, *args, real=real, applies=applies, step=step):
-                    real(target, *args)
+                def stopped(target, *args, real=real, applies=applies, step=step, **kwargs):
+                    real(target, *args, **kwargs)
                     if applies(*args):
                         raise OSError("stopped after the {}".format(step))
                 with mock.patch.object(cls, name, stopped):

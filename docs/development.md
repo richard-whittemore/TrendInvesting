@@ -277,22 +277,30 @@ default setup.
 | Deploy | Nine `deploy-amd64-shard` jobs and `deploy-amd64` | Every ready pull request and push to `main`. Deploy tests check runbook instructions in the README and manuals. |
 | Full suite additions | Five `go-amd64-engine-shard` jobs, `go-amd64-coverage`, `go-arm64`, five `go-arm64-engine-shard` jobs, `go-arm64-engine` and `marketdata-amd64` | Pushes to `main` and ready pull requests unless confirmed docs-only. |
 
-On docs-only pull requests, CI skips `go-arm64` even when its tests read
-the changed documents. Documentation audits run in `go-amd64`
-through `make check-main-ci` and `rest-test`. They include the manual and
-reconciliation runbook (`internal/manualaudit`), `CONTEXT.md`
-(`internal/glossaryaudit`), this guide (`internal/procgroup`), the Lightsail
-deployment runbook (`cmd/dashboard`) and the server chapter (`cmd/gateway-start`).
-The CI tests scan string literals in tracked Go files, including helpers,
-for README names, Markdown suffixes and `docs` path components. They also
-look for `ReadDir`, `Readdir`, `Readdirnames`, `Walk`, `WalkDir` and `Glob`.
-In `cmd/engine` the separate inventory below checks documentation paths.
-For engine files the reader check refuses new uses of these operations and of
-`listing`, `listFolder`, `inboxFiles`, `listShadowFolder` and
-`committedLogsMatchSums`. It compares lines by file and function, including
-selected directory assignments such as `dir := filepath.Dir(opts.logPath)`
-in `refusedResume`. It also rejects string literals ending in a path
-component that is a nonempty proper prefix of `README`.
+A ready pull request always runs the full suite if it changes anything
+under `docs/manual/` or `docs/runbooks/`, or a file whose name starts with
+`README` at any depth. This includes new chapters, images and both names
+of a move. Engine tests check shadow replay references and runbook messages,
+and adapter tests run commands from the IBKR manual. Covering whole trees
+keeps new files under the same rule.
+
+Five other files named in Go code or tests also require the full suite.
+The engine cites `AGENTS.md` and `docs/live-trading/plan.md`. Audits read
+the plan, `CONTEXT.md` and `docs/development.md`. The Boost and Momentum
+golden tests cite `docs/research/golden-cases-2026-10.md`. When adding a
+Go or shadow replay reference to another document outside the covered trees, update
+`scripts/ci-jobs/changed_paths.py` and its tests in the same change. A CI test
+fails when a committed shadow-replay declaration cites a document that
+could still qualify as docs-only.
+
+Other Markdown changes, such as a new ADR or research note, can qualify
+as docs-only. On those runs `go-amd64` still runs the documentation audits
+through `make check-main-ci` and `rest-test`. For example,
+`TestMarginAlarmSilence` walks all of `docs/`. CI skips the second run on
+arm64. To check amd64 coverage outside `cmd/engine`, the CI tests look for
+README names, Markdown suffixes and `docs` path components in tracked Go
+string literals, including helpers. They also look for directory operations
+such as `ReadDir`, `WalkDir` and `Glob`.
 
 Like `rest-test`, the check lists packages without `-race`, removes the
 sharded package, then enables `-race` for the remaining packages. Each
@@ -327,58 +335,20 @@ branch. Git reports modes and paths in NUL-delimited raw records with
 rename detection off so both names count. The script returns `docs_only=true`
 only when both diffs are nonempty and every path in both qualifies.
 
-- Markdown (`.md`) qualifies, as do images (`.png`, `.jpg`, `.svg`) under
-  `docs/`. A basename starting with `README` must be exactly `README.md`
-  or, outside `docs/`, exactly `README`.
+- Outside excluded paths, Markdown (`.md`) qualifies anywhere. Images
+  (`.png`, `.jpg`, `.svg`) qualify only under `docs/`.
 - On each side where it exists, a file must be regular and non-executable
-  (mode `100644`). Every Markdown or extensionless `README` blob on those
-  sides must be readable, valid UTF-8 and free of NUL bytes.
+  (mode `100644`). Every Markdown blob on those sides must be readable,
+  valid UTF-8 and free of NUL bytes.
 - The classifier excludes `cmd/`, `internal/`, `adapter/`, `.github/workflows/`,
   and any `testdata/` component. A test checks that every `go:embed`
   directive stays in an excluded program tree, covering
   new files matched by existing directory and wildcard patterns.
 - It excludes everything under `deploy/etc/engines/`, because an engine test
   reads every file that matches `*.config*` there as a configuration template.
-  It excludes `docs/manual/ibkr-adapter.md`, because adapter tests run shell
-  commands printed in that chapter.
 - The first path component cannot be `arm64-manifests`, `engine-*.json`,
   `engine-*.out`, `coverage.out` or `coverage.txt`. The skipped jobs need
   those names for their outputs at the root of the checkout.
-- Recorded and inline shadow-replay declarations name headings in
-  `docs/manual/engine.md`, `docs/manual/momentum.md` and `docs/manual/shadow-replay.md`.
-  Engine tests also check messages for the paths of `durable-log.md`,
-  `first-dry-run-day.md` and `first-paper-order.md` under `docs/runbooks/`.
-  Changing any of these six files requires the full suite on a ready pull
-  request. A test checks the exclusion list against declarations in
-  `cmd/engine/testdata/shadow-replay-declared/*.json` and
-  `cmd/engine/testdata/shadow-replay/expected.json` when present. In
-  `cmd/engine/*.go` it checks inline declarations, standalone quoted
-  docs paths (including relative paths) and simple `filepath.Join` calls
-  with a `"docs"` component after `"..", ".."`. It refuses standalone
-  Markdown paths outside `docs/` such as `../../CONTEXT.md`, variable
-  join roots, `#` in recognized filesystem paths, ambiguous byte escapes
-  and escaped join components. It treats prose mentioning a docs path
-  separately from a standalone path. Inline references may name a heading.
-  The scanner rejects JSON escapes and unfinished quoted `docs` references,
-  even in a bound prefix. It pins the existing declaration assembly,
-  including the `bound` helper and its uses, and temporary ADR fixtures
-  to their specific call sites.
-
-  The scanner accepts direct `os.ReadFile` and `os.Open` arguments. For a
-  simple assignment it refuses earlier occurrences of the name in code,
-  requires at least one later use and checks that every use is such an
-  argument. For bindings that could be package variables or constants,
-  the name must also be absent from code in other engine files. The
-  scanner does not distinguish Go scopes.
-  A string slice or array must be ranged over directly with a single
-  direct read in the loop. Message checks may use the second argument of
-  `strings.Contains` (including two basename comparisons in
-  `processing_failed_test.go`), the refusal loops in `cli_help_approval_test.go` and
-  `durable_test.go`, or the runbook returned by `firstRunRunbook` for the
-  approval refusal. For `os`, `filepath` and `strings` receivers the scanner
-  checks the usual import spelling and rejects signs of shadowing or a
-  qualified receiver. Other returns and calls such as `filepath.Dir(path)`
-  after a recognized binding fail the inventory test.
 
 On a ready pull request, missing or invalid SHAs, an unverified merge or
 parent list, an unavailable base script, a blob read error, an ambiguous
@@ -839,17 +809,20 @@ including the `test.` aliases that Go supports. It rejects the following.
   that isn't an ASCII Go integer from 1 through 2⁶³ − 1. Go's base prefixes
   and digit separators are allowed. Surrounding whitespace is refused.
 - In CI modes (`--select rest` and `--select K`), any caller-supplied
-  `-skip` or `-test.skip`, `-overlay`, and `-short` or `-test.short` unless
-  explicitly set to false. A skip pattern or `-short` (which skips tests
-  that check `testing.Short()`) can suppress assigned tests without
-  changing the list that `go test -list` reports. An overlay can replace
-  checked-in test files, dropping their tests from both the listing and
-  the run.
+  `-skip`, `-test.skip`, `-overlay`, `-tags` or `-compiler`. The runner also
+  rejects `-short`, `-test.short`, `-asan` and `-msan` unless explicitly set
+  to false. A skip pattern or `-short` (which skips tests that check
+  `testing.Short()`) can suppress assigned tests without changing the list
+  that `go test -list` reports. An overlay can replace checked-in test files.
+  Build tags set by `-tags`, `-compiler`, `-asan` or `-msan` can exclude files
+  from both the listing and the run. The runner accepts `-race` because CI
+  requires the race detector.
 
 On the command line, a flag that requires a value and has no `=` takes the
 next argument even if it looks like a flag. Local runs (`--select all`, the
-default) still accept `-short`, `-overlay` and a `-skip` pattern, so `-skip --` and `-skip -c` keep
-their literal patterns. The listing drops every spelling of `-json` and `-v`.
+default) still accept these CI-restricted flags. For example, `-skip --`
+and `-skip -c` keep their literal patterns. The listing drops every spelling
+of `-json` and `-v`.
 
 For a single engine shard (`--select K`), the runner injects `-json` to
 collect timings from the same invocation that writes coverage. This runs

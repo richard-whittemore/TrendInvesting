@@ -500,7 +500,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `targetweight: retirement ... names order ..., which a venue has named or reported executed, in a record read or refused` (Boost), or `... retires order ..., which a venue record names, so it was sent or may have been` (the Traditional IRA) | The order may have reached IBKR, so the engine refuses to count it as never sent, and plans nothing in its place: "A refused report from IBKR, and the order it names", below. | Do not retire it again. Look in IBKR for the order and any fill of it, then start a fresh run you approve with what the account really holds ([restart](restart.md)); in Boost, if the order is the sale back to 98%, the approval states it attempted, and any sale still needed is yours to make by hand. |
 | `the run stops for a person to investigate ...: the engine counted ... and then failed, so its state needs investigation` | The engine counted a report and then failed at what should follow, such as planning the buys after the last sale. It records that, answers the adapter, and stops with an error, so its unit fails and you are paged. `-resume` refuses the log. | "A report counted before the engine failed", below. Leave the log unchanged, check every open order and trade at IBKR, and open an issue. |
 | `input "..." of type "..." names source "...", and this run's configuration names the adapter "ibkr"` | The source is unknown or the message type is not allowed for that source. Even a message labelled `ibkr` is refused if it carries an operator instruction or a data job message. In dry-run, paper or live the engine decides nothing from it and stops with an error, so its unit fails and you are paged (ADR 0025, point 3). The service journal gives the ID, type and source. The durable log has no record of the message. | Read [the stop sentence](restart.md#the-stop-sentence) first. Stop the sender. Compare the ID, type and source in the engine service journal with the adapter’s pending input. If a foreign process sent it, keep that process stopped. If the configured adapter sent it, leave the adapter stopped and open an issue. Preserve its [pending file and outbox](redelivery.md). The adapter retries the same input, so check that the installed builds agree on that type and source before restarting. **The engine stopped itself. Never resume this run.** Once all stop conditions are resolved, start a [fresh run with the owner's approval](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one) (ADR 0027, amended 2026-10-17 and 2026-12-15). If the stopped run only copied an earlier log, keep the copy as evidence and name the original in the approval. |
-| `invalid_frame: duplicate top-level JSON key` in the adapter's log | A request repeated a field name. The reply contains only this error, without an input ID or sequence. A frame the engine reads as repeating a field name stops the run even when it is otherwise malformed JSON. This is deliberately strict: the adapter never sends malformed JSON, so such a frame means something is wrong, and the way on is the same as for any repeated field. The engine stops with an error even if it cannot send the reply. Its unit fails and you are paged (ADR 0025, point 3). The service journal gives the duplicate-key reason, or any other failure alongside it or in its place: an earlier stop cause is kept first, and a run already refusing decisions after an abandoned one names that instead. When the frame was refused while an abandoned decision was still running (`while an abandoned decision was still running`, or a `deadline passed` cause when that decision had just passed its deadline), and that decision then fails, the run's final error names that failure too, after the refusal: `the decision still running then failed to record` for a recording failure (followed by `engine: recording failed, so the run stops; recover the log to see where it ends` when the disk failed), or `the decision still running then failed` for any other. The refusal still decides the stop and the way on, a fresh run you approve. The engine skips the lookup of earlier replies, delivers no operator or Flex records and records nothing from the request. | Read [the stop sentence](restart.md#the-stop-sentence) first. The adapter stops and keeps the input. Preserve its [pending file and outbox](redelivery.md). Leave the sender stopped and investigate how it wrote the repeated field. Never edit the saved input to choose one value. **The engine stopped itself. Never resume this run**, even if the duplicate key was the only error. If the service journal names another failure alongside the refusal or in its place, the decision may have failed to record. Use the other row only to investigate and preserve evidence. For a deadline or an abandoned decision, check the timeout row below and every order at IBKR. For a recording or journal failure, check free space and recover the log to see where it ends. Once the sender is fixed and all stop conditions are resolved, start a [fresh run with the owner's approval](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one) (ADR 0027, amended 2026-10-17 and 2026-12-15). If the stopped run only copied an earlier log, keep the copy as evidence and name the original in the approval. |
+| `invalid_frame: duplicate top-level JSON key` in the adapter's log | A request repeated a field name. The reply contains only this error, without an input ID or sequence. A frame the engine reads as repeating a field name stops the run even when it is otherwise malformed JSON. This is deliberately strict: the adapter never sends malformed JSON, so such a frame means something is wrong, and the way on is the same as for any repeated field. The engine stops with an error even if it cannot send the reply. Its unit fails and you are paged (ADR 0025, point 3). The service journal gives the duplicate-key reason, or any other failure alongside it or in its place: an earlier stop cause is kept first, and a run already refusing decisions after an abandoned one names that instead. When the frame was refused while an abandoned decision was still running (`while an abandoned decision was still running`, or a `deadline passed` cause when that decision had just passed its deadline), and that decision then fails, the run's final error names that failure too, after the refusal: `the decision still running then failed to record` for a recording failure (followed by `engine: recording failed, so the run stops; recover the log to see where it ends` when the disk failed), or `the decision still running then failed` for any other. The refusal still decides the stop, and the way on starts at [the stop sentence](restart.md#the-stop-sentence), never a resume. The engine skips the lookup of earlier replies, delivers no operator or Flex records and records nothing from the request. | Read [the stop sentence](restart.md#the-stop-sentence) first. The adapter stops and keeps the input. Preserve its [pending file and outbox](redelivery.md). Leave the sender stopped and investigate how it wrote the repeated field. Never edit the saved input to choose one value. **The engine stopped itself. Never resume this run**, even if the duplicate key was the only error. If the service journal names another failure alongside the refusal or in its place, the decision may have failed to record. Use the other row only to investigate and preserve evidence. For a deadline or an abandoned decision, check the timeout row below and every order at IBKR. For a recording or journal failure, check free space and recover the log to see where it ends. Once the sender is fixed and all stop conditions are resolved, start a [fresh run with the owner's approval](../runbooks/durable-log.md#start-a-fresh-run-after-an-earlier-one) (ADR 0027, amended 2026-10-17 and 2026-12-15). If the stopped run only copied an earlier log, keep the copy as evidence and name the original in the approval. |
 | `refused input` for a different run, naming `configuration_hash` or `strategy_version` | The sender and engine disagree about the configuration, strategy, rules version or build. The engine stops without recording the exchange. The service journal shows the received and expected values even if the sender lost the reply. Long values are shortened for display. | Stop the sender and preserve the [pending file and outbox](redelivery.md). Check that the adapter reads the log belonging to the engine whose socket it uses. Compare the pending input with the log header and check the account, mode and build. Leave the adapter stopped if you cannot explain the difference. Follow the [restart instructions](restart.md) once the cause is clear. Never edit the pending input to make it match. |
 | `... was recorded at sequence N with incomplete decisions, so the run stops` and `emission K of event ... cannot be journalled` | The engine stops with an error even if a deadline or shutdown interrupted the reply. It releases **none** of that input's decisions and leaves no clean-stop mark. The durable log still holds the input and any valid decisions before the first invalid one. It has no separate record of the failure. | Stop the adapter, preserve the files and service output, and open an issue. Check orders and fills against IBKR before approving a [fresh run](restart.md). Do not infer delivery from that last group. Check any affected instruction or Flex input by hand. The run that failed leaves the failed input out of its delivery count and writes it no `.delivered` marker. A resume of that run does not get past the input: the same build replays it, fails the same way and refuses the resume ([restart](restart.md), `did not reproduce what the log records for it`), so the next run is a fresh one. An operator instruction is not delivered again: the fresh run finds its ID in the earlier log in the `-log` folder and then writes its `.delivered` marker, saying it is journalled in that earlier log. That marker shows the input is in a log, not that its decisions were released. A Flex ledger or cost record is delivered anew: a fresh run reads the Flex ledger and the costs file again and delivers every record in them. A Flex status is delivered as the reader's status file then stands, which is the failed input again only if the reader has not written since. Check them in the fresh run's log. A fresh run starts with its kill switch released, so check which switch is in force ([operator](operator.md#checking-the-switch)) and write a new instruction if it is not the one you want. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1`, or, when the disk failed, `engine: recording failed, so the run stops; recover the log to see where it ends` | The durable log could not be written (the disk is full, or failing), or the run reached one of its own limits (the records one run may hold, or the decisions one input may cause: ADR 0017); the text says which. It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Read [the stop sentence](restart.md#the-stop-sentence) first: it overrides this row, including its "takes precedence", when a stopping refusal is held or suspected. Free space (`df -h /var/lib/trend-investing`). After a disk failure, stop the adapter and recover the log to see where it ends ([restart](restart.md#resuming-after-a-crash)); the rest of this cell is for a limit. The adapter retries an unrecorded input with the sequence it first sent. If operator or Flex inputs were recorded before it in that exchange, that sequence is already taken: the engine's refusal to the adapter, in the adapter's log, says `recorded through sequence` and names the last one (the engine's own stop message does not). The resumed engine refuses the retry as out of order, and the adapter does not renumber it. Then stop the adapter, preserve its [pending file and outbox](redelivery.md), and open an issue. The log omits the failed input and a resumed run may stop the same way. Open an issue and approve a fresh run after reconciling the account. |
@@ -1226,21 +1226,18 @@ valid. The `daily` entry
 has the same source with its reconciliation input ID null and its cash
 unread, because the snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
-both entries and never carries an older reading over. Every other later
-input leaves `book` empty.
+both entries and never carries an older reading over. Other later inputs
+that commit a state leave `book` empty.
 
 A snapshot Boost refuses, for another account, an unread version, an
 invalid or undecodable payload, a cutoff no later than the last, or a
 change between cash and no cash, commits a state with an empty `book`,
 in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose daily cash is unread. The builder never decodes
-it. After the starting book the owner's books stay in force, and restart
-still finds the refused snapshot's pair missing from that input itself.
-Only a stated `daily` entry that reads an accepted snapshot's paired
-cash would hide that missing pair, so a refused snapshot then stops the
-recorder before commit instead. It
-remembers only that this is now the latest snapshot, as restart does
-when it looks for the paired cash reading (see
+accepted snapshot whose paired reconciliation has yet to arrive.
+The builder never decodes the refused snapshot. It remembers it as the
+latest snapshot. Restart looks up that snapshot's paired ID, checks the
+input type and tests whether the reconciliation's cash is readable,
+regardless of whether Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
 stated as above. An input of another type under the latest snapshot's
@@ -1249,19 +1246,56 @@ This memory lives only in the run. Replay and resume rebuild it from the
 committed inputs, and a resumed run commits the next snapshot byte for
 byte as the uninterrupted one does.
 
-In direct tests, the Boost book writer stops a reconciliation that would
-change the cumulative basis or pending cash until slice 1b-6b. When the
-gate compares holdings and the result is matched without comparing cash,
-the writer can complete just the `daily` pair. It stops instead on an
-explained result without cash, which may depend on fills or other
-explanations whose window it cannot state yet, and when a newer refused
-snapshot is the latest. Restart reports that snapshot's pair missing even
-when its reconciliation has arrived, so the writer stops whatever order the
-inputs arrive in. In this composition no reconciliation the
-engine applies reaches the writer or commits an account state. A
-reconciliation the handler refuses stops the run and still commits its
-input and refusal mark, with no account state, as the refusal marks
-later in this section describe.
+In tests, an applied reconciliation with Normal standing now reaches
+the book writer. It checks the run's adapter and reads the original
+`total_cash`, `currency` and `unreadable` members alongside the decoded
+input. It refuses rewritten text, other capitalizations of those keys,
+a malformed list, a readable amount outside USD and either sign of
+IBKR's unset marker. Both snapshot and reconciliation totals must
+read back exactly, including a numeric value listed as unreadable.
+Even zero must have an exponent the adapter can read. Subtract the
+number of fractional digits from the written exponent. The result must
+be between `-1999999999999999997` and `999999999999999999`, inclusive,
+the limits of 64-bit CPython's `_decimal`. Signed zero keeps its sign.
+
+The writer distinguishes a stated zero from unavailable cash. A missing
+or null total requires `USD` unless the input lists `total-cash` as
+unreadable. That listing requires an empty currency and a missing, null
+or zero total. An unavailable reading against a gate holding cash halts
+the account, so the incident stops the writer earlier. In direct tests
+an unavailable pair keeps both IDs, `total_cash_read` false and cash null.
+
+The pair matches by replacing only the final `:account.snapshot` with
+`:account.reconciliation`. The reading can arrive first or last and its
+cutoff can differ. At completion a nonempty stated currency must match
+the snapshot's, even if decoding erased it. Both books keep the snapshot's
+currency. A late reading for a superseded snapshot replaces neither book.
+
+The group must contain exactly one valid result for that account, input
+and reconciliation ID. Its decision ID and any supplied cause must match
+the input. The recorder supplies an absent cause after construction.
+A settlement, a holdings check for another input or an extra decision
+stops construction. The result must name the gate's anchor and agree
+on whether it compared cash. Only a cash comparison names the gate's
+currency. An unexplained or unverifiable result contradicts Normal standing.
+
+A match or explanation with cash stops before the cumulative update.
+A pending cash read stops before the pending update. Neither update is
+built yet. In direct tests a match without a cash comparison can complete
+only the `daily` pair. An explanation without cash may need a fill window
+the writer cannot state yet, so it stops. To keep a missing pair visible
+(ADR 0030 §2), the writer conservatively stops in either order. It stops
+if a refused snapshot follows a completed daily pair or if an older pair
+completes after the refusal. This holds even when the older pair's cash
+is unavailable or the refused snapshot has a readable mate.
+
+No applied reconciliation commits an account state in this test setup.
+After a build error the recorder fails, keeps the stamped prefix in
+memory and delivers nothing. The durable log ends at the previous commit.
+Resuming from that log and applying the same reading reproduces the
+pairing evidence and the refusal. A reconciliation the handler refuses
+still stops the run and commits its input and refusal mark without an
+account state, as described below.
 
 Without an accepted starting book, or for a version 3 snapshot, the
 builder stops before commit with "cannot state the Boost cumulative basis
@@ -1356,9 +1390,32 @@ the recorder stops before committing the approval or its acceptance. An
 incident's ID and order scope belong to the earlier run, and a reference
 across runs must name the earlier group (ADR 0030 §§2, 4). The previous log's name and
 final hash alone cannot identify the group that supplied each fact.
-Only the configuration remains. Other inputs that reach this builder
-also stop before commit. For example, after a successful opening, a failed
-build at input 3 leaves the log unchanged through `account-state:2`.
+Only the configuration remains.
+
+Only a successful dry calendar opening lets the Momentum test writer
+record later states. The run must stay in dry-run mode with no evidence
+of an accepted approval, including after resume. A bar, a quiet session
+close or a price mark gets one state linked to the last state built.
+A quiet close is a non-decision session with no pending or missed
+decision and no emissions. Even a decision session that emits nothing
+during warm-up stops the builder.
+
+A second bar for the same instrument and session keeps its original
+error. So does a new mark whose `as_of` is equal to or earlier than
+the last committed mark for that instrument. Neither replaces the
+price. The group contains just the input and its state, with no refusal
+mark. The next state links to it. Asking again for that input after
+resume returns the same refusal without another group (ADR 0030 §§1–4).
+
+In all these later states, `start` and `report` are null, the replacement
+lists are empty and Momentum has no rebalance, outcome or buy budget.
+The builder checks the run identity and payload keys again. It requires
+an empty order history, including ended orders, and no rebalance,
+snapshot, universe, close history, retraction, unavailable mark or sell
+fill. The gate must still match a fresh Normal gate. Even a switch set
+to off, a book or a pending sell on another instrument stops the build.
+Any other input reaching the builder stops before commit. For example,
+a second calendar at input 3 leaves the log at `account-state:2`.
 
 The startup tests below use a synthetic writer for inherited sales,
 carried rebalances and accepted Momentum openings. The clean stop after
@@ -1825,7 +1882,9 @@ recorder inspects a repeated error each time until one of its methods
 panics. It skips that error on later visits, including in the outer
 handler's error on resume. It reports a diagnostic in place of a
 typed nil, a cycle or a branch past a limit, and keeps other causes it
-can inspect safely.
+can inspect safely. A depth limit applies to the path. If a shorter path
+reaches the same error, the recorder still inspects it. Replay reports
+each depth limit once per input.
 
 An error can pass once and panic the next time. After a panic or a
 failed unwrap, the recorder discards the entire handler error, including
@@ -1846,8 +1905,16 @@ that panicked. To recognize shared errors, replay uses Go equality
 only. An error that equality cannot compare, such as a slice, has no
 known identity. Replay stops on it before calling any of its methods,
 in the recorder's Apply, the outer handler's error and the writer's
-cause alike. The recorder refuses such an input before committing its
-group.
+cause alike. A live durable recorder also refuses a tree with an unknown
+identity before it can commit an otherwise valid group.
+
+If a handler or its error calls `Apply` again on the same recorder, the
+nested input never reaches the handler. The recorder stops for a person
+and writes neither group. If an error method also panics during
+inspection, including in the outer handler's error, resume reports
+both problems. It skips an error that panicked if the outer handler
+returns it again. If the second call comes from the log
+writer, the first append is already under way. The flush rules below apply.
 
 On resume the recorder holds a group that matches the source until the
 outer handler's error has passed inspection, and only then writes it to
@@ -1860,9 +1927,16 @@ inspected, and the failure's text must be the one its cause's text gives.
 No method of the handler's error runs during that check, so an error whose
 text changes or that panics on a later call neither validates other text
 nor panics through Apply: the mark fails its check instead. Apply
-returns none of the group's decisions on resume. A live refusal with
-empty text is refused too, with nothing released or written. Resume
-stops for a person, with nothing of the group written, flushed or
+returns none of the group's decisions on resume. If `Error()` panics
+while the recorder reads a mark's reason, the diagnostic names the method.
+
+If the outer handler returns the same custom refusal with no `Unwrap`
+method, resume checks its matchers but cannot verify its message without
+calling `Error()` again. That call could panic or hang. Resume stops
+before writing and reports the captured message. Errors from `errors.New`
+store their text and can be checked again.
+
+Resume stops for a person, with nothing of the group written, flushed or
 committed, when the outer error cannot be inspected or reports a
 durability failure or divergence the recorder did not, including
 through a custom `As` method that matches a journal error but supplies
@@ -1888,22 +1962,38 @@ a success. An error whose method passes once and panics on a later call
 stops resume the same way. A failed write or flush after that keeps only
 the log's own message.
 
-An Apply made while the group is being written or flushed is refused,
-releases nothing and stops resume, but the group it interrupts is already
-being appended. If that flush succeeds, the group is durable and indexed
-as committed, and the restart that follows reads it. If the flush fails,
+An Apply made while a group is being written or flushed stops the live
+recorder or resume and releases nothing. If that flush succeeds, the
+original group is durable and indexed as committed. If the flush fails,
 the group is not indexed and its durability is unknown: the bytes
 appended before the flush may survive, so recovering that log may still
-find the complete group (ADR 0027 §4). That recovers the copied bytes
-only: the new log is still an abandoned resume attempt, not the run a
-restart resumes (ADR 0027, amendment of 2026-10-17 on abandoned resume
-attempts).
+find the complete group (ADR 0027 §4). During resume, even a successful
+flush leaves the new log as an abandoned attempt. A restart uses the
+original log (ADR 0027, amendment of 2026-10-17 on abandoned resume attempts).
 
-None of these failures releases decisions. Apart from that write or
-flush case, the group stays out of the durable log unless a decision also
-fails to stamp and the recorder runs without account-state checks. In that case the plain durable recorder
-commits the input and the valid decisions before the bad stamp as
-evidence only (ADR 0027). That commit does not permit a resume.
+None of these failures releases decisions. If inspection reads an empty
+message from the live handler's error, the recorder adds no entries to
+the journal, the durable log or the committed index. This holds even if
+the error wraps a `LogReadError` with no cause, its own `As` method
+returns an invalid match, or a decision fails to stamp. An empty
+message in the index would answer a repeated input as a success. The
+same holds when inspection never reads the error's own message because
+a method of one of its causes panicked, failed to unwrap or returned an
+invalid match: that message may be empty too. It also holds when a
+decision fails to stamp and inspection stopped before that message for
+any other reason, such as a nil journal error or nil processing failure
+among the causes, a cycle, or a chain past the depth or node limit. The
+recorder reports the missing reason without calling the handler's
+`Error()` again when someone reads the failure or retries the input, and
+so does resume, even when the group also diverges, a decision fails to
+stamp or the handler decides too many.
+
+If a decision fails to stamp during live recording without account-state
+checks, the plain durable recorder normally commits the input and the
+valid decisions before the bad stamp as evidence only (ADR 0027).
+An empty refusal, one whose message inspection could not read, or a
+second `Apply` during the handler or its error inspection prevents that
+append. A partial commit does not permit a resume.
 
 With account-state checks enabled, the recorder checks every stamped
 envelope in order, including any output from the opening configuration.
@@ -1917,9 +2007,10 @@ including its wrappers, the processing failure and its cause, and any
 errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
-a valid mark or state came first. The original run's journal keeps the
-input and only the decisions before the fault. For example, if a refusal
-mark fails the check, the journal keeps any earlier release and leaves
+a valid mark or state came first. Unless the refusal message was empty,
+the original run's journal keeps the input and only the decisions
+before the fault. For example, if a refusal mark fails the check, the
+journal keeps any earlier release and leaves
 out both the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.

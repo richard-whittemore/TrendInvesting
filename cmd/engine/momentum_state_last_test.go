@@ -1,0 +1,299 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+	"github.com/richard-whittemore/TrendInvesting/transport"
+)
+
+// Each composition applies and builds the recovered prefix once. A repeated
+// request must add no Apply, build or committed group (ADR 0030 §§1, 4).
+type momentumLaterProbe struct {
+	*targetweight.Handler
+	mu             sync.Mutex
+	applied, built map[string]int
+	sink           startSink
+}
+
+func (q *momentumLaterProbe) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	q.mu.Lock()
+	q.applied[in.ID]++
+	q.mu.Unlock()
+	return q.Handler.Apply(ctx, in)
+}
+
+func (q *momentumLaterProbe) wrap(c composition) replay.Handler {
+	q.Handler = c.handler.(*targetweight.Handler)
+	q.applied, q.built = map[string]int{}, map[string]int{}
+	build := targetweight.MomentumState(q.Handler)
+	return targetweight.WithAccountState(q, func(r targetweight.StateResult) (event.AccountStatePayload, error) {
+		q.mu.Lock()
+		q.built[r.Input.ID]++
+		q.mu.Unlock()
+		return build(r)
+	})
+}
+
+// Inspect the flushed copy before shutdown can add a stop record (ADR 0027 §§3–4).
+func (q *momentumLaterProbe) check(t *testing.T, inputs []event.Envelope) []byte {
+	t.Helper()
+	q.sink.mu.Lock()
+	defer q.sink.mu.Unlock()
+	raw := q.sink.flushed[len(q.sink.flushed)-1]
+	recovered := readStart(t, raw, false, false)
+	checkStartWrites(t, &q.sink, recovered)
+	commits := map[string]int{}
+	for _, e := range recovered.Entries {
+		if e.Kind == journal.KindInput {
+			commits[e.Envelope.ID]++
+		}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.applied) != len(inputs) || len(q.built) != len(inputs)-1 || len(commits) != len(inputs) || len(q.sink.flushed) != len(inputs)+1 {
+		t.Fatalf("unexpected counts for %d inputs: Apply %v builds %v commits %v", len(inputs), q.applied, q.built, commits)
+	}
+	for i, in := range inputs {
+		builds := 1
+		if i == 0 {
+			builds = 0
+		}
+		if q.applied[in.ID] != 1 || q.built[in.ID] != builds || commits[in.ID] != 1 {
+			t.Fatalf("%s: Apply %d builds %d commits %d", in.ID, q.applied[in.ID], q.built[in.ID], commits[in.ID])
+		}
+	}
+	return raw
+}
+
+type momentumLaterPlan struct {
+	*replyPlan
+	reason string
+}
+
+// Exercise the opt-in writer through the decider and the adapter socket.
+// Only the committed log sees the account state (ADR 0030 §1).
+func TestMomentumStateLast(t *testing.T) {
+	for _, kind := range []string{"quiet", "second_bar", "stale_mark"} {
+		for _, path := range []string{"live", "resume_redeliver"} {
+			name := kind
+			if kind != "quiet" {
+				name = "unmarked/" + path + "/" + kind
+			} else if path == "resume_redeliver" {
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				f := dryMomentumOpening(t, false)
+				c := fsOpen(t, f)
+				p := &momentumLaterPlan{replyPlan: &replyPlan{startFixture: f, comp: c.comp, inputs: c.inputs}}
+				at := boostSession(0)
+				p.send(t, "calendar", event.SessionCalendarEventType, event.SessionCalendarSchemaVersion, at,
+					event.SessionCalendarPayload{Source: "fixture", Sessions: []string{at.Format(time.DateOnly), boostSession(1).Format(time.DateOnly)}}, false)
+				switch kind {
+				case "quiet":
+					p.bar(t, false)
+					p.closeSession(t)
+					p.mark(t, true)
+				case "second_bar":
+					p.bar(t, false)
+					dup := p.inputs[len(p.inputs)-1]
+					dup.ID = "bar:second"
+					p.request(t, dup, true)
+					p.reason = "targetweight: a second bar for SPY before its session closed"
+				case "stale_mark":
+					p.mark(t, false)
+					dup := p.inputs[len(p.inputs)-1]
+					dup.ID = "mark:stale"
+					p.request(t, dup, true)
+					p.reason = fmt.Sprintf("targetweight: mark for SPY as of %s does not follow the last, %s", at, at)
+				}
+				next := at.Add(time.Hour)
+				p.send(t, "mark:fresh", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, next,
+					event.MarkRecordedPayload{InstrumentID: "SPY", Price: 101, Source: event.AdapterIBKR, AsOf: next}, false)
+				for _, socket := range []bool{false, true} {
+					transportName := "direct"
+					if socket {
+						transportName = "socket"
+					}
+					t.Run(transportName, func(t *testing.T) { p.continueLater(t, path == "resume_redeliver", socket) })
+				}
+			})
+		}
+	}
+}
+
+func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
+	target := p.requests[len(p.requests)-2]
+	var prefix, first, whole []byte
+	for _, resume := range []bool{false, true} {
+		o := p.isolated(t)
+		if resume {
+			o.resumePath = filepath.Join(filepath.Dir(o.logPath), "crash.log")
+			startCheck(t, os.WriteFile(o.resumePath, prefix, 0o600))
+		}
+		p.serveLater(t, o, socket, func(q *momentumLaterProbe, send func(replyRequest, string) []byte) {
+			if !resume {
+				for _, req := range p.requests[:len(p.requests)-1] {
+					reason := ""
+					if req.at == target.at {
+						reason = p.reason
+					}
+					first = send(req, reason)
+				}
+				prefix = q.check(t, p.inputs[:target.at])
+			} else if !bytes.Equal(q.check(t, p.inputs[:target.at]), prefix) {
+				t.Fatal("resume changed prefix")
+			}
+			if repeat && (!bytes.Equal(first, send(target, p.reason)) || !bytes.Equal(q.check(t, p.inputs[:target.at]), prefix)) {
+				t.Fatal("redelivery changed reply or log")
+			}
+			send(p.requests[len(p.requests)-1], "")
+			got := q.check(t, p.inputs)
+			if resume && !bytes.Equal(got, whole) {
+				t.Fatal("resume changed continuation")
+			}
+			whole = got
+			p.checkLaterStates(t, got)
+		})
+	}
+}
+
+func (p *momentumLaterPlan) checkLaterStates(t *testing.T, raw []byte) {
+	t.Helper()
+	entries := readStart(t, raw, false, false).Entries
+	var previous string
+	for i, in := range p.inputs {
+		if len(entries) == 0 || entries[0].Kind != journal.KindInput || !reflect.DeepEqual(entries[0].Envelope, in) {
+			t.Fatalf("wrong input at %d: want %s", i+1, in.ID)
+		}
+		entries = entries[1:]
+		if i == 0 {
+			continue
+		}
+		if len(entries) == 0 || entries[0].Kind != journal.KindDecision {
+			t.Fatal("missing state")
+		}
+		d := entries[0].Envelope
+		entries = entries[1:]
+		got, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+		startCheck(t, err)
+		if d.ID != fmt.Sprintf("account-state:%d", i+1) || d.Type != event.AccountStateEventType {
+			t.Fatal("missing final state")
+		}
+		if i == 1 {
+			if got.Start == nil || got.Start.ApprovalDisposition != "dry" || got.PreviousStateID != nil {
+				t.Fatal("expected dry opening")
+			}
+		} else {
+			want := p.initialState(in)
+			want.PreviousStateID = &previous
+			want.Book = []event.StateBook{}
+			want.Standing = []event.StateStanding{}
+			want.Releases = []event.StateRelease{}
+			want.CashAccount = []event.StateCashAccount{}
+			want.Strategy.Momentum = &event.StateMomentum{Outcomes: []event.StateRebalanceOutcome{}}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s: got %+v, want %+v", in.ID, got, want)
+			}
+		}
+		previous = d.ID
+	}
+	if len(entries) != 0 {
+		t.Fatal("unexpected trailing records")
+	}
+}
+
+func (p *momentumLaterPlan) serveLater(t *testing.T, o options, socket bool, drive func(*momentumLaterProbe, func(replyRequest, string) []byte)) {
+	t.Helper()
+	var q momentumLaterProbe
+	restore := p.installWriter(&q.sink, true, q.wrap)
+	defer restore()
+	if !socket {
+		p.directLater(t, o, &q, drive)
+		return
+	}
+	stop := startEngine(t, o)
+	defer func() {
+		if err := stop(); err != nil && !t.Failed() {
+			t.Error(err)
+		}
+	}()
+	conn, err := net.DialTimeout("unix", o.socketPath, testWaitBound(t))
+	startCheck(t, err)
+	defer func() { _ = conn.Close() }()
+	reader := bufio.NewReader(conn)
+	drive(&q, func(req replyRequest, reason string) []byte {
+		t.Helper()
+		startCheck(t, conn.SetDeadline(time.Now().Add(testWaitBound(t))))
+		_, err := conn.Write(req.raw)
+		startCheck(t, err)
+		frame, err := reader.ReadBytes('\n')
+		startCheck(t, err)
+		want := expectedFrame(t, p.inputs[req.at-1], req.sent.Sequence, nil, reason)
+		if !bytes.Equal(frame, want) {
+			t.Fatalf("%s: got %s want %s", req.sent.ID, frame, want)
+		}
+		return frame
+	})
+}
+
+// Exercise the guard without transport, including its recovered cursor (ADR 0027 §4).
+func (p *momentumLaterPlan) directLater(t *testing.T, o options, q *momentumLaterProbe, drive func(*momentumLaterProbe, func(replyRequest, string) []byte)) {
+	c, err := compose(o.configPath, o.build, mustAsOf(t, o.asOf))
+	startCheck(t, err)
+	approval, err := freshRunApproval(o, c)
+	startCheck(t, err)
+	var recovery journal.Recovery
+	if o.resumePath != "" {
+		recovery = recoverFile(t, o.resumePath)
+		approval, err = checkRecordedApproval(o, c, recovery)
+		startCheck(t, err)
+	}
+	startCheck(t, armApproval(c.handler, approval))
+	var dest memoryLog
+	q.sink.SyncWriter = &dest
+	log, err := journal.CreateLog(&q.sink, logHeader(c))
+	startCheck(t, err)
+	rec := testRecorder(t, true, c.handler, log)
+	engine, err := replay.New(rec)
+	startCheck(t, err)
+	if o.resumePath != "" {
+		startCheck(t, resumeRun(t.Context(), engine, rec, recovery))
+	} else {
+		for _, in := range p.inputs[:p.requests[0].sent.Sequence-1] {
+			_, err = engine.Apply(t.Context(), in)
+			startCheck(t, err)
+		}
+	}
+	guard := &wireGuard{identity: servingIdentity(c)}
+	defer guard.close()
+	decide := newDecider(guard, engine, rec, c.strategyVersion, c.configurationHash, nil)
+	drive(q, func(req replyRequest, reason string) []byte {
+		reply, cause := decide(t.Context(), req.sent)
+		if next, ok := engine.Next(); !ok || next != req.at+1 || rec.Failed() || guard.failure() != nil {
+			t.Fatalf("%s next=%d failed=%t: %v", req.sent.ID, next, rec.Failed(), cause)
+		}
+		if cause != nil {
+			if cause.Error() != reason || !reflect.DeepEqual(reply, event.Envelope{}) {
+				t.Fatalf("wrong refusal: %v", cause)
+			}
+			return []byte(cause.Error())
+		}
+		got := append(startJSON(t, transport.Response{Envelope: &reply}), '\n')
+		startCheck(t, frameMismatch(expectedFrame(t, p.inputs[req.at-1], req.sent.Sequence, nil, reason), got))
+		return got
+	})
+}

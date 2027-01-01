@@ -132,12 +132,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). A
   refused snapshot commits no book and leaves the previous books in force.
-  In direct tests, the Boost book writer stops a reconciliation that
-  would change the cumulative basis or pending cash until slice 1b-6b.
-  A matched comparison without cash can complete just the daily pair,
-  unless a newer refused snapshot is the latest with its pair missing. No
-  applied reconciliation commits an account state in this composition; a
-  refused one still stops the run with its input and refusal mark.
+  The test writer checks a reconciliation's original cash figure, the
+  pair's currency and the result against the gate. A cash comparison
+  stops before commit because the writer cannot yet update cumulative
+  or pending cash. In direct tests a matched holdings comparison without
+  cash can complete just the daily pair, unless a newer refused snapshot
+  has a missing pair. No applied reconciliation commits an account state
+  yet. A handler refusal still stops the run with its input and refusal mark.
   Quiet session closes, bars, marks and Flex transfers leave the
   replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
@@ -164,6 +165,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no account snapshot. A carried rebalance, a restored incident or a
   comparison that needs an earlier log stops the recorder before commit.
   The approval alone cannot identify the earlier group.
+  Only after a dry calendar opening, Momentum tests link later states
+  across bars, quiet session closes and price marks. A second bar for
+  the same instrument and session or a stale mark keeps its original
+  error and gets a state without a refusal mark. The next input links
+  to that state. Other later inputs stop the builder before commit.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -302,9 +308,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   with nothing of that group written, if the outer error cannot be
   inspected, applies an input while inspected, or reports a durability
   failure or divergence of its own, if an input is applied twice or from
-  inside its own Apply, or if a refusal has no text. A live refusal
-  with no text is refused the same way, with nothing released or
-  written, since it would read as a success.
+  inside its own Apply, or if a refusal has no text. If inspection
+  reads an empty live refusal, the recorder releases and writes
+  nothing, even if a decision fails to stamp. An empty refusal would
+  read as a success.
   An ordinary refusal still returns just the error. If operator and Flex
   inputs went first, the reply still tells the adapter where the engine
   recorded its input.
@@ -437,15 +444,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   If a line already settles an earlier run's pending status report or
   fill as its input, [startup stops for a person](docs/manual/redelivery.md#an-interrupted-report-settlement)
   before refreshing the book basis, resuming delivery or contacting IBKR.
+  `resolve --run-ended` refuses a repeat of that interrupted settlement
+  for any run, changing nothing. Keep the adapter stopped and
+  [reconcile by hand](docs/runbooks/reconciliation.md).
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
-  why the same checks can also stop `resolve --run-ended`. That command
+  the checks on past settlements. The command
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
-  pending input whose `type` is not a string or whose run record names
-  an empty run, a run record (`PENDING_FILE.run`) that is not a regular
-  file (a link, dangling or not, a FIFO or a folder), and a settlement too
-  deeply nested to write or read back; only a missing pending file
-  counts as an input already settled. The line it appends is the one it
+  pending input whose `type` is not a string, a run record
+  (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
+  not, a FIFO or a folder) or whose run ID is empty or has leading or
+  trailing whitespace, and a settlement too deeply nested to write or
+  read back. Only a missing pending file
+  counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
@@ -921,8 +932,9 @@ with the required `go` check. A ready docs-only pull request
 also runs all nine deploy shards and `deploy-amd64` to check the runbooks.
 Both drafts and docs-only runs skip the engine shards, their summaries,
 the coverage floor, `marketdata-amd64` and `go-arm64`. A ready pull request
-runs the full suite if the diff is uncertain or it changes any of the
-[manual chapters the engine tests read or runbooks they quote](docs/manual/ci.md).
+runs the full suite for an uncertain diff, any change under `docs/manual/`
+or `docs/runbooks/`, and any filename starting with `README` at any depth.
+See [CI checks before a merge](docs/manual/ci.md) for the other exclusions.
 CodeQL's `Analyze (go)` runs separately.
 CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutation-testing.md)).
 

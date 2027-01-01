@@ -1945,13 +1945,13 @@ class RelayTests(unittest.TestCase):
         other = PendingInput(self.pending.path)
         record = other.record_decision
 
-        def record_while_starting_an_adapter(decision):
+        def record_while_starting_an_adapter(decision, *, sent_to):
             try:
                 Relay(connect=Restarts(log, decisions), sender=Sending(self.sent.append), pending=PendingInput(other.path),
                       broker_orders=holding(), to_request=to_request, limit_check=relay_module.UNCHECKED)
             except PendingInUse as err:
                 blocked.append(err)
-            record(decision)
+            record(decision, sent_to=sent_to)
 
         other.record_decision = record_while_starting_an_adapter
         resolve(other, "tw-1", "sent", "IBKR shows it filled", today=date(2026, 10, 16))
@@ -3362,7 +3362,7 @@ class RetireTests(unittest.TestCase):
         first = self.relay(Restarts({}, {"session:0": [released("tw-1")]}))
         real = self.pending.record_decision
 
-        def die(decision):
+        def die(decision, *, sent_to):
             raise OSError("stopped before the retirement was recorded")
 
         self.pending.record_decision = die
