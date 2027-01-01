@@ -958,3 +958,31 @@ func injectMomentumHistory(t *testing.T, r *momentumLaterRun, kind string) {
 		t.Fatal(err)
 	}
 }
+
+// Each builder keeps its own stated switches, transfers and predecessor,
+// so interleaved dry runs write exactly what each writes alone (ADR 0030 §§1–2).
+func TestMomentumStatePerRunLater(t *testing.T) {
+	plans := [][]string{{"switch_off", "cash_movement", "mark", "bar"}, {"cash_movement", "bar", "switch_off", "session"}}
+	var solo [][]byte
+	for _, kinds := range plans {
+		r := startMomentumLater(t, nil, false)
+		for i, kind := range kinds {
+			r.applyLater(t, kind, uint64(i+3))
+		}
+		solo = append(solo, r.log.Bytes())
+	}
+	if bytes.Equal(solo[0], solo[1]) {
+		t.Fatal("need different runs")
+	}
+	runs := []*momentumLaterRun{startMomentumLater(t, nil, false), startMomentumLater(t, nil, false)}
+	for j := range plans[0] {
+		for i, kinds := range plans {
+			runs[i].applyLater(t, kinds[j], uint64(j+3))
+		}
+	}
+	for i, r := range runs {
+		if !bytes.Equal(r.log.Bytes(), solo[i]) {
+			t.Fatalf("run %d: interleaving changed its log", i)
+		}
+	}
+}
