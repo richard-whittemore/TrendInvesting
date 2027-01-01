@@ -43,7 +43,9 @@ def assert_handover_message(test, message, order_id):
         test.assertIn("If the relay did not record the failed hand-over, --not-handed-over is refused. "
                       "Leave the adapter stopped and ask.", message)
     with test.subTest(check="engine settlement"):
-        test.assertIn("After --not-handed-over or --sent, follow the manual to settle the engine side", message)
+        test.assertIn("After --not-handed-over, or after --sent for an order IBKR shows cancelled, expired or with "
+                      "no trace, follow the manual to settle the engine side", message)
+        test.assertNotIn("After --not-handed-over or --sent,", message)
 
 
 def _assert_resolves(test, argv, order_id, decision, journal=None):

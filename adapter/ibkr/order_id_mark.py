@@ -70,8 +70,8 @@ class OrderIDNotSaved(HandoverUnconfirmed):
             "and either it is a later day or the order is no longer wanted, run sudo -u ti-trader python3 "
             "adapter/ibkr/relay.py resolve PENDING_FILE {0} --not-handed-over --reason \"Order ID save failed and "
             "IBKR shows no order\". If the relay did not record the failed hand-over, --not-handed-over is refused. "
-            "Leave the adapter stopped and ask. After --not-handed-over or --sent, follow the manual to settle the "
-            "engine side (docs/manual/ibkr-adapter.md, \"The engine side of an order IBKR will never report on\")."
+            "Leave the adapter stopped and ask. After --not-handed-over, or after --sent for an order IBKR shows "
+            "cancelled, expired or with no trace, follow the manual to settle the engine side (docs/manual/ibkr-adapter.md, \"The engine side of an order IBKR will never report on\")."
         ).format(client_order_id, order_id, path, why))
         self.client_order_id = client_order_id
 

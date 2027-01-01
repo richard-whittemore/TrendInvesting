@@ -99,8 +99,8 @@ class HandoverNotConfirmed(HandoverUnconfirmed):
                     "or the order is no longer wanted, run sudo -u ti-trader python3 adapter/ibkr/relay.py resolve "
                     "PENDING_FILE {0} --not-handed-over --reason \"Socket closed before placeOrder and IBKR shows no "
                     "order\". If the relay did not record the failed hand-over, --not-handed-over is refused. "
-                    "Leave the adapter stopped and ask. After --not-handed-over or --sent, follow the manual to settle "
-                    "the engine side (docs/manual/ibkr-adapter.md, \"The engine side of an order IBKR will never "
+                    "Leave the adapter stopped and ask. After --not-handed-over, or after --sent for an order IBKR shows "
+                    "cancelled, expired or with no trace, follow the manual to settle the engine side (docs/manual/ibkr-adapter.md, \"The engine side of an order IBKR will never "
                     "report on\").")
         else:
             text = ("order {0}: IB Gateway's socket was closed {1} placeOrder, so whether IBKR has the order is "
