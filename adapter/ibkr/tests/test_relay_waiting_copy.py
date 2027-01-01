@@ -63,6 +63,7 @@ def malformed_copies():
 @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")
 class WaitingCopyTests(unittest.TestCase):
     files = test_relay.OwnerCommandTests.files
+    settlement = test_relay.RunLogsTests.settlement
 
     @contextlib.contextmanager
     def waiting(self, envelope, initial, retry):
@@ -226,7 +227,7 @@ class WaitingCopyTests(unittest.TestCase):
     def test_run_ended_requires_send_fields_in_both_stream_envelopes(self):
         entry = stream()
         missing = object()
-        for field, values in (("sequence", (missing, None, True, 1.0, "1")),
+        for field, values in (("sequence", (missing, None, True, 1.0, "1", 0, -1, 2 ** 64)),
                               ("recorded_at", (missing, None, "", 1, "2026-02-30T20:00:00Z"))):
             for value in values:
                 for side in ("queued", "pending"):
@@ -245,11 +246,35 @@ class WaitingCopyTests(unittest.TestCase):
                         else:
                             self.check_mismatch(waiting, entry if side == "queued" else None, copy)
 
-    def test_run_ended_refuses_matching_stream_envelopes_without_a_supported_kind(self):
-        for version in (True, 1.0, 99):
-            with self.subTest(version=version):
-                copy = stream(kind=(kinds.SESSION_CLOSED[0], version))
-                self.check_mismatch(sent(copy), None, copy)
+    def test_run_ended_accepts_the_largest_stream_sequence_on_either_side(self):
+        entry = stream()
+        for side in ("queued", "pending"):
+            waiting = sent(entry)
+            copy = dict(entry, envelope=dict(entry["envelope"]))
+            envelope = waiting if side == "pending" else copy["envelope"]
+            envelope["sequence"] = 2 ** 64 - 1
+            with self.subTest(side=side):
+                self.check_success(waiting, copy, True)
+
+    def test_run_ended_requires_a_supported_market_data_kind_even_without_a_queued_copy(self):
+        for kind in (kinds.RECONCILIATION, (kinds.SESSION_CLOSED[0], True),
+                     (kinds.SESSION_CLOSED[0], 1.0), (kinds.SESSION_CLOSED[0], 99)):
+            entry = stream(kind=kind)
+            waiting = sent(entry)
+            for retry in (False, True):
+                for copy in (None, entry):
+                    with self.subTest(kind=kind, retry=retry, queued=copy is not None), \
+                            self.waiting(waiting, copy, False):
+                        if retry:
+                            # An earlier build could record this input before the pending file was cleared.
+                            self.pending.record_run_ended(self.settlement(input=waiting, run="earlier"))
+                        message = self.check_refused()
+                        self.assertIn(self.ident, message)
+                        self.assertIn(self.pending.path, message)
+                        if copy is None:
+                            self.assertIn("unsupported market-data kind", message)
+                        else:
+                            self.assertIn("does not match the input awaiting its reply", message)
 
     def test_run_ended_requires_a_stream_timestamp_even_if_the_session_date_is_readable(self):
         entry = stream()
@@ -260,8 +285,11 @@ class WaitingCopyTests(unittest.TestCase):
         for kind, payload in ((kinds.TARGET_WEIGHT_FILL, test_relay.fill_payload("e.1.01", "synthetic")),
                               (kinds.ORDER_LIFECYCLE_LIMIT, {"client_order_id": "tw-1", "status": "canceled"})):
             copy = stream(kind=kind, payload=payload)
-            with self.subTest(kind=kind), self.waiting(sent(copy), copy, False):
-                self.assertIn("does not match the input awaiting its reply", self.refusal(copy))
+            for initial in (None, copy):
+                with self.subTest(kind=kind, queued=initial is not None), self.waiting(sent(copy), initial, False):
+                    message = self.check_refused()
+                    self.assertIn("unsupported market-data kind" if initial is None else
+                                  "does not match the input awaiting its reply", message)
 
     def test_run_ended_requires_stream_fields_even_when_both_copies_agree(self):
         for field in ("correlation_id", "configuration_hash", "strategy_version", "payload_hash", "envelope_version"):
@@ -275,13 +303,26 @@ class WaitingCopyTests(unittest.TestCase):
                 copy["envelope"][field] = ""
                 self.check_mismatch(sent(copy), None, copy)
 
-    def test_run_ended_refuses_a_rounded_amount_on_either_side(self):
+    def test_run_ended_refuses_matching_stream_envelopes_with_invalid_metadata(self):
+        for field, values in (("envelope_version", (True, 1.0, 99)),
+                              ("event_time", (None, "2026-02-30T20:00:00Z", "2026-10-16T20:00:00")),
+                              ("payload_hash", (None, "a" * 63, "G" * 64))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    copy = stream()
+                    copy["envelope"][field] = value
+                    if field == "event_time":
+                        copy[field] = value
+                    self.check_mismatch(sent(copy), None, copy)
+
+    def test_run_ended_refuses_a_rounded_amount_even_without_a_queued_copy(self):
         for entry in (dict(ordinary(), payload={"amount": 0.005}), stream(payload={"amount": 0.005})):
             for retry in (False, True):
-                for side in ("pending", "outbox"):
+                for side in ("pending", "outbox", "pending alone"):
+                    initial = None if side == "pending alone" else entry
                     with self.subTest(shape=sorted(entry), retry=retry, side=side), \
-                            self.waiting(sent(entry), entry, retry):
-                        path = Path(self.pending.path if side == "pending" else self.outbox.path)
+                            self.waiting(sent(entry), initial, retry):
+                        path = Path(self.outbox.path if side == "outbox" else self.pending.path)
                         raw = path.read_bytes()
                         self.assertIn(b"0.005", raw)
                         path.write_bytes(raw.replace(b"0.005", b"0.0049999999999999999999"))

@@ -3257,9 +3257,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     type for type as JSON (AGENTS.md rule 5). Before any settlement write,
     even on the first attempt, the waiting input's own copy, if still
     queued, must match its source and contents (_matches_waiting_copy).
-    Its numbers must be finite, neither copy may round a decimal on
-    reading, and the waiting copy can never be set aside as a
-    malformed retirement (docs/manual/redelivery.md, "Who runs the commands").
+    Its numbers must be finite and it can never be set aside as a
+    malformed retirement. Neither copy may round a decimal on reading.
+    Even without a queued copy, a pending marketdata input must name a
+    supported kind (ADR 0015, docs/manual/redelivery.md, "Who runs the commands").
     If the pending file has changed at the check before recording, the command also refuses
     without changing anything. A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
@@ -3471,6 +3472,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 f"against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
         if malformed and not set_aside_malformed:
             raise _not_a_queued_retirement(outbox.path, malformed[0])
+        check_decimals(waiting_text, pending.path)
         by_id = {e["id"]: (e, text) for e, text in texts}
         if input_id in by_id:
             copy, copy_text = by_id[input_id]
@@ -3479,13 +3481,17 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                     f"outbox entry {shown(input_id)} in {outbox.path} holds a non-finite number or an integer "
                     "outside a float's range. This command changed nothing. Keep the adapter stopped and check "
                     f"the copy against {pending.path} and the engine's logs (docs/manual/redelivery.md).")
-            check_decimals(waiting_text, pending.path)
             check_decimals(copy_text, outbox.path)
             if not _owner_read(lambda: _matches_waiting_copy(copy, waiting), outbox.path):
                 raise ResolveRefused(
                     f"outbox entry {shown(input_id)} in {outbox.path} does not match the input awaiting its reply "
                     f"in {pending.path}. This command changed nothing. Keep the adapter stopped and the files "
                     "intact. Check both against the engine's logs (docs/manual/redelivery.md).")
+        elif waiting.get("source") == kinds.SOURCE and not _is_market_data_kind(waiting):
+            raise ResolveRefused(
+                f"input {shown(input_id)} in {pending.path} names an unsupported market-data kind. "
+                "This command changed nothing. Keep the adapter stopped and check the pending input "
+                "against the engine's logs (docs/manual/redelivery.md).")
         retiring = {e["id"] for e in retirements}
         aside = {e["id"] for e in malformed}
         own = released_client_order_ids(engine_log_path) - at_broker
@@ -4712,31 +4718,43 @@ def _matches_entry_fields(entry, envelope):
     return True
 
 
+def _is_market_data_kind(envelope):
+    """Whether the envelope names the data job and a type and version it writes (ADR 0015)."""
+    version = envelope.get("schema_version")
+    return (envelope.get("source") == kinds.SOURCE and type(version) is int and _is_text(envelope.get("type"))
+            and (envelope["type"], version) in kinds.KINDS)
+
+
 def _same_market_data_kind(queued, other):
     """Both copies must name the same kind the data job writes (ADR 0015, docs/manual/redelivery.md)."""
-    for envelope in (queued, other):
-        version = envelope.get("schema_version")
-        if (envelope.get("source") != kinds.SOURCE or type(version) is not int or not _is_text(envelope.get("type"))
-                or (envelope["type"], version) not in kinds.KINDS):
-            return False
-    return _same_json([queued["type"], queued["schema_version"]], [other["type"], other["schema_version"]])
+    return (_is_market_data_kind(queued) and _is_market_data_kind(other)
+            and _same_json([queued["type"], queued["schema_version"]], [other["type"], other["schema_version"]]))
 
 
 def _matches_stream_copy(queued, other, *, warm_up):
-    """Compare stream envelopes after checking their kind and send fields (docs/manual/redelivery.md).
+    """Compare stream envelopes of the same supported kind (ADR 0015, docs/manual/redelivery.md).
 
-    Only the drain can match a settled input across runs. The waiting
-    input and its copy must still have the stream's fields and times,
-    and agree on the run as well as the payload.
+    Only the drain uses warm_up=True to match a settled input across runs
+    (ADR 0027). The waiting input and its copy must have valid stream
+    metadata and agree on every field except sequence and recorded_at.
     """
     if not _same_market_data_kind(queued, other):
         return False
     text = ("correlation_id", "recorded_at", "configuration_hash", "strategy_version")
     for envelope in (queued, other):
-        if type(envelope.get("sequence")) is not int or not all(_is_text(envelope.get(k)) for k in text):
+        sequence = envelope.get("sequence")
+        if not all(_is_text(envelope.get(k)) for k in text):
             return False
-        if not warm_up and (tuple(sorted(envelope)) != engine_log.STREAM_FIELDS
-                            or not _is_time(envelope["recorded_at"], TIME)):
+        if warm_up:
+            if type(sequence) is not int:
+                return False
+            continue
+        # Both the file and the send must have a positive uint64 (internal/event.Envelope).
+        if (not _is_count(sequence) or sequence >= 2 ** 64
+                or tuple(sorted(envelope)) != engine_log.STREAM_FIELDS
+                or envelope["envelope_version"] != ENVELOPE_VERSION or not _is_count(envelope["envelope_version"])
+                or not all(_is_time(envelope[k], TIME) for k in ("event_time", "recorded_at"))
+                or not isinstance(envelope["payload_hash"], str) or not PAYLOAD_HASH.fullmatch(envelope["payload_hash"])):
             return False
     exempt = (*text, "sequence") if warm_up else ("sequence", "recorded_at")
     return _same_json({k: v for k, v in queued.items() if k not in exempt},
