@@ -1803,11 +1803,11 @@ acknowledge it in the app.
 **This reporter update is built but not yet installed on the server.**
 Until it is installed, ntfy and Pushover may still show account numbers.
 
-The updated reporter checks each copy it sends to Pushover, your own ntfy
-server or the public relay. In the title, body, public body and account
-field it replaces each word shaped like an IBKR account number with
-`[redacted]`, using the shared rule in `internal/accountid`. A word here is
-a run of letters A–Z, a–z and digits.
+The updated reporter uses `internal/phonemask` to check each copy it sends
+to Pushover, your own ntfy server or the public relay. In the title, body,
+public body and account field it replaces each word shaped like an IBKR
+account number with `[redacted]`, using the shared rule in `internal/accountid`.
+A word here is a run of letters A–Z, a–z and digits.
 In a quoted broker message or order ID, the reporter treats a Go escape
 such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
