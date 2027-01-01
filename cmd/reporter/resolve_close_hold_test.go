@@ -234,7 +234,7 @@ func TestOneFailedSaveBeforeTheClosesHoldsEveryCloseOfTheFiring(t *testing.T) {
 			b := newResolveBench(t, "ntfy")
 			b.startReader(t)
 			writeJournal(t, b.spy.dir)
-			record := filepath.Join(b.spy.dir, "pending.json.incomplete-read")
+			record := adapterRecord(t, b.spy.dir, "boost")
 			writeFileT(t, record, "[]")
 			b.args = withPassingClock(t, append(b.args, "-incomplete-read", record, "-summary"))
 			b.settings["TI_HEARTBEAT_URL"] = "https://ping.test" + heartbeatPath
@@ -554,7 +554,7 @@ func TestALeftOutGitHubKeepsItsDeferredClose(t *testing.T) {
 // "How an issue closes").
 func TestAPendingForgottenCloseWaitsWhileTheAccountSavesFail(t *testing.T) {
 	b := newResolveBench(t, "ntfy")
-	record := filepath.Join(b.spy.dir, "pending.json.incomplete-read")
+	record := adapterRecord(t, b.spy.dir, "boost")
 	writeFileT(t, record, "[]")
 	b.args = append(b.args, "-incomplete-read", record)
 	b.fire(t, 0, false)
