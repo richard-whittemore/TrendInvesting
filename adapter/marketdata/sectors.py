@@ -219,8 +219,8 @@ def labels(iwv, nasdaq):
     Raises Unusable when a source that parsed unambiguous rows maps none of
     them: each normally maps thousands, so none is a renamed vocabulary or a
     broken file, which the other source would otherwise cover unseen (ADR 0026
-    point 5). A source whose every row was ambiguous has no vocabulary to
-    judge and is skipped."""
+    point 8, amendment of 2026-10-18). A source whose every row was
+    ambiguous has no vocabulary to judge and is skipped."""
     out = {}
     nasdaq_rows = parse_nasdaq({"data": {"rows": nasdaq["rows"]}})
     iwv_rows = parse_iwv(iwv["body"])[1]
@@ -234,7 +234,7 @@ def labels(iwv, nasdaq):
             out[ticker] = (GICS_SECTORS[sector], IWV_SOURCE)
     if not out:
         # Every row of both sources was ambiguous: no label to write, refused
-        # rather than written as a snapshot with none (ADR 0026 point 5).
+        # rather than written as a snapshot with none (ADR 0026 point 8, amendment of 2026-10-18).
         raise Unusable("neither source labels any stock unambiguously")
     return out
 
@@ -512,7 +512,7 @@ def record_sectors(directory, session, get=http_get, now=_now, settle=SETTLE):
     except _Unmapped as failure:
         _record_refusal(directory, failure, now)
     # Write-once recordings that label nothing could never clear a refusal or be replaced. Install none
-    # (ADR 0026 point 5 and note of 2026-12-31).
+    # (ADR 0026 point 8 and its note of 2026-12-31).
     for rec in fetched:
         if rec["kind"] == "sectors-iwv":
             labelled |= bool(parse_iwv(rec["body"])[1])
@@ -527,8 +527,8 @@ def read_iwv(path, f=None):
     """Reject repeated fields before checking the IWV digest (docs/manual/market-data.md, "Encoding").
     Use the encoder's open file when it has checked the listing."""
     with (open(path, "rb") if f is None else contextlib.nullcontext(f)) as source:
-        # Bounded by the limit every recording passed when written, read from the checked descriptor
-        # (manual, Market data, "Memory the data job needs").
+        # Bound the read by the recording size limit. Check size and modification time on the same
+        # open descriptor before and after the read (manual, Market data, "Memory the data job needs").
         before = os.fstat(source.fileno())
         limit = massive.MAX_PAGED_BYTES
         if before.st_size > limit:
