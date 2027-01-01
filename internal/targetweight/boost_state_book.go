@@ -135,6 +135,9 @@ func (b *boostBook) observe(r StateResult) error {
 		if err := json.Unmarshal(in.Payload, &p); err != nil {
 			return fmt.Errorf("reconciliation %s: %w", in.ID, err)
 		}
+		if p.AccountID != b.h.cfg.AccountID {
+			return fmt.Errorf("reconciliation %s: input account_id %s is not the account %s the approval names", in.ID, p.AccountID, b.h.cfg.AccountID)
+		}
 		cash, err := b.cash(in, p)
 		if err != nil {
 			return fmt.Errorf("reconciliation %s total cash: %w", in.ID, err)
@@ -294,8 +297,11 @@ const (
 
 // boostExactCash refuses a total cash token the writer could not publish as
 // stated: one whose float64 is not the token's value (an underflow to zero
-// or a rounded decimal) or a subnormal. IBKR's unset marker reads back
-// exactly and is left to the gate's own fault. Explicit zero and
+// or a rounded decimal) or a subnormal. It also refuses a token whose
+// exponent minus its fraction digit count falls outside [boostMinEtiny,
+// boostMaxEmax], even for zero, because adapter/marketdata/engine_log.py
+// exact_loads cannot construct it as a Decimal. IBKR's unset marker reads
+// back exactly and is left to the gate's own fault. Otherwise explicit zero and
 // fractional cents stay (ADR 0019; docs/manual/ibkr-adapter.md, "The book
 // basis", adapter/ibkr/values.py, is_unset_figure).
 func boostExactCash(token json.RawMessage) error {
@@ -422,14 +428,12 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 		if b.basis == nil && g.AnchorID != "" || b.basis != nil && g.AnchorID != b.basis.in.ID {
 			return fmt.Errorf("refused snapshot %s moved the Boost gate's book", in.ID)
 		}
-		// Restart pairs the refused snapshot, whose pair is missing. A
-		// stated daily basis read from an accepted snapshot's pair would
-		// hide that, and "a missing pair must remain visible" (ADR 0030 §2),
-		// so stop rather than restate nothing. The owner's starting book is
-		// no such pair: a refused first snapshot commits and leaves it in
-		// force, and restart reads the missing pair from the refused input.
-		if b.basis != nil && b.reading != nil && b.reading.read {
-			return fmt.Errorf("refused snapshot %s is the latest, with a missing pair, but the stated daily basis reads cash", in.ID)
+		// To keep a missing pair visible (ADR 0030 §2), the writer stops
+		// conservatively whenever a refused snapshot would leave an older
+		// daily pair in force, even if its cash was unavailable. The
+		// owner's starting book is not a snapshot pair.
+		if b.basis != nil && b.reading != nil {
+			return fmt.Errorf("refused snapshot %s is the latest, with a missing pair, but the stated daily pair is complete", in.ID)
 		}
 		return nil
 	}
@@ -469,6 +473,9 @@ func (b *boostBook) boostOwnResult(r StateResult) (event.ReconciliationResultPay
 		}
 	}
 	for _, d := range r.Decisions {
+		if err := event.RefuseAmbiguousPayload(d.Type, d.Payload); err != nil {
+			return result, fmt.Errorf("reconciliation %s has an unreadable own result: %w", id, err)
+		}
 		p, err := decodeVersions[event.ReconciliationResultPayload](d, event.ReconciliationResultVersions())
 		if err != nil {
 			return result, fmt.Errorf("reconciliation %s has an unreadable own result", id)
@@ -549,13 +556,11 @@ func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayl
 	if !b.pairsBasis(id) {
 		return nil
 	}
-	// Restart pairs the latest snapshot. When that is a refused one,
-	// restart reports its cash missing whether or not its mate was seen:
-	// a mate's ID and type are no proof the refused snapshot has readable
-	// cash. Completing an older accepted snapshot's pair would hide that,
-	// and "a missing pair must remain visible" (ADR 0030 §2), so stop. The
-	// refused-snapshot branch of write stops on the same state when this
-	// mate arrives first, so the outcome does not depend on arrival order.
+	// Mirror write's conservative stop when the refusal arrives first
+	// (ADR 0030 §2). Even a readable mate for the refused snapshot cannot
+	// make it an accepted basis. Restart checks the latest snapshot's
+	// paired ID, input type and cash readability regardless of acceptance
+	// (internal/restart/endstate.go, latestSnapshotMissingCash).
 	if latest := b.latestSnapshotID; latest != b.basis.in.ID {
 		return fmt.Errorf("reconciliation %s pairs snapshot %s, but the latest snapshot %s is refused with a missing pair", id, b.basis.in.ID, latest)
 	}

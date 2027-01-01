@@ -495,11 +495,39 @@ func testBookBoundary(t *testing.T) {
 		res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 5, 8530.5), event.ReconciliationMatched)
 		writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
 	})
-	// The refused snapshot's mate having been seen is no proof its cash is
-	// readable, and restart still reports its pair missing, so the late
-	// mate of the older accepted snapshot stops whether the refused
-	// snapshot's mate arrived before or after it (ADR 0030 §2, "a missing
-	// pair must remain visible").
+	for _, order := range []string{"pair_first", "refusal_first"} {
+		t.Run("unavailable_pair/"+order, func(t *testing.T) {
+			_, r := startBook(t, true)
+			cashless(t, r, "s1:account.snapshot", 3, bookAt)
+			in := cashInput(t, r.Handler, "null", `"USD"`, "[]")
+			refuse := func(seq uint64, want string) {
+				t.Helper()
+				x, _ := refusedSnapshot(t, r.Handler, "account", seq)
+				_, err := r.Handler.Apply(t.Context(), x)
+				if err == nil {
+					t.Fatal("handler accepted a foreign snapshot")
+				}
+				writeBookResult(t, r, StateResult{Input: x, Err: err}, want)
+			}
+			if order == "refusal_first" {
+				refuse(4, "")
+				in.Sequence = 5
+			}
+			res, _ := bookResult(t, r, in, event.ReconciliationMatched)
+			if order == "refusal_first" {
+				writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot x:account.snapshot is refused with a missing pair")
+				return
+			}
+			got := writeBookResult(t, r, res, "")
+			if len(got) != 1 || got[0].ReconciliationInputID == nil || *got[0].ReconciliationInputID != id || got[0].TotalCashRead || got[0].TotalCash != nil {
+				t.Fatalf("want a completed pair with unavailable cash, got %+v", got)
+			}
+			refuse(5, "refused snapshot x:account.snapshot is the latest, with a missing pair, but the stated daily pair is complete")
+		})
+	}
+	// Even a readable mate for the refused snapshot cannot make it an
+	// accepted basis. The writer still stops on the older snapshot's
+	// late mate in either order (ADR 0030 §2).
 	for name, mateFirst := range map[string]bool{"refused_mate_before": true, "refused_mate_after": false} {
 		t.Run("late_mate_after_"+name, func(t *testing.T) {
 			_, r := startBook(t, true)
@@ -1532,6 +1560,34 @@ func TestBoostBookBoundary(t *testing.T) {
 	t.Run("evidence/missing", testMissingEvidence)
 	const prefix = "reconciliation " + bookMate
 	const snapshot = "s1:account.snapshot"
+	t.Run("evidence/other_input_account_cashless", func(t *testing.T) {
+		_, r := startBook(t, true)
+		cashless(t, r, snapshot, 3, bookAt)
+		res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, bookMate, 4, 8530), event.ReconciliationMatched)
+		res.Input = editRaw(t, res.Input, func(m map[string]json.RawMessage) {
+			m["account_id"] = json.RawMessage(`"other"`)
+		})
+		writeBookResult(t, r, res, prefix+": input account_id other is not the account "+r.cfg.AccountID+" the approval names")
+		if _, ok := r.book.readings[bookMate]; ok || r.book.reading != nil {
+			t.Fatal("remembered another account's cash")
+		}
+	})
+	// A contradiction before the gate's cash_compared=false would be
+	// lost on decode, even with a different key case (ADR 0030 §4).
+	for name, member := range map[string]string{
+		"repeated_cashless":    `"cash_compared":true`,
+		"case_folded_cashless": `"CASH_COMPARED":true`,
+	} {
+		t.Run("decisions/"+name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			cashless(t, r, snapshot, 3, bookAt)
+			res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, bookMate, 4, 8530), event.ReconciliationMatched)
+			const original = `"cash_compared":false`
+			res.Decisions[0] = rawSnapshot(t, res.Decisions[0], original, member+","+original)
+			writeBookResult(t, r, res, prefix+" has an unreadable own result: "+event.ReconciliationResultEventType+
+				` payload: key "cash_compared" is stated more than once, at cash_compared`)
+		})
+	}
 	for _, name := range []string{
 		"decisions/refused_input", "decisions/engine_state", "decisions/other_type", "decisions/wrong_version",
 		"decisions/supplied_causation_other", "decisions/unstamped_causation_control", "decisions/supplied_causation_control",

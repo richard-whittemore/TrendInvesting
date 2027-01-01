@@ -1233,14 +1233,11 @@ A snapshot Boost refuses, for another account, an unread version, an
 invalid or undecodable payload, a cutoff no later than the last, or a
 change between cash and no cash, commits a state with an empty `book`,
 in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose daily cash is unread. The builder never decodes
-it. After the starting book the owner's books stay in force, and restart
-still finds the refused snapshot's pair missing from that input itself.
-Only a stated `daily` entry that reads an accepted snapshot's paired
-cash would hide that missing pair, so a refused snapshot then stops the
-recorder before commit instead. It
-remembers only that this is now the latest snapshot, as restart does
-when it looks for the paired cash reading (see
+accepted snapshot whose paired reconciliation has yet to arrive.
+The builder never decodes the refused snapshot. It remembers it as the
+latest snapshot. Restart looks up that snapshot's paired ID, checks the
+input type and tests whether the reconciliation's cash is readable,
+regardless of whether Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
 stated as above. An input of another type under the latest snapshot's
@@ -1286,9 +1283,11 @@ A match or explanation with cash stops before the cumulative update.
 A pending cash read stops before the pending update. Neither update is
 built yet. In direct tests a match without a cash comparison can complete
 only the `daily` pair. An explanation without cash may need a fill window
-the writer cannot state yet, so it stops. Completing an older pair also
-stops if the latest snapshot was refused, even if its mate arrived.
-Restart must still see the missing pair (ADR 0030 §2).
+the writer cannot state yet, so it stops. To keep a missing pair visible
+(ADR 0030 §2), the writer conservatively stops in either order. It stops
+if a refused snapshot follows a completed daily pair or if an older pair
+completes after the refusal. This holds even when the older pair's cash
+is unavailable or the refused snapshot has a readable mate.
 
 No applied reconciliation commits an account state in this test setup.
 After a build error the recorder fails, keeps the stamped prefix in
