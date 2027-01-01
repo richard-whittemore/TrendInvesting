@@ -3068,19 +3068,20 @@ def _refuse_unshowable(texts, set_aside_path):
 
     resolve --run-ended prints each set-aside notice (_set_aside_notice)
     only after it returns, when the strike and the clear have run, so each
-    is formatted before the first write: one whose value is too deeply
-    nested to format refuses the command, changing nothing, and is named by
-    its place, never printed (docs/manual/redelivery.md, "Who runs the
-    commands"; fail closed, AGENTS.md rule 5).
+    is formatted and checked for UTF-8 before the first write. A quoted ID
+    can decode to a lone surrogate that formats but cannot be printed.
+    Name only the location on refusal (docs/manual/redelivery.md, "Who
+    runs the commands"; fail closed, AGENTS.md rule 5).
     """
     for where, text in texts:
         try:
-            _set_aside_notice(text, set_aside_path)
-        except RecursionError:
+            _set_aside_notice(text, set_aside_path).encode("utf-8")
+        except (RecursionError, UnicodeEncodeError) as err:
+            reason = ("it is too deeply nested to print" if isinstance(err, RecursionError)
+                      else "the notice cannot be encoded as UTF-8")
             raise ResolveRefused(
-                "{} holds a set-aside text that cannot be shown: it is too deeply nested to print; this command "
-                "changed nothing: check it against the engine's logs and the adapter's folder before "
-                "starting".format(where)) from None
+                "{} holds a set-aside text that cannot be shown: {}; this command changed nothing: check it "
+                "against the engine's logs and the adapter's folder before starting".format(where, reason)) from None
 
 
 def _effective_user():

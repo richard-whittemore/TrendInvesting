@@ -488,27 +488,37 @@ naming the file it would have written, and changes nothing. A settlement
 line the adapter cannot read for its depth stops it with the line named,
 never a traceback.
 
-The command also judges depth by a fixed cap, not by how deep Python
-happens to manage: 64 levels of objects and arrays for the pending
-input, each queued outbox entry and each set-aside text a settlement
-quotes, the top level counted as 1, and 66 for a saved `.run-ended` line
-(it holds the input one level down and each struck entry two). Past the
-cap it refuses before anything is set aside, recorded, struck or
-removed, naming the place and never printing the value: **“the pending
+The command counts the outermost object or array as level 1. It allows
+64 levels for the pending input, each entry from the initial outbox read
+and each set-aside text a settlement quotes. A saved `.run-ended` line
+can have 66 levels because it holds the input one level down and each
+struck entry two. If a value exceeds its limit, the command refuses
+before setting aside, recording, striking or removing anything. It names
+the location and omits the value. The messages are **“the pending
 file … nests values more than 64 levels deep”**, **“… outbox element N
 nests values more than 64 levels deep”**, **“… .run-ended line N nests
 values more than 66 levels deep”** or **“… .run-ended line N names a
-set-aside text nested more than 64 levels deep”**. The two `.run-ended`
-reasons come from the same reader the adapter's start uses, so a start
-stops on such a line too. An outbox the reader's own check cannot finish
-refuses as **“… .outbox cannot be read as JSON: …”**. Every set-aside
-notice the command will print is formatted before its first write, so a
-text too deeply nested to print refuses with **“… holds a set-aside text
-that cannot be shown”**, naming the `.run-ended` line or the outbox
-element, instead of failing after the settlement is recorded. Each of
-these prints one `refused:` line, says **“this command changed
-nothing”** (the reader's own `.run-ended` reasons do so when the command
-reads them for the waiting input) and exits 1.
+set-aside text nested more than 64 levels deep”**.
+
+The depth check excludes the existing `.outbox.set-aside` file and the
+locked reread of the outbox when striking entries. Another writer can
+add an entry after the initial read. By the time the command sees that
+entry, it may already have set entries aside and recorded the settlement.
+
+An earlier build could write a `.run-ended` line or quote a set-aside
+text beyond these limits. The adapter reads the same lines at startup,
+so either condition also stops startup after an upgrade. **Stop and ask
+the owner** about the named file and line. Keep the adapter stopped and
+all evidence intact. Do not edit or delete the line to get past the stop.
+
+If the initial outbox read cannot finish because of nesting, the command
+refuses with **“… .outbox cannot be read as JSON: …”**. Before writing,
+it formats every set-aside notice and checks that it encodes as UTF-8,
+including on retries and reprints. If either check fails, **“… holds a
+set-aside text that cannot be shown”** names the `.run-ended` line or
+outbox element. For each of these refusals the command prints one
+`refused:` line and exits 1. It says **“this command changed nothing”**
+except when the `.run-ended` reader refuses a line with no input waiting.
 
 The adapter checks all of `PENDING_FILE.run-ended` before resuming delivery.
 `resolve --run-ended` checks it too, even on a rerun after the pending

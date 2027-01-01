@@ -21,7 +21,7 @@ if tests_dir not in sys.path:
 import relay
 import test_loop
 import test_relay
-from test_relay_nan_refusal import assert_refused_with_no_write, snapshot
+from test_relay_nan_refusal import assert_refused_with_no_write, snapshot, writers_watched
 
 
 BAD_LOG_NAMES = ("", "a/b", "/abs.log", ".", "..", "a\x00.log")
@@ -1348,6 +1348,36 @@ class RunEndedPendingReadTests(unittest.TestCase):
                 self.assertTrue(reached, "the injected fault was reached")
                 self.assertIn("this command changed nothing", line)
 
+    def test_run_ended_refuses_a_saved_notice_that_cannot_encode_as_utf8(self):
+        def add_bad_notice(line):
+            entry = json.loads(line["set_aside"][0])
+            entry["id"] = "unprintable:\ud800"
+            line["set_aside"].append(json.dumps(entry))
+
+        for retry in (True, False):
+            with self.subTest(retry=retry):
+                path, args = self.site()
+                if retry:
+                    self.stop_before_strike(path)
+                else:
+                    self.settle(args)
+                pending = self.settled_line(path, add_bad_notice)
+                before = snapshot(Path(path).parent)
+                output, err = io.BytesIO(), io.StringIO()
+                with io.TextIOWrapper(output, encoding="utf-8", write_through=True) as out, \
+                        writers_watched() as writers, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                    self.assertEqual(output.getvalue(), b"")
+                [message] = err.getvalue().splitlines()
+                self.assertIn(f"refused: {pending.run_ended_path} line 3 holds a set-aside text that cannot be shown",
+                              message)
+                self.assertIn("UTF-8", message)
+                self.assertIn("this command changed nothing", message)
+                self.assertNotIn("unprintable", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
     def test_run_ended_reader_refuses_a_quoted_text_nested_past_the_cap(self):
         def quote(depth):
             def change(line):
@@ -1379,7 +1409,7 @@ class RunEndedPendingReadTests(unittest.TestCase):
         with self.subTest("a quoted stream entry is never compared past the cap"):
             path, args = self.site()
             self.settle(args)
-            deep = {"deep": nested(63)}
+            deep = {"deep": nested(62)}  # entry, envelope and payload bring the depth to 65
             quoted = json.dumps(self.stream_entry("s:1", deep), separators=(",", ":"))
             pending = self.settled_line(path, lambda line: line["set_aside"].append(quoted))
             same_json = relay._same_json
@@ -1389,9 +1419,10 @@ class RunEndedPendingReadTests(unittest.TestCase):
                     raise AssertionError("compared past the cap")
                 return same_json(a, b)
 
-            with mock.patch.object(relay, "_same_json", compare), \
-                    self.assertRaises(relay.HandoverRecordInvalid) as caught:
-                pending.run_ended()
+            with mock.patch.object(relay, "_same_json", compare):
+                self.assertFalse(relay._is_entry_text(quoted))
+                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                    pending.run_ended()
             self.assertEqual(str(caught.exception), "{} line 3 names a set-aside text nested more than 64 levels "
                              "deep".format(pending.run_ended_path))
 
