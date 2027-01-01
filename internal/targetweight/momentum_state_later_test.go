@@ -371,10 +371,11 @@ func (e *momentumRefusalErr) Unwrap() error {
 }
 
 // An observation applied outside the writer cannot support a recorded
-// refusal, even if an earlier mark has a state (ADR 0030 §§1, 4).
+// refusal or session close, even if an earlier mark has a state (ADR 0030 §§1, 4).
 func TestMomentumUnbuiltObservation(t *testing.T) {
 	for _, tc := range []struct{ skipped, refused string }{
 		{"bar", "second_bar"},
+		{"bar", "session"},
 		{"successor", "stale_mark"},
 	} {
 		t.Run(tc.refused, func(t *testing.T) {
@@ -384,14 +385,59 @@ func TestMomentumUnbuiltObservation(t *testing.T) {
 			if out, err := r.Apply(t.Context(), skipped); err != nil || len(out) != 0 {
 				t.Fatalf("skipped observation: %d decisions, %v", len(out), err)
 			}
-			in, reason := momentumLaterInput(t, r.Handler, tc.refused, 5)
+			in, reason := momentumLaterInput(t, r.Handler, tc.refused, 4)
 			if tc.refused == "stale_mark" {
 				first := refusalAt.Add(time.Minute)
 				reason = fmt.Sprintf("targetweight: mark for SPY as of %s does not follow the last, %s", first, first.Add(time.Hour))
 			}
 			r.refuse(t, in, "cannot state this input")
+			if tc.refused == "session" {
+				if r.result.Err != nil || !r.momentum.lastEnd.Equal(refusalAt) {
+					t.Fatalf("expected the handler to close the session, got %v", r.result.Err)
+				}
+				return
+			}
 			if r.result.Err == nil || r.result.Err.Error() != reason {
 				t.Fatalf("expected handler refusal %q, got %v", reason, r.result.Err)
+			}
+		})
+	}
+}
+
+// A close must consume exactly the session the writer can replay (ADR 0030 §4).
+func TestMomentumQuietCloseBars(t *testing.T) {
+	r := startMomentumLater(t, nil, false)
+	r.applyLater(t, "bar", 3)
+	ief := r.momentum.bars["SPY"]
+	ief.InstrumentID = "IEF"
+	in := reportOf(t, r.Handler, "bar:ief", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, ief)
+	in.Sequence = 4
+	if _, err := r.rec.Apply(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	bars := maps.Clone(r.momentum.bars)
+	closeInput := reportOf(t, r.Handler, "session", event.SessionClosedEventType, event.SessionClosedSchemaVersion,
+		event.SessionClosedPayload{PeriodEnd: refusalAt, InstrumentIDs: []string{"IEF", "SPY"}})
+	closeInput.Sequence = 5
+	if _, err := r.rec.Apply(t.Context(), closeInput); err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range []string{"extra_bar", "different_instrument", "different_end"} {
+		t.Run(fault, func(t *testing.T) {
+			later := momentumLater{bars: maps.Clone(bars)}
+			bar := bars["SPY"]
+			if fault == "different_end" {
+				bar.PeriodEnd = bar.PeriodEnd.Add(time.Minute)
+			} else {
+				bar.InstrumentID = "QQQ"
+				if fault == "different_instrument" {
+					delete(later.bars, "SPY")
+				}
+			}
+			later.bars[bar.InstrumentID] = bar
+			before := maps.Clone(later.bars)
+			if r.momentum.quietResult(r.result, &later) || !reflect.DeepEqual(later.bars, before) {
+				t.Fatal("close accepted or cleared mismatched bars")
 			}
 		})
 	}
@@ -409,6 +455,60 @@ func (h momentumErrorHandler) Apply(ctx context.Context, in event.Envelope) ([]e
 		return out, h.err
 	}
 	return out, nil
+}
+
+// Replaying an identical observation under a new ID would return the
+// handler's refusal even if a decorator hid it (ADR 0030 §§1, 4).
+func TestMomentumSuppressedObservationRefusal(t *testing.T) {
+	for _, kind := range []string{"bar", "mark"} {
+		t.Run(kind, func(t *testing.T) {
+			r := startMomentumLater(t, nil, false)
+			r.applyLater(t, kind, 3)
+			in := r.result.Input
+			in.ID, in.Sequence = kind+":repeat", 4
+			r.writer.inner = momentumErrorHandler{r.Handler, nil}
+			r.refuse(t, in, "cannot state this input")
+			if r.result.Err != nil {
+				t.Fatalf("expected suppressed handler error, got %v", r.result.Err)
+			}
+		})
+	}
+}
+
+// Even a retained mark cannot move the writer's last built time backwards
+// (ADR 0030 §§1, 4, momentumRun.applyMark).
+func TestMomentumEarlierMarkReportedAsSuccess(t *testing.T) {
+	r := startMomentumLater(t, nil, false)
+	r.applyLater(t, "mark", 3)
+	last := r.momentum.marks["SPY"]
+	later := momentumLater{marks: map[string]momentumBuiltMark{
+		"SPY": {id: r.result.Input.ID, version: r.result.Input.SchemaVersion, mark: last},
+	}}
+	in, _ := momentumLaterInput(t, r.Handler, "earlier_mark", 4)
+	earlier, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.momentum.marks["SPY"] = earlier
+	if r.momentum.quietResult(StateResult{Input: in}, &later) || !reflect.DeepEqual(later.marks["SPY"].mark, last) {
+		t.Fatal("accepted an earlier mark or replaced the last built mark")
+	}
+}
+
+// Replay checks the second bar's base against the first bar's recorded
+// base even if the handler's base entry changed (ADR 0030 §§3–4).
+func TestMomentumSecondBarChangedBaseEntry(t *testing.T) {
+	r := startMomentumLater(t, nil, false)
+	r.applyLater(t, "bar", 3)
+	bar := r.momentum.bars["SPY"]
+	bar.AdjustedBase = "2024-12-30"
+	r.momentum.bases["SPY"] = bar.AdjustedBase
+	in := reportOf(t, r.Handler, "bar:second", event.CompletedBarEventType, event.CompletedBarAdjustedVersion, bar)
+	in.Sequence = 4
+	r.refuse(t, in, "cannot state this input")
+	if r.result.Err == nil || r.result.Err.Error() != "targetweight: a second bar for SPY before its session closed" {
+		t.Fatalf("expected the handler's second-bar refusal, got %v", r.result.Err)
+	}
 }
 
 func TestMomentumQuietRefusalText(t *testing.T) {

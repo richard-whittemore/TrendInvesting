@@ -1446,13 +1446,18 @@ record later states. The run must stay in dry-run mode with no evidence
 of an accepted approval, including after resume. A bar, a quiet session
 close or a price mark gets one state linked to the last state built.
 A quiet close is a non-decision session with no pending or missed
-decision and no emissions. Even a decision session that emits nothing
-during warm-up stops the builder.
+decision and no emissions. The close must name exactly the instruments
+whose bars the writer recorded for the open session. Every bar must
+have the same period end as the close. Even a decision session that
+emits nothing during warm-up stops the builder.
 
-A second bar for the same instrument and session keeps its original
-error only if its adjusted base also matches. A different base stops
-the builder. A new mark whose `as_of` is equal to or earlier than the
-last committed mark for that instrument also keeps its original error.
+The builder stops before commit if the handler reports success for a
+second bar for the same instrument in the open session or for a mark
+whose `as_of` is equal to or earlier than the last mark the writer
+accepted for that instrument. If the handler refuses the stale mark,
+the writer keeps the original error. A second bar for the same
+instrument and session keeps its original error only if its adjusted
+base matches both the recorded bar and the handler's current base.
 For either refusal, the builder stops if the handler's retained observation
 does not match one the builder recorded for that instrument or if it
 cannot verify the error text. Neither refusal replaces the price. The

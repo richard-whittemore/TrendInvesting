@@ -76,7 +76,8 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	}, nil
 }
 
-// quietResult checks the handler's retained prices and close after Apply.
+// quietResult checks the handler's retained prices and close after Apply
+// against the observations available on replay (ADR 0030 §§1, 4).
 // Only a second bar in the same session and a stale mark can keep their
 // unmarked errors here (ADR 0030 §§1–3, momentumRun.applyBar and applyMark).
 // Keep this check last. Success updates the builder's bars or writes the
@@ -93,10 +94,10 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 		if r.Err != nil {
 			text, readable := refusalText(r.Err)
 			return readable && reflect.DeepEqual(later.bars[p.InstrumentID], bar) &&
-				bar.PeriodEnd.Equal(p.PeriodEnd) && m.bases[p.InstrumentID] == p.AdjustedBase &&
+				bar.PeriodEnd.Equal(p.PeriodEnd) && bar.AdjustedBase == p.AdjustedBase && m.bases[p.InstrumentID] == p.AdjustedBase &&
 				text == fmt.Sprintf("targetweight: a second bar for %s before its session closed", p.InstrumentID)
 		}
-		if !reflect.DeepEqual(p, bar) {
+		if _, built := later.bars[p.InstrumentID]; built || !reflect.DeepEqual(p, bar) {
 			return false
 		}
 		later.bars[p.InstrumentID] = p
@@ -117,6 +118,9 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 		if m.markAt[p.InstrumentID] != in.SchemaVersion || !reflect.DeepEqual(last, p) {
 			return false
 		}
+		if built, ok := later.marks[p.InstrumentID]; ok && !p.AsOf.After(built.mark.AsOf) {
+			return false
+		}
 		later.marks[p.InstrumentID] = momentumBuiltMark{id: in.ID, version: in.SchemaVersion, mark: p}
 		return true
 	default:
@@ -130,6 +134,16 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 		decision, err := momentum.IsDecisionSession(m.last, m.calendar[at+1])
 		if err != nil || decision {
 			return false
+		}
+		// applySession consumed the handler's bars. Replay must have the
+		// same set at this close (ADR 0030 §4). The IDs are validated unique.
+		if len(p.InstrumentIDs) != len(later.bars) {
+			return false
+		}
+		for _, id := range p.InstrumentIDs {
+			if bar, ok := later.bars[id]; !ok || !bar.PeriodEnd.Equal(p.PeriodEnd) {
+				return false
+			}
 		}
 		clear(later.bars)
 		return true
