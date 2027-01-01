@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -62,6 +63,151 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // so no digit of a longer run reaches the phone (ADR 0028). Each match is
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
+
+// tagNumber is one canonical, bounded part of a vMAJOR.MINOR.PATCH tag
+// (docs/manual/server.md, "Tagging a release").
+const tagNumber = `(?:0|[1-9]\d{0,8})`
+
+const foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
+
+// A service word starts after punctuation. Read a run of backslashes both
+// literally and as a possible escape before the next word. Fold case only
+// at numeric account prefixes (docs/manual/operator.md, "Checking the switch").
+var (
+	serviceWord       = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
+	foldedPrefix      = regexp.MustCompile("^" + foldedAccount)
+	foldedAfterEscape = regexp.MustCompile(foldedAccount + `$|u\d{7,}`)
+	inboxTime         = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
+	lowerHex          = regexp.MustCompile(`^[0-9a-f]+$`)
+	// dirtyBuild is the stamp scripts/build-stamp.sh prints for a dirty tree,
+	// up to its 12-hex tree fingerprint: git describe output (a bare commit,
+	// a vMAJOR.MINOR.PATCH release tag, or such a tag, a commit count and g
+	// and the commit; docs/manual/server.md, "Tagging a release"), then
+	// "-dirty-", after "build " and an optional opening quote, as the replay
+	// report and the engine's build errors print it. Each tag number is one
+	// git describe can print: no leading zero, a commit count of at least 1,
+	// and at most nine digits, so the whole stamp fits well inside the
+	// 128-byte window and "^" can never match where the window was cut. A
+	// tag in any other form is not exempt, so its fingerprint is masked if
+	// it looks like an account (fail closed).
+	dirtyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build "?(?:[0-9a-f]{7,40}|v` + tagNumber + `\.` + tagNumber + `\.` + tagNumber + `(?:-[1-9]\d{0,8}-g[0-9a-f]{7,40})?)-dirty-$`)
+	// deliveryKey captures the key's time, which must also parse as a real
+	// UTC time (deliveryKeyTime).
+	deliveryKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z):delivery:$`)
+)
+
+// deliveryKeyTime reports whether context ends in an incomplete-read
+// delivery key prefix whose time is a real UTC time, so an impossible time
+// such as month 99 or second 61 leaves the value after it masked (fail
+// closed; docs/manual/operator.md, "Checking the switch").
+func deliveryKeyTime(context string) bool {
+	m := deliveryKey.FindStringSubmatch(context)
+	if m == nil {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, m[1])
+	return err == nil
+}
+
+// serviceLiteral recognises the inbox timestamp and the service's labelled
+// hex formats (docs/manual/operator.md, "Checking the switch"). Length alone
+// cannot distinguish a digest from a DF account, which has no upper bound.
+func serviceLiteral(before, word string) bool {
+	if !lowerHex.MatchString(word) {
+		return inboxTime.MatchString(word)
+	}
+	afterLabel := func(label string) bool {
+		prefix, ok := strings.CutSuffix(before, label)
+		if !ok || prefix == "" || !isWordByte(prefix[len(prefix)-1]) {
+			return ok
+		}
+		// Accept only a single escape before a label. A pair of
+		// backslashes can leave the label inside a longer word.
+		i := len(prefix) - 1
+		for i >= 0 && isWordByte(prefix[i]) {
+			i--
+		}
+		return i >= 0 && prefix[i] == '\\' && (i == 0 || prefix[i-1] != '\\') &&
+			parsedEscapeEnd(prefix[i:]) == len(prefix)-i
+	}
+	// Both complete prefixes fit in 128 bytes. Bound the search so repeated
+	// hex words never rescan the whole line.
+	context := before[max(0, len(before)-128):]
+	switch len(word) {
+	case 12:
+		return dirtyBuild.MatchString(context)
+	case 16:
+		return deliveryKeyTime(context)
+	case 24:
+		return afterLabel("tw-")
+	case 40:
+		return afterLabel("build ")
+	case 64:
+		return afterLabel("sha256:")
+	}
+	return false
+}
+
+// ReplaceInWords masks service account shapes on the original bytes, after
+// whole tokens and escape tails have been masked (docs/manual/operator.md,
+// "Checking the switch"). The phone's in-word rule stays separate (ADR 0028).
+func ReplaceInWords(text string, repl func(string) string) string {
+	var ends []int
+	record := func(start, end int) {
+		if ends == nil {
+			ends = make([]int, len(text))
+		}
+		ends[start] = max(ends[start], end)
+	}
+	for _, loc := range serviceWord.FindAllStringIndex(text, -1) {
+		token := text[loc[0]:loc[1]]
+		if !strings.ContainsAny(token, "0123456789") {
+			continue
+		}
+		word := strings.TrimLeft(token, `\`)
+		start := loc[1] - len(word)
+		if start > loc[0] {
+			if cut := parsedEscapeEnd(text[start-1 : loc[1]]); cut > 0 {
+				// An account on the literal reading can start inside the escape.
+				serviceAccounts(word, start, record)
+				start += cut - 1
+				word = text[start:loc[1]]
+			} else if id := foldedAfterEscape.FindString(word[1:]); id != "" && accountid.Is(asciiUpper(id)) {
+				// A malformed escape has no reliable end. Mask the run for
+				// an account tail or a lower-case live ID followed by prose.
+				// Embedded capitals already have boundaries in serviceAccounts.
+				record(start, loc[1])
+				continue
+			}
+		}
+		if len(word) >= 5 && !serviceLiteral(text[:start], word) {
+			serviceAccounts(word, start, record)
+		}
+	}
+	return replaceSpans(text, ends, repl)
+}
+
+// serviceAccounts records folded prefixes and all upper-case account spans
+// at their original offsets (docs/manual/operator.md, "Checking the switch").
+func serviceAccounts(word string, start int, record func(int, int)) {
+	// A complete upper-case ID followed only by lower-case prose
+	// already has an ending. Otherwise a mixed paper ID can end in
+	// letters too, and repl must see them in their original case.
+	if id := foldedPrefix.FindString(word); id != "" &&
+		!accountid.Is(strings.TrimRight(id, "abcdefghijklmnopqrstuvwxyz")) && accountid.Is(asciiUpper(id)) {
+		record(start, start+len(id))
+	}
+	if strings.ContainsAny(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+		// Every offset 0 to len(word) is a boundary (accountid.Bounded). The
+		// last entry is appended so the allocation size has no arithmetic
+		// that could overflow.
+		edge := append(make([]bool, len(word)), true)
+		for i := range edge {
+			edge[i] = true
+		}
+		accountid.Bounded(word, edge, func(i, j int) { record(start+i, start+j) })
+	}
+}
 
 // matchAccountLiteral reports every occurrence of a nonempty account ID or
 // key, including overlaps (docs/manual/alerts-and-dashboard.md, "Account
@@ -412,21 +558,29 @@ func escapedAccountTail(token string) int {
 // accountSpans on this same, unchanged text: an index from any other text
 // masks the wrong bytes.
 func redactSpans(text string, ends []int) string {
+	return replaceSpans(text, ends, func(string) string { return report.Redacted })
+}
+
+// replaceSpans passes each union of strictly overlapping matches to repl.
+// Touching matches retain their own endings (docs/manual/operator.md,
+// "Checking the switch").
+func replaceSpans(text string, ends []int, repl func(string) string) string {
 	if ends == nil {
 		return text
 	}
 	var masked strings.Builder
-	end := 0
-	for start, stop := range ends {
-		if stop == 0 {
+	copied := 0
+	for start, end := range ends {
+		if end == 0 || start < copied {
 			continue
 		}
-		if start >= end {
-			masked.WriteString(text[end:start])
-			masked.WriteString(report.Redacted)
+		for i := start + 1; i < end; i++ {
+			end = max(end, ends[i])
 		}
-		end = max(end, stop)
+		masked.WriteString(text[copied:start])
+		masked.WriteString(repl(text[start:end]))
+		copied = end
 	}
-	masked.WriteString(text[end:])
+	masked.WriteString(text[copied:])
 	return masked.String()
 }

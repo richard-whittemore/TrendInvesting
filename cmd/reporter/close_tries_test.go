@@ -51,7 +51,7 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 				return w.Result(), nil
 			})
 			dir := t.TempDir()
-			path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+			path, state := adapterRecord(t, dir, "boost"), filepath.Join(dir, "state.json")
 			args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
 			tokenless := tc.want == nil
 			fire := func(n int) error {
@@ -122,7 +122,7 @@ func TestForgottenIncidentRecursWhileTrackerCountIsRefused(t *testing.T) {
 func TestACloseIsSavedPendingBeforeGitHubClosesTheIssue(t *testing.T) {
 	b := &asideBench{gh: &fakeGitHub{}, url: "https://github.test", relay: &relay{sent: map[string][]string{}}}
 	dir := t.TempDir()
-	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	path, state := adapterRecord(t, dir, "boost"), filepath.Join(dir, "state.json")
 	// atClose is the state file as GitHub is first asked to close an issue.
 	var atClose []byte
 	watch := false
@@ -202,7 +202,7 @@ func closeBench(t *testing.T, state string, atClose func([]byte)) *asideBench {
 // (alerts-and-dashboard.md, "One issue per alert" and "How an issue closes").
 func TestACloseWhosePendingSaveFailedLeavesTheIssueOpen(t *testing.T) {
 	dir := t.TempDir()
-	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	path, state := adapterRecord(t, dir, "boost"), filepath.Join(dir, "state.json")
 	b := closeBench(t, state, nil)
 	args := []string{"-journal", writeJournal(t, dir), "-account", "boost", "-state", state, "-channel", "ntfy," + issuesChannel, "-incomplete-read", path}
 	fire := func(n int) error {
@@ -238,7 +238,7 @@ func TestACloseWhosePendingSaveFailedLeavesTheIssueOpen(t *testing.T) {
 // "How an issue closes").
 func TestAForgetIsSavedBeforeTheCloseWhenTheCloseWasAlreadyPending(t *testing.T) {
 	dir := t.TempDir()
-	path, state := filepath.Join(dir, "pending.json.incomplete-read"), filepath.Join(dir, "state.json")
+	path, state := adapterRecord(t, dir, "boost"), filepath.Join(dir, "state.json")
 	var atClose []byte
 	watch := false
 	b := closeBench(t, state, func(raw []byte) {

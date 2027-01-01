@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,11 +10,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// boostStrategy is the staged strategy history that only a proved deciding
-// close may move: the latch (ADR 0026, the latch is recovered from the last
-// strategy.targets.decided and never recomputed), the target in force, and
-// whether a missing-bar session is still pending (ADR 0026 point 5, amended
-// 2026-10-18).
+// boostStrategy stages the latch and target in force across deciding
+// closes. The latch is recovered from the last strategy.targets.decided
+// and never recomputed. A quiet close can also set or clear the pending
+// gap (ADR 0026 point 5, amended 2026-10-18).
 type boostStrategy struct {
 	latched    bool
 	inForce    float64
@@ -21,12 +21,15 @@ type boostStrategy struct {
 	gap        bool
 }
 
-// seedStrategy takes the opening's latch, which the builder already checked
-// against an accepted approval (ADR 0030 §2). No target is in force and no
-// gap is pending before the first deciding close, so check refuses an
-// opening handler that holds either.
-func (l *boostOrders) seedStrategy() {
-	l.strategy = boostStrategy{latched: l.h.latched}
+// seedStrategy starts with the verified approval's latch and no target
+// or gap. A dry bar or refused approval carries no latch (ADR 0030 §2).
+func (l *boostOrders) seedStrategy(f boostStateFrame) error {
+	latched := f.approval.Boost.Latched
+	l.strategy = boostStrategy{latched: latched != nil && *latched}
+	if l.h.latched != l.strategy.latched {
+		return errors.New("the Boost opening holds a latch no accepted approval states")
+	}
+	return nil
 }
 
 // checkStrategy requires the handler's latch, target in force and gap to
@@ -38,6 +41,41 @@ func (l *boostOrders) checkStrategy() error {
 	}
 	if s.gap != (len(h.gap) != 0) {
 		return errors.New("the Boost gap sessions disagree with stated closes")
+	}
+	return nil
+}
+
+// checkSessionCutoff requires a counted session's exact period_end to be
+// a whole second. decisionID drops fractions and decoding can truncate
+// them before the identity check (ADR 0030 §§1, 4). The caller has already
+// decoded the session and rejected duplicate keys.
+func checkSessionCutoff(payload json.RawMessage) error {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(payload, &members) != nil || members["period_end"] == nil {
+		return errors.New("cannot state a Boost session: period_end is not stated as a string")
+	}
+	if err := boostWholeSecondCutoff(members["period_end"]); err != nil {
+		return errors.New("cannot state a Boost session with a sub-second cutoff (decision IDs are whole seconds)")
+	}
+	return nil
+}
+
+// checkCleanHistory refuses a deciding close after venue evidence or an
+// owner clearance, even if the target omits it (ADR 0030 §2). A clearance
+// also records an end, so check it first. A proved dry end has no venue.
+func (l *boostOrders) checkCleanHistory() error {
+	if len(l.cleared) != 0 || slices.ContainsFunc(l.entries, func(e boostOrder) bool {
+		return e.state.OwnerClearanceID != nil
+	}) {
+		return errors.New("cannot state a Boost decision after an owner clearance")
+	}
+	for _, e := range l.entries {
+		o := e.state
+		synthetic := o.SyntheticEndID != nil && e.synthetic != nil
+		if e.accepted || o.FirstAcknowledgement != nil || len(o.PossibleNamingInputIDs) != 0 ||
+			o.VenueID != nil || o.End != nil && !synthetic {
+			return errors.New("cannot state a Boost decision after a venue acknowledgement, naming or end")
+		}
 	}
 	return nil
 }

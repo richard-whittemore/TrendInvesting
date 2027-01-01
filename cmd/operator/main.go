@@ -46,6 +46,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
 const usage = "usage: operator <kill-switch|rebalance-cleared|acknowledge|approve> [flags]; see docs/manual/operator.md"
@@ -57,9 +58,11 @@ const usage = "usage: operator <kill-switch|rebalance-cleared|acknowledge|approv
 // 2026-10-18). Multi-currency accounts are out of scope.
 const accountCurrency = "USD"
 
+// main prints a refusal masked like the receipts, since an error can quote
+// the account in full (docs/manual/operator.md, "Checking the switch").
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, shadow.MaskService(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -98,9 +101,16 @@ func inboxFlags(name string, out io.Writer) (*flag.FlagSet, common) {
 	}
 }
 
-// parse parses args and checks what every command needs.
+// parse masks the flag package's diagnostic and usage together because
+// either can quote an account (docs/manual/operator.md, "Checking the switch").
 func parse(flags *flag.FlagSet, args []string) error {
+	out := flags.Output()
+	var diagnostic strings.Builder
+	flags.SetOutput(&diagnostic)
 	if err := flags.Parse(args); err != nil {
+		if _, writeErr := io.WriteString(out, shadow.MaskService(diagnostic.String())); writeErr != nil {
+			return errors.Join(err, writeErr)
+		}
 		return err
 	}
 	if flags.NArg() > 0 {
@@ -236,7 +246,8 @@ func record(inbox string, r operator.Record, what string, out io.Writer) error {
 	if err := install(path, r.Encode(), r.At); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "recorded %s (%s) in %s; the engine delivers it before the adapter's next input and journals it in its durable log\n", r.ID, what, path)
+	receipt := fmt.Sprintf("recorded %s (%s) in %s; the engine delivers it before the adapter's next input and journals it in its durable log", r.ID, what, path)
+	_, err = fmt.Fprintln(out, shadow.MaskService(receipt))
 	return err
 }
 

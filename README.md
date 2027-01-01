@@ -70,10 +70,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   a different set of sessions without a universe.
   If a downloaded sector source maps none of its unambiguous labels, the
   firing stops and saves the first refusal in `sector-refusal_<session>.json`.
-  Stop every data timer and show the owner the error, even if the refusal
-  could not be saved. A download pair that labels no stock is never installed.
-  Later firings do not yet enforce that record before
-  publication. See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras).
+  A standing refusal holds publication for both IRAs, even for an older
+  session run by hand. A verified pair with at least one mapped label
+  or a matching owner decision clears the hold. Replay still has to match
+  byte for byte. Stop and disable every data timer and show the owner
+  the error if this firing's download is refused, evidence cannot be
+  checked or a refusal disappears between checks.
+  See [IRA recovery](docs/manual/market-data.md#a-job-for-the-iras) for
+  the download window, the pending owner command and how to restore
+  the timers' previous settings after clearance and replay checks.
   The job applies the same Nasdaq row checks at download, verification and replay.
   Verification and replay also reject duplicate IWV fields, URLs outside
   the two HTTPS sources and fetch times outside the writer's UTC format.
@@ -107,15 +112,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
   The Boost opening builder reads the handler and risk gate after a
-  successful dry bar or an approval. An accepted starting book supplies
-  both cash comparisons, even on a fresh run with a previous log. The
-  gate still has no snapshot. The bar or accepted approval must match
-  the run's configuration hash and full strategy version, including the
-  build. The builder refuses repeated or non-ASCII keys in the dry bar
-  and accepts only approvals recorded by the engine, and only the exact
-  approval, down to its bytes, ID, schema version, source, strategy
-  version, configuration, input number and times, that the handler
-  accepted.
+  successful dry bar or an approval. The opening latch must match the
+  accepted approval. It must be off for a dry bar or a refused approval.
+  An accepted starting book supplies both cash comparisons, even on a
+  fresh run with a previous log. The gate still has no snapshot.
+  Both Boost and Momentum stop before commit if the decoder would have
+  to rewrite a starting instrument ID or the ID already contains
+  the replacement character (`U+FFFD`).
+  The dry bar or accepted approval must match the run's configuration
+  hash and full strategy version, including the build. The Boost builder
+  refuses repeated or non-ASCII keys at any depth in the dry bar or a
+  refused approval. An accepted approval must come from the engine and
+  match the one the handler accepted down to its bytes, ID, schema
+  version, source, strategy version, configuration, input number and times.
   The writer gives the handler its own copy of the bytes, and the
   builder requires that its own handler, and only it, accepted the
   approval during the writer's call for that input.
@@ -130,16 +139,24 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   checked against the gate's book, and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
-  fractional-second cutoff or a cash figure that does not read back). While
-  a sell is reserved, any new account snapshot stops construction.
-  Otherwise a refused snapshot leaves the previous books in force.
-  The test writer checks a reconciliation's original cash figure, the
-  pair's currency and the result against the gate. A cash comparison
+  fractional-second cutoff or a cash figure that does not read back).
+  The test writer limits both inputs' `total_cash` and the snapshot's
+  `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
+  decimal exponent range, even for zero.
+  It checks the reconciliation's original cash figure, the pair's
+  currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
   or pending cash. In direct tests a matched holdings comparison without
-  cash can complete just the daily pair, unless a newer refused snapshot
-  has a missing pair. No applied reconciliation commits an account state
-  yet. A handler refusal still stops the run with its input and refusal mark.
+  cash can complete just the daily pair. The writer stops if the latest
+  snapshot is refused and an older daily pair is complete or completes
+  later, even if the refused snapshot's reconciliation arrived. Otherwise
+  a refused snapshot leaves the previous books in force. No applied
+  reconciliation commits an account state yet. A handler refusal still
+  stops the run with its input and refusal mark. On every later input
+  the gate's account observation must match the stated snapshot's cutoff
+  and holdings (none before one), and the writer re-checks each mark's
+  outcome, error and text against the last stated mark; the handler's
+  mark must equal the stated one. Anything else stops before commit.
   The Boost test writer records an ordinary paper buy or sell at the
   deciding close, including the shares reserved for a sell. A dry buy
   ends by synthetic cancellation in the same group. The next stated input,
@@ -152,18 +169,27 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. A deciding close whose snapshot is missing
-  or not as of the close states its one withheld target and moves only
-  the latch, when no paper order is stated and no missing-bar session is
-  pending. Every deciding close is checked against the stated prior latch
-  and target in force. Applied sell statuses, rejection history, other
+  sell reservation in force. A later accepted account snapshot restates
+  `working_sells` with the summed release quantities and the new snapshot
+  ID if the holding is unchanged and the sells remain unnamed, unlisted
+  and without a venue end. Other sell histories stop for a person.
+  Every counted close, including warm-up, requires an exact `period_end`
+  key and a whole-second cutoff. Before stating a decision, the writer
+  checks earlier orders for owner clearance, venue acknowledgement,
+  acceptance, possible naming, a venue ID or an end without proof of
+  synthetic cancellation. Any of these stops construction, even if the
+  target omits that history.
+  A deciding close with no snapshot as of that close states its one
+  withheld target and moves only the latch when no paper order is stated
+  and no missing-bar session is pending. The writer checks each deciding
+  close against the prior latch and target in force. A refused snapshot
+  after a stated sell, applied sell statuses, rejection history, other
   deciding closes without a release, a stale close behind a paper order,
   a pending gap, dry sells and live releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
-  If a close
-  advances the session and then fails, or the builder cannot state the
-  result, the recorder stops without committing that input or delivering
-  any decisions, even a release triggered by a broker snapshot.
+  If a close advances the session and then fails, or the builder cannot
+  state the result, the recorder stops without committing that input or
+  delivering any decisions, even a release triggered by a broker snapshot.
   Interleaved runs keep separate logs even when both starts use
   `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
@@ -190,8 +216,20 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   input links to that state. With no order history, a refused order
   status or dry retirement keeps its version 1 mark before a state whose
   report names only that mark. The builder checks the mark's source, times,
-  configuration hash, full strategy version and reason. Other later inputs
-  stop the builder before commit.
+  configuration hash, full strategy version and reason. A switch set to
+  off or a Flex transfer is stated only if the handler's gate equals a
+  fresh one with the stated switches and transfers replayed. A switch set
+  to off replaces standing with its input ID. A stale or foreign switch
+  keeps the gate's own error with no replacement. A later reconciliation
+  at Momentum's quantity scale is explained by the transfer, fresh or
+  resumed. A transfer not written as the exact decimal read, or naming a
+  Flex transaction already stated under another ID, stops the builder.
+  An engaging switch and other later inputs stop the builder before
+  commit.
+  In the engine, a dry Momentum run takes that switch and transfer from
+  disk before a mark. After a crash, the delivery marker keeps the switch
+  from being delivered again, and each run applies and states each input
+  once.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -475,9 +513,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
-  not, a FIFO or a folder) or whose run ID is empty or has leading or
-  trailing whitespace, and a settlement too deeply nested to write or
-  read back. Only a missing pending file
+  not, a FIFO or a folder), and a settlement too deeply nested to write or
+  read back. The run record must give a nonempty run ID without leading
+  or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
   Before settling, the owner's `resolve --run-ended` command checks any
@@ -512,16 +550,23 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   same ID must name the same run. If either check fails, it stops with the
   [saved files intact](docs/manual/market-data.md#what-happens-to-the-file),
   even without a streams folder.
+  When a fresh run drops an earlier run's stream batch, the adapter
+  logs `struck off unsent` only after removing the queued inputs. If the
+  outbox lock refuses the write, it logs `still queued` and stops for a person.
   **Startup stops for a person if any pending input file is present
   alongside a queued margin reading or urgent snapshot input.** Even
   a matching copy stops cleanup before replay or release of held reports.
   On later turns the pending ID stays for replay. At startup and on
   each turn, cleanup refuses margin readings with a retirement ID, run
-  tag or stream envelope. Before dropping anything it checks the remaining
-  candidates against every commit under their IDs in this run's log.
-  A disagreement (even one hidden by rounding), a lone surrogate in a
-  checked ID, an unreadable log or a broken record hash chain stops
-  cleanup with nothing dropped. Otherwise one write removes committed
+  tag or stream envelope. Before dropping anything it checks every
+  remaining candidate that `.run-ended` names against that record, as the
+  drain does, before reading the log, and then checks the candidates
+  against every commit under their IDs in this run's log. A settlement
+  match never skips the commit check. A disagreement with either (a
+  commit's even one hidden by rounding), a lone surrogate in a checked ID
+  or in `.run-ended`, an unreadable or malformed `.run-ended`, an
+  unreadable log or a broken record hash chain stops cleanup with nothing
+  dropped. Otherwise one write removes committed
   copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
@@ -535,7 +580,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or rules version if the data stays identical.** When the drain selects a
   stream entry under a settled input ID in `.run-ended`, it strikes the
   entry unsent only if both sides identify the same supported market-data
-  kind and the entry matches every settlement apart from five
+  kind, the queued envelope's payload verifies against its own hash,
+  and the entry matches every settlement apart from five
   [run and send fields](docs/manual/redelivery.md). A corrected close,
   a different instrument list or a warm-up start that changes the
   adjustment base stops the adapter. So does an encoder change that
@@ -635,7 +681,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   as near ([maintenance windows](docs/manual/alerts-and-dashboard.md#maintenance-windows)).
   The reporter saves a unit's recovery before every try at closing its
   incident. If that save fails, nothing is closed, the check fails and
-  other pages still go out with a warning.
+  other pages still go out with a warning. If the unit recovers before any
+  channel has a recorded send of its failure page, the reporter marks the
+  episode over and sends “failed and recovered” once under the
+  [usual paging rules](docs/manual/alerts-and-dashboard.md#paging-invariant),
+  keeping the episode until a phone channel takes the page (an issue alone
+  keeps it owed). A failure hook with no working channel still records the
+  failure, so a recovery before the next check pages it too.
   If the reporter cannot save a Gateway outage start, it skips grace and
   any configured duration delay. If a scheduled window is removed or a
   reset wait ends early, the reporter moves the saved end time back to
@@ -918,7 +970,7 @@ make check          # format check, vet, staticcheck, golangci-lint, the comment
                     # one clock), research-test, deploy-test and tests of the check,
                     # mutation and release scripts
 make mutation       # mutation testing of the order path (slow; weekly in CI, not in check)
-deploy/rehearse.sh  # the first dry-run day and a synthetic IRA month in two containers
+deploy/rehearse.sh  # the first dry-run day, the switch to paper on a fake Gateway and a synthetic IRA month
 ```
 
 Run the rehearsal before merging changes to provisioning or the rehearsal
@@ -972,6 +1024,23 @@ CI also runs `make mutation` once a week ([mutation testing](docs/manual/mutatio
 This software is under active development. It must not be used to place
 live orders until the paper-trading and limited-live readiness gates in the
 plan are explicitly satisfied. The engine and adapter refuse live trading.
+In this build the engine's service output, the
+[shadow replay](docs/manual/shadow-replay.md#what-it-never-prints)'s report
+and errors, and the operator tool's
+[inbox receipts, flag diagnostics and errors](docs/manual/operator.md#checking-the-switch)
+replace JSON `account_id` values with `<account>`. Elsewhere they keep the
+last two characters of a recognised account number, as in `<account …01>`.
+Upper-case account shapes match both whole words and IDs inside longer
+words. Lower- and mixed-case matches start with `du` or `df` followed by a
+digit, or `u` followed by at least seven digits. The mask checks word
+starts, including after a literal backslash or an escape. A malformed
+escape can hide the whole run even when text follows a lower-case live
+number. Check file names before sharing output. The mask preserves inbox
+timestamps, labelled `sha256:` digests and the fingerprint of a dirty build
+stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag, in
+recognised contexts; a delivery key keeps its value only with a real UTC time. Ambiguous backslashes can still cause masking.
+The inbox files, private refusal notes and durable log retain full identifiers.
+
 Keep real account IDs, credentials and market data out of this repository.
 The fixtures are synthetic. The server's secret files are encrypted on disk
 and unlocked into memory after each boot (ADR 0028).

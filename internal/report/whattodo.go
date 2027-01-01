@@ -257,6 +257,8 @@ var whatToDo = []whatToDoEntry{
 		}}},
 	{"%s: state at reporter start: %s",
 		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and its full key, read on the server (operator, \"Acknowledging an alert\").", nil, nil},
+	{"%s: %s failed and recovered",
+		everyAlertFirst("Check the unit's current state and read journalctl -u <unit> for the failed run."), nil, nil},
 	{"%s: %s failed",
 		everyAlertFirst("Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says."), nil, nil},
 	{"%s: %s still failing",

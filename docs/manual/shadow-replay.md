@@ -907,14 +907,39 @@ before any install.
 
 ## What it never prints
 
-Production logs name the broker accounts. The replay masks every IBKR
-account ID in everything it prints and in its error messages (`DU`, `DF` or
-`U` followed by the ID's digits, or any of the other shapes the alerts and
-the adapter mask, by the one shared pattern in `internal/accountid`, keeping
-the last two characters: `<account …67>`), including one written right after
-an escape such as `\n` in a reason a handler quoted, and every `account_id` value in a record it quotes
-(`docs/live-trading/lessons-2026-10.md`, L12). The copied logs themselves
-still hold the IDs: keep them out of the repository, issues and iCloud.
+The replay uses the [operator tool's mask](operator.md#checking-the-switch)
+in the report and in errors (`docs/live-trading/lessons-2026-10.md`, L12).
+It replaces a quoted JSON `account_id` value with `<account>`. Elsewhere
+it keeps the last two characters of a recognised number.
+
+The upper-case account shapes in `internal/accountid` match both whole words
+and IDs inside longer words. For example, `boost/runDU0000001.log` prints
+as `boost/run<account …01>.log`. Lower- and mixed-case matches must start
+a word with `du` or `df` immediately followed by a digit, or `u` followed by
+at least seven digits. An escape ends before the next word, so `\ndu0000001`
+prints as `\n<account …01>`. A literal backslash, even when doubled in
+quoted text, can also precede an account. The mask checks for numbers
+starting inside a possible escape too. After a malformed escape it can
+hide the whole run, even when letters follow a lower-case live number.
+
+The mask preserves inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
+in recognised contexts. These include `sha256:` digests and the 12 hex
+digits after `-dirty-` in the heading's dirty build stamp, when the stamp
+before `-dirty-` is a hex commit, a `vMAJOR.MINOR.PATCH` release tag, or
+such a tag followed by `-<count>-g<commit>` (as in
+`build v0.1.375-5-g58863d011-dirty-<fingerprint>`), each number as
+`git describe` prints it: no leading zero, a count of at least 1, and at
+most nine digits. With a tag in any other form the fingerprint is masked
+if it is account-shaped: `df` followed by a digit. An `incomplete-read`
+delivery key keeps its value only when its start time is a real UTC time.
+Ambiguous backslashes can cause masking even in these formats. A long
+`df` account still gets masked even if it has the same length as a hash.
+
+The replay compares the original values and masks each complete display
+value before shortening it to 160 bytes at a character boundary. Check
+names before sharing a report, since a lower-case ID inside a file name
+such as `rundu0000001.log` can still show in full. The copied logs keep
+the full IDs. Keep them out of the repository, issues and iCloud.
 
 ## What it does not check
 

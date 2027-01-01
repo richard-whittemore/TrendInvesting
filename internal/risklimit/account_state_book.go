@@ -2,6 +2,7 @@ package risklimit
 
 import (
 	"maps"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
@@ -16,6 +17,17 @@ func (g *Gate) BookSnapshot() (reconcile.Book, bool) {
 	b := *g.book
 	b.Positions = maps.Clone(b.Positions)
 	return b, true
+}
+
+// AccountObservation returns the cutoff and a detached copy of the holdings
+// of the latest account snapshot ObserveAccount recorded, the one
+// PendingSells nets for, and whether there is one (ADR 0030 §2, the gate
+// basis; ADR 0026 D7-F). Reading it changes nothing.
+func (g *Gate) AccountObservation() (time.Time, map[string]int64, bool) {
+	if g.account.by == 0 {
+		return time.Time{}, nil, false
+	}
+	return g.account.at, maps.Clone(g.ledger.held[g.account.by]), true
 }
 
 // UnlistedPendingSell returns the remaining shares for this released sell

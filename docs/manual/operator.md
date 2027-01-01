@@ -53,6 +53,7 @@ account can go into the log and change nothing.
 examples, paste this function into your shell on the server first. It reads
 the file afresh as the engine's user, with the Python 3 the server installs.
 
+<!-- rehearsed: engine-account -->
 ```sh
 engine_account() {
   sudo -u ti-trader python3 -I -c '
@@ -221,9 +222,11 @@ key, the error names the repeat before checking that order IDs are strings.
 One the engine refuses (for another account, backdated before a later kill
 switch, or a clearance that does not match) is recorded with no effect. The engine prints
 `engine: refused operator record <file>` and the reason on its output
-(`sudo journalctl -u ti-engine@<instance>`). It then tries to write the reason
-in its notes folder as `<file>.refused`. If that fails, the refusal still
-stands. See [What can go wrong](#what-can-go-wrong) before restarting.
+(`sudo journalctl -u ti-engine@<instance>`). The engine masks IBKR account
+numbers in its output, including both numbers in a wrong-account refusal.
+It tries to write the full reason in its private notes folder as
+`<file>.refused`. If that fails, the refusal still stands.
+See [What can go wrong](#what-can-go-wrong) before restarting.
 
 If the engine cannot write an instruction to the durable log (a disk fault
 while it is being written or flushed, or a log that has reached the most
@@ -405,7 +408,7 @@ switch is never turned off by a typing slip. `-at` sets the time (RFC 3339);
 without it the tool uses the current time, to the second. It prints:
 
 ```
-recorded operator.kill-switch:<account>:2026-10-17T14:30:05Z (engaged) in <inbox>/20261017T143005Z-operator.kill-switch.json; the engine delivers it before the adapter's next input and journals it in its durable log
+recorded operator.kill-switch:<account …01>:2026-10-17T14:30:05Z (engaged) in <inbox>/20261017T143005Z-operator.kill-switch.json; the engine delivers it before the adapter's next input and journals it in its durable log
 ```
 
 An [engaged switch](states-and-kill-switch.md#the-kill-switch) refuses
@@ -422,14 +425,57 @@ and [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely).
 Even an engaged switch cannot recall a released order or block the margin
 account's sale back to 98%.
 
-1. **Received in the inbox.** The tool's `recorded` line gives the ID and
-   file name. Keep both. The engine reads the file only before its next
-   input from the adapter.
-2. **Journalled.** Find `engine: recorded operator input <id> at sequence <N>`
-   in the engine's output. The `<file>.delivered` marker points to that input
-   too. Both can appear **before a refusal**. Check the current run's
-   durable log with the commands below. If the log has no refusal marks,
-   match the account, time, action and detail in `journal-query operator`.
+1. **Received in the inbox.** Keep the ID and file name from the tool's
+   `recorded` line. The tool's receipt, flag diagnostics and errors and the
+   engine's output replace a JSON `account_id` value with `<account>`. An
+   unknown flag can appear twice, in the usage on standard output and the
+   error on standard error. Both copies hide the account the same way.
+
+   Elsewhere the mask keeps the last two characters, as in `<account …01>`.
+   The upper-case shapes in `internal/accountid` count as whole words and
+   inside longer words, so `runAB12345.log` prints as `run<account …45>.log`.
+   Lower- and mixed-case matches must start a word, including just after
+   an escape. They need `du` or `df` followed immediately by a digit, or
+   `u` followed by at least seven digits. The paper number needs four
+   digits after `du` or at least five letters and digits after `du` or `df`.
+   A lower-case suffix after a complete upper-case ID stays visible.
+   For example, `DU12345a678` prints as `<account …78>`, but
+   `rundu0000001.log` stays visible. Check names before sharing output.
+
+   A literal backslash can look like the start of an escape. The mask
+   checks both readings, even when quoting doubles the backslash.
+   For example, `\u1234567.log` prints as `\<account …67>.log` and
+   `\u2028du1234567` prints as `\u2028<account …67>`. A number can also
+   start inside a possible escape, so `\xDF1234567` prints as
+   `\x<account …67>`. If an escape cannot be parsed, the mask takes the
+   whole run after the backslash when it ends in an account or contains
+   a lower-case live number. For example, `\qu1234567copy` prints as
+   `\<account …py>`. Those last two characters belong to the whole run.
+
+   A long `df` account can look like a hash. The mask keeps the inbox
+   timestamp and these lower-case hexadecimal values whole in context.
+   An ambiguous backslash can still cause masking. For example, in
+   `\\ntw-` the `n` can be part of `ntw`, so the mask treats a following
+   `df` number as an account.
+
+   | Where the value appears | Hex digits |
+   | --- | ---: |
+   | After `sha256:`, for comparison with `sha256sum` | 64 |
+   | After `tw-` in a client order ID | 24 |
+   | After `:delivery:` in an `incomplete-read` key with an instance and a real UTC start time (an impossible time such as month 13 or second 60 leaves the value masked) | 16 |
+   | After `build ` in a full commit ID | 40 |
+   | After `-dirty-` in a dirty build stamp after `build ` or `build "`, where the stamp before `-dirty-` is a 7–40 digit hex commit, a `vMAJOR.MINOR.PATCH` release tag, or such a tag followed by `-<count>-g<commit>` (as in `build "v0.1.375-5-g58863d011-dirty-<fingerprint>"`), each number as `git describe` prints it (no leading zero, a count of at least 1, at most nine digits); with a tag in any other form the fingerprint is masked if it is account-shaped (`df` followed by a digit) | 12 |
+
+   The inbox file and durable log keep the full ID.
+   The engine reads the file only before its next input from the adapter.
+2. **Journalled.** Look for the same masked ID and the input sequence in
+   the engine's output, for example
+   `engine: recorded operator input operator.kill-switch:<account …01>:2026-10-17T14:30:05Z at sequence 2`.
+   The `<file>.delivered` marker points to that input too. Both can appear
+   **before a refusal**. Two accounts can share an ending. Check the instance
+   and the current run's durable log with the commands below. If the log
+   has no refusal marks, match the full account, time, action and detail in
+   `journal-query operator`.
 
    If the log holds **any** refusal mark (from rules 1.43.0), the report
    withholds all four fields, the input type and who recorded it for every
@@ -455,7 +501,8 @@ account's sale back to 98%.
 
 For Boost, use these commands. For the IRA, change `boost` to `trad-ira`
 throughout. Replace `<run>` with `TI_RUN` from that instance's `run.env`,
-and `<id>` and `<file>` with the ones the tool printed. If the first command
+and `<id>` and `<file>` with the masked ID and file name exactly as the tool
+printed them, including the angle brackets and ellipsis. If the first command
 shows nothing, that proves nothing by itself: after a crash, or once old
 journal entries are gone, an instruction can be in the log without that line.
 The third command shows whether it was recorded.
@@ -716,7 +763,7 @@ shell would otherwise read. `-detail` is optional here; `-at` works as for
 the other commands. It prints:
 
 ```
-recorded operator.alert.acknowledged:<account>:2026-10-17T14:30:05Z (alert engine-state:halted:…@<account>) in <inbox>/20261017T143005Z-operator.alert.acknowledged.json; the engine delivers it before the adapter's next input and journals it in its durable log
+recorded operator.alert.acknowledged:<account …01>:2026-10-17T14:30:05Z (alert engine-state:halted:…@<account …01>) in <inbox>/20261017T143005Z-operator.alert.acknowledged.json; the engine delivers it before the adapter's next input and journals it in its durable log
 ```
 
 What you see next: the engine writes the acknowledgement to its durable log
@@ -1064,9 +1111,11 @@ reports ([journal-query](journal-query.md)).
 
 ## What can go wrong
 
-Every message below is what the tool prints, or what the engine writes in a
-`.refused` note in its notes folder and on its output (`journalctl -u ti-engine@<instance>`).
-When the tool refuses, it writes nothing; run it again once fixed.
+Look for these messages in the tool's output, the engine's private
+`.refused` notes or the service journal (`journalctl -u ti-engine@<instance>`).
+The service journal and the tool's errors mask account numbers as
+[the receipt does](#checking-the-switch), even when the note shows them in
+full. When the tool refuses, it writes nothing. Run it again once fixed.
 
 ### When you run the tool
 

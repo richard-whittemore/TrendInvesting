@@ -47,7 +47,9 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	p.WorkingSells = []event.StateWorkingSell{}
 	in := r.Input
 	if f.opening {
-		l.seedStrategy()
+		if err := l.seedStrategy(f); err != nil {
+			return err
+		}
 	}
 	before := l.entries
 	var staged, needEvidence bool
@@ -62,9 +64,15 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	}
 	// Only earlier groups can advance. Neither stage is a venue
 	// acknowledgement, including for a synthetically ended order (ADR 0030 §2).
+	selling := false
 	for i, e := range l.entries {
 		if in.Type == event.AccountSnapshotEventType && e.release.Send && e.release.Side == event.OrderSideSell {
-			return errors.New("cannot change a stated Boost sell reservation (ADR 0030 §2)")
+			// Only an accepted snapshot restates the reservation; a refused
+			// one keeps the refusal (ADR 0030 §2).
+			if r.Err != nil {
+				return errors.New("cannot change a stated Boost sell reservation (ADR 0030 §2)")
+			}
+			selling = true
 		}
 		if e.state.Delivery == "committed" {
 			if !staged {
@@ -78,9 +86,17 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 		}
 		p.Orders = append(p.Orders, e.state)
 	}
+	prior := l.snapshot
 	o, err := l.readInput(r)
 	if err != nil {
 		return err
+	}
+	if selling {
+		w, err := l.reservation(prior, l.snapshot)
+		if err != nil {
+			return err
+		}
+		p.WorkingSells = []event.StateWorkingSell{w}
 	}
 	if o != nil {
 		l.entries = append(slices.Clip(l.entries), *o)
@@ -122,6 +138,11 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	if len(r.Decisions) > 0 && !event.RecordsRefusal(in.Type) && (in.Type != event.SessionClosedEventType || r.Err != nil) {
 		return nil, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
+	if in.Type == event.MarkRecordedEventType {
+		if err := l.checkMarkOutcome(r); err != nil {
+			return nil, err
+		}
+	}
 	kind := in.Type
 	if r.Err != nil {
 		// A failed input retains no evidence and releases nothing
@@ -139,10 +160,8 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		}
 		l.bar = &bar
 	case event.MarkRecordedEventType:
-		mark, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
-		if err != nil {
-			return nil, err
-		}
+		// checkMarkOutcome has accepted this mark against the stated one.
+		mark, _ := markRefusal(in, l.h.cfg.Boost.InstrumentID, l.mark)
 		if in.SchemaVersion != l.h.markAt || !reflect.DeepEqual(l.h.mark, &mark) {
 			return nil, errors.New("recorded Boost mark disagrees with the handler's accepted mark or schema version")
 		}
@@ -165,6 +184,61 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		}
 	}
 	return nil, nil
+}
+
+// checkMarkOutcome re-derives a mark's outcome from the input and the
+// stated mark with the handler's own validator, before the stated mark is
+// replaced. An outcome, error type or text the stated evidence does not
+// explain is a build error that stops for a person (ADR 0030 §§1–2). The
+// error's type is compared before any of its methods is called.
+func (l *boostOrders) checkMarkOutcome(r StateResult) error {
+	_, refusal := markRefusal(r.Input, l.h.cfg.Boost.InstrumentID, l.mark)
+	switch {
+	case r.Err == nil && refusal != nil:
+		return errors.New("handler accepted a Boost mark that its input and the stated mark refuse: " + refusal.Error())
+	case r.Err == nil:
+		return nil
+	case refusal == nil:
+		return errors.New("handler refused a Boost mark that its input and the stated mark accept")
+	case reflect.TypeOf(r.Err) != reflect.TypeOf(refusal):
+		return errors.New("handler's Boost mark refusal disagrees with the stated mark")
+	}
+	if text, ok := refusalText(r.Err); !ok || text != refusal.Error() {
+		return errors.New("handler's Boost mark refusal disagrees with the stated mark")
+	}
+	return nil
+}
+
+// observe ties the gate's book and account observation, the snapshot
+// PendingSells nets for, to the stated snapshot on every input: neither
+// before one, since the stated gate book is null until the gate takes a
+// snapshot, and the stated cutoff and holdings after, with the gate book's
+// own diagnostics first (ADR 0030 §2, the gate basis; ADR 0026 D7-F). A
+// book or observation the stated snapshot does not explain, such as a
+// refused snapshot the gate observed, is a build error.
+func (l *boostOrders) observe(StateResult, boostStateFrame, *event.AccountStatePayload) error {
+	asOf, held, observed := l.h.gate.AccountObservation()
+	if l.snapshot == nil {
+		if _, book := l.h.gate.BookSnapshot(); book {
+			return errors.New("gate book has no accepted Boost snapshot")
+		}
+		if observed {
+			return errors.New("gate account observation has no accepted Boost snapshot")
+		}
+		return nil
+	}
+	if _, err := boostGateBook(l.h, l.snapshot); err != nil {
+		return err
+	}
+	p := l.snapshot.p
+	positions := make(map[string]int64, len(p.Positions))
+	for _, q := range p.Positions {
+		positions[q.InstrumentID] = q.Quantity
+	}
+	if !observed || !asOf.Equal(p.AsOf) || !maps.Equal(held, positions) {
+		return fmt.Errorf("gate account observation disagrees with the accepted snapshot %s", l.snapshot.in.ID)
+	}
+	return nil
 }
 
 // checkSnapshot ties the valuation to the accepted input and gate book.
@@ -194,6 +268,9 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 	if !h.counted || !at.Equal(h.lastPeriod) {
 		return nil, errors.New("session does not match the handler's counted close")
 	}
+	if err := checkSessionCutoff(r.Input.Payload); err != nil {
+		return nil, err
+	}
 	id := h.cfg.Boost.InstrumentID
 	if at.Before(h.decideFrom) || !at.After(h.quietUntil) {
 		if len(r.Decisions) != 0 {
@@ -213,6 +290,9 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 	}
 	if !slices.Contains(closeInput.InstrumentIDs, id) || l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at) {
 		return nil, errors.New("session does not match the stated Boost bar")
+	}
+	if err := l.checkCleanHistory(); err != nil {
+		return nil, err
 	}
 	// A stale close emits one withheld target. Other sequences keep the
 	// release reader, so stated identities are still checked first (ADR 0030 §4).
@@ -415,6 +495,10 @@ func orderDecision[T interface {
 // (ADR 0026 point 2, ADR 0030 §2).
 func (l *boostOrders) check() error {
 	h := l.h
+	// The handler retains exactly the stated mark (ADR 0030 §1).
+	if !reflect.DeepEqual(h.mark, l.mark) || h.markAt != l.markAt {
+		return errors.New("handler's Boost mark disagrees with the stated mark")
+	}
 	if err := l.checkStrategy(); err != nil {
 		return err
 	}

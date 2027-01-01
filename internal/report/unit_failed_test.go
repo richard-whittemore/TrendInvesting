@@ -224,3 +224,47 @@ func TestTheStateAtStartLineSaysWhenSystemdRestartsAGateway(t *testing.T) {
 		t.Errorf("the Gateway line does not say a failed one waits for the owner, on both texts: %+v", a)
 	}
 }
+
+// A late page reports the observation and notification separately. The
+// recovery marker carries no time (alerts-and-dashboard.md, "Paging invariant").
+func TestUnitFailedRecoveredAlert(t *testing.T) {
+	const unit, run, reason = "ti-engine@sample.service", "synthetic", "private journal detail"
+	observed := time.Date(2026, 10, 22, 15, 4, 0, 0, time.UTC)
+	at := observed.Add(time.Hour)
+	a := report.UnitFailedRecoveredAlert("host", unit, run, reason, observed, at)
+	if a.Key != report.UnitFailedKey(unit, run) || a.Kind != report.KindUnitFailed || a.Severity != report.Routine ||
+		a.Repeat || a.AccountID != "host" || a.At != at || a.Title != "host: "+unit+" failed and recovered" ||
+		a.Class(true) != report.CapitalSafety || a.Class(false) != report.Operational {
+		t.Fatalf("wrong recovery page: %+v", a)
+	}
+	for _, body := range []string{a.Body, a.PublicBody} {
+		for _, want := range []string{unit, "observed failed at 2026-10-22T15:04:00Z", "delivery of the original page was not confirmed",
+			"has since ended", "Notification time 2026-10-22T16:04:00Z", report.UnitManualRow(unit)} {
+			if !strings.Contains(body, want) {
+				t.Errorf("missing %q in %q", want, body)
+			}
+		}
+	}
+	if !strings.Contains(a.Body, reason) || strings.Contains(a.PublicBody, reason) || !strings.Contains(a.PublicBody, "server only") {
+		t.Errorf("journal visibility: private %q public %q", a.Body, a.PublicBody)
+	}
+}
+
+// Only the recovery page is a unit recovery: another routine unit-failed
+// alert is not, so it keeps the usual due check.
+func TestIsUnitFailedRecovered(t *testing.T) {
+	at := time.Date(2026, 10, 31, 16, 0, 0, 0, time.UTC)
+	rec := report.UnitFailedRecoveredAlert("host", "u.service", "run", "", at, at)
+	if !report.IsUnitFailedRecovered(rec) {
+		t.Fatal("recovery page not recognised")
+	}
+	rec.Title = report.StateNotSavedTitle + rec.Title
+	if !report.IsUnitFailedRecovered(rec) {
+		t.Fatal("recovery page with the not-saved prefix not recognised")
+	}
+	other := report.UnitFailedAlert("host", "u.service", "run", "", at)
+	other.Severity = report.Routine
+	if report.IsUnitFailedRecovered(other) {
+		t.Fatal("a routine failure page taken for a recovery")
+	}
+}
