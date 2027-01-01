@@ -789,7 +789,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// A firing that finished without a fault resolves this reporter's own
 	// failure page (the OnFailure hook sent it when an earlier firing failed).
 	if *selfUnit != "" && len(failures) == 0 {
-		if err := clearUnit(unitStatePath, *selfUnit, getenv("INVOCATION_ID"), senders, setAside, at); err != nil {
+		if err := clearUnit(unitStatePath, *selfUnit, getenv("INVOCATION_ID"), senders, setAside, at, now); err != nil {
 			failures = append(failures, err)
 		}
 	}

@@ -73,7 +73,8 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 					return event.AccountStatePayload{}, err
 				}
 			case in.Type == event.CompletedBarEventType, in.Type == event.SessionClosedEventType, in.Type == event.MarkRecordedEventType,
-				in.Type == event.KillSwitchEventType, in.Type == event.CashMovementEventType, in.Type == event.AccountSnapshotEventType:
+				in.Type == event.KillSwitchEventType, in.Type == event.CashMovementEventType, in.Type == event.AccountSnapshotEventType,
+				in.Type == event.ReconciliationEventType:
 				// A Flex transfer remains evidence for reconciliation. It replaces
 				// no comparison book or pending cash entry (ADRs 0019 and 0030 §2).
 				// The book writer states or refuses a snapshot (boostBook.write).
@@ -111,7 +112,7 @@ func boostStateWith(h *Handler, b *boostBook) func(StateResult) (event.AccountSt
 		p, err := writeSections(r, boostStateFrame{opening: true, standing: standing, approval: approval})
 		if err == nil && (r.ApprovalDisposition == "dry" || r.ApprovalDisposition == "accepted") {
 			previous, last = "account-state:2", standing
-			// The writer sets the same reference on the opening after we return (ADR 0030 §2).
+			// stateWriter.Apply sets the same reference on the opening standing after we return (ADR 0030 §2).
 			if r.ApprovalDisposition == "accepted" {
 				last.AcceptedApprovalID = new(in.ID)
 			}

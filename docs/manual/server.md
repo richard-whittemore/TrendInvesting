@@ -23,6 +23,9 @@ a second install refuses immediately and tells you to check the lock with
 its `pid` file no longer identifies that installer. If the PID is unknown
 or either installer may still be running, leave the lock alone and follow
 [Upgrading](../runbooks/lightsail-deployment.md#upgrading-tag-release-ti-release).
+When removing the `pid` file and then the lock folder, `ti-release` and its
+removal commands ignore HUP, INT and TERM so those signals cannot leave an
+empty lock folder.
 
 Both installers also hold an exclusive kernel lock (`flock`) on
 `/opt/trend-investing/releases/.install.flock` from before they take the

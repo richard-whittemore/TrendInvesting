@@ -1226,21 +1226,18 @@ valid. The `daily` entry
 has the same source with its reconciliation input ID null and its cash
 unread, because the snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
-both entries and never carries an older reading over. Every other later
-input leaves `book` empty.
+both entries and never carries an older reading over. Other later inputs
+that commit a state leave `book` empty.
 
 A snapshot Boost refuses, for another account, an unread version, an
 invalid or undecodable payload, a cutoff no later than the last, or a
 change between cash and no cash, commits a state with an empty `book`,
 in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose daily cash is unread. The builder never decodes
-it. After the starting book the owner's books stay in force, and restart
-still finds the refused snapshot's pair missing from that input itself.
-Only a stated `daily` entry that reads an accepted snapshot's paired
-cash would hide that missing pair, so a refused snapshot then stops the
-recorder before commit instead. It
-remembers only that this is now the latest snapshot, as restart does
-when it looks for the paired cash reading (see
+accepted snapshot whose paired reconciliation has yet to arrive.
+The builder never decodes the refused snapshot. It remembers it as the
+latest snapshot. Restart looks up that snapshot's paired ID, checks the
+input type and tests whether the reconciliation's cash is readable,
+regardless of whether Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
 stated as above. An input of another type under the latest snapshot's
@@ -1249,19 +1246,56 @@ This memory lives only in the run. Replay and resume rebuild it from the
 committed inputs, and a resumed run commits the next snapshot byte for
 byte as the uninterrupted one does.
 
-In direct tests, the Boost book writer stops a reconciliation that would
-change the cumulative basis or pending cash until slice 1b-6b. When the
-gate compares holdings and the result is matched without comparing cash,
-the writer can complete just the `daily` pair. It stops instead on an
-explained result without cash, which may depend on fills or other
-explanations whose window it cannot state yet, and when a newer refused
-snapshot is the latest. Restart reports that snapshot's pair missing even
-when its reconciliation has arrived, so the writer stops whatever order the
-inputs arrive in. In this composition no reconciliation the
-engine applies reaches the writer or commits an account state. A
-reconciliation the handler refuses stops the run and still commits its
-input and refusal mark, with no account state, as the refusal marks
-later in this section describe.
+In tests, an applied reconciliation with Normal standing now reaches
+the book writer. It checks the run's adapter and reads the original
+`total_cash`, `currency` and `unreadable` members alongside the decoded
+input. It refuses rewritten text, other capitalizations of those keys,
+a malformed list, a readable amount outside USD and either sign of
+IBKR's unset marker. Both snapshot and reconciliation totals must
+read back exactly, including a numeric value listed as unreadable.
+Even zero must have an exponent the adapter can read. Subtract the
+number of fractional digits from the written exponent. The result must
+be between `-1999999999999999997` and `999999999999999999`, inclusive,
+the limits of 64-bit CPython's `_decimal`. Signed zero keeps its sign.
+
+The writer distinguishes a stated zero from unavailable cash. A missing
+or null total requires `USD` unless the input lists `total-cash` as
+unreadable. That listing requires an empty currency and a missing, null
+or zero total. An unavailable reading against a gate holding cash halts
+the account, so the incident stops the writer earlier. In direct tests
+an unavailable pair keeps both IDs, `total_cash_read` false and cash null.
+
+The pair matches by replacing only the final `:account.snapshot` with
+`:account.reconciliation`. The reading can arrive first or last and its
+cutoff can differ. At completion a nonempty stated currency must match
+the snapshot's, even if decoding erased it. Both books keep the snapshot's
+currency. A late reading for a superseded snapshot replaces neither book.
+
+The group must contain exactly one valid result for that account, input
+and reconciliation ID. Its decision ID and any supplied cause must match
+the input. The recorder supplies an absent cause after construction.
+A settlement, a holdings check for another input or an extra decision
+stops construction. The result must name the gate's anchor and agree
+on whether it compared cash. Only a cash comparison names the gate's
+currency. An unexplained or unverifiable result contradicts Normal standing.
+
+A match or explanation with cash stops before the cumulative update.
+A pending cash read stops before the pending update. Neither update is
+built yet. In direct tests a match without a cash comparison can complete
+only the `daily` pair. An explanation without cash may need a fill window
+the writer cannot state yet, so it stops. To keep a missing pair visible
+(ADR 0030 §2), the writer conservatively stops in either order. It stops
+if a refused snapshot follows a completed daily pair or if an older pair
+completes after the refusal. This holds even when the older pair's cash
+is unavailable or the refused snapshot has a readable mate.
+
+No applied reconciliation commits an account state in this test setup.
+After a build error the recorder fails, keeps the stamped prefix in
+memory and delivers nothing. The durable log ends at the previous commit.
+Resuming from that log and applying the same reading reproduces the
+pairing evidence and the refusal. A reconciliation the handler refuses
+still stops the run and commits its input and refusal mark without an
+account state, as described below.
 
 Without an accepted starting book, or for a version 3 snapshot, the
 builder stops before commit with "cannot state the Boost cumulative basis

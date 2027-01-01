@@ -1067,8 +1067,8 @@ func TestBoostOpeningIsTheAcceptedApproval(t *testing.T) {
 		{"accepted_other_source", func(in *event.Envelope) { in.Source = "operator" }},
 		{"accepted_other_strategy_version", func(in *event.Envelope) { in.StrategyVersion = "other-build" }},
 		{"accepted_other_sequence", func(in *event.Envelope) { in.Sequence = 3 }},
-		{"accepted_other_event_time", func(in *event.Envelope) { in.EventTime = in.EventTime.Add(-time.Second) }},
-		{"accepted_other_recorded_at", func(in *event.Envelope) { in.RecordedAt = in.RecordedAt.Add(-time.Second) }},
+		{"accepted_other_event_time", func(in *event.Envelope) { in.EventTime = in.EventTime.Add(time.Nanosecond) }},
+		{"accepted_other_recorded_at", func(in *event.Envelope) { in.RecordedAt = in.RecordedAt.Add(time.Nanosecond) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, opening := newBoostOpening(t, event.TradingModeDryRun)
@@ -1580,4 +1580,42 @@ func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
 		}
 		checkNoBoostStart(t, w, honest, out, err, thisApply)
 	})
+}
+
+// A failed section must leave the link and standing at the last complete
+// state (ADR 0030 §§1–2). Probe the builder directly, since a recorder
+// stops on a build error.
+func TestBoostStateSectionFailure(t *testing.T) {
+	_, r := startBook(t, true)
+	r.commitBook(t, bookSnapshot(t, r.Handler, "x:account.snapshot", 3, bookAt, 8530))
+
+	// The switch changes the standing, but its ID belongs to the snapshot's
+	// reconciliation, so the book section fails after the standing is written.
+	in := laterInput(t, r.Handler, "switch")
+	in.ID, in.Sequence = "x:"+event.ReconciliationEventType, 4
+	if _, err := r.Handler.Apply(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.writer.build(StateResult{Input: in})
+	if err == nil || !strings.Contains(err.Error(), "pairs with") {
+		t.Fatalf("want a book pairing error, got %v", err)
+	}
+	if !reflect.DeepEqual(p, event.AccountStatePayload{}) {
+		t.Error("failed section returned a partial state")
+	}
+
+	next := bookSnapshot(t, r.Handler, "y:account.snapshot", 5, bookAt.Add(time.Hour), 8530)
+	if _, err := r.Handler.Apply(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	p, err = r.writer.build(StateResult{Input: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PreviousStateID == nil || *p.PreviousStateID != "account-state:3" {
+		t.Error("failed section advanced the previous state link")
+	}
+	if len(p.Standing) != 1 || p.Standing[0].KillSwitchInputID == nil || *p.Standing[0].KillSwitchInputID != in.ID {
+		t.Errorf("want the switch change since the last complete state, got %+v", p.Standing)
+	}
 }

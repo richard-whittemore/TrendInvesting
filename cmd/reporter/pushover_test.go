@@ -691,7 +691,7 @@ func TestAUnitThatRecoversWhilePushoverIsSetAsideLeavesNothingAfterExpiry(t *tes
 		t.Fatalf("no recovery marker while the receipt is kept: %v", u.repeats)
 	}
 	late := t0.Add(pushoverExpire + receiptMargin + time.Minute)
-	if err := clearUnit(path, unit, "", nil, aside, late); err != nil {
+	if err := clearUnit(path, unit, "", nil, aside, late, nil); err != nil {
 		t.Fatal(err)
 	}
 	seen, sent, repeats, _, err := loadState(path)

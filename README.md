@@ -132,12 +132,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). A
   refused snapshot commits no book and leaves the previous books in force.
-  In direct tests, the Boost book writer stops a reconciliation that
-  would change the cumulative basis or pending cash until slice 1b-6b.
-  A matched comparison without cash can complete just the daily pair,
-  unless a newer refused snapshot is the latest with its pair missing. No
-  applied reconciliation commits an account state in this composition; a
-  refused one still stops the run with its input and refusal mark.
+  The test writer checks a reconciliation's original cash figure, the
+  pair's currency and the result against the gate. A cash comparison
+  stops before commit because the writer cannot yet update cumulative
+  or pending cash. In direct tests a matched holdings comparison without
+  cash can complete just the daily pair, unless a newer refused snapshot
+  has a missing pair. No applied reconciliation commits an account state
+  yet. A handler refusal still stops the run with its input and refusal mark.
   Quiet session closes, bars, marks and Flex transfers leave the
   replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals
@@ -442,15 +443,18 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   If a line already settles an earlier run's pending status report or
   fill as its input, [startup stops for a person](docs/manual/redelivery.md#an-interrupted-report-settlement)
   before refreshing the book basis, resuming delivery or contacting IBKR.
+  `resolve --run-ended` refuses a repeat of that interrupted settlement
+  for any run, changing nothing. Keep the adapter stopped and
+  [reconcile by hand](docs/runbooks/reconciliation.md).
   [Re-delivery](docs/manual/redelivery.md#who-runs-the-commands) explains
-  why the same checks can also stop `resolve --run-ended`. That command
+  the checks on past settlements. The command
   also refuses, changing nothing, a pending file that is there but holds
   no input object (`null` included) or cannot be read as JSON, a
   pending input whose `type` is not a string or whose run record names
   an empty run, a run record (`PENDING_FILE.run`) that is not a regular
   file (a link, dangling or not, a FIFO or a folder), and a settlement too
-  deeply nested to write or read back; only a missing pending file
-  counts as an input already settled. The line it appends is the one it
+  deeply nested to write or read back. Only a missing pending file
+  counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
 - **At startup the adapter checks saved margin readings, broker snapshots
   and account snapshots** before retrying, moving or removing inputs. It
