@@ -132,14 +132,19 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). While
   a sell is reserved, any new account snapshot stops construction.
-  Otherwise a refused snapshot leaves the previous books in force.
-  The test writer checks a reconciliation's original cash figure, the
-  pair's currency and the result against the gate. A cash comparison
+  The test writer limits both inputs' `total_cash` and the snapshot's
+  `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
+  decimal exponent range, even for zero.
+  It checks the reconciliation's original cash figure, the pair's
+  currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
   or pending cash. In direct tests a matched holdings comparison without
-  cash can complete just the daily pair, unless a newer refused snapshot
-  has a missing pair. No applied reconciliation commits an account state
-  yet. A handler refusal still stops the run with its input and refusal mark.
+  cash can complete just the daily pair. The writer stops if the latest
+  snapshot is refused and an older daily pair is complete or completes
+  later, even if the refused snapshot's reconciliation arrived. Otherwise
+  a refused snapshot leaves the previous books in force. No applied
+  reconciliation commits an account state yet. A handler refusal still
+  stops the run with its input and refusal mark.
   The Boost test writer records an ordinary paper buy or sell at the
   deciding close, including the shares reserved for a sell. A dry buy
   ends by synthetic cancellation in the same group. The next stated input,
