@@ -873,7 +873,8 @@ the Go and adapter suites on arm64. On both architectures, CI splits
 and gives each shard its own runner. When a shard's tests pass but take
 more than 12 minutes, the job log and a warning annotation on the GitHub
 Actions run page ask for a rebalance or a split of the slow test. The check
-stays green through 14 minutes. Over 14 minutes the annotation is an error
+stays green through 16 minutes (raised from 14 until the engine shards are
+rebalanced from CI times). Over 16 minutes the annotation is an error
 and the check fails. A shard whose tests fail gets the ordinary failure report.
 The runner warns about unmeasured tests and gives each the 90th percentile
 of measured times in the listing, or one second if that percentile is

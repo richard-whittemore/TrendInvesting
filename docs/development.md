@@ -805,11 +805,13 @@ the environment's `GOFLAGS`. Each flag must include any required value
 with `=`, as in `-p=2`. The runner also rejects `-json` and `-v` there, even
 when set to false, because the listing inherits the environment.
 
-The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 14**
-(supervisor decision 2026-12-31 12:35Z). If the tests pass but take more
-than 12 minutes, GitHub Actions shows a warning annotation on the run page
-and the check stays green. Over 14 minutes, the annotation is an error and
-the check fails. The runner keeps the plain message on stderr and appends
+The wall-time budget for a single `cmd/engine` shard is **warn 12 / fail 16**
+(supervisor decision 2027-01-01 01:05Z). The fail line of 16 minutes is
+temporary: it was 14 (supervisor decision 2026-12-31 12:35Z), and the
+rebalance fitted from CI times (below) puts it back to 14. If the tests
+pass but take more than 12 minutes, GitHub Actions shows a warning
+annotation on the run page and the check stays green. Over 16 minutes, the
+annotation is an error and the check fails. The runner keeps the plain message on stderr and appends
 it to the step summary when `GITHUB_STEP_SUMMARY` is set. A summary write
 error is logged without changing the result.
 The 20-minute `go test` timeout is unchanged. The fail
@@ -831,12 +833,12 @@ only through `GOFLAGS` is overridden. The runner checks the budget after Go exit
 With or without `--times`, and with a timing file of `{}`, the same lines
 apply. If a passing shard took more than 12 minutes, the runner prints a
 warning and writes the profile and manifest as usual. If it took more
-than 14 minutes, the runner fails before writing them. Both messages give
+than 16 minutes, the runner fails before writing them. Both messages give
 the time rounded up to a tenth of a minute.
 
 ```text
-warning: shard 3 took 12.6m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
-FAIL: shard 3 took 14.2m (warn above 12m, fail above 14m): rebalance engine-times.json or split the slow test
+warning: shard 3 took 12.6m (warn above 12m, fail above 16m): rebalance engine-times.json or split the slow test
+FAIL: shard 3 took 16.2m (warn above 12m, fail above 16m): rebalance engine-times.json or split the slow test
 ```
 
 Use the partition from another successful shard's `engine-K.json` to find the
@@ -1044,7 +1046,8 @@ and verify the new partition.
 4. Write each test's weight as a × its base weight + b and the separate
    test's fitted seconds, to two decimal places in name order. Check the
    runner's predicted partition, then rerun CI and check each shard's wall
-   time on both architectures against the warn 12 / fail 14 budget.
+   time on both architectures against a warn 12 / fail 14 budget, and put
+   the fail line back to 14.
 
 The recorder also accepts a saved `go test -json` log as a path argument.
 It counts top-level pass, fail and skip events. Subtest time is already
