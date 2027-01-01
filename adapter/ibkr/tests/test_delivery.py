@@ -1059,6 +1059,40 @@ class DeliveryTests(unittest.TestCase):
         write_stream(self.streams / name, FRIDAY, session_envelopes([FRIDAY], run=name))
         return log, engine
 
+    def test_drop_message_reports_only_the_delivery_record(self):
+        self.queue_unsent()
+        loop = self.loop()
+        before = loop.outbox.load()
+        with self.assertLogs("ibkr", level="INFO") as journal:
+            loop.delivery.dropped(RUN)
+        self.assertEqual(self.records(), [(RUN, "dropped")])
+        self.assertEqual(loop.outbox.load(), before)
+        message = "\n".join(journal.output)
+        self.assertNotIn("struck off unsent", message)
+        self.assertIn(f"stream batch of run {RUN} marked dropped", message)
+
+    def test_prior_batch_completion_logged_only_after_strike(self):
+        self.queue_unsent()
+        log, engine = self.fresh_run()
+        fresh = self.loop(engine=engine, engine_log=log)
+        earlier = [e["id"] for e in fresh.outbox.load()]
+        strike_all = fresh.outbox.strike_all
+        completion = f"stream batch of run {RUN} ({len(earlier)} inputs) struck off unsent"
+        strikes = []
+
+        def strike(ids):
+            strike_all(ids)
+            if ids == earlier:
+                self.assertEqual(self.records(), [(RUN, "dropped")])
+                self.assertNotIn(completion, "\n".join(journal.output))
+                strikes.append(ids)
+
+        with self.assertLogs("ibkr", level="INFO") as journal, mock.patch.object(fresh.outbox, "strike_all", strike):
+            fresh.start()
+            self.settle(fresh)
+        self.assertEqual(strikes, [earlier])
+        self.assertEqual("\n".join(journal.output).count(completion), 1)
+
     def test_an_earlier_runs_whole_batch_left_in_the_outbox_never_reaches_a_fresh_run(self):
         self.queue_unsent()
         log, engine = self.fresh_run()
