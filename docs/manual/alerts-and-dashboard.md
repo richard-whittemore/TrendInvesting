@@ -866,8 +866,19 @@ and the reporter's journal until the reporter can save again.
 
 The hook and the periodic check each wait at most 10 seconds for the lock of
 `unit-failures.json` (`unit-failures.json.lock`). The short wait leaves time
-for delivery within both units' start timeouts. These estimates assume the
-usual case of at most one outstanding Pushover receipt per failure. A
+for delivery within both units' start timeouts.
+
+The periodic check keeps the time it read the failure before waiting for
+the lock. It uses that time to order failed runs and to tell whether a
+later systemd sample can resolve the failure. Under the lock it reads the
+clock again to route each page and reminder, date Pushover receipts and
+check which emergencies still need cancelling. If a scheduled IBKR
+interruption ends during the wait, the check applies the usual
+[escalation rules](#paging-invariant) from the end of the interruption.
+It leaves an emergency the hook sent after the interruption ringing.
+
+These estimates assume the usual case of at most one outstanding Pushover
+receipt per failure. A
 periodic firing first tries any pending cancellation for that failure,
 including one just requested by a scheduled IBKR maintenance window, for
 up to 30 seconds. It then runs up to two journal
