@@ -461,26 +461,29 @@ func testBookBoundary(t *testing.T) {
 			writeBookResult(t, r, res, want)
 		})
 	}
+	// cashless applies and observes an accepted version 3 snapshot.
+	// Function-level construction only. The recorder cannot commit a v3
+	// snapshot or a reconciliation yet (ADR 0030 §2).
+	cashless := func(t *testing.T, r *laterRun, id string, seq uint64, at time.Time) event.Envelope {
+		t.Helper()
+		h := r.Handler
+		s := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
+			event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID, AsOf: at, NetLiquidation: 8530, Currency: "USD",
+				Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}})
+		s.Sequence, s.Source = seq, h.cfg.Adapter
+		if _, err := h.Apply(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.book.observe(StateResult{Input: s}); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
 	t.Run("non_qualifying_commits_daily", func(t *testing.T) {
-		// Function-level construction only. The recorder cannot commit a
-		// v3 snapshot or a reconciliation yet (ADR 0030 §2).
 		_, r := startBook(t, true)
 		h := r.Handler
-		cashless := func(id string, seq uint64, at time.Time) event.Envelope {
-			s := reportOf(t, h, id, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion,
-				event.AccountPositionsSnapshotPayload{AccountID: h.cfg.AccountID, AsOf: at, NetLiquidation: 8530, Currency: "USD",
-					Positions: []event.AccountPosition{{InstrumentID: "ABC", Quantity: 3}, {InstrumentID: h.cfg.Boost.InstrumentID, Quantity: 22}}})
-			s.Sequence, s.Source = seq, h.cfg.Adapter
-			if _, err := h.Apply(t.Context(), s); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.book.observe(StateResult{Input: s}); err != nil {
-				t.Fatal(err)
-			}
-			return s
-		}
-		cashless("old:account.snapshot", 3, bookAt)
-		s := cashless("s1:account.snapshot", 4, laterDepositAt)
+		cashless(t, r, "old:account.snapshot", 3, bookAt)
+		s := cashless(t, r, "s1:account.snapshot", 4, laterDepositAt)
 		res, result := bookResult(t, r, bookReconciliation(t, h, id, 5, 8530.5), event.ReconciliationMatched)
 		if result.CashCompared || result.Currency != "" {
 			t.Fatalf("v3 result compared cash: %+v", result)
@@ -496,6 +499,35 @@ func testBookBoundary(t *testing.T) {
 		if got := writeBookResult(t, r, late, ""); len(got) != 0 {
 			t.Fatalf("superseded mate restated %+v", got)
 		}
+	})
+	// A late mate of an older accepted snapshot cannot complete its pair
+	// once a newer refused snapshot is the latest with its pair missing:
+	// restart pairs the latest snapshot, and "a missing pair must remain
+	// visible" (ADR 0030 §2). The refused-snapshot branch of write stops
+	// on the same state when the mate arrives first.
+	t.Run("late_mate_after_refused", func(t *testing.T) {
+		_, r := startBook(t, true)
+		cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+		x := bookSnapshot(t, r.Handler, "s2:account.snapshot", 4, laterDepositAt.Add(30*time.Minute), 9000)
+		writeBookResult(t, r, StateResult{Input: x, Err: errors.New("refused")}, "")
+		res, _ := bookResult(t, r, bookReconciliation(t, r.Handler, id, 5, 8530.5), event.ReconciliationMatched)
+		writeBookResult(t, r, res, "reconciliation "+id+" pairs snapshot s1:account.snapshot, but the latest snapshot s2:account.snapshot is refused with a missing pair")
+	})
+	// An explained result without cash rests on fills after the basis,
+	// and the daily pair cannot state its fill window yet (ADR 0030 §2,
+	// "For both comparisons take fills committed after the basis").
+	t.Run("explained_cashless", func(t *testing.T) {
+		_, r := startBook(t, true)
+		cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+		res, result := bookResult(t, r, bookReconciliation(t, r.Handler, id, 4, 8530.5), event.ReconciliationMatched)
+		result.Classification = event.ReconciliationExplained
+		result.Components[0].Explanations = []string{"fill-1"}
+		d := res.Decisions[0]
+		var err error
+		if res.Decisions[0], err = r.stamp(d.ID, d.Type, d.SchemaVersion, d.EventTime, res.Input, result); err != nil {
+			t.Fatal(err)
+		}
+		writeBookResult(t, r, res, "cannot state the Boost daily basis for reconciliation "+id+": its fill window is not built")
 	})
 	t.Run("stale_mate_composition", func(t *testing.T) {
 		r := startV4(t)
