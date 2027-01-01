@@ -132,6 +132,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back). A
   refused snapshot commits no book and leaves the previous books in force.
+  In direct tests, the Boost book writer stops a reconciliation that
+  would change the cumulative basis or pending cash until slice 1b-6b.
+  A comparison without cash can complete just the daily pair, but the
+  recorder still commits no reconciliation group.
   Quiet session closes, bars, marks and Flex transfers leave the
   replacement lists empty. A switch set to off replaces the
   account's standing and keeps any approval ID. For ordinary refusals

@@ -45,8 +45,7 @@ type boostBook struct {
 	// startingBook is whether the opening was an accepted owner's book.
 	startingBook bool
 	// cash reads a reconciliation's total cash. It is nil in this build:
-	// no reconciliation reaches the book writer until the reconciliation
-	// boundary is built (ADR 0030 §2, the daily basis).
+	// the comparison cash policy is not built yet (ADR 0030 §2, the daily basis).
 	cash func(event.Envelope) (float64, error)
 }
 
@@ -63,6 +62,16 @@ func boostPairOf(id string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimSuffix(id, event.AccountSnapshotEventType) + event.ReconciliationEventType, true
+}
+
+// pairsBasis keeps the remembered reading and the daily replacement tied
+// to the same accepted snapshot (ADR 0030 §2, the daily basis).
+func (b *boostBook) pairsBasis(id string) bool {
+	if b.basis == nil {
+		return false
+	}
+	mate, ok := boostPairOf(b.basis.in.ID)
+	return ok && mate == id
 }
 
 // observe is the memory transition for one later input. A refused snapshot
@@ -103,10 +112,8 @@ func (b *boostBook) observe(r StateResult) error {
 			return err
 		}
 		b.readings[in.ID] = cash
-		if b.basis != nil {
-			if mate, ok := boostPairOf(b.basis.in.ID); ok && mate == in.ID {
-				b.reading = new(cash)
-			}
+		if b.pairsBasis(in.ID) {
+			b.reading = new(cash)
 		}
 	}
 	if mate, ok := boostPairOf(b.latestSnapshotID); ok {
@@ -252,12 +259,17 @@ func boostGateBook(h *Handler, basis *boostBasis) (event.StateBook, error) {
 	return b, nil
 }
 
-// write states the book section. The opening states the owner's books.
-// A later accepted snapshot states the daily and gate bases from its own
-// input; a refused one, and every other input, restates nothing
-// (ADR 0030 §2). Only a version 4 snapshot after an owner's starting book
-// is stated: any other leaves the cumulative basis unknown, which needs the
-// reconciliation boundary, so it is an error, not a guess.
+// hasCumulativeBasis reports whether the chain has a basis independent of
+// the daily pair (ADR 0030 §2, cumulative unexplained cash). A verified
+// reconciliation cannot commit in this slice, so only an accepted starting
+// book supplies one, in any trading mode.
+func (b *boostBook) hasCumulativeBasis() bool {
+	return b.startingBook
+}
+
+// write states the opening books, both snapshot entries or just the daily
+// pair a reconciliation completes (ADR 0030 §2). A refused snapshot and
+// other inputs restate nothing.
 func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStatePayload) error {
 	p.PendingCash = []event.StatePendingCash{}
 	p.Book = []event.StateBook{}
@@ -271,6 +283,9 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 		return err
 	}
 	in := r.Input
+	if in.Type == event.ReconciliationEventType {
+		return b.writeReconciliation(r, p)
+	}
 	if in.Type != event.AccountSnapshotEventType {
 		return nil
 	}
@@ -292,7 +307,7 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 		}
 		return nil
 	}
-	if !b.startingBook || !b.basis.cash {
+	if !b.hasCumulativeBasis() || !b.basis.cash {
 		return fmt.Errorf("cannot state the Boost cumulative basis for snapshot %s: its reconciliation boundary is not built", in.ID)
 	}
 	gate, err := boostGateBook(b.h, b.basis)
@@ -300,6 +315,44 @@ func (b *boostBook) write(r StateResult, f boostStateFrame, p *event.AccountStat
 		return err
 	}
 	p.Book = []event.StateBook{boostDailyBook(b.basis, b.reading), gate}
+	return nil
+}
+
+// writeReconciliation stops before changing the cumulative basis or
+// pending cash (ADR 0030 §2). Settlements use the same result type as the
+// input's own decision, with a reserved marker in the ID (ADR 0019,
+// amended 2026-10-21). Check for that marker before selecting the result.
+func (b *boostBook) writeReconciliation(r StateResult, p *event.AccountStatePayload) error {
+	id := r.Input.ID
+	for _, d := range r.Decisions {
+		if strings.Contains(d.ID, ":pending-cash:") {
+			return fmt.Errorf("reconciliation %s carries a settlement, unexpected in this slice", id)
+		}
+	}
+	ownID := "reconciliation-result:" + b.h.cfg.AccountID + ":" + id
+	if len(r.Decisions) != 1 || r.Decisions[0].Type != event.ReconciliationResultEventType || r.Decisions[0].ID != ownID {
+		return fmt.Errorf("reconciliation %s has no single own result this slice can state", id)
+	}
+	result, err := decodeAt[event.ReconciliationResultPayload](r.Decisions[0])
+	if err != nil {
+		return fmt.Errorf("reconciliation %s has an unreadable own result", id)
+	}
+	if result.InputID != id {
+		return fmt.Errorf("reconciliation %s has no single own result this slice can state", id)
+	}
+	switch result.Classification {
+	case event.ReconciliationPendingCashRead:
+		return fmt.Errorf("cannot state Boost pending cash for reconciliation %s until slice 1b-6b", id)
+	case event.ReconciliationMatched, event.ReconciliationExplained:
+		if result.CashCompared {
+			return fmt.Errorf("cannot state the Boost cumulative basis for reconciliation %s until slice 1b-6b", id)
+		}
+	default:
+		return fmt.Errorf("reconciliation %s is %s, unexpected with Normal standing", id, result.Classification)
+	}
+	if b.pairsBasis(id) {
+		p.Book = []event.StateBook{boostDailyBook(b.basis, b.reading)}
+	}
 	return nil
 }
 
