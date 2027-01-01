@@ -2474,9 +2474,9 @@ every other input does ([re-delivery](redelivery.md)). So:
   A resume of that run gets its files again behind a fresh snapshot.
 
 **When a warm-up repeats a settled input.** A bar or session close can
-have the same ID in two runs. When the drain chooses a stream entry whose
-ID names a settled input in `.run-ended`, it checks the envelope against
-every such input before striking it off unsent. Both sides must identify
+have the same ID in two runs. At startup and before draining the outbox,
+the adapter checks each queued stream envelope against every settled
+input with its ID in `.run-ended`. Both sides must identify
 the same supported market-data kind. A new configuration or rules version
 is fine if the repeated sessions' data is identical. Only the five
 [run and send fields](redelivery.md#what-it-does) may differ.
@@ -2485,7 +2485,8 @@ A corrected close, a change to the session's `instrument_ids` or a change
 to `warm_up_start` that moves `adjusted_base` and changes adjusted closes
 stops the adapter. So does an encoder change that alters the payload bytes
 and therefore `payload_hash`, even when the decoded payloads are equal.
-The chosen entry stays queued. Earlier work in the same drain stands.
+The conflicting entry stays queued. A conflict found at startup leaves
+the entire outbox untouched.
 
 **Recovery requires a person.** If the message says a pending input was
 waiting, check IBKR's open orders, executions and order history first.
@@ -2493,7 +2494,7 @@ Leave the adapter stopped. Preserve the recordings, stream files, logs
 and all the files named in the message. Give the developer the message
 to compare the queued and settled copies with the recordings and the
 engine logs. Do not edit the files or repeat `resolve --run-ended`.
-Restarting with the same conflict stops again when the drain selects it.
+Restarting with the same conflict stops again before replay.
 
 **Installing this build, and rolling it back.** The first build that sends
 in parts can be installed while an earlier build's batch is still being
@@ -2820,21 +2821,28 @@ Choose between them only with help.
   the old batch "dropped" in `.delivered`, then removes all its remaining
   outbox entries unsent in one write. This includes a mark left alone at
   the end of a part while the session close is still staged. If the adapter
-  stops between those writes, starting either run finishes the removal
-  before any of those entries can be sent. The adapter logs the removal
-  once it is written. The new run's warm-up carries the whole history
-  again. The adapter also marks a batch dropped if a stop left it recorded
-  but not yet in the outbox.
+  stops between those writes, only the old run can finish the removal.
+  A restart under the new run stops for a person. The adapter logs the
+  removal only after the write succeeds. The new run's warm-up carries
+  the whole history again. The adapter also marks a batch dropped if a
+  stop left it recorded but still outside the outbox.
 
-  Before it sends or removes any of the running run's stream entries, the
-  adapter (started with `--streams`, as the server's units start it)
-  checks them against `.delivered`. It stops for a person, and
-  sends and removes nothing, if `.delivered` is missing, holds no batch of
-  that run, or states a field twice. It also stops if a snapshot,
-  reconciliation or mark entry of that run is not from the run's last
-  batch, if a stream entry names no run, or if an entry the engine already
-  committed differs from the committed copy. Edit neither file.
-  Keep both as evidence and get help.
+  At startup with `--streams`, the adapter checks the saved batch before
+  replaying a pending input, moving entries into parts or removing a
+  settled entry. The outbox's stream entries must all name the last
+  batch's run in `.delivered`. A missing record, a repeated field or a
+  blank run name stops delivery. Snapshot, reconciliation and mark IDs
+  must match exactly, including the instrument for a mark. The adapter
+  checks every queued batch entry against any settlement and, for the
+  running run, any committed copy. A number that rounds away a difference
+  from the committed copy also stops delivery.
+
+  To finish an interrupted drop, every saved outbox entry must match its
+  original staged entry byte for byte. If the evidence is missing, even
+  for a batch an older build queued whole, or any check fails, the adapter
+  sends and removes nothing. Keep it stopped, preserve all the files
+  unchanged and ask the developer. If an input was pending, check IBKR's
+  open orders, executions and order history first.
 
   If you [resume the old run](../runbooks/durable-log.md) under a new
   `TI_RUN` with a copy of its log (see "A crash resume" above), the adapter

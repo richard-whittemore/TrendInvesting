@@ -770,13 +770,12 @@ class DeliveryTests(unittest.TestCase):
                 loop.outbox.append(dict(id=queued["id"], event_type=queued["type"], event_time=queued["event_time"],
                                         schema_version=queued["schema_version"], payload=queued["payload"],
                                         envelope=queued))
-                loop.start()
-                self.assert_stream_kept(loop, queued["id"], provenance, pending)
                 if tracked:
-                    loop.close()
-                    again = self.loop()
-                    again.start()
-                    self.assert_stream_kept(again, queued["id"], provenance, pending)
+                    for _ in range(2):
+                        self.assert_restart_refused("outbox", "differs from .run-ended", left=False)
+                else:
+                    loop.start()
+                    self.assert_stream_kept(loop, queued["id"], provenance, pending)
 
         corrected = changed(bar, **{key: dict(view, close=401.0) for key, view in prices.items()})
         for name, identity in (("same", {}), ("configuration", old_config), ("rules", old_rules),
@@ -894,17 +893,11 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(changed=list(fields)):
                 self.assert_warm_up_repeats(**fields)
 
-    def test_an_earlier_runs_stream_left_in_the_outbox_is_struck_off_unsent(self):
-        # The owner started a fresh run before the last run's stream was
-        # sent: the new run's own stream carries its history again.
-        loop = self.loop()
+    def test_restart_refuses_an_unrecorded_earlier_runs_stream(self):
         stale = session_envelopes([FRIDAY], run="run-earlier")[0]
-        loop.outbox.extend([{"id": stale["id"], "event_type": stale["type"], "schema_version": 2,
-                             "event_time": stale["event_time"], "payload": stale["payload"], "envelope": stale}])
-        loop.start()
-        self.settle(loop)
-        self.assertEqual(self.types(), [])
-        self.assertEqual(loop.outbox.load(), [])
+        self.write_outbox([{"id": stale["id"], "event_type": stale["type"], "schema_version": 2,
+                            "event_time": stale["event_time"], "payload": stale["payload"], "envelope": stale}])
+        self.assert_restart_refused("outbox", "no batch", refusal=DeliveryRecordInvalid, left=False)
 
     def test_an_earlier_runs_batch_a_stop_left_unqueued_is_dropped_and_this_runs_files_go(self):
         # The adapter stopped between recording an earlier run's batch and
@@ -1953,14 +1946,8 @@ class DeliveryTests(unittest.TestCase):
     def test_an_interrupted_drop_between_parts_resumed_by_its_own_run_commits_each_record_once(self):
         with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
             self.queue_unsent(size=4)
-            log, engine = self.fresh_run()
-            fresh = self.loop(engine=engine, engine_log=log)
-            fresh.start()
-            with mock.patch.object(fresh, "_drain"):
-                fresh.step()
-            fresh.close()
-            self.assertEqual(self.records(), [(RUN, "dropped")])
-            self.assertEqual(len(fresh.outbox.load()), 4, "the first part remains, the mark and close are staged")
+            self.interrupt_drop()
+            self.assertEqual(len(self.loop().outbox.load()), 4, "the first part remains, the mark and close are staged")
             resumed = self.loop()
             resumed.start()
             self.settle(resumed)
@@ -2001,15 +1988,16 @@ class DeliveryTests(unittest.TestCase):
         self.assertNotIn(mark["id"], self.ids())
         self.assertEqual(self.types(), FIRST + [BAR, RECONCILIATION] + LATER + [MARK, CLOSED])
 
-    def test_an_interrupted_drop_restarted_as_the_fresh_run_finishes_it_and_sends_the_earlier_batch_nothing(self):
+    def test_restart_refuses_to_finish_another_runs_interrupted_drop(self):
         self.queue_unsent()
         log, engine = self.interrupt_drop()
         fresh = self.loop(engine=engine, engine_log=log)
-        fresh.start()
-        self.settle(fresh)
-        self.assertEqual(self.engine.received, [])
-        self.assert_file_once(engine.inputs()[1:], snapshot_number=2)
-        self.assertEqual(fresh.outbox.load(), [])
+        before, received = Path(fresh.outbox.path).read_bytes(), list(engine.received)
+        with self.assertRaisesRegex(DeliveryRecordInvalid, "another run"):
+            fresh.start()
+        self.assertEqual(engine.received, received)
+        self.assertEqual(Path(fresh.outbox.path).read_bytes(), before)
+        self.assertEqual(self.records(), [(RUN, "dropped")])
 
     def test_a_stop_before_the_drop_mark_leaves_the_batch_queued_and_its_run_gets_it_once(self):
         self.queue_unsent()
@@ -2098,6 +2086,173 @@ class DeliveryTests(unittest.TestCase):
     def write_outbox(self, entries):
         Path(self.pending + ".outbox").write_text(json.dumps(entries))
 
+    def test_restart_refuses_replay_of_the_final_close_without_delivery_evidence(self):
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop(engine=self.stopping(len(FIRST + DAY), commits=True))
+        loop.start()
+        with self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        loop.close()
+        close, = loop.outbox.load()
+        self.assertEqual(close["id"], loop.pending.load()["id"])
+        self.assertEqual(self.types(), FIRST + DAY)
+        Path(loop.delivery.record.path).unlink()
+        self.assert_restart_refused("pending", "no batch", refusal=DeliveryRecordInvalid, left=False)
+        # The relay can also stop after striking the entry and before clearing the pending file.
+        loop.outbox.strike(close["id"])
+        self.assert_restart_refused("pending", "no batch", left=False)
+
+    def test_restart_refuses_replay_of_a_dropped_or_mistagged_pending_close(self):
+        for dropped in (True, False):
+            with self.subTest(dropped=dropped):
+                self.setUp()
+                self.queue_unsent()
+                if dropped:
+                    self.interrupt_drop()
+                loop = self.loop()
+                close = loop.outbox.load()[-1]
+                waiting = loop._envelope(close, read_engine_log(self.engine_log))
+                if not dropped:
+                    waiting["correlation_id"] = "another"
+                loop.pending.record_run(waiting["id"], relay.run_identity(self.engine_log), self.engine.path.name)
+                loop.pending.save(waiting)
+                self.assert_restart_refused("pending", "pending", left=False)
+
+    def test_restart_refuses_a_non_batch_entry_beside_an_interrupted_drop(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        self.loop().outbox.append(dict(id="other", event_type="test.input", schema_version=1,
+                                       event_time="2027-01-14T22:05:00Z", payload={}))
+        self.assert_restart_refused("outbox", "batch", refusal=DeliveryRecordInvalid, left=False)
+
+    def test_restart_refuses_a_wrong_run_on_a_queued_mark(self):
+        self.queue_unsent()
+        entries = self.loop().outbox.load()
+        entries[-2]["run"] = "another"
+        self.write_outbox(entries)
+        self.assert_restart_refused("outbox", "batch", refusal=DeliveryRecordInvalid, left=False)
+
+    def test_restart_refuses_wrong_batch_ids_run_tags_and_changed_copies(self):
+        for change in ("broker", "account", "instrument", "reconciliation", "run", "correlation",
+                       "blank", "stream id", "payload", "bytes", "legacy"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.queue_unsent()
+                self.interrupt_drop()
+                entries = self.loop().outbox.load()
+                account, broker, reconciliation, bar, mark, close = entries
+                if change == "broker":
+                    broker["id"] += ":tail"
+                elif change == "account":
+                    account["id"] += ":tail"
+                elif change == "instrument":
+                    mark["payload"]["instrument_id"] = "IEF"
+                elif change == "reconciliation":
+                    reconciliation["payload"]["reconciliation_id"] = "another"
+                elif change == "run":
+                    mark["run"] = "another"
+                elif change == "correlation":
+                    close["envelope"]["correlation_id"] = "another"
+                elif change == "blank":
+                    close["envelope"]["correlation_id"] = "  "
+                elif change == "stream id":
+                    bar["id"] = bar["envelope"]["id"] = "another"
+                elif change == "payload":
+                    mark["payload"]["price"] = 123.5
+                elif change == "legacy":
+                    self.make_legacy()
+                if change == "bytes":
+                    self.write_outbox(entries)  # same JSON with different spacing
+                else:
+                    Path(self.pending + ".outbox").write_text(delivery._text(entries))
+                if change == "blank":
+                    self.assert_restart_refused("outbox", "names no run", left=False)
+                else:
+                    self.assert_restart_refused("outbox", "batch", refusal=DeliveryRecordInvalid, left=False)
+
+    def test_restart_refuses_a_bad_tail_before_staging_or_finishing_a_move(self):
+        for move in ("legacy", "moving", "staged"):
+            with self.subTest(move=move):
+                self.setUp()
+                self.queue_unsent()
+                self.make_legacy()
+                loop = self.loop()
+                entries = loop.outbox.load()
+                entries[4]["id"] += ":tail"  # beyond the first four entries
+                if move != "legacy":
+                    loop.delivery.record.restage(loop.delivery.staged.write(map(delivery._text, entries[4:])))
+                self.write_outbox(entries[:4] if move == "staged" else entries)
+                self.assert_restart_refused("outbox", "last batch", refusal=DeliveryRecordInvalid, left=False)
+
+    def test_restart_refuses_a_settled_close_without_a_batch_and_a_conflict_in_the_tail(self):
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                self.setUp()
+                self.queue_unsent()
+                self.interrupt_drop()
+                loop = self.loop()
+                close = loop.outbox.load()[-1]
+                settled = close["envelope"]
+                if missing:
+                    self.write_outbox([close])
+                    Path(loop.delivery.record.path).unlink()
+                    self.record_settlement(settled)
+                    self.assert_restart_refused("outbox", "no batch", refusal=DeliveryRecordInvalid, left=False)
+                else:
+                    self.record_settlement(dict(settled, payload={}))
+                    self.assert_restart_refused("outbox", "differs from .run-ended", left=False)
+
+    def test_restart_refuses_a_committed_mark_rounded_to_the_same_price(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        loop = self.loop()
+        mark = loop.outbox.load()[-2]
+        self.assertEqual(mark["event_type"], MARK)
+        self.engine.decide(loop._envelope(mark, read_engine_log(self.engine_log)))
+        path = Path(loop.outbox.path)
+        self.assertIn('"price":400.5', path.read_text())
+        path.write_text(path.read_text().replace('"price":400.5', '"price":400.50000000000001'))
+        self.assert_restart_refused("outbox", "other content", left=False)
+
+    def test_restart_refuses_a_queued_conflict_before_a_committed_or_unsent_prefix(self):
+        for committed in (True, False):
+            with self.subTest(committed=committed):
+                self.setUp()
+                self.queue_unsent()
+                loop = self.loop()
+                bar, _, close = loop.outbox.load()[-3:]
+                self.write_outbox([bar, close])
+                if committed:
+                    self.engine.decide(loop._envelope(bar, read_engine_log(self.engine_log)))
+                commit(self.engine, close["id"], CLOSED, dict(close["payload"], instrument_ids=["IEF"]))
+                self.assert_restart_refused("outbox", "other content", left=False)
+
+    def test_restart_refuses_a_lone_mark_that_lost_its_run_tag(self):
+        self.queue_unsent()
+        self.interrupt_drop()
+        mark = self.loop().outbox.load()[-2]
+        del mark["run"]
+        self.write_outbox([mark])
+        self.assert_restart_refused("outbox", "names no run", left=False)
+
+    def test_restart_never_strikes_an_earlier_batch_without_a_drop_mark(self):
+        self.queue_unsent()
+        log, engine = self.fresh_run()
+        fresh = self.loop(engine=engine, engine_log=log)
+        fresh.start()
+        before = Path(fresh.outbox.path).read_bytes()
+        with mock.patch.object(fresh.delivery.record, "drop_queued", return_value=False), \
+                self.assertRaisesRegex(DeliveryRecordInvalid, "queued batch"):
+            fresh._drain()
+        self.assertEqual(Path(fresh.outbox.path).read_bytes(), before)
+        self.assertEqual(self.records(), [(RUN, "queued")])
+
+    def test_restart_does_not_log_removal_if_the_initial_strike_fails(self):
+        self.queue_unsent()
+        with self.assertLogs("ibkr", level="INFO") as logs:
+            self.interrupt_drop()
+        self.assertFalse(any("struck off unsent" in line for line in logs.output))
+
     def test_a_record_with_no_batch_of_the_run_sends_nothing_of_its_outbox_entries(self):
         for record in (None, {"batches": []}, "run-b"):
             with self.subTest(record=record):
@@ -2111,9 +2266,7 @@ class DeliveryTests(unittest.TestCase):
                     path.write_text(json.dumps({"batches": [dict(b, run="run-b") for b in batches]}))
                 else:
                     path.write_text(json.dumps(record))
-                resumed = self.loop()
-                resumed.start()
-                self.assert_kept(resumed, DeliveryRecordInvalid, "records no batch of run " + RUN)
+                self.assert_restart_refused("outbox", "no batch", refusal=DeliveryRecordInvalid, left=False)
 
     def test_a_delivery_record_stating_a_state_twice_is_refused_either_way(self):
         for first, second in (("dropped", "queued"), ("queued", "dropped")):
@@ -2152,7 +2305,7 @@ class DeliveryTests(unittest.TestCase):
                     self.assert_kept(resumed, DeliveryRecordInvalid, "not of run {}'s last batch".format(RUN))
 
     def test_a_stream_entry_without_its_run_is_neither_sent_nor_struck(self):
-        for missing in ("absent", None, ""):
+        for missing in ("absent", None, "", "  "):
             with self.subTest(missing=missing):
                 self.setUp()
                 self.queue_unsent()
@@ -2812,6 +2965,9 @@ class DeliveryTests(unittest.TestCase):
         record = json.loads(record_path.read_text())
         record["batches"][-1]["run"] = "run-earlier"
         record_path.write_text(json.dumps(record, separators=(",", ":")))
+        # Only the staged rest remains. A current-run outbox entry would
+        # contradict the earlier run named in the delivery record.
+        self.write_outbox([])
         self.assert_restart_passes_the_saved_input_check()
 
     def test_saved_inputs_that_are_not_closes_are_not_held_to_the_close_rule(self):

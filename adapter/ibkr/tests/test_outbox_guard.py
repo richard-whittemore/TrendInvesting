@@ -94,6 +94,12 @@ def account(ident="book", version=3, **figures):
                 payload=payload, run=fixtures.RUN)
 
 
+def daily_mark():
+    ident = delivery._derived("daily", fixtures.MARK, "SPY")
+    return dict(id=ident, event_type=fixtures.MARK, schema_version=2, event_time=AT, run=fixtures.RUN,
+                payload=dict(instrument_id="SPY", as_of=AT, price=400.5))
+
+
 def stage(loop, entries, queued=0, snapshot_id="daily", encode=json.dumps):
     staged = loop.delivery.staged.write(encode(e) for e in entries)
     batch = dict(run=fixtures.RUN, snapshot=snapshot_id, staged=staged,
@@ -105,7 +111,7 @@ def stage(loop, entries, queued=0, snapshot_id="daily", encode=json.dumps):
 
 def recorded(loop, snapshot_id="daily"):
     """The batch a run-tagged entry was queued for: only a recorded batch writes one, and the drain refuses one
-    no batch of the run names (delivery.Deliverer.last_batch_dropped)."""
+    no batch of the run names (delivery.Deliverer.check_batch)."""
     loop.delivery.record.begin(dict(run=fixtures.RUN, snapshot=snapshot_id,
                                     files=[dict(name="boost-2027-01-14.jsonl", sha256="1" * 64, lines=2)]))
     loop.delivery.record.mark_queued()
@@ -445,13 +451,13 @@ class StartTests(unittest.TestCase):
             with self.subTest(moving=moving, queued=queued):
                 loop = self.fresh()
                 # A batch entry's ID extends its broker snapshot's (delivery._derived).
-                head, tail = snapshot(), snapshot("daily:tail")
+                head, tail = snapshot(), daily_mark()
                 loop.outbox.extend([head, tail])
                 stage(loop, [tail] if moving else [head, tail], queued)
                 with self.assertLogs("ibkr", level="INFO") as logs:
                     loop.start()
                     self.site.settle(loop)
-                self.assertEqual(self.site.ids(), ["daily", "daily:tail"])
+                self.assertEqual(self.site.ids(), ["daily", tail["id"]])
                 outcome, = [line for line in logs.output if "outcome=delivered" in line]
                 counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome)}
                 self.assertEqual(counts["inputs"], 2 if moving else 4)
@@ -472,6 +478,7 @@ class StartTests(unittest.TestCase):
                         payload[field] = value
                     Path(loop.outbox.path).write_text(json.dumps([entry]))
                     if value == 40:
+                        recorded(loop)
                         loop.start()
                     else:
                         self.refused("daily", field, "zero" if value == 0 else "cannot be judged")
@@ -485,6 +492,7 @@ class StartTests(unittest.TestCase):
                     entry["payload"]["net_liquidation"] = 0 if nl else 100
                     loop.outbox.append(entry)
                     if nl:
+                        recorded(loop)
                         loop.start()
                     else:
                         self.refused("daily", "zero")
@@ -500,20 +508,26 @@ class StartTests(unittest.TestCase):
                                                    unsent=[], refused=relay.RUN_ENDED, reason="a fresh run",
                                                    run="earlier", at=AT, session_date=AT[:10]))
                 if location == "outbox":
+                    recorded(loop)
                     loop.outbox.append(entry)
                 if not excess and location != "running":
                     self.refused("daily", "zero")
                     continue
-                loop.start()
                 if location == "running":
+                    loop.start()
+                    recorded(loop)
                     loop.outbox.append(entry)
                 if excess == 40:
+                    loop.start()
                     loop.step()
                     self.assertEqual(loop.outbox.load(), [])
                 else:
                     before = evidence(loop)
                     with self.assertRaises(relay.OutboxInvalid) as caught:
-                        loop.step()
+                        if location == "running":
+                            loop.step()
+                        else:
+                            loop.start()
                     self.assertIn('outbox "daily" differs from .run-ended (listed), kept unsent', str(caught.exception))
                     self.assertEqual(evidence(loop), before)
                     self.assertEqual(loop.outbox.load(), [entry])
@@ -578,6 +592,8 @@ class StartTests(unittest.TestCase):
                     loop = self.fresh()
                     if entry["event_type"] == BROKER_SNAPSHOT_TYPE and entry["payload"].get("as_of_close"):
                         entry["payload"]["net_liquidation"] = value
+                    if "run" in entry:
+                        recorded(loop)
                     loop.outbox.append(entry)
                     loop.start()
 
@@ -1429,7 +1445,9 @@ class StartTests(unittest.TestCase):
                 for value in (1.6999999999999997e308, -1.6999999999999997e308, sys.float_info.min, 0, -0.0, -250.5):
                     with self.subTest(version=version, field=field, value=value):
                         loop = self.fresh()
-                        loop.outbox.append(account(version=version, **{field: value}))
+                        recorded(loop)
+                        loop.outbox.append(account(delivery._derived("daily", ACCOUNT_SNAPSHOT_TYPE),
+                                                   version=version, **{field: value}))
                         loop.start()
 
     def test_an_account_snapshot_the_current_adapter_writes_still_starts(self):
@@ -1442,8 +1460,10 @@ class StartTests(unittest.TestCase):
             record = account_snapshot_record(reading, at, version=version)
             with self.subTest(version=record.schema_version):
                 loop = self.fresh()
-                loop.outbox.append(dict(id="book", event_type=record.event_type, schema_version=record.schema_version,
-                                        event_time=AT, payload=record.payload, run=fixtures.RUN))
+                recorded(loop)
+                loop.outbox.append(dict(id=delivery._derived("daily", record.event_type), event_type=record.event_type,
+                                        schema_version=record.schema_version, event_time=AT, payload=record.payload,
+                                        run=fixtures.RUN))
                 loop.start()
 
     def test_the_judged_versions_are_exactly_those_the_adapter_writes(self):
@@ -2080,7 +2100,7 @@ class CopiesAtStartTests(unittest.TestCase):
         # (delivery.Deliverer.resume; docs/manual/redelivery.md, "What can go wrong").
         loop = self.fresh()
         # A batch entry's ID extends its broker snapshot's (delivery._derived).
-        tail = snapshot("daily:tail")
+        tail = daily_mark()
         stage(loop, [tail], queued=0)
         loop.outbox.append(tail)
         self.assertEqual(outbox_guard.start_refusals(loop.pending, loop.outbox, loop.delivery)[0], [])
@@ -2088,8 +2108,8 @@ class CopiesAtStartTests(unittest.TestCase):
                 self.assertLogs("ibkr", level="INFO") as logs:
             loop.start()
             self.site.settle(loop)
-        self.assertEqual([c.args[1:] for c in strike.call_args_list], [("daily:tail",)])
-        self.assertEqual([e["id"] for e in self.engine.received], ["daily:tail"])
+        self.assertEqual([c.args[1:] for c in strike.call_args_list], [(tail["id"],)])
+        self.assertEqual([e["id"] for e in self.engine.received], [tail["id"]])
         self.assertEqual(loop.outbox.load(), [])
         queued, = [line for line in logs.output if "stream queued" in line]
         self.assertIn(" inputs=1 resumed=1", queued)

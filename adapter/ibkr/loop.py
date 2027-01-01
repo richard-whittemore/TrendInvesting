@@ -441,14 +441,14 @@ def _batch_run(entry):
     A stream envelope naming no run could pass as a broker report and be
     sent, or escape its batch's strike: refused (fail closed, AGENTS.md).
     """
-    if "envelope" in entry:
-        run = entry["envelope"].get("correlation_id")
-        if not _is_text(run):
-            raise OutboxInvalid("the outbox stream entry {} names no run, kept unsent: never edit the outbox; a "
-                                "person decides (docs/manual/market-data.md, \"What happens to the file\")".format(
-                                    _shown_id(entry["id"])))
-        return run
-    return entry.get("run")
+    run = entry["envelope"].get("correlation_id") if "envelope" in entry else entry.get("run")
+    if run is None and "envelope" not in entry and entry["event_type"] not in (kinds.MARK[0], kinds.MARK_UNAVAILABLE[0]):
+        return None
+    if not _is_text(run) or not run.strip():
+        raise OutboxInvalid("the outbox stream entry {} names no run, kept unsent: never edit the outbox; a "
+                            "person decides (docs/manual/market-data.md, \"What happens to the file\")".format(
+                                _shown_id(entry["id"])))
+    return run
 
 
 def _unfinished(components):
@@ -919,6 +919,7 @@ class AdapterLoop:
                 # the input, and what it left unsent, stays unknown (None).
                 ended = EarlierRun(waiting["id"], None, None, None, None)
                 raise EarlierRunInput(ended, self._pending_path, self._engine_log_path, settlement=settlement)
+        self._check_batch(at_start=True)
         # Every book basis, or its absence, is established from the logs'
         # committed evidence before resume replays or settles anything: a
         # required log, mark, cash or fill that fails stops for a person,
@@ -3317,16 +3318,83 @@ class AdapterLoop:
         self._settled(envelope["id"], answered=True)
         self.urgent.answered(envelope, kinds)
 
-    def _drain(self):
-        """Send eligible entries after settling any pending input (ADR 0027, docs/manual/redelivery.md).
+    def _check_settlement(self, entry, settled):
+        """True for a matching settlement, stop on disagreement (docs/manual/redelivery.md)."""
+        settled_ids = [e["input"]["id"] for e in settled]
+        settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
+        if not _engine_safe_id(entry["id"]) or not all(_engine_safe_id(ident) for ident in settled_ids):
+            check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+            raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
+                                "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+        if entry["id"] in settled_ids:
+            # Never send an earlier run's settled entry. Under a
+            # settled input's ID, the selected entry must
+            # match every line settling that input. A listed entry
+            # must match the whole saved copy, even a stream's
+            # envelope. The reader allows just one listing per ID
+            # and never also as an input. Stop on disagreement before
+            # the strike, batch drop or committed check (ADR 0025
+            # point 3; ADR 0027, the restart model;
+            # docs/manual/redelivery.md, "What can go wrong").
+            inputs = [e["input"] for e in settled if e["input"]["id"] == entry["id"]]
+            if not all(self._is_settled_copy(entry, s) for s in inputs):
+                reason = "differs from .run-ended"
+                if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
+                    reason = "is no market-data copy"
+                check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                raise OutboxInvalid("outbox {} {}, kept unsent: {}{}".format(
+                    _shown_id(entry["id"]), reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+            if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"]
+                       if listed["id"] == entry["id"]):
+                check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
+                raise OutboxInvalid("outbox {} differs from .run-ended (listed), kept unsent: {}{}".format(
+                    _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+            return True
+        return False
 
-        A fresh run stops at an earlier run's pending input in _settle_waiting,
-        before it can drop that batch. Check the selected entry against
-        .run-ended before even finishing a drop so a disagreement still stops.
+    def _check_batch(self, *, at_start=False):
+        """Check the saved batch before replay, restaging or a strike (market-data.md, "What happens to the file").
+
+        No new batch is queued mid-drain. A drop removes all its entries
+        together, so check every settlement and committed copy first.
         """
+        if self.delivery is None:
+            return False
+        saved = self.outbox.load_texts()
+        batch = [(e, text) for e, text in saved if _batch_run(e) is not None]
+        waiting = self.pending.load()
+        if not batch and not at_start and not waiting:
+            return False
+        dropped = self.delivery.check_batch([e for e, _ in batch], waiting, at_start=at_start)
+        if not batch:
+            return False
+        settled = self.pending.run_ended()
+        committed = {}
+        if (at_start or dropped) and _batch_run(batch[0][0]) == self.delivery.run:
+            committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}
+        for entry, text in batch:
+            self._check_settlement(entry, settled)
+            ident = entry["id"]
+            if waiting and waiting.get("id") == ident and (dropped or not self._is_settled_copy(entry, waiting)):
+                raise OutboxInvalid("pending input {} cannot be replayed against the saved batch. {} {}".format(
+                    _shown_id(ident), _CHECK_PENDING, _do_not_edit(self.pending, self.outbox, self.delivery)))
+            if ident in committed:
+                try:
+                    exact = engine_log.exact_loads(text)
+                except engine_log.Inexact:
+                    raise _content_conflict(ident) from None
+                _check_committed_content(exact, committed[ident])
+        if dropped:
+            # At start every saved entry must belong. A turn may also
+            # have just queued the reconciliation owed after reconnect.
+            self.delivery.check_dropped_copies(dropped, saved if at_start else batch)
+        return bool(dropped)
+
+    def _drain(self):
+        """Validate the batch, settle any pending input and send eligible entries (ADR 0027, docs/manual/redelivery.md)."""
         try:
+            own_batch_dropped = self._check_batch()
             self._settle_waiting()
-            own_batch_dropped = None
             while True:
                 # Finish the current acknowledged input before honoring a
                 # stop; never start another exchange after it (ADR 0027
@@ -3341,61 +3409,19 @@ class AdapterLoop:
                 if not entries:
                     return
                 entry = _next_entry(entries)
-                settled = self.pending.run_ended()
-                settled_ids = [e["input"]["id"] for e in settled]
-                settled_ids.extend(o["id"] for e in settled for o in e["outbox"])
-                if not _engine_safe_id(entry["id"]) or not all(_engine_safe_id(ident) for ident in settled_ids):
-                    check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                    raise OutboxInvalid("outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent: "
-                                        "{}{}".format(check, _do_not_edit(self.pending, self.outbox, self.delivery)))
-                if entry["id"] in settled_ids:
-                    # Never send an earlier run's settled entry. Under a
-                    # settled input's ID, the selected entry must
-                    # match every line settling that input. A listed entry
-                    # must match the whole saved copy, even a stream's
-                    # envelope. The reader allows just one listing per ID
-                    # and never also as an input. Stop on disagreement before
-                    # the strike, batch drop or committed check (ADR 0025
-                    # point 3; ADR 0027, the restart model;
-                    # docs/manual/redelivery.md, "What can go wrong").
-                    inputs = [e["input"] for e in settled if e["input"]["id"] == entry["id"]]
-                    if not all(self._is_settled_copy(entry, s) for s in inputs):
-                        reason = "differs from .run-ended"
-                        if "envelope" in entry and not all(_same_market_data_kind(entry["envelope"], s) for s in inputs):
-                            reason = "is no market-data copy"
-                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                        raise OutboxInvalid("outbox {} {}, kept unsent: {}{}".format(
-                            _shown_id(entry["id"]), reason, check, _do_not_edit(self.pending, self.outbox, self.delivery)))
-                    if not all(_same_json(entry, listed) for e in settled for listed in e["outbox"]
-                               if listed["id"] == entry["id"]):
-                        check = _CHECK_PENDING + " " if _pending_there(self.pending) else ""
-                        raise OutboxInvalid("outbox {} differs from .run-ended (listed), kept unsent: {}{}".format(
-                            _shown_id(entry["id"]), check, _do_not_edit(self.pending, self.outbox, self.delivery)))
+                if self._check_settlement(entry, self.pending.run_ended()):
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
                 batch_run = _batch_run(entry)
                 # A crash resume keeps the first run's folder name (delivery.stream_run).
                 running = self.delivery.run if self.delivery is not None else run_name(self._engine_log_path)
-                # Only a fresh run can drop this run's batch, and no new
-                # batch is queued mid-drain. Read its state once, only if needed.
-                if batch_run is not None and batch_run == running and own_batch_dropped is None:
-                    own_batch_dropped = self.delivery is not None and self.delivery.last_batch_dropped(
-                        [e for e in entries if _batch_run(e) == running])
                 if batch_run is not None and (batch_run != running or own_batch_dropped):
-                    # Mark first, then strike the remaining entries in one
-                    # write. Either run can finish an interrupted strike
+                    # A fresh run marks the verified earlier batch before
+                    # the strike. Only its own run may finish a saved drop
                     # (docs/manual/market-data.md, "What happens to the file").
                     batch = [e for e in entries if _batch_run(e) == batch_run]
-                    if batch_run == running:
-                        # A copy the engine committed must agree with it, as
-                        # when it is struck one by one below
-                        # (docs/manual/paper-trading.md): else nothing is struck.
-                        committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}
-                        for e in batch:
-                            if e["id"] in committed:
-                                _check_committed_content(e, committed[e["id"]])
-                    elif self.delivery is not None:
+                    if batch_run != running and self.delivery is not None:
                         self.delivery.dropped(batch_run)
                     self.outbox.strike_all([e["id"] for e in batch])
                     # Logged once the strike is written, never before.

@@ -83,8 +83,9 @@ A fresh run marks the earlier run's batch dropped if a stop left it
 queuing before its outbox write (_finish), with parts still staged
 (deliver) or with entries in the outbox (loop.AdapterLoop._drain).
 The drop is recorded before the loop strikes the remaining entries
-unsent in one write. After a stop between writes, either run finishes
-the strike. Only then can the earlier run, if resumed (ADR 0027),
+unsent in one write. After a stop between writes, only the batch's own
+run can finish the strike, against its recorded copies. Only then can
+the earlier run, if resumed (ADR 0027),
 queue those files again behind a fresh snapshot. With nothing committed
 before the drop, the file and its snapshots go once. Otherwise the log
 is the same as after an uninterrupted drop: committed IDs are skipped,
@@ -948,6 +949,10 @@ class Deliverer:
             # run now running is a fresh run with its own stream.
             log.info("ibkr stream batch of run %s left %d inputs unqueued; the engine now runs %s",
                      batches[-1]["run"], _remaining(batches[-1]), self.run)
+            # With entries still in the outbox, leave both writes to
+            # _drain. A drop already recorded at restart needs its own run.
+            if any(_batch_entry(e) for e in self._outbox.load()):
+                return
             self.dropped(batches[-1]["run"])
             batches = self.record.load()
         # A part can end with only a run-tagged mark left, the close
@@ -1185,41 +1190,65 @@ class Deliverer:
             log.info("ibkr stream batch files=%s inputs=0 answered=0 struck=0 outcome=waiting reason=%s",
                      ",".join(files), said[1])
 
-    def last_batch_dropped(self, entries):
-        """Whether this run's last batch was dropped, entries its outbox entries (docs/manual/market-data.md,
-        "What happens to the file").
+    def check_batch(self, entries, waiting, *, at_start):
+        """Check the one outstanding batch before replay or removal (market-data.md, "What happens to the file").
 
-        Only a batch recorded first writes them, so a record with no batch of
-        this run, or an adapter entry not derived from its last batch's
-        broker snapshot, is refused (DeliveryRecordInvalid): nothing of them
-        is sent or struck off (fail closed, AGENTS.md).
+        A new batch waits until no entry of the preceding one remains.
+        Only a verified earlier batch can be dropped by a fresh run.
         """
-        own = [b for b in self.record.load() if b["run"] == self.run]
-        if not own:
-            raise self.record._invalid("the outbox holds stream entries of run {}, but it records no batch of run "
-                                       "{}".format(self.run, self.run))
-        snapshot = own[-1]["snapshot"]
-        for e in entries:
-            if "envelope" not in e and (e["event_type"] not in _ADAPTER_TYPES
-                                        or (e["id"] != snapshot and not e["id"].startswith(snapshot + ":"))):
+        batches = self.record.load()
+        last = batches[-1] if batches else None
+        if entries and (not last or any(_entry_run(e) != last["run"] for e in entries)):
+            raise self.record._invalid("no batch at the end of the record matches all the outbox run names")
+        if entries and last["state"] == DROPPED and last["run"] != self.run:
+            raise DeliveryRecordInvalid("the interrupted drop belongs to another run's batch. Nothing is sent or "
+                                        "struck off; a person decides (docs/manual/market-data.md)")
+        # The relay can have struck the last entry before clearing its pending copy (ADR 0027).
+        if waiting and waiting.get("source") == kinds.SOURCE:
+            if not last or last["state"] == DROPPED or waiting.get("correlation_id") != last["run"]:
+                raise OutboxInvalid("pending stream input {} has no batch for replay in {}; a person decides "
+                                    "(docs/manual/market-data.md)".format(_shown_id(waiting.get("id")), self.record.path))
+
+        def check(entry, *unused):
+            if "envelope" not in entry and not _batch_id(entry, last["snapshot"]):
                 raise DeliveryRecordInvalid(
-                    "the outbox entry {} is not of run {}'s last batch (broker snapshot {}) in the delivery record "
+                    "entry {} is not of run {}'s last batch (broker snapshot {}) in the delivery record "
                     "{}. Nothing of it is sent or struck off: never edit either file; a person decides "
                     "(docs/manual/market-data.md, \"What happens to the file\")".format(
-                        _shown_id(e["id"]), self.run, _shown_id(snapshot), self.record.path))
-        return own[-1]["state"] == DROPPED
+                        _shown_id(entry["id"]), last["run"], _shown_id(last["snapshot"]), self.record.path))
+
+        for entry in entries:
+            check(entry)
+        if at_start:
+            self.scan_staged_at_start(check)
+        return last if entries and last["state"] == DROPPED else None
+
+    def check_dropped_copies(self, batch, saved):
+        """Require the original bytes for every entry before finishing a drop (market-data.md, "What happens to the file")."""
+        remaining = {entry["id"]: text for entry, text in saved}
+
+        def compare(entry, line):
+            ident = entry["id"]
+            if remaining.get(ident) == line.removesuffix("\n"):
+                del remaining[ident]
+
+        if "staged" in batch:
+            self.staged._scan(batch["staged"], self.run, lambda n: True, compare, texts=True)
+        if remaining:
+            raise self.record._invalid("outbox entry {} has no identical copy in the dropped batch".format(
+                _shown_id(next(iter(remaining)))))
 
     def dropped(self, run):
         """Mark run's last queued batch dropped before striking its entries unsent (see the module)."""
+        if not self.record.drop_queued(run):
+            raise DeliveryRecordInvalid("no queued batch could be marked dropped in {}; nothing struck off; "
+                                        "a person decides (docs/manual/market-data.md)".format(self.record.path))
         t = self._tracking
         if t is not None:
             self._tracking = None
             log.info("ibkr stream batch files=%s inputs=%d answered=%d struck=%d%s outcome=dropped reason=the "
                      "engine now runs another run, so run %s gets it again if resumed", t["files"], t["inputs"],
                      t["answered"], t["struck"], t["resumed"], run)
-        if self.record.drop_queued(run):
-            log.info("ibkr stream batch of run %s struck off unsent; dropped, so a resumed run %s gets its files "
-                     "again", run, run)
 
     def _read_batch(self, names, latest):
         """The files names of this run, in order, each read strictly and checked against the others (see the module)."""
@@ -1360,9 +1389,19 @@ def last_session(streams, folder=""):
     return nyse_calendar.session_close(last.session), closes
 
 
-_ADAPTER_TYPES = frozenset((RECONCILIATION_TYPE, ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, kinds.MARK[0],
-                            kinds.MARK_UNAVAILABLE[0]))
-"""The types of a batch's adapter entries (_entries): its reading's and each mark's."""
+def _batch_id(entry, snapshot):
+    """Whether _entries gives this adapter entry exactly this ID for snapshot."""
+    kind, ident, payload = entry["event_type"], entry["id"], entry["payload"]
+    if kind == BROKER_SNAPSHOT_TYPE:
+        return ident == snapshot
+    if kind == ACCOUNT_SNAPSHOT_TYPE:
+        return ident == _derived(snapshot, kind)
+    if kind == RECONCILIATION_TYPE:
+        return ident == payload.get("reconciliation_id") == _derived(snapshot, kind)
+    if kind in (kinds.MARK[0], kinds.MARK_UNAVAILABLE[0]):
+        instrument = payload.get("instrument_id")
+        return _is_text(instrument) and ident == _derived(snapshot, kind, instrument)
+    return False
 
 
 def _derived(snapshot_id, event_type, instrument=""):
