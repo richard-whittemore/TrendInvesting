@@ -541,6 +541,14 @@ class AdapterBlockTest(PastedBlocks):
         self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
                             trap_line(1, state="ActiveState unreadable"))
 
+    def test_a_function_named_exit_cannot_name_a_failed_read(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        self.fresh("show-exit-23", journal=stream)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"), prefix="exit() { :; }\n")
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                            trap_line(1, state="ActiveState unreadable", read=23))
+
     def test_cleanup_runs_when_stderr_has_no_reader(self):
         self.paper()
         waited = [START, INVOCATION, *[POLL] * 60, FINAL, *CLEANUP]

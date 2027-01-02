@@ -663,13 +663,13 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       b4_reset_exit=$?
       # Make NUL visible and guard the final newline from Bash's command substitution.
       # The read's exit code is systemctl's own, or tr's when systemctl exited 0, so a
-      # failed read is never named as a state; tr bypasses shell functions
-      # (first-paper-order.md step 10).
+      # failed read is never named as a state. tr, set, exit and printf bypass shell
+      # functions, and [[ cannot be one (first-paper-order.md step 10).
       b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost | LC_ALL=C builtin command tr '\0' '?'
-        set -- "${PIPESTATUS[@]}"
-        test "$1" = 0 || exit "$1"
-        test "$2" = 0 || exit "$2"
-        printf x)
+        builtin set -- "${PIPESTATUS[@]}"
+        [[ $1 == 0 ]] || builtin exit "$1"
+        [[ $2 == 0 ]] || builtin exit "$2"
+        builtin printf x)
       b4_read_exit=$?
       case "$b4_read_exit $b4_state" in
         $'0 active\nx' | $'0 inactive\nx' | $'0 failed\nx' | $'0 activating\nx' | \
