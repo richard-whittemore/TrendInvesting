@@ -1535,13 +1535,16 @@ func TestBoostBookNumberBounds(t *testing.T) {
 			})
 		}
 	}
-	// A refused snapshot is still recorded, so its figures must be
-	// readable too; the refusal is checked without decoding it.
+	// Even a refused snapshot must meet the writer's stricter cash
+	// rule (ADR 0030 §2), including for values exact_loads can read.
 	t.Run("snapshot/refused", func(t *testing.T) {
 		for _, tc := range []struct{ member, token, want string }{
 			{"net_liquidation", outside, exponent},
 			{"settled_cash", "1e-400", "does not read back"},
 			{"total_cash", "8530.0000000000000001", "does not read back"},
+			{"settled_cash", "5e-324", "is unreadable"},
+			{"total_cash", `"8530"`, "not a number"},
+			{"net_liquidation", "false", "not a number"},
 		} {
 			_, r := startBook(t, true)
 			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
@@ -1552,6 +1555,51 @@ func TestBoostBookNumberBounds(t *testing.T) {
 			}
 		}
 	})
+	// The log keeps the raw refusal. Check even numbers a map would
+	// discard, in document order after the cash checks (ADR 0019,
+	// docs/manual/engine.md, "The book section").
+	const quantity = `"quantity":3`
+	const position = "payload.positions[0].quantity"
+	const lossy = "does not read back"
+	for _, tc := range []struct{ name, old, replacement, path, reason string }{
+		{"quantity", quantity, `"quantity":1e-400`, position, lossy},
+		{"scale", "", `{"quantity_scale":1e-400}`, "payload.quantity_scale", lossy},
+		{"overflow", quantity, `"quantity":1e400`, position, "not a number representable as float64"},
+		{"integer_65", quantity, `"quantity":` + strings.Repeat("9", 65), position, length},
+		{"exponent", quantity, `"quantity":` + outside, position, exponent},
+		{"array", "", `[1e-400]`, "payload[0]", lossy},
+		{"bare", "", `1e-400`, "payload", lossy},
+		{"invalid", "", `not JSON`, "payload", "invalid JSON"},
+		{"invalid_utf8", "", "\"\xff\"", "payload", "invalid JSON"},
+		{"trailing", "", `{} []`, "payload", "invalid JSON"},
+		{"duplicate", "", `{"z":[0,{"q":1.0000000000000001,"q":3}],"a":1e400}`, "payload.z[1].q", lossy},
+		{"cash_first", "", `{"positions":[{"quantity":1e-400}],"total_cash":1e-400}`, "total cash", lossy},
+		{"subnormal", quantity, `"quantity":5e-324`, "", ""},
+		{"fraction", quantity, `"quantity":3.5`, "", ""},
+		{"nested", "", `[{"a":[null,true,"1e-400",{"x":3.5E2}]},9007199254740993]`, "", ""},
+		{"unchanged", "", "", "", ""},
+	} {
+		t.Run("snapshot/refused_"+tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			if tc.old != "" {
+				in = rawSnapshot(t, in, tc.old, tc.replacement)
+			} else if tc.replacement != "" {
+				in = rawSnapshot(t, in, string(in.Payload), tc.replacement)
+			}
+			err := r.book.observe(StateResult{Input: in, Err: errors.New("refused")})
+			if r.book.basis != nil {
+				t.Fatal("refused snapshot became the basis")
+			}
+			if tc.path == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), in.ID) || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("want snapshot %s at %s naming %q, got %v", in.ID, tc.path, tc.reason, err)
+			}
+		})
+	}
 	// A refused snapshot's explicit null scale is refused too: the record
 	// keeps the input as written, and the refusal is unconditional
 	// (docs/manual/engine.md, "The book section"; ADR 0015, fail closed).
@@ -1592,6 +1640,14 @@ func TestBoostBookNumberBounds(t *testing.T) {
 		in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
 		r.failBook(t, rawSnapshot(t, in, `"net_liquidation":8530`, `"net_liquidation":`+outside), exponent)
 	})
+	t.Run("snapshot/refused_quantity_recorder", func(t *testing.T) {
+		_, r := startBook(t, true)
+		in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+		r.failBook(t, rawSnapshot(t, in, quantity, `"quantity":1e-400`), position)
+		if r.book.basis != nil {
+			t.Fatal("refused snapshot became the basis")
+		}
+	})
 	// An explicit null scale would decode as the whole-share scale zero,
 	// a scale the input never stated; an omitted legacy scale is left to
 	// the versioned decoder (ADR 0015, fail closed).
@@ -1622,6 +1678,19 @@ func TestBoostBookNumberBounds(t *testing.T) {
 		_, r := startBook(t, true)
 		refuseReading(t, r, cashInput(t, r.Handler, "1e1000000000000000000", `"USD"`, "[]"), exponent)
 	})
+}
+
+// The writer checks for a single valid JSON value before walking it.
+// Exercise the walker's own errors directly for a broken key, value or
+// closing delimiter (ADR 0019, fail closed).
+func TestBoostBookIncompleteTokens(t *testing.T) {
+	for _, payload := range []string{`{"key`, `{"key":`, `{"key":1`} {
+		d := json.NewDecoder(strings.NewReader(payload))
+		d.UseNumber()
+		if err := boostWalkNumbers(d, []string{"payload"}); err == nil {
+			t.Errorf("walk accepted incomplete JSON %q", payload)
+		}
+	}
 }
 
 // The adapter reads every total_cash through engine_log.exact_loads.
@@ -1920,9 +1989,8 @@ func testMissingEvidence(t *testing.T) {
 	}
 }
 
-// The raw-member checks leave a payload that is not an object, and
-// missing or null figures, to the versioned decoder (ADR 0015); a refused
-// snapshot is never decoded, so such a payload adds no refusal.
+// The cash and scale checks skip non-objects and missing or null cash
+// figures (ADR 0015). The refused snapshot's JSON is checked separately.
 func TestBoostBookRawMemberChecks(t *testing.T) {
 	for _, payload := range []string{"", "null", "[]", `"text"`, "{}", `{"total_cash":null,"quantity_scale":0}`} {
 		in := event.Envelope{ID: "s1:account.snapshot", Payload: json.RawMessage(payload)}
