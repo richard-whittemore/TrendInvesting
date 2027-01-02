@@ -391,13 +391,14 @@ func TestMaskedSaleSentPageLocatesOrderReference(t *testing.T) {
 	}
 }
 
-// A failed unit's invocation ID can contain an account shape, just as a
-// paper heartbeat key contains an account (alerts-and-dashboard.md,
-// "Account numbers on the phone").
+// A failed unit's invocation ID is systemd's hex ID, readable on the phone
+// even where its folded reading looks like an account, while an account in
+// the unit's name is masked, just as a paper heartbeat key's account is
+// (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
-	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123abcd4567efab0123abcd4567efab", "stopped", at)
-	unitWithShape := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	unitWithShape := report.UnitFailedAlert("host", "ti-engine@du0000001.service", "0123abcd4567efab0123abcd4567efab", "stopped", at)
 	heartbeat, lost, err := report.HeartbeatAlert("DU0000001", at, at.Add(48*time.Hour), 2)
 	if err != nil || !lost || !strings.Contains(heartbeat.Key, heartbeat.AccountID) {
 		t.Fatalf("want a paper heartbeat with the account in its key: %+v, %v", heartbeat, err)
@@ -413,6 +414,54 @@ func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 		}
 		if got := singlePushoverForm(t, r).Get("message"); !strings.Contains(got, "\n\nAlert: "+tc.want+" (") || strings.Contains(got, heartbeat.AccountID) {
 			t.Errorf("want key %q, got %q", tc.want, got)
+		}
+	}
+}
+
+// TestPhoneKeepsInvocationOnlyForTradingUnits: the phone copy keeps a failed
+// unit's invocation ID readable exactly for the unit names the reporter
+// watches (tradingUnit; docs/manual/server.md, "A failed unit"), so the
+// phone masker's own copy of that grammar cannot drift from the reporter's
+// (alerts-and-dashboard.md, "Account numbers on the phone"). The invocation
+// folds to account shapes, so any name outside the grammar hides the key.
+func TestPhoneKeepsInvocationOnlyForTradingUnits(t *testing.T) {
+	const invocation = "0123df4567a89bcdef0123456789abcd"
+	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		unit    string
+		trading bool
+	}{
+		{"ti-engine@boost.service", true},
+		{"ti-engine@ira2.service", true},
+		{"ti-adapter-boost.service", true},
+		{"ti-adapter@roth-ira.service", true},
+		{"ti-gateway@ira.service", true},
+		{"ti-reporter@boost.service", true},
+		{"ti-data@roth-ira.service", true},
+		{"ti-flex@ira.service", true},
+		{"ti-data.service", true},
+		{"ti-gateway.service", true},
+		{"ti-gateway-guard.service", true},
+		{"ti-memory.service", true},
+		{"ti-cpu-steal.service", true},
+		{"ti-network-watchdog.service", true},
+		{"ti-@.service", false},
+		{"ti-engine@.service", false},
+		{"ti-engine@@boost.service", false},
+		{"ti-engine@Boost.service", false},
+		{"ti-data@-ira.service", false},
+		{"ti-unknown.service", false},
+		{"ti-engine.service", false},
+		{"ti-reporter.service", false},
+		{"ti-data.timer", false},
+		{"data.service", false},
+	} {
+		if got := tradingUnit.MatchString(tc.unit); got != tc.trading {
+			t.Fatalf("tradingUnit(%q) = %v, the table says %v", tc.unit, got, tc.trading)
+		}
+		a := report.UnitFailedAlert("host", tc.unit, invocation, "stopped", at)
+		if kept := phonemask.Redact(a).Key == a.Key; kept != tc.trading {
+			t.Errorf("unit %q: the phone kept the key %v, want %v", tc.unit, kept, tc.trading)
 		}
 	}
 }

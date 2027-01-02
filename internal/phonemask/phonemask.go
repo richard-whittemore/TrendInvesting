@@ -29,12 +29,19 @@ func Redact(a report.Alert, configured ...string) report.Alert {
 	if accountid.Is(asciiUpper(a.AccountID)) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
+	// Only a failed unit's own, well-formed key keeps its invocation ID
+	// readable, and only where the key is written whole (unitFailedKey).
+	trusted := ""
+	if a.Kind == report.KindUnitFailed && unitFailedKey.MatchString(a.Key) {
+		trusted = a.Key
+	}
 	mask := func(text string) string {
-		return redactSpans(text, accountSpans(text, accounts))
+		return redactSpans(text, accountSpans(text, accounts, trusted))
 	}
 	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {
 		key := a.Key
+		trusted = ""
 		// Check both readings so a key cannot split a run already
 		// masked beside an account (docs/manual/alerts-and-dashboard.md,
 		// "Account numbers on the phone").
@@ -46,8 +53,8 @@ func Redact(a report.Alert, configured ...string) report.Alert {
 			if !found {
 				return mask(text)
 			}
-			ends := accountSpans(text, accounts, key)
-			for start, end := range accountSpans(text, accounts) {
+			ends := accountSpans(text, accounts, "", key)
+			for start, end := range accountSpans(text, accounts, "") {
 				ends[start] = max(ends[start], end)
 			}
 			return redactSpans(text, ends)
@@ -110,6 +117,15 @@ var (
 	// a first run's start to the second before its payload hash (ADR 0027).
 	deliveryKey      = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(` + dateTime + `(?:\.\d{1,6})?Z):delivery:$`)
 	firstRunApproval = regexp.MustCompile(`(?:^|[^A-Za-z0-9])operator-run-approved:first-run:(` + dateTime + `Z):$`)
+	// unitFailedKey is the whole key of a failed unit's alert whose run
+	// systemd named (internal/report.UnitFailedKey): "unit-failed:", the name
+	// of a trading unit the reporter watches, "/" and systemd's invocation ID,
+	// 32 lower-case hex digits. The unit names are exactly those the
+	// reporter accepts (docs/manual/server.md, "A failed unit"): the engine,
+	// an adapter, a Gateway, a reporter, a data job or a Flex reader of one
+	// account, or a shared unit. A key named by the time of the page instead
+	// does not match, so its time is checked like any other text.
+	unitFailedKey = regexp.MustCompile(`^unit-failed:ti-(?:(?:engine@|adapter-|adapter@|gateway@|reporter@|data@|flex@)[a-z0-9][a-z0-9-]*|data|gateway|gateway-guard|memory|cpu-steal|network-watchdog)\.service/[0-9a-f]{32}$`)
 )
 
 // isInboxTime accepts only real UTC timestamps in the fixed-width layout
@@ -347,7 +363,11 @@ const spanFiller byte = 0
 // linear in the length of the text.
 // When aliases are configured, check their boundaries twice, before the
 // adjacency sweep and after folding. Each check is linear per alias.
-func accountSpans(text string, accounts []string, extra ...string) []int {
+//
+// trusted, when not empty, is the alert's own failed-unit key
+// (unitFailedKey): the invocation ID ending each whole-word occurrence of it
+// (trustedInvocations) skips the case-insensitive pass (foldedPhoneAccounts).
+func accountSpans(text string, accounts []string, trusted string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
 	var ends []int
@@ -483,7 +503,7 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
-	foldedPhoneAccounts(upperText, record)
+	foldedPhoneAccounts(upperText, trustedInvocations(text, trusted), record)
 	recordAliases()
 	return ends
 }
@@ -491,13 +511,39 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 // foldedPhoneAccounts checks every account shape, even in escapes and
 // digests (ADR 0028, alerts-and-dashboard.md, "Account numbers on the phone").
 // The caller folds ASCII only so the offsets still index the original text.
-func foldedPhoneAccounts(upper string, record func(int, int)) {
+// It skips only a word that is exactly one span of exempt (start to end);
+// the exact upper-case passes and the configured accounts still read it
+// (fail closed).
+func foldedPhoneAccounts(upper string, exempt map[int]int, record func(int, int)) {
 	for _, loc := range accountWord.FindAllStringIndex(upper, -1) {
 		word := upper[loc[0]:loc[1]]
-		if strings.ContainsAny(word, "0123456789") {
+		if strings.ContainsAny(word, "0123456789") && exempt[loc[0]] != loc[1] {
 			accountsInWord(word, loc[0], record)
 		}
 	}
+}
+
+// trustedInvocations returns, by start offset, the end of the invocation ID
+// in each occurrence in text of key, the alert's own failed-unit key
+// (unitFailedKey). systemd draws that ID at random, so its folded reading
+// often holds an account shape though it is no account data
+// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+// The key's "/" ends the word before the ID. An occurrence with an ASCII
+// letter, digit or backslash just before or just after it is a longer word
+// and is not exempt (fail closed): an escape such as \n before the key ends
+// in a letter, and one after it starts with a backslash.
+func trustedInvocations(text, key string) map[int]int {
+	if key == "" || len(key) > len(text) {
+		return nil
+	}
+	exempt := map[int]int{}
+	matchAccountLiteral(text, key, func(start, end int) {
+		before := start == 0 || !isWordByte(text[start-1]) && text[start-1] != '\\'
+		if before && (end == len(text) || !isWordByte(text[end]) && text[end] != '\\') {
+			exempt[end-32] = end
+		}
+	})
+	return exempt
 }
 
 // asciiUpper upper-cases ASCII letters only, so the result has the same

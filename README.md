@@ -897,6 +897,8 @@ This includes live IDs (`U` and at least four digits), paper IDs (`DU` and
 at least four digits, or `DU` or `DF` and at least five letters or digits
 including a digit) and one or two letters followed by five to nine digits.
 Overlapping matches can hide surrounding letters too.
+The one exception is the 32-digit systemd invocation ID that ends a failed
+unit's key, which is random hex and not account data, so the key stays readable.
 It replaces any key containing a detected number with `[redacted]`. It may
 also hide surrounding text when keys overlap or an escape sits beside a
 redaction. For a repeating alert,
