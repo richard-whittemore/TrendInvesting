@@ -211,14 +211,37 @@ func TestMomentumStateLast(t *testing.T) {
 	})
 }
 
-// A paper refusal keeps its exact reply and gives no order credit, even
-// when the adapter asks again after resume (ADR 0030 §§2–4).
+// A refused paper status keeps its exact reply after resume. Retirements
+// lack per-call evidence, so none can advance the log (ADR 0030 §§1–4).
 func TestMomentumPlainState(t *testing.T) {
 	for _, kind := range []string{"status", "retire", "retire/foreign_account", "retire/wrong_scale"} {
 		t.Run(kind+"/paper", func(t *testing.T) {
 			p := newMomentumLaterPlan(t, true)
 			p.plainRefusal(t, kind)
-			p.exerciseLater(t, true)
+			if kind == "status" {
+				p.exerciseLater(t, true)
+				return
+			}
+			p.refusal = "cannot prove the Momentum paper refusal for this handler and input"
+			// The decider returns the handler and builder errors, the missing
+			// state and the last committed sequence (ADR 0030 §§1, 3).
+			want := "apply event retire at sequence 3: " + p.reason +
+				"\ntargetweight: build account state for retire: execution.order.retired: " + p.refusal +
+				"\njournal: event retire at input 3 is missing final strategy.account.state decision" +
+				" (retire was given sequence 3 and not recorded; the run stops, so its log ends at sequence 2)"
+			for _, path := range []string{"direct", "socket"} {
+				t.Run(path, func(t *testing.T) {
+					p.serveLater(t, p.isolated(t), path == "socket", func(q *momentumLaterProbe, send func(replyRequest, string) []byte) {
+						before := q.check(t, p.inputs[:2])
+						send(p.requests[0], want)
+						q.sink.mu.Lock()
+						defer q.sink.mu.Unlock()
+						if !bytes.Equal(before, bytes.Join(q.sink.writes, nil)) {
+							t.Fatal("paper retirement changed the log")
+						}
+					})
+				})
+			}
 		})
 	}
 }
@@ -434,7 +457,12 @@ func (p *momentumLaterPlan) serveLater(t *testing.T, o options, socket bool, dri
 	}
 	stop := startEngine(t, o)
 	defer func() {
-		if err := stop(); err != nil && !t.Failed() {
+		err := stop()
+		if p.refusal != "" {
+			if err == nil || !strings.Contains(err.Error(), p.refusal) {
+				t.Errorf("want engine stop for %q, got %v", p.refusal, err)
+			}
+		} else if err != nil && !t.Failed() {
 			t.Error(err)
 		}
 	}()
@@ -500,8 +528,9 @@ func (p *momentumLaterPlan) directLater(t *testing.T, o options, q *momentumLate
 	drive(q, func(req replyRequest, reason string) []byte {
 		before, _ := engine.Next()
 		reply, cause := decide(t.Context(), req.sent)
-		if p.refusal != "" && req.at != req.sent.Sequence {
-			if cause == nil || !strings.Contains(cause.Error(), p.refusal) || !rec.Failed() {
+		if p.refusal != "" && req.at == p.requests[len(p.requests)-1].at {
+			if cause == nil || !strings.Contains(cause.Error(), p.refusal) || (reason != "" && cause.Error() != reason) ||
+				!rec.Failed() || !reflect.DeepEqual(reply, event.Envelope{}) {
 				t.Fatalf("%s: want the recorder stopped by %q, got %v", req.sent.ID, p.refusal, cause)
 			}
 			return nil

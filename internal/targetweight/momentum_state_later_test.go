@@ -255,9 +255,6 @@ func TestMomentumPlainState(t *testing.T) {
 		{"retire/dry", "dry_retirement", false},
 		{"retire/malformed", "malformed_retirement", false},
 		{"status/paper/unknown_id", "refused_lifecycle", true},
-		{"retire/paper/unknown_id", "unknown_retirement", true},
-		{"retire/paper/foreign_account", "foreign_retirement", true},
-		{"retire/paper/wrong_scale", "wrong_scale_retirement", true},
 	} {
 		for _, path := range []string{"replay", "resume_then_next"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
@@ -283,6 +280,23 @@ func TestMomentumPlainState(t *testing.T) {
 					if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
 						t.Fatal("resume changed continuation")
 					}
+				}
+			})
+		}
+	}
+	// Retirement has no per-call proof of the handler and input. Keep the
+	// handler's reason but stop before committing a paper group (ADR 0030 §§1–3).
+	for _, kind := range []string{"unknown_retirement", "foreign_retirement", "wrong_scale_retirement"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run("retire/paper/"+kind+"/"+path, func(t *testing.T) {
+				r := startMomentumLater(t, nil, true)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), true)
+				}
+				in, reason := momentumLaterInput(t, r.Handler, kind, 3)
+				r.refuse(t, in, "cannot prove the Momentum paper refusal")
+				if r.result.Err == nil || r.result.Err.Error() != reason || len(r.result.Decisions) != 1 || r.result.Decisions[0].Type != event.InputRefusedEventType {
+					t.Fatalf("want retirement refusal %q, got %v", reason, r.result.Err)
 				}
 			})
 		}
@@ -421,6 +435,38 @@ func TestMomentumPlainState(t *testing.T) {
 				r.refuse(t, in, "history")
 			})
 		}
+	}
+}
+
+// Substitute only the report bytes on the way to Apply, keeping even
+// the original envelope hash (ADR 0030 §1).
+type momentumReportSubstitution struct {
+	*Handler
+	payload []byte
+}
+
+func (s momentumReportSubstitution) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	in.Payload = s.payload
+	return s.Handler.Apply(ctx, in)
+}
+
+func TestMomentumPaperRefusalEvidence(t *testing.T) {
+	for _, fault := range []string{"substituted_payload", "other_handler"} {
+		t.Run(fault, func(t *testing.T) {
+			r := startMomentumLater(t, nil, true)
+			in, reason := momentumLaterInput(t, r.Handler, "refused_lifecycle", 3)
+			if fault == "substituted_payload" {
+				other, foreign := momentumLaterInput(t, r.Handler, "foreign_lifecycle", 3)
+				r.writer.inner = momentumReportSubstitution{r.Handler, other.Payload}
+				reason = foreign
+			} else {
+				r.writer.inner = startMomentumLater(t, nil, true).Handler
+			}
+			r.refuse(t, in, "cannot prove the Momentum paper refusal")
+			if r.result.Err == nil || r.result.Err.Error() != reason || len(r.result.Decisions) != 1 || r.result.Decisions[0].Type != event.InputRefusedEventType {
+				t.Fatalf("want lifecycle refusal %q, got %v", reason, r.result.Err)
+			}
+		})
 	}
 }
 
@@ -599,6 +645,14 @@ func TestMomentumSecondBarChangedBaseEntry(t *testing.T) {
 	if r.result.Err == nil || r.result.Err.Error() != "targetweight: a second bar for SPY before its session closed" {
 		t.Fatalf("expected the handler's second-bar refusal, got %v", r.result.Err)
 	}
+}
+
+func TestMomentumPaperShiftingMarkRefusal(t *testing.T) {
+	r := startMomentumLater(t, nil, true)
+	r.applyLater(t, "mark", 3)
+	in, reason := momentumLaterInput(t, r.Handler, "stale_mark", 4)
+	r.writer.inner = momentumErrorHandler{r.Handler, &shiftingMomentumErr{first: reason, later: "targetweight: some other reason"}}
+	r.refuse(t, in, "cannot state this input")
 }
 
 func TestMomentumQuietRefusalText(t *testing.T) {
@@ -879,6 +933,49 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 	}
 }
 
+// No calendar, bar or session can have reached a paper handler through
+// the writer, even if the next input is a supported mark (ADR 0030 §§2, 4).
+func TestMomentumPaperSessionHistory(t *testing.T) {
+	for _, fault := range []string{"direct_bar", "calendar", "started", "bars", "bases", "last", "last_end", "adjusted", "raw", "barred"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run(fault+"/"+path, func(t *testing.T) {
+				r := startMomentumLater(t, nil, true)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), true)
+				}
+				m := r.momentum
+				switch fault {
+				case "direct_bar":
+					bar, _ := momentumLaterInput(t, r.Handler, "bar", 3)
+					if out, err := r.Apply(t.Context(), bar); err != nil || len(out) != 0 || !r.started || len(m.bars) != 1 || len(m.bases) != 1 {
+						t.Fatalf("direct bar: %d decisions, %v", len(out), err)
+					}
+				case "calendar":
+					m.calendar = []string{"2025-01-02", "2025-01-03"}
+				case "started":
+					r.started = true
+				case "bars":
+					m.bars["SPY"] = event.CompletedBarAdjustedPayload{}
+				case "bases":
+					m.bases["SPY"] = "2024-12-31"
+				case "last":
+					m.last = "2025-01-02"
+				case "last_end":
+					m.lastEnd = refusalAt
+				case "adjusted":
+					m.adjusted["SPY"] = map[string]float64{"2025-01-02": 100}
+				case "raw":
+					m.raw = map[string]float64{"SPY": 100}
+				case "barred":
+					m.barred = map[string]bool{"SPY": true}
+				}
+				in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+				r.refuse(t, in, "session history")
+			})
+		}
+	}
+}
+
 // Isolate the builder's memory from the handler's approval flags (ADR 0030 §§1–2).
 func momentumLaterBoundary(t *testing.T) {
 	for _, kind := range []string{"non_dry", "accepted_opening", "approved_flag", "approval_evidence", "no_opening"} {
@@ -908,31 +1005,48 @@ func momentumLaterBoundary(t *testing.T) {
 			})
 		}
 	}
-	for _, fault := range []string{"no_opening", "wrong_id", "missing_record", "unapproved", "unarmed", "live", "bar"} {
-		t.Run("paper/"+fault, func(t *testing.T) {
-			r := startMomentumLater(t, nil, true)
-			r.applyLater(t, "switch_off", 3)
-			r = startMomentumLater(t, r.log.Bytes(), true)
-			kind, want := "mark", "opening"
-			switch fault {
-			case "no_opening":
-				r.writer.build = MomentumState(r.Handler)
-			case "wrong_id":
-				r.momentum.accepted.id = "another"
-			case "missing_record":
-				r.momentum.accepted.payloadHash = ""
-			case "unapproved":
-				r.approved = false
-			case "unarmed":
-				r.awaiting = false
-			case "live":
-				r.cfg.Mode = event.TradingModeLive
-			case "bar":
-				kind, want = "bar", "cannot state this input"
-			}
-			in, _ := momentumLaterInput(t, r.Handler, kind, 4)
-			r.refuse(t, in, want)
-		})
+	for _, fault := range []string{"no_opening", "wrong_id", "missing_record", "wrong_hash", "wrong_schema",
+		"unapproved", "unapproved_lifecycle", "unarmed", "live", "bar"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run("paper/"+fault+"/"+path, func(t *testing.T) {
+				r := startMomentumLater(t, nil, true)
+				r.applyLater(t, "switch_off", 3)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), true)
+				}
+				kind, want := "mark", "approved paper opening"
+				switch fault {
+				case "no_opening":
+					r.writer.build = MomentumState(r.Handler)
+				case "wrong_id":
+					r.momentum.accepted.id = "another"
+				case "missing_record":
+					r.momentum.accepted.payloadHash = ""
+				case "wrong_hash":
+					a := openingIRAApproval()
+					a.StartingBook.TotalCash++
+					r.momentum.accepted.payloadHash = momentumApprovalInput(t, r.Handler, a).PayloadHash
+				case "wrong_schema":
+					r.momentum.accepted.schemaVersion--
+				case "unapproved", "unapproved_lifecycle":
+					r.approved = false
+					if fault == "unapproved_lifecycle" {
+						kind = "refused_lifecycle"
+					}
+				case "unarmed":
+					r.awaiting = false
+				case "live":
+					r.cfg.Mode = event.TradingModeLive
+				case "bar":
+					kind, want = "bar", "cannot state this input"
+				}
+				in, _ := momentumLaterInput(t, r.Handler, kind, 4)
+				r.refuse(t, in, want)
+				if kind == "refused_lifecycle" && (r.result.Err == nil || len(r.result.Decisions) != 1 || r.result.Decisions[0].Type != event.InputRefusedEventType) {
+					t.Fatal("expected a refused lifecycle report")
+				}
+			})
+		}
 	}
 	for _, kind := range []string{"orders_nil", "orders_zero", "orders_working", "orders_ended",
 		"rebalance", "carried", "pending", "snapshot", "universe", "histories", "retracted", "unavailable", "sell_fills",

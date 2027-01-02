@@ -15,14 +15,15 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight/momentum"
 )
 
-// momentumLater remembers the last state built and its standing, the open
-// session's bars, the latest accepted mark per instrument, and, in order,
-// each switch and Flex transfer it stated, for one run. Only
+// momentumLater remembers one run's verified paper approval, last state
+// and standing, open session's bars, latest accepted mark per instrument
+// and, in order, each switch and Flex transfer it stated. Only
 // successful builds can support a later refusal (ADR 0030 §§1–2, 4).
 // A resumed builder rebuilds all of it from the log (ADR 0030 §4).
 type momentumLater struct {
 	previous string
 	standing event.StateStanding
+	accepted acceptedApproval
 	bars     map[string]event.CompletedBarAdjustedPayload
 	marks    map[string]momentumBuiltMark
 	gateIn   []momentumGateInput
@@ -82,7 +83,8 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	id := later.standing.AcceptedApprovalID
 	dry := id == nil && h.cfg.Mode == event.TradingModeDryRun && !h.approved && !h.awaiting && m.accepted == (acceptedApproval{})
 	accepted, ok := m.acceptedApproval()
-	paper := id != nil && h.cfg.Mode == event.TradingModePaper && h.approved && h.awaiting && ok && accepted.id == *id
+	paper := id != nil && h.cfg.Mode == event.TradingModePaper && h.approved && h.awaiting &&
+		ok && accepted.id == *id && accepted == later.accepted
 	if later.previous == "" || (!dry && !paper) ||
 		r.ApprovalDisposition != "" || r.evidence != nil && len(r.evidence.by) != 0 {
 		return empty, errors.New("later Momentum state requires a matching dry calendar or approved paper opening")
@@ -90,6 +92,12 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	// Bars and session closes require the dry opening's calendar (ADR 0030 §2).
 	if paper && (in.Type == event.CompletedBarEventType || in.Type == event.SessionClosedEventType) {
 		return empty, fmt.Errorf("input %s at sequence %d: %w", in.Type, in.Sequence, errUnsupportedOpening)
+	}
+	// Replay of a paper opening cannot reproduce even a partial session
+	// applied outside the writer (ADR 0030 §§2, 4).
+	if paper && (h.started || len(m.calendar) != 0 || len(m.bars) != 0 || len(m.bases) != 0 ||
+		m.last != "" || !m.lastEnd.IsZero() || len(m.adjusted) != 0 || len(m.raw) != 0 || len(m.barred) != 0) {
+		return empty, errors.New("cannot state Momentum paper session history")
 	}
 	// Working omits ended orders. Even a synthetic end leaves a release (ADR 0030 §2).
 	if !reflect.DeepEqual(m.orders, event.NewOrderReports()) || m.rebalance != nil || m.carried != nil || m.pending != nil || m.snapshot != nil ||
@@ -117,6 +125,11 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	case in.Type == event.KillSwitchEventType || in.Type == event.CashMovementEventType:
 		// Checked by momentumGateCandidate and the replay above.
 	case in.Type == event.OrderLifecycleEventType || in.Type == event.OrderRetiredEventType:
+		// The mark alone cannot prove which handler refused which bytes.
+		// Retirements leave no such evidence, so they stop a paper run (ADR 0030 §§1–3).
+		if paper && !r.evidence.provesReport(h, in, true) {
+			return empty, fmt.Errorf("%s: cannot prove the Momentum paper refusal for this handler and input", in.Type)
+		}
 		if report, err = momentumPlainReport(r); err != nil {
 			return empty, err
 		}
@@ -143,9 +156,12 @@ func (h *Handler) momentumLaterState(r StateResult, later *momentumLater) (event
 	}, nil
 }
 
-// storedErrorType is fmt.Errorf's wrapping error, which stores its text
-// when made, so each read of it gives the same text.
-var storedErrorType = reflect.TypeOf(fmt.Errorf("%w", errors.New("")))
+// The handler wraps switch errors and formats stale marks without a
+// cause. Both types store the text the recorder reads again (ADR 0030 §3).
+var (
+	storedErrorType = reflect.TypeOf(fmt.Errorf("%w", errors.New("")))
+	markErrorType   = reflect.TypeOf(errors.New(""))
+)
 
 // momentumGateCandidate checks a switch or Flex transfer and returns it
 // when the handler applied it. A switch must be the operator tool's own
@@ -270,6 +286,9 @@ func (m *momentumRun) quietResult(r StateResult, later *momentumLater) bool {
 			return false
 		}
 		if r.Err != nil {
+			if reflect.TypeOf(r.Err) != markErrorType {
+				return false
+			}
 			built := later.marks[p.InstrumentID]
 			text, readable := refusalText(r.Err)
 			return readable && built.id != "" && built.id != in.ID && built.version == m.markAt[p.InstrumentID] &&

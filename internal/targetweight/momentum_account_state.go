@@ -60,6 +60,7 @@ func MomentumState(h *Handler) func(StateResult) (event.AccountStatePayload, err
 				marks:    make(map[string]momentumBuiltMark),
 			}
 			if paper {
+				later.accepted = h.momentum.accepted
 				later.standing.AcceptedApprovalID = new(in.ID)
 			}
 		}
@@ -133,7 +134,8 @@ func (h *Handler) momentumOpeningApproval(r StateResult) (event.OperatorRunAppro
 		// Two runs can accept identical bytes. The writer must prove
 		// this handler alone accepted in this call (ADR 0030 §1).
 		accepted, ok := h.momentum.acceptedApproval()
-		if !h.approved || !ok || accepted.id != in.ID || accepted.schemaVersion != in.SchemaVersion ||
+		if !h.approved || (h.cfg.Mode == event.TradingModePaper && !h.awaiting) ||
+			!ok || accepted.id != in.ID || accepted.schemaVersion != in.SchemaVersion ||
 			accepted.payloadHash != event.HashPayload(in.Payload) || !r.evidence.only(h) {
 			return empty, fmt.Errorf("%s: %w", in.Type, errAcceptedApprovalMismatch)
 		}

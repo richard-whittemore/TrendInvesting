@@ -1544,9 +1544,10 @@ version and payload hash against the handler's record. It hashes the
 exact payload bytes again, including who approved it. Copying the original
 hash fails even if only the whitespace changed. Two runs can accept
 identical bytes, so the writer must also show that this handler alone
-accepted the approval in this call. If either proof is missing or
-disagrees, the builder returns no state. The live journal keeps the
-approval and acceptance, but only the configuration reaches the log.
+accepted the approval in this call. A paper handler must also be armed
+to require approval. If any check fails, the builder returns no state.
+The live journal keeps the approval and acceptance, but only the
+configuration reaches the log.
 The recorder delivers nothing and the writer blocks later inputs.
 
 On a match, the acceptance precedes `account-state:2`. The owner's book
@@ -1597,8 +1598,10 @@ Only the configuration remains.
 The Momentum test writer links later states after a successful dry
 calendar opening or an accepted paper approval. A dry run must stay dry
 with no approval evidence. A paper run must stay on paper with the
-handler armed and approved and its acceptance record naming the opening
-approval. The builder checks this on every input, including after resume.
+handler armed and approved. The builder compares the handler's acceptance
+record with the opening approval's ID, schema version and payload hash
+on every input, including after resume. A paper handler that already
+holds a calendar, bars or session history stops the build before commit.
 Both runs link each price mark to the last state built. Only the dry
 calendar opening supports bars and quiet session closes.
 A quiet close is a non-decision session with no pending or missed
@@ -1611,9 +1614,11 @@ The builder stops before commit if the handler reports success for a
 second bar for the same instrument in the open session or for a mark
 whose `as_of` is equal to or earlier than the last mark the writer
 accepted for that instrument. If the handler refuses the stale mark,
-the writer keeps the original error. A second bar for the same
-instrument and session keeps its original error only if its adjusted
-base matches both the recorded bar and the handler's current base.
+the writer requires an error of the type the handler uses to store the
+reason. The recorder then reads the same text the builder checked.
+A second bar for the same instrument and session keeps its original
+error only if its adjusted base matches both the recorded bar and the
+handler's current base.
 For either refusal, the builder stops if the handler's retained observation
 does not match one the builder recorded for that instrument or if it
 cannot verify the error text. Neither refusal replaces the price. The
@@ -1621,14 +1626,18 @@ group contains just the input and its state, with no refusal mark.
 The next state links to it. Asking again for that input after resume
 returns the same refusal without another group (ADR 0030 §§1–4).
 
-With no order history, a refused order status or retirement keeps its
-version 1 refusal mark immediately before its state. On paper, a status
-or retirement naming an unknown order at the account's scale says the run
-never released it. A retirement for another account fails the account
-check first. On the right account, a whole-share retirement for a
-fractional account fails the scale check before the order lookup.
-The state's report is `refused`, names that mark and credits
-nothing: no order, execution or original input. A refused order status
+With no order history, a refused order status or dry-run retirement
+keeps its version 1 refusal mark immediately before its state. For a
+paper status, the writer must prove that the bound handler refused
+this input in this call. It checks the ID, type, schema version and
+hash of the bytes the handler received. A retirement leaves no such
+evidence, so a refused paper retirement stops the builder before
+commit. Tests check that the log stays unchanged for an unknown order,
+a foreign account and a quantity scale that differs from the account's.
+
+For a verified refusal, the state's report is `refused`. It names the
+mark and gives no credit for an order, execution or original input.
+A refused order status
 names every earlier release (there are none) and a retirement names
 none. After checking the history and gate, the builder requires a handler
 error and exactly one decision. It reads the error's own text and checks

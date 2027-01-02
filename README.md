@@ -209,15 +209,20 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   The approval alone cannot identify the earlier group.
   After a dry calendar or accepted paper approval, Momentum tests link
   later states across price marks, switches, transfers and refused order
-  reports. Bars and quiet session closes require the dry calendar.
+  reports. A paper run must stay armed and approved with the same
+  approval ID, schema version and payload hash. Calendar, bar and
+  session history require the dry opening.
   A second bar for the same instrument and session must have the same
   adjusted base or the builder stops. For a second bar or stale mark, the builder must
   verify the previous observation and the error text. The refusal keeps
   its original error and gets a state without a refusal mark. The next
   input links to that state. With no order history, a refused order
-  status or retirement keeps its version 1 mark before a state whose
-  report names only that mark. The builder checks the mark's source, times,
-  configuration hash, full strategy version and reason. A switch set to
+  status or dry-run retirement keeps its version 1 mark before a state
+  whose report names only that mark. The builder checks the mark's
+  source, times, configuration hash, full strategy version and reason.
+  On paper the writer must prove which handler refused which report.
+  Retirements lack that evidence and stop the build before commit.
+  A switch set to
   off or a Flex transfer is stated only if the handler's gate equals a
   fresh one with the stated switches and transfers replayed. A switch set
   to off replaces standing with its input ID and keeps the paper
