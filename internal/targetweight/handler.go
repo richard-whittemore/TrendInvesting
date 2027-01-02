@@ -1360,7 +1360,7 @@ func markRefusal(in event.Envelope, instrument string, last *event.MarkRecordedP
 		return p, fmt.Errorf("targetweight: mark for %s; this account trades %s only", p.InstrumentID, instrument)
 	}
 	if last != nil && !p.AsOf.After(last.AsOf) {
-		return p, fmt.Errorf("targetweight: mark as of %s does not follow the last, %s", p.AsOf, last.AsOf)
+		return p, fmt.Errorf("targetweight: mark as of %s does not follow the last, %s", p.AsOf.UTC(), last.AsOf.UTC())
 	}
 	return p, nil
 }

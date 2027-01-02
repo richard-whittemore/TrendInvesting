@@ -828,6 +828,20 @@ def _stream_envelope(raw, n, kinds):
     if not all(is_text(envelope[k]) for k in ("id", "type", "source", "correlation_id", "strategy_version",
                                               "configuration_hash")):
         raise StreamFault("line {} has an empty or non-text identifying field".format(n))
+    for suffix in kinds.URGENT_SNAPSHOT_ID_SUFFIXES:
+        if envelope["id"].endswith(suffix):
+            raise StreamFault("line {} has an ID ending in {}, reserved for the adapter's extra full snapshot".format(
+                n, suffix))
+    # A bar's or close history's instrument names the adapter's mark ID, its snapshot's ID, the mark type, then
+    # ":" and the instrument (adapter/ibkr/delivery.py, _derived), so an instrument that ends the mark ID in a
+    # reserved ending is refused here, whatever the part size (docs/manual/market-data.md, "A file the adapter would
+    # refuse").
+    instrument = envelope["payload"].get("instrument_id") if isinstance(envelope["payload"], dict) else None
+    if (envelope["type"], envelope["schema_version"]) in (kinds.BAR, kinds.HISTORY) and isinstance(instrument, str):
+        for suffix in kinds.URGENT_SNAPSHOT_ID_SUFFIXES:
+            if (":" + instrument).endswith(suffix):
+                raise StreamFault("line {} names instrument {!r}, whose mark ID would end in {}, reserved for the "
+                                  "adapter's extra full snapshot".format(n, instrument, suffix))
     if envelope["envelope_version"] != ENVELOPE_VERSION or not is_count(envelope["envelope_version"]):
         raise StreamFault("line {} is not envelope version {}".format(n, ENVELOPE_VERSION))
     if not is_count(envelope["schema_version"]):

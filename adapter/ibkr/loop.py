@@ -209,7 +209,7 @@ from margin_reading import MARGIN_READING_TYPE, MarginReadings, delivery_part_se
 from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from outbox_guard import (_CHECK_PENDING, WhileRunningRefused, _do_not_edit, _pending_there, check_at_start,
-                          check_while_running)
+                          check_while_running, judge_moving_part)
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots, shown_kind
 from relay import (AT_BROKER, ENVELOPE_VERSION, HANDING_OVER, RESEND, RETIRED_ID, RETIRED_TYPE, SENT, SOURCE, LOG_INPUT,
                    OUTBOX_FIELDS, OUTBOX_SUFFIX, UNCHECKED, EarlierRun, EarlierRunInput, EngineUnavailable, HandoverRecordInvalid,
@@ -814,9 +814,13 @@ class AdapterLoop:
         self._no_reading = ""
         # Whether IBKR finished its positions, open orders and account values in an attempt of that reading.
         self._answered = False
+        # Require the running check before moving a staged part, since the drain
+        # can send the part this turn (fail closed, AGENTS.md;
+        # docs/manual/ibkr-adapter.md, "The margin ratio").
         self.delivery = None if streams is None else Deliverer(
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
-            wait_reason=lambda: self._last_wait, pending=self.pending)
+            wait_reason=lambda: self._last_wait, pending=self.pending,
+            judge_moving=lambda part, offset: judge_moving_part(part, offset, self.pending, self.outbox, self.delivery))
         # The margin account's intraday Excess Liquidity readings (margin_reading; ADR 0026, note of 2026-12-15).
         self.margin = MarginReadings(engine_log_path, self.outbox, self.pending, now, self.submit)
         # The extra full snapshot for an urgent sale withheld as stale (urgent_snapshot; ADR 0019, amended 2026-12-15).
@@ -1654,8 +1658,8 @@ class AdapterLoop:
         # only at startup), and stop for a person on a refusal with the pending input,
         # outbox and the other saved evidence untouched; run() then ends an
         # open incomplete-read episode, as at every stop for a person
-        # (docs/manual/ibkr-adapter.md, "The margin ratio"). What this turn
-        # records later is judged at the top of the next turn.
+        # (docs/manual/ibkr-adapter.md, "The margin ratio"). Delivery checks
+        # each part read from staging separately, just before its write.
         check_while_running(self.pending, self.outbox, self.delivery)
         # Before this turn writes a reconciliation, delivers or drains
         # (docs/manual/market-data.md, "What happens to the file").
