@@ -1631,8 +1631,9 @@ reason. Any mismatch or unreadable reason stops the build
 before commit. The recorder separately inspects the error tree
 (ADR 0030 §§2–3, "Apply error inspection").
 
-In the other later states, `start` and `report` are null, the replacement
-lists are empty and Momentum has no rebalance, outcome or buy budget.
+In the other later states, `start` and `report` are null, every
+replacement list is empty except the standing after an applied switch
+set to off (below), and Momentum has no rebalance, outcome or buy budget.
 The builder checks the run identity and payload keys again. It requires
 an empty order history, including ended orders, and no rebalance,
 snapshot, universe, close history, retraction, unavailable mark or sell
@@ -1641,22 +1642,39 @@ movement it has stated. On every later input it builds a fresh Normal
 gate, replays those inputs through the same gate calls the handler
 makes, and requires the handler's whole gate to match it exactly. So a
 book, a pending sell on another instrument, or any gate change the
-builder did not state stops the build. A switch set to off is stated:
+builder did not state stops the build. Every switch must be the
+operator tool's own record as the engine delivers it from the inbox:
+source `operator`, the ID the tool gives its type, account and time, and
+event and recorded times both the payload's `as_of`, exactly the payload
+bytes the tool writes for it (the inbox refuses any other), and no
+causation or correlation ID. Any other switch
+stops the build, whatever the handler did with it. A switch set to off is stated:
 its state's standing replacement is the fresh gate's standing naming the
 switch's input ID, and later states replace the standing again only when
 that ID changes. A stale switch (one stating an earlier time than the
 last applied) or a switch for another account keeps the handler's
 unmarked error. The builder requires that error to be the one the
-replayed gate gives for the same input, and the state has no standing
-replacement. A switch that engages needs sale evidence, so it stops the
-build, even when the handler refused it as stale or foreign. A Flex
+replayed gate gives for the same input, and to store its text, so the
+text it checks is the text the recorder keeps; the state has no standing
+replacement. A switch that engages stops the build, even when the handler
+refused it as stale or foreign: a later state cannot state an engaged
+switch (ADR 0030 §2). A Flex
 cash movement must apply without error; its state has empty
 replacements, and the transfer remains evidence for reconciliation
-(ADR 0019). The build also stops when the movement's amount or equity
-before is not written as the exact decimal the engine reads, or when it
-names a Flex transaction an earlier movement under another ID already
-stated: the gate knows a transfer by its ID alone, so that deposit
-would be counted twice. A test reconciles the handler's gate
+(ADR 0019). It must carry the identity the engine's Flex ledger gives
+it: source `ibkr-flex`, a transaction ID that is not empty, not padded
+with white space (the Flex reader's rule: what Python's `str.strip`
+removes) and holds no restatement suffix, the ID `ibkr-flex:` and that
+transaction ID, event and recorded times both its `as_of`, no causation
+or correlation ID, and a payload whose text decodes as written (valid
+UTF-8, no lone surrogate escape read as U+FFFD), so the transaction ID is
+the one recorded. The engine's Flex ledger decoder does not itself refuse
+a padded transaction ID; only this builder does. One Flex
+transaction then has one ID: the gate knows a transfer by its ID alone,
+so a transaction under a second ID would be counted twice. The build
+also stops when the movement's amount or equity before is not a JSON
+number, not finite, or not written as the exact decimal the engine
+reads. A test reconciles the handler's gate
 afterwards, with the book and the broker reading both at Momentum's own
 quantity scale, and the transfer explains the cash change, fresh or
 resumed. Switches and transfers, like market data, leave the handler's

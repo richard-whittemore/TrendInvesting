@@ -160,3 +160,35 @@ func TestCheckStatedDecimalRefusesWhatTheFlexDecodersRefuse(t *testing.T) {
 		}
 	}
 }
+
+// A payload recovered from the journal skips the JSON decoder's syntax
+// check, so CheckStatedDecimal refuses any token outside the JSON number
+// grammar (RFC 8259 §6) and a figure with no decimal, and accepts each
+// notation of the same finite decimal (ADR 0019, "Quantities and
+// unexplained cash residuals both have zero tolerance").
+func TestCheckStatedDecimalHoldsToTheJSONNumberGrammar(t *testing.T) {
+	for _, tt := range []struct {
+		raw   string
+		value float64
+	}{
+		{"", 0}, {" 1", 1}, {"1 ", 1}, {"+1", 1}, {"01", 1}, {"-01", -1}, {"1.", 1}, {".5", 0.5},
+		{"1e", 1}, {"1e+", 1}, {"1E-", 1}, {"1.0e", 1}, {"0x10", 16}, {"1_000", 1000}, {"--1", 1},
+		{"NaN", math.NaN()}, {"Inf", math.Inf(1)}, {"-Infinity", math.Inf(-1)}, {`"1"`, 1}, {"null", 0},
+		{"1", math.NaN()}, {"1", math.Inf(1)}, {"-1", math.Inf(-1)},
+	} {
+		if err := event.CheckStatedDecimal([]byte(tt.raw), tt.value); err == nil {
+			t.Errorf("CheckStatedDecimal(%q, %v) = nil, want a refusal", tt.raw, tt.value)
+		}
+	}
+	for _, tt := range []struct {
+		raw   string
+		value float64
+	}{
+		{"0", 0}, {"-0", 0}, {"1000", 1000}, {"-1000.5", -1000.5}, {"0.1", 0.1}, {"1e3", 1000}, {"1E3", 1000},
+		{"1e+3", 1000}, {"1.5e-3", 0.0015}, {"10.00", 10}, {"0e0", 0},
+	} {
+		if err := event.CheckStatedDecimal([]byte(tt.raw), tt.value); err != nil {
+			t.Errorf("CheckStatedDecimal(%q, %v) = %v, want nil", tt.raw, tt.value, err)
+		}
+	}
+}
