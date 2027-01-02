@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -559,11 +560,13 @@ func (g *Gate) withheldOnCash() *pendingCash {
 // or before the moment the snapshot's cash is held until
 // (reconcile.HeldUntil: a snapshot stamped at the close was read after it,
 // with the evening's reconciliation, and holds the rest of that New York
-// day; ADR 0019, point 2). When that moment is not known, every pending increase
-// counts: the budget fails closed. Buys are sized from the snapshot's cash
-// less this, so a credit that is reversed or posted in error is never
-// invested; an increase found by a reading after the snapshot's cash was
-// read is not in that cash, so it is not taken from it again. Once the Flex
+// day). When that moment is unknown, every pending increase counts.
+// The sum never wraps. On overflow it saturates at math.MaxInt64 cents
+// so the buy budget fails closed (ADR 0019, points 2 and 3).
+//
+// Buys are sized from the snapshot's cash less this sum, so a credit
+// that is reversed or posted in error is never invested. A later reading's
+// increase is absent from that cash and is not deducted. Once the Flex
 // reader's records explain an increase, it leaves the sum and the next
 // decision invests it (ADR 0019, point 3, amended 2026-10-21).
 func (g *Gate) PendingCashIncrease(snapshot reconcile.Book) float64 {
@@ -571,6 +574,10 @@ func (g *Gate) PendingCashIncrease(snapshot reconcile.Book) float64 {
 	var sum int64
 	for _, pc := range g.pendingCash {
 		if pc.cash.Residual > 0 && (err != nil || !pc.to.After(until)) {
+			if sum > math.MaxInt64-pc.cash.Residual {
+				sum = math.MaxInt64
+				break
+			}
 			sum += pc.cash.Residual
 		}
 	}

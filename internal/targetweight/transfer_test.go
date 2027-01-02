@@ -180,6 +180,50 @@ func TestAPendingCashIncreaseIsNotInvestedUntilTheReaderExplainsIt(t *testing.T)
 	}
 }
 
+func TestOverflowingPendingCashIncreasesLeaveNoBuyBudget(t *testing.T) {
+	// Both readings fall within the close snapshot's New York day. Their
+	// distinct differences against the same book must both leave the buy
+	// budget (ADR 0019, points 2 and 3).
+	const closeDay = "2025-01-31"
+	run := simulateMomentum(t, momentumOptions{
+		stopAfter: closeDay,
+		mutate:    wholeFractional,
+		beforeClose: func(s *stream, session string) []event.Envelope {
+			if session != closeDay {
+				return nil
+			}
+			end := closeOf(session)
+			first := observation(iraAccount, 0, 5e16)
+			first.AsOf = end.Add(30 * time.Minute)
+			second := observation(iraAccount, 0, 6e16)
+			second.AsOf, second.ReconciliationID = end.Add(time.Hour), "morning:2"
+			return []event.Envelope{
+				flexStatusInput(t, s, event.FlexStateRead, previousDay(session), end.Add(-time.Hour)),
+				reconciliationInput(t, s, "reconciliation:1", first),
+				reconciliationInput(t, s, "reconciliation:2", second),
+			}
+		},
+	})
+	results := ofType(run.decisions, event.ReconciliationResultEventType)
+	if len(results) != 2 {
+		t.Fatalf("got %d reconciliation results, want two pending increases", len(results))
+	}
+	for _, e := range results {
+		var r event.ReconciliationResultPayload
+		decode(t, e, &r)
+		if r.Classification != event.ReconciliationPendingCashRead || r.RepeatOf != "" || r.Components[0].Residual <= math.MaxInt64/2 {
+			t.Fatalf("want a distinct pending increase above half MaxInt64 cents, got %+v", r)
+		}
+	}
+	if n := len(planned(t, run.decisions)); n != 0 {
+		t.Fatalf("planned %d buys from cash with overflowing pending increases, want none", n)
+	}
+	skips := skippedBy(t, run.decisions, event.OrderSkippedScaledBelowIncrement)
+	if len(skips) != 2 || skips[0].Scale != 0 || skips[1].Scale != 0 {
+		t.Fatalf("want both January buys scaled to zero, got %+v", skips)
+	}
+}
+
 // TestAPendingCashIncreaseTheSnapshotNeverSawLeavesNoBudget: the budget is
 // the cash of the decision's snapshot, so a pending increase leaves it only
 // when that snapshot's cash could hold it: the reading that found it is at

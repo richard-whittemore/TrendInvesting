@@ -474,9 +474,11 @@ liquidation):
      alongside its reconciliation, so it counts as holding everything up to
      midnight New York time on the close's day; a reconciliation of that
      day is taken off, and one on a later day is not. If the engine cannot tell
-     how long the snapshot's cash holds, it takes the new cash off. The
-     deposit is invested at the first decision after the reader's record
-     explains it;
+     how long the snapshot's cash holds, it takes the new cash off. If the
+     sum of those pending increases exceeds the largest amount the engine
+     can count in cents, it deducts that maximum and sizes no buy from cash.
+     The deposit is invested at the first decision after the reader's
+     record explains it;
    - **less cash than the book** (a withdrawal): every buy on the account
      waits, refused with the reason `pending-cash-decrease`, so no order is
      sized on cash that may not be there; sells and exits go on, as while

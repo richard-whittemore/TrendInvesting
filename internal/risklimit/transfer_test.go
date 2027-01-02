@@ -2,6 +2,7 @@ package risklimit_test
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -500,6 +501,52 @@ func snapshotAt(asOf time.Time) reconcile.Book {
 	p := account(10, 0)
 	p.AsOf = asOf
 	return reconcile.CashBook("snapshot:"+asOf.Format(time.RFC3339), event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: p, SettledCash: new(float64(1000)), TotalCash: 1000})
+}
+
+func TestPendingCashIncreaseSaturatesOnlyForReadingsTheSnapshotHolds(t *testing.T) {
+	// Separate books make the equal increases distinct. Each reading has
+	// its own cutoff for the buy budget (ADR 0019, points 2 and 3).
+	const cents = 5_000_000_000_000_000_000
+	const dollars = float64(cents) / 100
+	g := gate(t, limits(), event.TradingModeDryRun)
+	flexRead(t, g, "20250304", at.Add(-12*time.Hour))
+	first, second := day(0, dollars), day(1, dollars)
+	for i, reading := range []event.ReconciliationPayload{first, second} {
+		rebook(g, i-1, 0)
+		r := reconcileWith(t, g, reading.ReconciliationID, reading).Result
+		if r.Classification != event.ReconciliationPendingCashRead || r.RepeatOf != "" || r.Components[0].Residual != cents {
+			t.Fatalf("want a distinct pending increase of %d cents, got %+v", cents, r)
+		}
+	}
+	for _, tc := range []struct {
+		asOf time.Time
+		want float64
+	}{
+		{first.AsOf.Add(-time.Minute), 0},
+		{first.AsOf, dollars},
+		{second.AsOf.Add(-time.Minute), dollars},
+		{second.AsOf, float64(math.MaxInt64) / 100},
+		{second.AsOf.Add(time.Minute), float64(math.MaxInt64) / 100},
+	} {
+		if got := g.PendingCashIncrease(snapshotAt(tc.asOf)); got != tc.want {
+			t.Errorf("snapshot at %v: pending increase %v, want %v", tc.asOf, got, tc.want)
+		}
+	}
+}
+
+func TestPendingCashIncreaseAtMaxInt64Cents(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	// The book supplies the last cents that a float64 this large cannot carry.
+	rebook(g, -1, -558.07)
+	flexRead(t, g, "20250304", at.Add(-12*time.Hour))
+	reading := day(0, 92_233_720_368_547_200)
+	r := reconcileWith(t, g, "reconciliation:1", reading).Result
+	if r.Classification != event.ReconciliationPendingCashRead || r.Components[0].Residual != math.MaxInt64 {
+		t.Fatalf("want a pending increase of MaxInt64 cents, got %+v", r)
+	}
+	if got, want := g.PendingCashIncrease(snapshotAt(reading.AsOf)), float64(math.MaxInt64)/100; got != want {
+		t.Fatalf("pending increase %v, want %v", got, want)
+	}
 }
 
 func TestAPendingCashIncreaseLeavesOnlyABudgetWhoseSnapshotSawIt(t *testing.T) {

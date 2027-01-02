@@ -665,10 +665,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   cash-only difference can wait for Flex without changing the account's
   state ([`pending-cash-read`](docs/manual/reconciliation.md)). While it
   waits, less cash than the book refuses every buy, and more cash is left
-  out of buy sizing. A bounded
-  difference that remains unexplained makes the account Degraded. It stops
-  buying until the owner reviews and clears it. A difference that cannot
-  be checked or bounded halts it.
+  out of buy sizing. If the sum of pending increases overflows, Momentum
+  sizes no buy from cash. A bounded difference that remains unexplained
+  makes the account Degraded. It stops buying until the owner reviews
+  and clears it. A difference that cannot be checked or bounded halts it.
 - **IB Gateway** runs twice on the server: `ti-gateway` for the joint login
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
