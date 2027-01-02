@@ -134,11 +134,13 @@ writing a second record. Only a released order marked `send` can go
 through the adapter's existing checks.
 
 **Stricter-only note (2027-01-02, ratified by the supervisor).**
-A first dry bar that the handler refuses leaves the run with no usable
-starting state, as a refused approval does. The writer records no state
-and the run stops for a person. This is a third case beside the two
-exceptions above: only a dry run reaches it, because a paper or live
-run's second input is the approval.
+Like a refused approval, a first dry bar that the handler refuses leaves
+the run with no usable starting state. Unlike one, it records no state:
+the builder cannot state that bar, so this is a failure to construct the
+required record under this section. The recorder commits nothing for the
+bar, the log ends at the configuration, the writer refuses every later
+input, and the run stops for a person. Only a dry run reaches it, because
+a paper or live run's second input is the approval.
 
 ### 2. What version 1 states
 

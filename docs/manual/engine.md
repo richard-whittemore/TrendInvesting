@@ -1060,8 +1060,9 @@ the refused approval says it is on. A different latch in the handler
 stops construction before commit (ADR 0030 §2). The builder also checks
 the handler's order history and the risk gate's restrictions.
 If the handler refuses the first bar of a dry run, for example a bar
-for the wrong instrument, the writer records no state and the run stops
-for a person (ADR 0030 §1, note of 2027-01-02).
+for the wrong instrument, the engine records nothing for that bar, so the
+log ends at the configuration. The writer refuses every later input and
+the run stops for a person (ADR 0030 §1, note of 2027-01-02).
 
 If Boost accepts an approval with a readable starting book and no
 incident in force, the daily and cumulative comparisons each get a
