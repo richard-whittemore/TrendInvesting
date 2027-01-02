@@ -705,12 +705,18 @@ the field, the statement must still reach the uncovered day (see
 
 **A new withholding row with no symbol** (IBKR's tax withheld on broker
 interest, for example, names no stock) cannot be credited to any stock.
-The amount must still pass the exactness check. If it does, the reader
-skips the row, continues with the others and lists its transaction ID
-under `unattributed` and the unit's log names it, on every reading while it
-is in the statement. Its cash stays a difference the engine cannot explain,
-which is what it is: look it up in IBKR's statement by that ID. It leaves
-the list by itself once it leaves the statement's 30 days.
+The reader skips a new withholding dated before the approval day. From
+that day on, an ID containing `:restated:` sets the dividends aside and
+holds coverage back, even if the amount is zero. An amount the reader
+cannot record exactly also sets the dividends aside. With an ordinary ID
+and an exact amount, **including zero**, the reader leaves the row unwritten
+and continues with the others. The dividends status lists the ID under
+`unattributed` and the unit's log names it on every successful dividends
+reading while it is in the statement. Look it up in IBKR's statement by
+that ID. Any cash difference stays unexplained. The ID leaves the list
+once it leaves the statement's 30 days. If IBKR removes the symbol from
+a withholding already recorded, the reader refuses the correction and
+holds coverage back.
 
 The dividends are their own step, after the costs and before the cash
 status, with their own status file (`dividends.jsonl.status.json`: "read"
@@ -967,16 +973,16 @@ correction may fall on a day already covered. A refusal that discards a
 batch holds back the affected ledger's coverage. This includes a coverage
 gap and a refusal of a pending posting for a transaction ID containing
 `:restated:` (for a cost, `restated` anywhere) or a missing required
-symbol. A new cost whose transaction ID contains `restated`, and a new
-dividend with no symbol, are checked before the reader skips a row of
-amount 0, and the dividend also before it skips a row dated before the
-approval day, so either is refused and held whatever its amount. Each
-affected ledger moves
-`covered_to` back, if necessary, to the day before its earliest discarded
+symbol. From the approval day on, the reader checks new costs, dividends
+and withholding for these reserved IDs before skipping a zero amount or
+listing a withholding as unattributed. A new dividend with no symbol is
+refused even at zero and even before the approval day. Each affected
+ledger moves `covered_to` back, if necessary, to the day before its earliest discarded
 posting by New York date, even a new dividend dated before the approval
-day (so the next statement must reach back to that day). That includes valid new or changed rows lost
-from the same reading. The last accepted amount of a refused correction
-keeps counting.
+day (so the next statement must reach back to that day). That includes
+valid new or changed rows lost from the same reading. For a refused
+correction, the newly reported date determines the posting day and the
+last accepted amount keeps counting.
 
 A statement starting too late then stops with a **coverage gap**. Widen
 the period to reach the day named in the status. The reader will refuse
