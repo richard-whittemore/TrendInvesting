@@ -244,7 +244,7 @@ import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections import deque, namedtuple
 from contextlib import contextmanager
-from datetime import datetime, time as clock, timedelta, timezone
+from datetime import date, datetime, time as clock, timedelta, timezone
 from decimal import MAX_PREC, Decimal, Inexact, InvalidOperation, Overflow, localcontext
 from zoneinfo import ZoneInfo
 
@@ -1257,7 +1257,7 @@ def _ledger_record(line):
         # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
         json.dumps(record, ensure_ascii=False).encode("utf-8")
         return record
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 
@@ -1630,9 +1630,11 @@ def _line(record):
     return json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
 
 
-def read_coverage(path):
+def read_coverage(path, *, advise_restore=True):
     """{"from_date", "covered_to"} kept at path, including any reduction for a refused row (None if absent);
-    StatementRefused when the file is not as this reader writes it."""
+    StatementRefused when the file is not as this reader writes it. Omit backup advice when the caller removes
+    unreadable coverage (docs/manual/reconciliation.md, "Coverage after a refusal")."""
+    advice = "; put it back from a backup" if advise_restore else ""
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
@@ -1642,15 +1644,16 @@ def read_coverage(path):
         raise StatementRefused("the coverage file {} cannot be read: {}".format(path, err.strerror or err)) from None
     except UnicodeDecodeError:
         raise StatementRefused("the coverage file {} is not UTF-8 text, so the days the last reading covered are not "
-                               "known; put it back from a backup".format(path)) from None
+                               "known{}".format(path, advice)) from None
     try:
-        coverage = json.loads(text)
-    except ValueError:
+        coverage = json.loads(text, object_pairs_hook=stated_once)
+    except (ValueError, RecursionError):
         coverage = None
     if (not isinstance(coverage, dict) or set(coverage) != set(COVERAGE_FIELDS)
-            or not all(isinstance(coverage[k], str) and _flex_day(coverage[k]) for k in COVERAGE_FIELDS)):
+            or not all(isinstance(coverage[k], str) and _flex_day(coverage[k]) not in (None, date.max)
+                       for k in COVERAGE_FIELDS)):
         raise StatementRefused("the coverage file {} is not as this reader writes it, so the days the last reading "
-                               "covered are not known; put it back from a backup".format(path))
+                               "covered are not known{}".format(path, advice))
     return coverage
 
 
@@ -2073,14 +2076,15 @@ def _covered_to(statement, coverage):
     return covered_to
 
 
-def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path):
-    """Read both files once statement rows are available. If either read fails, the hold cannot tell which discarded
-    postings need coverage held back. Require a first reading again (ADR 0019, note of 2027-01-01,
-    docs/manual/reconciliation.md, "Coverage after a refusal")."""
+def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path, rows, approved_at, kinds):
+    """Read coverage first and remove it if unreadable. If only the ledger is unreadable, hold coverage as
+    for an empty ledger (docs/manual/reconciliation.md, "Coverage after a refusal")."""
     try:
-        return read_ledger(ledger_path), read_coverage(coverage_path)
+        coverage = read_coverage(coverage_path, advise_restore=False)
     except (StatementRefused, OSError) as refused:
         _remove_coverage_and_refuse(coverage_path, str(refused), missing_ok=True)
+    with _hold_coverage_on_refusal(coverage_path, coverage, rows, {}, approved_at, kinds):
+        return read_ledger(ledger_path), coverage
 
 
 @contextmanager
@@ -2135,19 +2139,20 @@ def _reduce_coverage(path, coverage, day, refused):
 
 
 def _remove_coverage_and_refuse(path, reason, *, missing_ok=False):
-    """Durably remove stale coverage before refusing (ADR 0019, note of 2027-01-01). Only a failed initial
-    read can leave it unknown whether the file existed in the first place."""
+    """Durably remove stale coverage before refusing (docs/manual/reconciliation.md, "Coverage after a refusal").
+    Only a failed initial read can leave it unknown whether the file existed. Even then, sync its directory
+    so an earlier unlink survives a crash."""
     try:
         try:
             os.unlink(path)
         except FileNotFoundError:
             if not missing_ok:
                 raise
-        else:
-            _sync_directory(os.path.dirname(os.path.abspath(path)))
+        _sync_directory(os.path.dirname(os.path.abspath(path)))
     except OSError as stuck:
         raise StatementRefused("{} (could not durably remove stale coverage: {})".format(reason, stuck)) from stuck
-    raise StatementRefused(reason)
+    raise StatementRefused("{} (coverage removed: the next reading must reach back to the first run's approval day)"
+                           .format(reason))
 
 
 def _set_aside(refused, token, account_id, credentials="secrets file", query_setting="TI_IBKR_FLEX_QUERY_ID"):
@@ -2181,7 +2186,8 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         running_failed = _write_running(costs_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
-        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path)
+        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path, rows, approved_at,
+                                                    COST_KINDS)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
             if running_failed is not None:
                 raise running_failed
@@ -2339,7 +2345,8 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         running_failed = _write_running(dividends_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
-        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path)
+        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path, rows,
+                                                        approved_at, DIVIDEND_POSTINGS)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
             if running_failed is not None:
                 raise running_failed
