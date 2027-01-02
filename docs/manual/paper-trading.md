@@ -304,6 +304,11 @@ approval and checks that missing Flex proof blocks adapter startup. With
 proof through the morning's New York midnight, the first reconciliation
 must match and the engine must receive every warm-up session in order.
 
+B4 steps 4 and 10 check each complete log line for strict JSON, nesting depth and
+[unique ASCII keys](../runbooks/durable-log.md#a-log-that-repeats-a-key), check configuration
+and reconciliation result payloads, and require the paper log in step 10 to stay unchanged
+during the read and end at its last commit.
+
 Before starting the adapter, B4 step 10 refuses if Bash already declares
 the loop variable `b4_name` or any of the five variables used to report a
 failure. Keep every file and ask a person. If cleared to retry, use a

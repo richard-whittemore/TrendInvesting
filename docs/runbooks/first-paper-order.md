@@ -409,6 +409,45 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
    sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
    import engine_log
 
+   def line_fault(raw):
+       # Count containers from the line's root (internal/journal/repeated_key.go, maxKeyDepth).
+       depth = 0
+       quoted = escaped = False
+       for byte in raw:
+           if escaped:
+               escaped = False
+           elif quoted and byte == ord("\\"):
+               escaped = True
+           elif byte == ord('"'):
+               quoted = not quoted
+           elif not quoted and byte in b"[{":
+               depth += 1
+               if depth > 10000:
+                   return "nests deeper than 10000 levels."
+           elif not quoted and byte in b"]}":
+               depth -= 1
+
+       def refuse_constant(value):
+           raise ValueError
+
+       # durable-log.md, "A log that repeats a key": check decoded names within each object.
+       fault = "is not strict JSON."
+
+       def check_keys(pairs):
+           nonlocal fault
+           if any(not key.isascii() for key, _ in pairs):
+               fault = "states a key outside ASCII."
+               raise ValueError
+           if len({key.lower() for key, _ in pairs}) != len(pairs):
+               fault = "states a key twice."
+               raise ValueError
+
+       try:
+           json.loads(raw.decode("utf-8"), object_pairs_hook=check_keys, parse_constant=refuse_constant)
+       except (ValueError, RecursionError):
+           return fault
+       return None
+
    path = sys.argv[1]
    name = path.rsplit("/", 1)[-1]
    stop = "Keep every file and bring it to a person."
@@ -416,13 +455,30 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
        log = engine_log.read(path)
        with open(path, "rb") as source:
            raw = source.read()
-   except (OSError, engine_log.LogUnreadable) as err:
-       sys.exit(f"STOP: {err}. {stop}")
+   except (OSError, ValueError, RecursionError) as err:
+       where = f" at line {err.line}" if isinstance(err, engine_log.LogUnreadable) and err.line is not None else ""
+       sys.exit(f"STOP: {name} cannot be read{where}. {stop}")
    last = {"sequence": len(log.record_hashes), "record_hash": log.final_hash}
    mark = json.dumps({"stopped": last}, separators=(",", ":")).encode()
    if (log.chain_break is not None or not log.groups or raw.count(b"\n") != log.groups[-1][-1][0] + 1
            or not raw.endswith(b"\n" + mark)):
        sys.exit(f"STOP: {name} does not end in a clean stop's mark after its last commit. {stop}")
+   for number, line in enumerate(raw.split(b"\n")[:-1], 1):
+       fault = line_fault(line)
+       if fault:
+           sys.exit(f"STOP: {name} line {number} {fault} {stop}")
+   for group in log.groups:
+       for number, _, event in group:
+           payload = event["payload"]
+           if event["type"] == "strategy.target-weight.configuration":
+               valid = isinstance(payload, dict)
+           elif event["type"] == "risk.reconciliation.result":
+               valid = (isinstance(payload, dict) and isinstance(payload.get("classification"), str)
+                        and isinstance(payload.get("action"), str))
+           else:
+               continue
+           if not valid:
+               sys.exit(f"STOP: {name} line {number} is not in the expected shape. {stop}")
    first = log.groups[0][0][2]
    if first["type"] != "strategy.target-weight.configuration" or first["payload"].get("mode") != "dry-run":
        sys.exit(f"STOP: {name} is not a dry run's log. {stop}")
@@ -452,7 +508,17 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
    prints `does not end in a clean stop's mark`, do not go on: keep every
    file and bring it to a person. It stops the same way for a log whose
    first committed input is not a dry run's configuration (`is not a dry
-   run's log`). If the folder has a `run.env`, a journal,
+   run's log`). Steps 4 and 10 also check each complete line for strict
+   UTF-8 JSON, refusing `NaN`, `Infinity`, `-Infinity` and nesting beyond
+   10000 objects and arrays from the line's root. Python may stop sooner
+   if it cannot read that deeply. In each object, keys must be ASCII and
+   unique after decoding escapes and ignoring letter case
+   ([A log that repeats a key](durable-log.md#a-log-that-repeats-a-key)).
+   Each configuration must be an object and each reconciliation result
+   must be an object with text fields `classification` and `action`.
+   On refusal step 4 leaves `latest` empty.
+
+   If the folder has a `run.env`, a journal,
    an approval, an `engine.lock` or a `quarantine` folder but no log, the
    block stops the same way. Only a folder with none of them gives the
    never-run message, and then proceed only if you know this account has
@@ -601,10 +667,22 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     journal for your run name, position count and last close. Require
     every reconciliation the engine has committed to match, no
     Degraded or Halted record before restarting the timers: a reconnect
-    during the warm-up reconciles again (step 12). A failed check ends the
-    block. If the start itself fails, or any check after it fails, or you
-    press Ctrl-C during the wait, the block runs `sudo systemctl stop
-    ti-adapter-boost` and `sudo systemctl reset-failed ti-adapter-boost`
+    during the warm-up reconciles again (step 12).
+
+    The paper log must pass the line and payload checks in step 4 and end
+    with the newline of its last commit. The block compares the bytes
+    before and after reading the log. Even a new commit during the read
+    stops the check without a retry. This relies on the engine being the
+    only writer and appending each group in one write
+    ([ADR 0027](../adr/0027-a-live-run-streams-a-durable-log-and-sends-nothing-it-has-not-flushed.md),
+    lines 54–55 and 90–97).
+    A rewrite that restores the original bytes between reads would escape
+    the comparison.
+
+    A failed check ends the block. If the start itself fails, or any check
+    after it fails, or you press Ctrl-C during the wait, the block runs
+    `sudo systemctl stop ti-adapter-boost` and
+    `sudo systemctl reset-failed ti-adapter-boost`
     once each, reads the adapter's `ActiveState` once and prints one
     `STOP: the paper start failed` line with the exit code of each and the
     state. It names a state only if the read exits 0 and prints exactly
@@ -727,14 +805,80 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     grep -F 'type=account.reconciliation answered with 1 decisions risk.reconciliation.result' <<<"$seen"
     grep -F "$close" <<<"$seen"
     sudo -u ti-trader python3 -I - "/var/lib/trend-investing/engines/boost/$next.log" <<'PY'
+    import json
     import sys
     sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
     import engine_log
 
+    def line_fault(raw):
+        # Count containers from the line's root (internal/journal/repeated_key.go, maxKeyDepth).
+        depth = 0
+        quoted = escaped = False
+        for byte in raw:
+            if escaped:
+                escaped = False
+            elif quoted and byte == ord("\\"):
+                escaped = True
+            elif byte == ord('"'):
+                quoted = not quoted
+            elif not quoted and byte in b"[{":
+                depth += 1
+                if depth > 10000:
+                    return "nests deeper than 10000 levels."
+            elif not quoted and byte in b"]}":
+                depth -= 1
+
+        def refuse_constant(value):
+            raise ValueError
+
+        # durable-log.md, "A log that repeats a key": check decoded names within each object.
+        fault = "is not strict JSON."
+
+        def check_keys(pairs):
+            nonlocal fault
+            if any(not key.isascii() for key, _ in pairs):
+                fault = "states a key outside ASCII."
+                raise ValueError
+            if len({key.lower() for key, _ in pairs}) != len(pairs):
+                fault = "states a key twice."
+                raise ValueError
+
+        try:
+            json.loads(raw.decode("utf-8"), object_pairs_hook=check_keys, parse_constant=refuse_constant)
+        except (ValueError, RecursionError):
+            return fault
+        return None
+
+    path = sys.argv[1]
+    name = path.rsplit("/", 1)[-1]
     try:
-        log = engine_log.read(sys.argv[1])
-    except engine_log.LogUnreadable as err:
-        sys.exit(f"STOP: {err}")
+        with open(path, "rb") as source:
+            before = source.read()
+        log = engine_log.read(path)
+        with open(path, "rb") as source:
+            after = source.read()
+    except (OSError, ValueError, RecursionError) as err:
+        where = f" at line {err.line}" if isinstance(err, engine_log.LogUnreadable) and err.line is not None else ""
+        sys.exit(f"STOP: {name} cannot be read{where}.")
+    if (before != after or not after.endswith(b"\n") or not log.groups
+            or after.count(b"\n") != log.groups[-1][-1][0] + 1):
+        sys.exit(f"STOP: {name} changed while it was read or does not end at its last commit.")
+    for number, line in enumerate(after.split(b"\n")[:-1], 1):
+        fault = line_fault(line)
+        if fault:
+            sys.exit(f"STOP: {name} line {number} {fault}")
+    for group in log.groups:
+        for number, _, event in group:
+            payload = event["payload"]
+            if event["type"] == "strategy.target-weight.configuration":
+                valid = isinstance(payload, dict)
+            elif event["type"] == "risk.reconciliation.result":
+                valid = (isinstance(payload, dict) and isinstance(payload.get("classification"), str)
+                         and isinstance(payload.get("action"), str))
+            else:
+                continue
+            if not valid:
+                sys.exit(f"STOP: {name} line {number} is not in the expected shape.")
     readings = [g for g in log.groups if g[0][2]["type"] == "account.reconciliation"]
     if log.chain_break is not None or not readings:
         sys.exit("STOP: damaged log or missing committed reconciliation")

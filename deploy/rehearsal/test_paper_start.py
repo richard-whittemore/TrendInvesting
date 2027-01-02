@@ -1,4 +1,5 @@
 """B4 of first-paper-order.md with synthetic committed logs, no Gateway or systemd."""
+import ast
 import hashlib
 import importlib.util
 import json
@@ -20,8 +21,9 @@ spec = importlib.util.spec_from_file_location("paper_start", HERE / "paper-start
 start = importlib.util.module_from_spec(spec)
 with patch.object(sys, "path", [str(IBKR), str(IBKR / "tests"), *sys.path]):
     spec.loader.exec_module(start)
-    from engine_double import LoggedEngine, final_hash, run_approval
-    from marketdata import nyse_calendar
+    from engine_double import (CONFIGURATION_HASH, CONFIGURATION_TYPE, STRATEGY_VERSION,
+                               LoggedEngine, final_hash, run_approval)
+    from marketdata import engine_log, nyse_calendar
 
 
 def deliver(engine, kind, payload, ident=None, at="2026-10-26T20:00:00Z", source=None):
@@ -256,7 +258,13 @@ class PastedBlocks(unittest.TestCase):
           case "$1" in
             systemctl) "$@" ;;
             -u)
-              if test "$3" = python3; then shift 2; "$@"; else printf 'called %s\\n' "$*"; fi ;;
+              if test "$3" != python3; then
+                printf 'called %s\\n' "$*"
+              elif test "$6" = "$root/paper.log" && (stub_flag append-after-reader || stub_flag replace-after-reader); then
+                python3 -I "$root/preload.py" "$6"
+              else
+                shift 2; "$@"
+              fi ;;
             ls|find|sed|test|journalctl) "$@" ;;
             *) return 1 ;;
           esac
@@ -281,6 +289,8 @@ class PastedBlocks(unittest.TestCase):
         (self.root / "run.env").write_text("TI_RUN=dry\n")
         return log
 
+    def stop(self):
+        return self.paste(self.block("stop"), 'status=$?; printf \'latest=%s\\n\' "$latest"; exit "$status"')
 
 
 class OwnerBlocksTest(PastedBlocks):
@@ -300,7 +310,7 @@ class OwnerBlocksTest(PastedBlocks):
     def test_stop_requires_the_clean_stop_mark_after_the_last_commit(self):
         log = self.dry_run()
         marked = log.read_bytes()
-        result = self.paste(self.block("stop") + "\nprintf 'latest=%s\\n' \"$latest\"")
+        result = self.stop()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("latest=dry", result.stdout)
         self.assertIn("dry.log stopped cleanly", result.stderr)
@@ -309,13 +319,15 @@ class OwnerBlocksTest(PastedBlocks):
                            ("torn mark", marked[len(unmarked):-2])):
             with self.subTest(name=name):
                 log.write_bytes(unmarked + tail)
-                result = self.paste(self.block("stop") + "\nprintf 'latest=%s\\n' \"$latest\"")
+                result = self.stop()
+                self.assertEqual(result.returncode, 1)
                 self.assertRegex(result.stderr, r"STOP: (dry\.log does not end in a clean stop|.*cannot be read)")
                 self.assertIn("latest=\n", result.stdout)
 
     def test_stop_refuses_a_predecessor_that_is_not_a_dry_run(self):
         self.dry_run(mode="paper")
-        result = self.paste(self.block("stop") + "\nprintf 'latest=%s\\n' \"$latest\"")
+        result = self.stop()
+        self.assertEqual(result.returncode, 1)
         self.assertIn("STOP: dry.log is not a dry run's log", result.stderr)
         self.assertNotIn("stopped cleanly", result.stderr)
         self.assertIn("latest=\n", result.stdout)
@@ -345,6 +357,38 @@ class OwnerBlocksTest(PastedBlocks):
         self.assertIn(f"-log {self.root}/dry.log", result.stdout)
         self.assertIn("-positions SPY=7 -cash 123.45 -currency USD", result.stdout)
         self.assertIn(f"-out {self.root}/approval-retry.json", result.stdout)
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def log_bytes(block, *, configuration=None, payload=b"{}", ident="reading",
+              result=b'{"classification":"matched","action":"continue"}'):
+    """Hash the exact payload bytes, even spellings a JSON round trip loses (ADR 0027, sections 1–3)."""
+    header = dict(log_version=1, chain_algorithm=engine_log.LOG_CHAIN_ALGORITHM,
+                  configuration_hash=CONFIGURATION_HASH, strategy_version=STRATEGY_VERSION)
+    chain = engine_log.chain_seed(header)
+    lines = [compact(header)]
+    if configuration is None:
+        configuration = compact({"mode": "dry-run" if block == "stop" else "paper"})
+    records = [("input", CONFIGURATION_TYPE, "configuration", configuration),
+               ("input", "account.reconciliation", ident, payload),
+               ("decision", "risk.reconciliation.result", "result", result)]
+    for sequence, (kind, event, name, raw) in enumerate(records, 1):
+        envelope = dict(id=name, type=event, envelope_version=1, schema_version=1, sequence=sequence,
+                        source="ibkr" if sequence == 2 else "engine", strategy_version=STRATEGY_VERSION,
+                        configuration_hash=CONFIGURATION_HASH, event_time="2026-10-26T20:00:00Z",
+                        recorded_at="2026-10-26T20:00:00Z", payload_hash=hashlib.sha256(raw).hexdigest())
+        chain = engine_log.chain_next(chain, kind, envelope, raw)
+        last = dict(sequence=sequence, record_hash="sha256:" + chain.hex())
+        record = dict(sequence=sequence, kind=kind, envelope=envelope, record_hash=last["record_hash"])
+        line = compact({"record": record})
+        lines.append(line.replace(b'},"record_hash":', b',"payload":' + raw + b'},"record_hash":'))
+        if sequence in (1, 3):
+            lines.append(compact({"commit": last}))
+    lines.append(compact({"stopped": last}) if block == "stop" else b"")
+    return b"\n".join(lines)
 
 
 class AdapterBlockTest(PastedBlocks):
@@ -434,6 +478,215 @@ class AdapterBlockTest(PastedBlocks):
         self.assertEqual(result.stderr.splitlines()[-1], line or trap_line(status))
         self.assertEqual(result.stderr.count("STOP: the paper start failed"), 1)
         self.assertNotIn("classification=matched action=continue", result.stdout)
+
+    def line_helper(self, block):
+        code = self.block(block).rsplit("<<'PY'", 1)[1].split("\n", 1)[1].split("\nPY\n", 1)[0]
+        for node in ast.parse(code).body:
+            if isinstance(node, ast.FunctionDef) and node.name == "line_fault":
+                return ast.get_source_segment(code, node)
+        self.fail(f"{block} has no line_fault")
+
+    def line_fault(self):
+        namespace = {"json": json}
+        exec(self.line_helper("stop"), namespace)
+        return namespace["line_fault"]
+
+    def test_the_line_helper_is_the_same_in_steps_4_and_10(self):
+        self.assertEqual(self.line_helper("stop"), self.line_helper("adapter"))
+
+    def test_the_line_helper_counts_depth_itself(self):
+        fault = self.line_fault()
+        # internal/journal/repeated_key.go counts the line's containers, excluding string contents.
+        for atom in (br'"[{\\"', br'"\"[{"', b'0'):
+            limit = b'[' * 9999 + atom + b',{}' + b']' * 9999
+            with patch.object(json, "loads", return_value=object()) as loads:
+                self.assertIsNone(fault(limit))
+                loads.assert_called_once()
+            with patch.object(json, "loads", side_effect=AssertionError("decoder called past the limit")):
+                self.assertEqual(fault(b'[' + limit + b']'), "nests deeper than 10000 levels.")
+        with patch.object(json, "loads", side_effect=RecursionError):
+            self.assertEqual(fault(b"[]"), "is not strict JSON.")
+        self.assertEqual(fault(b'"\xff"'), "is not strict JSON.")
+
+    def check_log(self, block, raw, *faults, flags=()):
+        """Paste the block and check its complete log diagnostic and the effect of refusal."""
+        self.fresh(*flags, journal=self.READY)
+        dry = block == "stop"
+        path = self.root / ("dry.log" if dry else "paper.log")
+        path.write_bytes(raw)
+        if dry:
+            (self.root / "run.env").write_text("TI_RUN=dry\n")
+            result = self.stop()
+            self.assertEqual(result.stdout, "latest=\n" if faults else "latest=dry\n", result.stderr)
+        else:
+            result = self.start()
+        self.assertNotIn("Traceback", result.stderr)
+        if not faults:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stopped cleanly" if dry else "classification=matched action=continue",
+                          result.stderr if dry else result.stdout)
+            return
+        suffix = " Keep every file and bring it to a person." if dry else ""
+        messages = [f"STOP: {path.name} {fault}{suffix}" for fault in faults]
+        self.assertIn(next((s for s in result.stderr.splitlines() if s.startswith("STOP:")), None),
+                      messages, result.stderr)
+        if dry:
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("stopped cleanly", result.stderr)
+        else:
+            self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP])
+        return result
+
+    def test_a_line_that_is_not_strict_json_is_refused(self):
+        for block in ("stop", "adapter"):
+            for constant in (b"NaN", b"Infinity", b"-Infinity"):
+                with self.subTest(block=block, constant=constant):
+                    raw = log_bytes(block, payload=b'{"n":' + constant + b'}')
+                    self.check_log(block, raw, "line 4 is not strict JSON.")
+            with self.subTest(block=block, case="invalid UTF-8"):
+                raw = log_bytes(block).replace(b'"reading"', b'"\xff"')
+                self.assertIn(b"\xff", raw)
+                self.check_log(block, raw, "cannot be read at line 4.")
+            with self.subTest(block=block, case="10001 levels including line, record and envelope"):
+                raw = log_bytes(block, payload=b"[" * 9998 + b"]" * 9998)
+                self.check_log(block, raw, "line 4 nests deeper than 10000 levels.", "cannot be read.")
+
+    def test_a_payload_of_the_wrong_shape_is_refused(self):
+        for block in ("stop", "adapter"):
+            with self.subTest(block=block, configuration="array"):
+                self.check_log(block, log_bytes(block, configuration=b"[]"), "line 2 is not in the expected shape.")
+            for result in (b"{}", b"[]", b"null", b'{"classification":1,"action":"continue"}',
+                           b'{"classification":"matched","action":false}'):
+                with self.subTest(block=block, result=result):
+                    self.check_log(block, log_bytes(block, result=result), "line 5 is not in the expected shape.")
+
+    def test_refusals_quote_no_recorded_value(self):
+        for block in ("stop", "adapter"):
+            with self.subTest(block=block, case="inexact"):
+                raw = log_bytes(block, ident="SECRET-ID-7", payload=b'{"n":123456789.123456789}')
+                result = self.check_log(block, raw, "cannot be read at line 4.")
+                for value in ("SECRET-ID-7", "123456789"):
+                    self.assertNotIn(value, result.stdout + result.stderr)
+            with self.subTest(block=block, case="surrogate in header"):
+                raw = log_bytes(block).replace(STRATEGY_VERSION.encode(), br"\ud800", 1)
+                self.assertIn(br"\ud800", raw.split(b"\n")[0])
+                self.check_log(block, raw, "cannot be read.")
+
+    END_FAULT = "changed while it was read or does not end at its last commit."
+
+    def test_the_paper_log_must_end_at_its_last_commit(self):
+        self.paper(("unmatched", "degrade"))
+        lines = (self.root / "paper.log").read_bytes().split(b"\n")
+        clean = b"\n".join(lines[:6]) + b"\n"
+        self.check_log("adapter", clean)
+        for tail in (lines[6] + b"\n", lines[6][:20]):
+            with self.subTest(torn=not tail.endswith(b"\n")):
+                self.check_log("adapter", clean + tail, self.END_FAULT)
+
+    def test_a_change_during_the_read_is_refused(self):
+        # Keep the pasted code intact. The sudo stand-in changes the file just after the real read.
+        (self.root / "preload.py").write_text(textwrap.dedent(f"""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, {str(HERE.parents[1] / "adapter/marketdata")!r})
+            import engine_log
+            read = engine_log.read
+            def change_after_read(path):
+                log = read(path)
+                change = Path(path).with_name("change")
+                mode = "ab" if change.with_name("flag.append-after-reader").exists() else "wb"
+                with open(path, mode) as out:
+                    out.write(change.read_bytes())
+                return log
+            engine_log.read = change_after_read
+            exec(sys.stdin.read())
+        """))
+        path = self.root / "paper.log"
+        self.paper()
+        clean = path.read_bytes()
+        path.unlink()
+        self.paper(("unmatched", "degrade"))
+        appended = path.read_bytes()
+        self.assertTrue(appended.startswith(clean))
+        replaced = log_bytes("adapter", result=b'{"classification":"unmatched","action":"degrade"}')
+        self.assertEqual(replaced.count(b"\n"), clean.count(b"\n"))
+        for flag, changed in (("append-after-reader", appended), ("replace-after-reader", replaced)):
+            with self.subTest(flag=flag):
+                (self.root / "change").write_bytes(changed[len(clean):] if flag.startswith("append") else changed)
+                self.check_log("adapter", clean, self.END_FAULT, flags=(flag,))
+                self.assertEqual(path.read_bytes(), changed)
+                log = engine_log.read(path)
+                self.assertIsNone(log.chain_break)
+                self.assertEqual(log.groups[-1][-1][2]["payload"]["classification"], "unmatched")
+
+    def check_keys(self, block, raw, number, spelling, fault, *, readable=True):
+        """Establish what engine_log.read sees before asking B4 to judge the original line."""
+        line = raw.split(b"\n")[number - 1]
+        self.assertIn(spelling, line)
+        path = self.root / "fixture"
+        path.write_bytes(raw)
+        if readable:
+            log = engine_log.read(path)
+            self.assertIsNone(log.chain_break)
+            self.assertEqual(len(log.groups), 2)
+            expected = (f"line {number} {fault}",) if fault else ()
+            self.check_log(block, raw, *expected)
+        else:
+            with self.assertRaises(engine_log.LogUnreadable) as refused:
+                engine_log.read(path)
+            self.assertEqual(refused.exception.line, number)
+            with self.subTest(check="helper"):
+                self.assertEqual(self.line_fault()(line), fault)
+            self.check_log(block, raw, f"cannot be read at line {number}.")
+
+    def test_a_key_twice_or_outside_ascii_is_refused(self):
+        # durable-log.md, "A log that repeats a key": every object, including objects in arrays.
+        twice = "states a key twice."
+        outside = "states a key outside ASCII."
+        for block in ("stop", "adapter"):
+            clean = log_bytes(block)
+            # Insert a member immediately before the original, preserving the surviving value.
+            for level, number, key in (("header", 1, b"log_version"), ("record", 2, b"sequence"),
+                                       ("commit", 3, b"sequence"), ("envelope", 2, b"id"),
+                                       ("line", 2, b"record")):
+                for extra, fault in ((key, twice), (key.upper(), twice), (br"\u00e9", outside)):
+                    if level == "line" and extra == key:
+                        continue  # Exercise two complete records below.
+                    with self.subTest(block=block, level=level, extra=extra):
+                        lines = clean.split(b"\n")
+                        field = b'"' + key + b'":'
+                        pair = b'"' + extra + b'":0,' + field
+                        lines[number - 1] = lines[number - 1].replace(field, pair, 1)
+                        self.check_keys(block, b"\n".join(lines), number, pair, fault, readable=extra == key)
+
+            # The reader locates the surviving payload by its first matching hash marker.
+            # Identical records make that slice span both copies. Different hashes isolate the last.
+            for identical in (True, False):
+                with self.subTest(block=block, identical=identical):
+                    lines = clean.split(b"\n")
+                    last = lines[1]
+                    first = last if identical else log_bytes(block, configuration=b'{"other":1}').split(b"\n")[1]
+                    marker = json.loads(last)["record"]["envelope"]["payload_hash"].encode()
+                    lines[1] = first[:-1] + b"," + last[1:]
+                    self.assertEqual(lines[1].count(marker), 2 if identical else 1)
+                    self.assertEqual(lines[1].count(b'"record":'), 2)
+                    self.check_keys(block, b"\n".join(lines), 2, b'},"record":{', twice, readable=not identical)
+
+            for pair in (b'"a":1,"a":2', b'"a":1,"A":2', br'"a":1,"\u0061":2', b'"a":1,\r"a":2'):
+                for layout in (b'{%s}', b'{"nested":{%s}}', b'[{%s}]'):
+                    with self.subTest(block=block, pair=pair, layout=layout):
+                        raw = log_bytes(block, payload=layout % pair)
+                        self.check_keys(block, raw, 4, pair, twice)
+            for key in ("é".encode(), br"\ud800", "\u212a".encode()):
+                with self.subTest(block=block, key=key):
+                    payload = b'{"k":1,"' + key + b'":2}'
+                    self.check_keys(block, log_bytes(block, payload=payload), 4, payload, outside)
+            with self.subTest(block=block, case="ASCII check first"):
+                mixed = br'{"a":1,"a":2,"\u00e9":3}'
+                self.check_keys(block, log_bytes(block, payload=mixed), 4, mixed, outside)
+            with self.subTest(block=block, case="sibling objects"):
+                siblings = b'[{"a":1},{"a":1}]'
+                self.check_keys(block, log_bytes(block, payload=siblings), 4, siblings, None)
 
     def test_failed_readiness_stops_the_adapter(self):
         self.paper()
