@@ -321,6 +321,33 @@ class DownloadRefusalTest(unittest.TestCase):
             self.assertIn("2026-11-30 16:00 New York", line[:300])
             self.assertFalse(job.stream_dir().exists())
 
+    def test_a_newline_in_the_recordings_directory_keeps_the_remedy_and_first_hold_on_one_line(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "data\ncopy"
+            data.mkdir()
+            record.write(data, dict(refusal(), session="2026-11-24", fetched_at="2026-11-24T22:15:00Z"))
+            download = tidata._record_sectors(str(data), DAY, renamed_iwv, lambda: FIRING,
+                                              tidata.steps.SETTLE, self.fail)
+            self.assertEqual(record.read(data / REFUSAL), refusal())
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._refuse_standing(str(data), lambda: FIRING, download=download)
+            message = str(caught.exception)
+            self.assertTrue(message.isprintable(), repr(message))
+            self.assertTrue(message.startswith("the sector recording of 2026-11-27 is refused: stop every data timer"))
+            first = "every IRA firing is held by sector-refusal_2026-11-24.json (2026-11-25 16:00 New York)"
+            self.assertIn(first, message[:300])
+            self.assertLess(message.index(first), message.index(r"data\ncopy/" + REFUSAL))
+
+    def test_a_write_error_cannot_split_the_download_refusal(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(record, "write", side_effect=OSError("disk\r\nfull")):
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._record_sectors(root, DAY, renamed_iwv, lambda: FIRING, tidata.steps.SETTLE, self.fail)
+            message = str(caught.exception)
+            self.assertTrue(message.isprintable(), repr(message))
+            self.assertTrue(message.startswith("the sector recording of 2026-11-27 is refused: stop every data timer"))
+            self.assertIn(r"the refusal could not be recorded: disk\r\nfull", message)
+            self.assertFalse((Path(root) / REFUSAL).exists())
+
     def test_a_refused_download_must_confirm_its_own_record_even_if_another_stands(self):
         for case in ("missing", "other standing", "verified pair", "listing error"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
@@ -869,6 +896,20 @@ class RefusalPublicationTest(unittest.TestCase):
                 self.assertIn("ti-data refused: Refused:", err)
                 self.assertIn(name, err)
                 fx.assert_not_called()
+
+
+class JournalDetailTest(unittest.TestCase):
+    def test_printable_text_is_unchanged(self):
+        for text in ("", "Énergie", "x" * 1024):
+            self.assertEqual(sectors.journal_detail(text), text)
+
+    def test_line_breaks_are_escaped(self):
+        for text in ("a\nb", "a\rb"):
+            self.assertEqual(sectors.journal_detail(text), repr(text))
+
+    def test_the_limit_applies_after_escaping_too(self):
+        self.assertEqual(sectors.journal_detail("x" * 1025), "x" * 1021 + "...")
+        self.assertEqual(sectors.journal_detail("\n" * 600), "'" + r"\n" * 510 + "...")
 
 
 class StandingRefusalTest(unittest.TestCase):

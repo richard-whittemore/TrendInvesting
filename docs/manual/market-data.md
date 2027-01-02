@@ -1966,9 +1966,10 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the disk fault and show the owner. If the recordings folder cannot
   be listed or a refusal or decision cannot be checked, stop every data
   timer, leave all files unchanged and show the owner the named path.
-  The job puts the timer instruction first, escapes line breaks in
-  evidence names and validation errors, and limits the error detail
-  so the instruction stays in the full private alert.
+  The job puts the timer instruction first, followed by the earliest
+  deadline if a hold applies. To keep them in the full private alert,
+  it escapes line breaks in recording paths, download errors and
+  validation errors and limits each error detail to 1,024 characters.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
   is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a

@@ -1258,7 +1258,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
             remedy = ("the sector recording of {} is refused: stop every data timer; "
                       "keep the recordings and show the owner the error".format(session))
-            detail = '; {} (docs/manual/market-data.md, "A job for the IRAs")'.format(e)
+            detail = '; {} (docs/manual/market-data.md, "A job for the IRAs")'.format(sectors.journal_detail(str(e)))
             # The writer chains a sync or cleanup failure even when the name is already visible.
             if isinstance(e, sectors.RecordedRefusal) and e.__cause__ is None:
                 return "sector-refusal_{}.json".format(session), remedy, detail

@@ -661,6 +661,20 @@ def _read_evidence(path, kind, day, observed):
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
 
 
+def journal_detail(text):
+    """Keep the timer remedy on the last journal line (ADR 0019, Alerting).
+
+    Bound the diagnostic both before and after escaping filenames and error text.
+    """
+    limit = 1024
+    text = text[:limit + 1]
+    if not text.isprintable():
+        text = repr(text)
+    if len(text) > limit:
+        return text[:limit - 3] + "..."
+    return text
+
+
 def standing_refusals(directory, now=_now):
     """Return (all refusal filenames, those still standing) from one listing of the shared recordings.
 
@@ -670,15 +684,7 @@ def standing_refusals(directory, now=_now):
     try:
         return _standing_refusals(directory, now)
     except RefusedRecording as e:
-        # Keep the timer remedy on the last journal line even when a filename or a validation
-        # error contains line breaks. Bound the detail before and after escaping (ADR 0019, Alerting).
-        limit = 1024
-        reason = str(e)[:limit + 1]
-        if not reason.isprintable():
-            reason = repr(reason)
-        if len(reason) > limit:
-            reason = reason[:limit - 3] + "..."
-        raise RefusedRecording(reason) from None
+        raise RefusedRecording(journal_detail(str(e))) from None
 
 
 def _standing_refusals(directory, now):
