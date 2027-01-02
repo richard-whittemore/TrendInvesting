@@ -2552,6 +2552,24 @@ class StrictReadBeforeListingTest(unittest.TestCase):
         self.assertEqual(status, 0, err)
         self.assertEqual(self.listed()[-1], self.path.name)
 
+    def test_reserved_stream_id_is_never_written_or_listed(self):
+        self.unlist()
+        before = self.manifest.read_bytes()
+
+        def reserved(envelopes):
+            envelopes[0]["id"] += suffix
+            return envelopes
+
+        for suffix in (":urgent-snapshot", ":urgent-snapshot:account.reconciliation"):
+            with self.subTest(suffix=suffix), self.encoder(reserved):
+                status, _, err = self.job.main(after_settle(self.last))
+                self.assertEqual(status, 1, err)
+                self.assertIn(f"the IBKR adapter would refuse {self.path}: line 1", err)
+                self.assertIn(suffix, err)
+                self.assertIn("It was not written or listed", err)
+                self.assertFalse(self.path.exists())
+                self.assertEqual(self.manifest.read_bytes(), before)
+
     def test_a_runs_first_file_the_adapter_would_refuse_is_never_written_or_listed(self):
         with tempfile.TemporaryDirectory() as root:
             data = Path(root) / "data"

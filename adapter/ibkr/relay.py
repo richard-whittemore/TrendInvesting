@@ -5033,6 +5033,11 @@ def _valid_owner_stream(envelope):
     """Validate a supported market-data envelope before settlement (internal/event.Envelope, ADRs 0015 and 0017)."""
     if tuple(sorted(envelope)) != engine_log.STREAM_FIELDS:
         return False
+    # Only the adapter's extra full snapshot ends an ID so; a market-data
+    # input that does is never settled (docs/manual/market-data.md, "A file
+    # the adapter would refuse").
+    if not _is_text(envelope["id"]) or envelope["id"].endswith(kinds.URGENT_SNAPSHOT_ID_SUFFIXES):
+        return False
     zero = (datetime.min.replace(tzinfo=timezone.utc), 0)
     return (all(_is_text(envelope[k]) for k in _STREAM_TEXT)
             and _is_count(envelope["sequence"]) and envelope["sequence"] < 2 ** 64
