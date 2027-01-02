@@ -1261,8 +1261,10 @@ number of resumes:
   can no longer be resumed: the engine resumes only the latest log in
   its folder (ADR 0027). If the fresh run marked the batch dropped but
   stopped before clearing it from the outbox, an adapter started against
-  the old run's log stops before writing anything; **restart the fresh
-  run once** to finish the strike.
+  the old run's log stops before writing anything. **Restart the fresh
+  run once** to finish the strike unless the batch holds a settled stream
+  input. In that case leave it stopped for the developer (see “When a
+  warm-up repeats a settled input” below).
 
 Keep the first run's log (`<first TI_RUN>.log`) in the engine's folder
 while its resumes run: the folder is matched to the run through it. If it
@@ -2592,8 +2594,9 @@ every other input does ([re-delivery](redelivery.md)). So:
   if more than one part of it is left there, the rest moves to the staged
   file once (the log says `... moved from the outbox to its staged file`)
   and goes on in parts;
-- a fresh run marks an earlier run's batch dropped before striking its
-  remaining entries off the outbox unsent. It also drops a batch with
+- a fresh run stops for a person if an earlier batch still has a settled
+  stream input in the outbox (below). Otherwise it marks the batch dropped
+  before striking the remaining entries off unsent. It also drops a batch with
   parts still staged, even if the outbox is empty. If the strike is
   interrupted, an adapter started against the earlier run's log stops
   and pages, before it writes to the outbox or the delivery record,
@@ -2608,15 +2611,25 @@ every other input does ([re-delivery](redelivery.md)). So:
 **When a warm-up repeats a settled input.** A bar or session close can
 have the same ID in two runs. When the drain chooses a stream entry whose
 ID names a settled input in `.run-ended`, it checks the envelope against
-every such input before striking it off unsent. Both sides must identify
-the same supported market-data kind. The adapter checks the queued
+every such input. Both sides must identify the same supported market-data
+kind. The adapter checks the queued
 envelope's payload in the order it would send it. If the hash is missing,
 invalid or wrong, the adapter stops with "outbox ... fails its payload
 hash, kept unsent", even if both copies give the same hash.
 
-A new configuration or rules version is fine if the repeated sessions'
-data is identical. Only the five
-[run and send fields](redelivery.md#what-it-does) may differ.
+Only the five [run and send fields](redelivery.md#what-it-does) may differ.
+For this run's stream, including after a crash resume, the adapter strikes
+an unchanged settled input off unsent only if the whole log holds exactly
+one committed input under that ID and its content matches.
+The engine log's record hash chain must verify on both the ID lookup and
+the full read for content. A break on either read stops the adapter with
+"breaks its record hash chain". A missing ID stops it with "outbox ...
+settled data absent from run log, kept unsent". Two or more commits stop
+it with "outbox ... settled data has multiple commits, kept unsent", even
+if every copy matches. The entry stays queued and the adapter counts no
+delivery for it. Earlier work in the same drain stands.
+Skipping both a bar and its close could otherwise leave Boost with no
+record of a missing session.
 
 A corrected close, a change to the session's `instrument_ids` or a change
 to `warm_up_start` that moves `adjusted_base` and changes adjusted closes
@@ -2624,13 +2637,46 @@ stops the adapter. So does an encoder change that alters the payload bytes
 and therefore `payload_hash`, even when the decoded payloads are equal.
 The chosen entry stays queued. Earlier work in the same drain stands.
 
+Only one stream batch can be in the outbox at a time. Before comparing
+settlements or dropping anything, the adapter checks every batch member's
+ID. If the engine would read even one ID differently, the adapter stops
+for a person. Before dropping an earlier batch it also checks every copy
+named in `.run-ended`, including entries listed behind a settled input.
+
+If any queued stream ID names a settled **input**, an earlier run's batch
+stops the adapter with "settled data in earlier batch". Conflicting run
+tags stop it with "settled data with mixed run tags". A bad copy can
+give its own error first. The adapter sends and removes nothing from
+the batch and leaves the outbox and `.delivered` unchanged, even on
+restart. This includes a batch still marked `queuing`, one with more
+parts staged and one already marked `dropped` before a strike was
+interrupted. Do not restart to finish that strike.
+
 **Recovery requires a person.** If the message says a pending input was
 waiting, check IBKR's open orders, executions and order history first.
 Leave the adapter stopped. Preserve the recordings, stream files, logs
 and all the files named in the message. Give the developer the message
 to compare the queued and settled copies with the recordings and the
 engine logs. Do not edit the files or repeat `resolve --run-ended`.
-Restarting with the same conflict stops again when the drain selects it.
+Selecting the same entry again under the same conditions repeats the stop.
+
+For "breaks its record hash chain", preserve the engine log exactly as
+found. See the [durable log runbook](../runbooks/durable-log.md).
+
+Only the developer clears these stops. Include the delivery record and
+staged file with the evidence. A restart cannot settle conflicting tags,
+an unsafe ID or duplicate commits.
+
+For "settled data absent from run log", the queued copy matches the
+settlement, so comparing the copies finds nothing to correct, and no
+command clears the stop. It comes back on every restart of the run, and on
+every later fresh run whose warm-up covers the settled session, because
+that warm-up writes the same bar or close again. The settlement in
+`.run-ended` is kept as evidence and must not be edited or removed
+(AGENTS.md rule 6). While the adapter is stopped, nothing reaches the
+account's engine. The owner decided on 2027-01-02 that a fresh run will
+receive the current copy from its own warm-up. That change will replace
+this interim stop. Until then, leave the adapter stopped for the developer.
 
 **Installing this build, and rolling it back.** The first build that sends
 in parts can be installed while an earlier build's batch is still being
@@ -2982,9 +3028,12 @@ Choose between them only with help.
   Keep the adapter running on a paper day.
 - **A fresh run with the old run's file still in the outbox.** If you start
   a new `TI_RUN` before the adapter finishes sending the old file, the
-  fresh run's own warm-up carries the whole history again. The adapter
-  first marks the old batch "dropped" in `.delivered`, just as it does for
-  an old batch that never reached the outbox. It then strikes the remaining
+  fresh run's own warm-up carries the whole history again. If the outbox
+  holds a settled stream input in the old batch, leave the adapter stopped
+  for the developer (see “When a warm-up repeats a settled input” above).
+  Otherwise the adapter first marks the old batch "dropped" in
+  `.delivered`, just as it does for an old batch that never reached the
+  outbox. It then strikes the remaining
   entries off the outbox unsent in one write, so a stop partway never
   leaves the lines without their snapshot.
 
