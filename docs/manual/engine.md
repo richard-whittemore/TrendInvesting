@@ -1184,9 +1184,17 @@ values, including the mark's schema version.
 The writer works out each mark's outcome again from the mark itself and
 the last mark it has stated, using the same check Boost uses. If Boost
 accepts a mark that check refuses, refuses one it accepts, or refuses one
-with a different error or text, construction stops before commit. After
-every input the handler's mark and its schema version must equal the
-stated mark, so a refused mark cannot move it.
+with a different error type or text, construction stops before commit.
+Before committing an accepted or refused mark, the writer checks the
+original `price` and `broker_last` numbers, in that order, including
+variants of the keys that differ only in case. The same limits as for
+snapshot figures in the book section apply. The adapter reads the
+original numbers even on a refusal, so rounding `100.00000000000000001`
+to `100` or reading `1e-400` as zero stops construction.
+Boost prints both times in a stale mark refusal in UTC so the same
+input gives the same reason on a different host.
+After every input the handler's mark and its schema version must equal
+the stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. Decision IDs use whole seconds. To avoid
@@ -2151,6 +2159,21 @@ The log reads cleanly to its previous commit.
 
 ### Apply error inspection
 
+For every input type, the live recorder stops if the handler refuses
+the input and either the refusal text or the input ID contains `(PANIC=`.
+The replay engine adds the ID to the refusal. Resume cannot distinguish
+that text, even inside an instrument or account name, from a panic
+while formatting the error. The recorder reports the inspected text,
+writes nothing for that input to the journal, log or committed index,
+and releases no decisions. An accepted input has no refusal to format,
+so this check does not restrict its ID.
+This stop's error names a refused input, so
+[the stop sentence](restart.md#the-stop-sentence) applies first, even
+with nothing of that input in the log. Where it allows a recovery,
+recover only by a fresh run you approve, with a broker reconciliation of
+positions and open orders, never by a resume: the input's refusal and
+any fatal evidence it carried are not in the journal or the log.
+
 With account-state checks enabled, every processing failure must name
 the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
@@ -2282,9 +2305,9 @@ stamp or the handler decides too many.
 If a decision fails to stamp during live recording without account-state
 checks, the plain durable recorder normally commits the input and the
 valid decisions before the bad stamp as evidence only (ADR 0027).
-An empty refusal, one whose message inspection could not read, or a
-second `Apply` during the handler or its error inspection prevents that
-append. A partial commit does not permit a resume.
+An empty or unreadable refusal, the reserved diagnostic in a refusal
+or its input ID, or a second `Apply` during the handler or its error
+inspection prevents that append. A partial commit does not permit a resume.
 
 With account-state checks enabled, the recorder checks every stamped
 envelope in order, including any output from the opening configuration.
@@ -2292,17 +2315,17 @@ The same check applies when a bar returns a `ProcessingFailedError`
 without a refusal mark and when the handler returns a plain refusal.
 At the first invalid envelope the recorder reports the input, the
 decision's position (counting from zero) and the reason, such as a
-missing source or a payload hash that does not match. If the recorder
-can inspect the application error safely, it keeps the original error,
-including its wrappers, the processing failure and its cause, and any
-errors joined with it.
+missing source or a payload hash that does not match. When the recorder
+can safely inspect the application error and its refusal passes the
+checks above, it keeps the original error, including its wrappers,
+the processing failure and its cause, and any errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
-a valid mark or state came first. Unless the refusal message was empty,
-the original run's journal keeps the input and only the decisions
-before the fault. For example, if a refusal mark fails the check, the
-journal keeps any earlier release and leaves
-out both the mark and the state that follows it. An invalid envelope on
+a valid mark or state came first. Except when the refusal checks above
+prevent any entry, the original run's journal keeps the input and only
+the decisions before the fault. For example, if a refusal mark fails
+the check, the journal keeps any earlier release and leaves out both
+the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.
 
