@@ -31,6 +31,7 @@ func TestBoostReportManual(t *testing.T) {
 	}
 	for _, restriction := range []string{
 		boostSellReportStop, "cannot state rejected Boost orders",
+		boostOpenOrderStop,
 		"each refused status or clearance", "each applied status or clearance",
 		"an undecided order released with `send=true`",
 	} {

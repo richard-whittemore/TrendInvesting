@@ -299,18 +299,20 @@ func TestBoostOrderStateRun(t *testing.T) {
 	})
 }
 
-// Resume immediately after the sell release and after the next snapshot
-// restates its reservation. Replay and continuation through a later mark
-// must reproduce the uninterrupted log byte for byte (ADR 0030 §4).
+// Resume just before and after the sell release and after the next snapshot
+// restates its reservation. Through the next mark, the continued run must
+// reproduce the uninterrupted replies and log byte for byte (ADR 0030 §4).
 func TestBoostOrderStateRunResume(t *testing.T) {
 	p := newOrderRunPlan(t)
 	p.fresh(t)
 	var whole []byte
 	prefixes := make([][]byte, len(p.requests))
+	replies := make([][]byte, len(p.requests))
 	p.directOrderRun(t, p.isolated(t), func(q *laterProbe, send orderRunSend) {
 		for i, req := range p.requests {
-			_, cause := send(req)
+			reply, cause := send(req)
 			startCheck(t, cause)
+			replies[i] = reply
 			prefixes[i] = q.check(t, p.inputs[:req.at])
 		}
 		whole = q.check(t, p.inputs)
@@ -320,7 +322,11 @@ func TestBoostOrderStateRunResume(t *testing.T) {
 	if p.requests[release].sent.ID != "session:0" || p.requests[restatement].sent.ID != "snapshot:1" {
 		t.Fatal("wrong release or reservation snapshot")
 	}
-	for name, i := range map[string]int{"after_release": release, "after_restatement": restatement} {
+	for name, i := range map[string]int{
+		"before_release":    release - 1,
+		"after_release":     release,
+		"after_restatement": restatement,
+	} {
 		t.Run(name, func(t *testing.T) {
 			prefix := prefixes[i]
 			o := p.isolated(t)
@@ -331,9 +337,13 @@ func TestBoostOrderStateRunResume(t *testing.T) {
 				if !bytes.Equal(q.check(t, p.inputs[:p.requests[i].at]), prefix) {
 					t.Fatal("resume changed prefix")
 				}
-				for _, req := range p.requests[i+1:] {
-					_, cause := send(req)
+				for j := i + 1; j < len(p.requests); j++ {
+					req := p.requests[j]
+					reply, cause := send(req)
 					startCheck(t, cause)
+					if !bytes.Equal(reply, replies[j]) {
+						t.Fatalf("%s: continuation reply differs from uninterrupted reply", req.sent.ID)
+					}
 				}
 				if !bytes.Equal(q.check(t, p.inputs), whole) {
 					t.Fatal("continuation differs from uninterrupted log")

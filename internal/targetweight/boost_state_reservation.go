@@ -13,9 +13,10 @@ import (
 // "Account state in tests").
 var errReservationOutside = errors.New("the Boost sell reservation history is outside the stated rule and stops for a person (ADR 0030 §2)")
 
-// reservation sums sent Boost sells by instrument and sorts their client
+// reservation sums sent sells for the Boost instrument and sorts their client
 // IDs (ADR 0030 §2, working sells). Both snapshots must show the same
-// holding. Sells must match the new scale, have no venue ID, acknowledgement
+// holding. A sent sell of another instrument is refused.
+// Sells must match the new scale, have no venue ID, acknowledgement
 // or possible naming, and be open or owner-cleared. Clearance frees nothing.
 // boostOrders.check verifies the absence of listings with Gate.UnlistedPendingSell.
 func (l *boostOrders) reservation(prior, next *boostBasis) (event.StateWorkingSell, error) {

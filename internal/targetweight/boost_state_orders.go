@@ -116,8 +116,10 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	return nil
 }
 
-// writeRelease stages a release only when no earlier sell still reserves
-// shares. Even a cleared sell counts against the holding (ADR 0030 §2).
+// writeRelease stages a release only if no earlier sell was sent (ADR 0030 §2).
+// Every stated sell is open or owner-cleared because the writer does not yet
+// state sell fills or venue ends. Any earlier sent sell still reserves shares,
+// so a new release stops for a person.
 func (l *boostOrders) writeRelease(o *boostOrder, p *event.AccountStatePayload) error {
 	for _, prior := range l.entries {
 		if prior.release.Send && prior.release.Side == event.OrderSideSell {
@@ -321,6 +323,11 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 	return &o, nil
 }
 
+// boostOpenOrderStop refuses a release while an earlier Boost order has no
+// stated end; docs/manual/engine.md, "Account state in tests", quotes it
+// (ADR 0030 §2).
+const boostOpenOrderStop = "cannot state a second release with a Boost order open"
+
 // readRelease binds the only ordinary Boost decision sequence to the close,
 // stated valuation and handler's target (ADR 0026 points 1–4, ADR 0030 §2).
 func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, error) {
@@ -354,7 +361,7 @@ func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, erro
 		case prior.state.SyntheticEndID != nil && len(d) == 4 && *prior.state.SyntheticEndID == d[3].ID:
 			return entry, errors.New("reused synthetic id")
 		case prior.state.End == nil:
-			return entry, errors.New("cannot state a second release with a Boost order open")
+			return entry, errors.New(boostOpenOrderStop)
 		}
 	}
 	t, err := orderDecision[event.TargetsDecidedPayload](in, d[0], event.TargetsDecidedEventType, at)
