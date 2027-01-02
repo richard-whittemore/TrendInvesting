@@ -10,7 +10,9 @@
 # - both scripts require exit 0 and one complete PASS at the very end
 #   (exact or declared differences, with or without older logs). A missing
 #   or truncated verdict, a FAIL or a second PASS fails even on exit 0;
-# - a missing or non-executable engine fails before anything runs;
+# - a missing or non-executable engine fails before anything runs, and the
+#   diagnostic for a missing one names it, on the terminal and in a
+#   release's recorded result;
 # - the committed logs are checked against their SHA256SUMS before the
 #   engine runs: a log cut or edited, a log the list does not name, a listed
 #   log that is missing, a name listed twice, a malformed line or no list at
@@ -210,6 +212,7 @@ s=0
 "$script" "$work/missing" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "a missing engine passed"
 test ! -f "$work/args" || fail "something ran with a missing engine"
+grep -qF "$work/missing is not an executable engine program" "$work/out" || fail "a missing engine is not named in the diagnostic: $(cat "$work/out")"
 s=0
 "$script" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "no engine named passed"
@@ -366,6 +369,7 @@ s=0
 "$writer" "$work/missing" "$work/result" >"$work/out" 2>&1 || s=$?
 test "$s" = 0 || fail "recording a missing engine exited $s"
 test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a missing engine is not a FAIL"
+grep -qF "$work/missing is not an executable engine program" "$work/result/shadow-replay.txt" || fail "a missing engine's FAIL does not record the diagnostic naming it"
 (cd "$work/result" && { sha256sum -c shadow-replay.sha256 2>/dev/null || shasum -a 256 -c shadow-replay.sha256; }) >/dev/null || fail "a missing engine's FAIL has no matching checksum"
 # No result can be written, or none is asked for: the step fails.
 s=0
