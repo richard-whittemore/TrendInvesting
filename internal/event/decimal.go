@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
+	"regexp"
 	"strconv"
 )
 
@@ -69,9 +71,23 @@ func checkJSONDecimal(raw []byte, value float64) error {
 	return nil
 }
 
+// jsonNumber is the JSON number grammar (RFC 8259 §6): no sign but a
+// leading minus, no leading zero, digits on both sides of a point, and an
+// exponent with digits (RE2's \d is ASCII only). big.Rat's parser accepts more ("01", ".5", "0x10").
+var jsonNumber = regexp.MustCompile(`^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$`)
+
 // CheckStatedDecimal is checkJSONDecimal for a payload read outside the
 // Flex decoders, such as a transfer recovered from the journal (ADR 0019,
 // "Quantities and unexplained cash residuals both have zero tolerance").
+// No decoder has checked raw's syntax or value, so it refuses a token
+// outside the JSON number grammar and a value that is not finite, which
+// has no decimal to compare (DecimalRat).
 func CheckStatedDecimal(raw []byte, value float64) error {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return errors.New("is not a finite number")
+	}
+	if len(raw) != 0 && len(raw) <= maxJSONDecimalLength && !jsonNumber.Match(raw) {
+		return errors.New("is not a JSON number")
+	}
 	return checkJSONDecimal(raw, value)
 }

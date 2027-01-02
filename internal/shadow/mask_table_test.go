@@ -1,6 +1,7 @@
 package shadow
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -68,6 +69,21 @@ func TestMaskServiceEscapedAccounts(t *testing.T) {
 	} {
 		if got := MaskService(tc.text); got != tc.want {
 			t.Errorf("MaskService(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+// Quoting a command can turn a backspace and the rest of a word into
+// an apparent service label (docs/manual/operator.md, "Checking the switch").
+func TestMaskServiceQuotedLabels(t *testing.T) {
+	for _, label := range []string{"build ", "boost/1.53.0+"} {
+		for _, prefix := range []string{"\b" + label[1:], `\` + label} {
+			id := "df0" + strings.Repeat("a", 35) + "34"
+			text := fmt.Sprintf("operator: unknown command %q", prefix+id)
+			want := fmt.Sprintf("operator: unknown command %q", prefix+"<account …34>")
+			if got := MaskService(text); got != want {
+				t.Errorf("MaskService(%q) = %q, want %q", text, got, want)
+			}
 		}
 	}
 }

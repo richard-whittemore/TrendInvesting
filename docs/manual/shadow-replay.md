@@ -922,15 +922,19 @@ quoted text, can also precede an account. The mask checks for numbers
 starting inside a possible escape too. After a malformed escape it can
 hide the whole run, even when letters follow a lower-case live number.
 
-The mask preserves inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
-in recognised contexts. These include `sha256:` digests and the 12 hex
-digits after `-dirty-` in the heading's dirty build stamp, when the stamp
+The mask preserves valid inbox timestamps and [labelled hexadecimal values](operator.md#checking-the-switch)
+in recognised contexts. These include `sha256:` digests, first-run approval
+hashes, short or full commits after `build ` and full commits in Boost and
+Momentum strategy versions. A short commit that looks like an account
+when upper-cased stays masked. The mask also keeps the 12 hex digits
+after `-dirty-` in the heading's dirty build stamp when the stamp
 before `-dirty-` is a hex commit, a `vMAJOR.MINOR.PATCH` release tag, or
 such a tag followed by `-<count>-g<commit>` (as in
-`build v0.1.375-5-g58863d011-dirty-<fingerprint>`), each number as
-`git describe` prints it: no leading zero, a count of at least 1, and at
-most nine digits. With a tag in any other form the fingerprint is masked
-if it is account-shaped: `df` followed by a digit. An `incomplete-read`
+`build v0.1.375-5-g58863d011-dirty-<fingerprint>`). For this exemption
+the mask requires each tag number and commit count to have at most nine
+digits and no leading zeros. The count must be at least 1. With a tag in
+any other form the fingerprint is masked if it is account-shaped (`df`
+followed by a digit). An `incomplete-read`
 delivery key keeps its value only when its start time is a real UTC time.
 Ambiguous backslashes can cause masking even in these formats. A long
 `df` account still gets masked even if it has the same length as a hash.
@@ -1057,7 +1061,8 @@ and writes it to the run's summary page, and preserves a non-zero engine
 status, and that the summary page shows the check's own result. Both scripts reject a missing, incomplete, repeated or contradictory
 verdict (one after punctuation included), a count the engine cannot print, a report holding anything but printable ASCII, tabs and "…", and any line after a PASS, even on exit 0; the replay script also rejects a verdict line, or any such character, on the engine's standard error. The writer records
 `FAIL` in each case and for a difference, an engine that could not run or
-a refused log. The test also checks that the release workflow records the
+a refused log. For a missing engine, the test checks that both the replay
+script's message and the recorded result name it. The test also checks that the release workflow records the
 replay of the engine it built before attesting it, attests and publishes
 the result and keeps it out of
 `checksums.txt`, and the nightly workflow replays main's build; and that in

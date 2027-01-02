@@ -64,11 +64,15 @@ var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 // checked with accountid.Is, so words like DUPLICATE stay readable.
 var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
-// tagNumber is one canonical, bounded part of a vMAJOR.MINOR.PATCH tag
-// (docs/manual/server.md, "Tagging a release").
-const tagNumber = `(?:0|[1-9]\d{0,8})`
+const (
+	// The mask exempts canonical, bounded version numbers only
+	// (docs/manual/operator.md, "Checking the switch").
+	versionNumber = `(?:0|[1-9]\d{0,8})`
+	versionTriple = versionNumber + `\.` + versionNumber + `\.` + versionNumber
 
-const foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
+	dateTime      = `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d`
+	foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
+)
 
 // A service word starts after punctuation. Read a run of backslashes both
 // literally and as a possible escape before the next word. Fold case only
@@ -77,31 +81,44 @@ var (
 	serviceWord       = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
 	foldedPrefix      = regexp.MustCompile("^" + foldedAccount)
 	foldedAfterEscape = regexp.MustCompile(foldedAccount + `$|u\d{7,}`)
-	inboxTime         = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
 	lowerHex          = regexp.MustCompile(`^[0-9a-f]+$`)
 	// dirtyBuild is the stamp scripts/build-stamp.sh prints for a dirty tree,
 	// up to its 12-hex tree fingerprint: git describe output (a bare commit,
 	// a vMAJOR.MINOR.PATCH release tag, or such a tag, a commit count and g
 	// and the commit; docs/manual/server.md, "Tagging a release"), then
 	// "-dirty-", after "build " and an optional opening quote, as the replay
-	// report and the engine's build errors print it. Each tag number is one
-	// git describe can print: no leading zero, a commit count of at least 1,
-	// and at most nine digits, so the whole stamp fits well inside the
+	// report and the engine's build errors print it. The mask requires
+	// no leading zeros, a positive commit count and at most nine digits
+	// per number, so the whole stamp fits well inside the
 	// 128-byte window and "^" can never match where the window was cut. A
 	// tag in any other form is not exempt, so its fingerprint is masked if
 	// it looks like an account (fail closed).
-	dirtyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build "?(?:[0-9a-f]{7,40}|v` + tagNumber + `\.` + tagNumber + `\.` + tagNumber + `(?:-[1-9]\d{0,8}-g[0-9a-f]{7,40})?)-dirty-$`)
-	// deliveryKey captures the key's time, which must also parse as a real
-	// UTC time (deliveryKeyTime).
-	deliveryKey = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z):delivery:$`)
+	dirtyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9])build "?(?:[0-9a-f]{7,40}|v` + versionTriple + `(?:-[1-9]\d{0,8}-g[0-9a-f]{7,40})?)-dirty-$`)
+	// Only a live strategy ID and its rules version introduce a commit
+	// after "+" (ADR 0016, ADR 0029).
+	strategyBuild = regexp.MustCompile(`(?:^|[^A-Za-z0-9._/+-])(?:boost|momentum)/` + versionTriple + `\+$`)
+	// Only the delivery key allows fractional seconds. The engine formats
+	// a first run's start to the second before its payload hash (ADR 0027).
+	deliveryKey      = regexp.MustCompile(`(?:^|[^A-Za-z0-9])incomplete-read:[a-z][a-z0-9-]{0,31}:(` + dateTime + `(?:\.\d{1,6})?Z):delivery:$`)
+	firstRunApproval = regexp.MustCompile(`(?:^|[^A-Za-z0-9])operator-run-approved:first-run:(` + dateTime + `Z):$`)
 )
 
-// deliveryKeyTime reports whether context ends in an incomplete-read
-// delivery key prefix whose time is a real UTC time, so an impossible time
-// such as month 99 or second 61 leaves the value after it masked (fail
-// closed; docs/manual/operator.md, "Checking the switch").
-func deliveryKeyTime(context string) bool {
-	m := deliveryKey.FindStringSubmatch(context)
+// isInboxTime accepts only real UTC timestamps in the fixed-width layout
+// of internal/operator.Record.FileName (docs/manual/operator.md, "Checking the switch").
+func isInboxTime(word string) bool {
+	const layout = "20060102T150405Z"
+	if len(word) != len(layout) {
+		return false
+	}
+	_, err := time.Parse(layout, word)
+	return err == nil
+}
+
+// hasUTCTime requires a real UTC time in the prefix's first capture.
+// Impossible times leave the following value masked (fail closed,
+// docs/manual/operator.md, "Checking the switch").
+func hasUTCTime(prefix *regexp.Regexp, context string) bool {
+	m := prefix.FindStringSubmatch(context)
 	if m == nil {
 		return false
 	}
@@ -109,43 +126,67 @@ func deliveryKeyTime(context string) bool {
 	return err == nil
 }
 
+// A possible escape must not consume the first letter of a service label,
+// even after doubled backslashes (docs/manual/operator.md, "Checking the switch").
+func startsWithEscape(s string) bool {
+	return strings.HasPrefix(s, `\`) && parsedEscapeEnd(s) > 0
+}
+
+// afterLabel requires a complete label on a word boundary, allowing a
+// preceding Go escape (docs/manual/operator.md, "Checking the switch").
+func afterLabel(before, label string) bool {
+	prefix, ok := strings.CutSuffix(before, label)
+	if !ok || prefix == "" {
+		return ok
+	}
+	if !isWordByte(prefix[len(prefix)-1]) {
+		return !startsWithEscape(before[len(prefix)-1:])
+	}
+	// Accept only a single escape before a label. A pair of
+	// backslashes can leave the label inside a longer word.
+	i := len(prefix) - 1
+	for i >= 0 && isWordByte(prefix[i]) {
+		i--
+	}
+	return i >= 0 && prefix[i] == '\\' && (i == 0 || prefix[i-1] != '\\') &&
+		parsedEscapeEnd(prefix[i:]) == len(prefix)-i
+}
+
+// Short commits can be the same length as an account. Check the entire
+// value in upper case, even when the ordinary folded prefix would miss it
+// (docs/manual/operator.md, "Checking the switch").
+func shortBuild(before, word string) bool {
+	return len(word) >= 7 && len(word) <= 11 && lowerHex.MatchString(word) && afterLabel(before, "build ")
+}
+
 // serviceLiteral recognises the inbox timestamp and the service's labelled
 // hex formats (docs/manual/operator.md, "Checking the switch"). Length alone
 // cannot distinguish a digest from a DF account, which has no upper bound.
 func serviceLiteral(before, word string) bool {
 	if !lowerHex.MatchString(word) {
-		return inboxTime.MatchString(word)
+		return isInboxTime(word)
 	}
-	afterLabel := func(label string) bool {
-		prefix, ok := strings.CutSuffix(before, label)
-		if !ok || prefix == "" || !isWordByte(prefix[len(prefix)-1]) {
-			return ok
-		}
-		// Accept only a single escape before a label. A pair of
-		// backslashes can leave the label inside a longer word.
-		i := len(prefix) - 1
-		for i >= 0 && isWordByte(prefix[i]) {
-			i--
-		}
-		return i >= 0 && prefix[i] == '\\' && (i == 0 || prefix[i-1] != '\\') &&
-			parsedEscapeEnd(prefix[i:]) == len(prefix)-i
-	}
-	// Both complete prefixes fit in 128 bytes. Bound the search so repeated
+	// All complete prefixes fit in 128 bytes. Bound the search so repeated
 	// hex words never rescan the whole line.
 	context := before[max(0, len(before)-128):]
+	afterBuild := func(pattern *regexp.Regexp) bool {
+		// Both patterns include the delimiter immediately before the label.
+		match := pattern.FindString(context)
+		return match != "" && !startsWithEscape(match)
+	}
 	switch len(word) {
 	case 12:
-		return dirtyBuild.MatchString(context)
+		return afterBuild(dirtyBuild)
 	case 16:
-		return deliveryKeyTime(context)
+		return hasUTCTime(deliveryKey, context)
 	case 24:
-		return afterLabel("tw-")
+		return afterLabel(before, "tw-")
 	case 40:
-		return afterLabel("build ")
+		return afterLabel(before, "build ") || afterBuild(strategyBuild)
 	case 64:
-		return afterLabel("sha256:")
+		return afterLabel(before, "sha256:") || hasUTCTime(firstRunApproval, context)
 	}
-	return false
+	return shortBuild(before, word) && !accountid.Is(asciiUpper(word))
 }
 
 // ReplaceInWords masks service account shapes on the original bytes, after
@@ -167,11 +208,26 @@ func ReplaceInWords(text string, repl func(string) string) string {
 		word := strings.TrimLeft(token, `\`)
 		start := loc[1] - len(word)
 		if start > loc[0] {
+			// A literal inbox date can start with an octal escape.
+			// Keep its time intact on both readings (internal/operator.Record.FileName).
+			if isInboxTime(word) {
+				continue
+			}
 			if cut := parsedEscapeEnd(text[start-1 : loc[1]]); cut > 0 {
-				// An account on the literal reading can start inside the escape.
+				tail := start + cut - 1
+				// Even before an exempt timestamp, an account on the
+				// literal reading can start inside the escape (such as \xDF).
+				if isInboxTime(text[tail:loc[1]]) {
+					serviceAccounts(word, start, func(i, j int) {
+						if i < tail {
+							record(i, j)
+						}
+					})
+					continue
+				}
 				serviceAccounts(word, start, record)
-				start += cut - 1
-				word = text[start:loc[1]]
+				start = tail
+				word = text[tail:loc[1]]
 			} else if id := foldedAfterEscape.FindString(word[1:]); id != "" && accountid.Is(asciiUpper(id)) {
 				// A malformed escape has no reliable end. Mask the run for
 				// an account tail or a lower-case live ID followed by prose.
@@ -180,9 +236,15 @@ func ReplaceInWords(text string, repl func(string) string) string {
 				continue
 			}
 		}
-		if len(word) >= 5 && !serviceLiteral(text[:start], word) {
-			serviceAccounts(word, start, record)
+		before := text[:start]
+		if len(word) < 5 || serviceLiteral(before, word) {
+			continue
 		}
+		if shortBuild(before, word) {
+			record(start, loc[1])
+			continue
+		}
+		serviceAccounts(word, start, record)
 	}
 	return replaceSpans(text, ends, repl)
 }
