@@ -40,8 +40,13 @@ INVOCATION = "show -p InvocationID --value ti-adapter-boost"
 POLL = "is-active --quiet ti-adapter-boost"
 FINAL = "is-active ti-adapter-boost"
 CLEANUP = ["stop ti-adapter-boost", "reset-failed ti-adapter-boost", "show -p ActiveState --value ti-adapter-boost"]
+HAND_CHECK = "../manual/server.md#checking-the-adapter-and-its-healer-by-hand"
+HAND_CHECK_ON_SERVER = "the hand check in docs/manual/server.md, section 'Checking the adapter and its healer by hand',"
+HAND_RULE = ("before anyone leaves, the healer must read loaded and inactive, a job query must show no job, "
+             "and then the adapter must read loaded and inactive; on any other reading change nothing and ask a person.")
 HEALER_LINE = (" The adapter may still be running or may be started again by its Gateway healer"
-               " (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person.")
+               " (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person."
+               f" Follow {HAND_CHECK_ON_SERVER} and remember that {HAND_RULE}")
 
 
 def trap_line(status, stop=0, reset=0, state="ActiveState=inactive", read=0):
@@ -179,9 +184,9 @@ class PastedBlocks(unittest.TestCase):
         # systemctl records each call and keeps the adapter's ActiveState in adapter.state. A file
         # flag.<name> changes one answer: start-exits (start returns 5), start-fails (the unit is
         # failed at once), invocation-empty, stop-fails, stop-blocks (stop waits for a release
-        # file), reset-fails, stays-active, stays-failed, and show-fails, show-empty,
-        # show-unknown, show-upper, show-two-lines, show-active-exit-1 for the ActiveState read, whose odd
-        # answers carry SECRET-STATE. journalctl prints journal.txt as the adapter's journal.
+        # file), reset-fails, stays-active, stays-failed, and show-* for the ActiveState read.
+        # B4 step 10 must never echo an unknown state such as SECRET-STATE.
+        # journalctl prints journal.txt as the adapter's journal.
         # The call logs and the state use an external printf and a read without a fork: after a failed
         # write to a broken stderr, Bash 3.2 keeps the unwritten text and flushes it with its next write,
         # in a forked subshell too.
@@ -222,6 +227,15 @@ class PastedBlocks(unittest.TestCase):
               if stub_flag show-upper; then echo INACTIVE; return 0; fi
               if stub_flag show-two-lines; then printf 'inactive\\nSECRET-STATE\\n'; return 0; fi
               if stub_flag show-active-exit-1; then echo active; return 1; fi
+              if stub_flag show-exit-23; then echo inactive; return 23; fi
+              if stub_flag show-nul; then printf 'inac\\0tive\\n'; return 0; fi
+              if stub_flag show-trailing-nul; then printf 'inactive\\0\\n'; return 0; fi
+              if stub_flag show-extra-blank; then printf 'inactive\\n\\n'; return 0; fi
+              if stub_flag show-no-newline; then printf 'inactive'; return 0; fi
+              if stub_flag show-sentinel; then env printf 'inactive\\nx'; return 0; fi
+              if stub_flag show-nul-exit-1; then printf 'inac\\0tive\\n'; return 1; fi
+              if stub_flag show-maintenance; then echo maintenance; return 0; fi
+              if stub_flag show-refreshing; then echo refreshing; return 0; fi
               echo "$now" ;;
             "is-active --quiet ti-adapter-boost")
               test "$now" = active || return 3 ;;
@@ -451,6 +465,20 @@ class AdapterBlockTest(PastedBlocks):
                 self.fresh(flag, journal=self.READY)
                 self.assert_trapped(self.start(), status, calls)
 
+    def test_step_10_states_the_full_hand_check_rule(self):
+        prose = self.doc.split("\n10. **Check the executions proof", 1)[1].split("<!-- rehearsed: paper-adapter -->", 1)[0]
+        self.fresh("start-exits")
+        result = self.start()
+        trap = result.stderr.splitlines()[-1]
+        for where, text, pointer in (("step 10", " ".join(prose.split()), HAND_CHECK),
+                                     ("trap", trap, HAND_CHECK_ON_SERVER)):
+            with self.subTest(where=where):
+                self.assertIn(HAND_RULE, text)
+                self.assertIn(pointer, text)
+        # A path relative to the runbook means nothing in the server's shell.
+        self.assertNotIn("../manual", trap)
+        self.assert_trapped(result, 5, [START, *CLEANUP])
+
     def test_cleanup_reports_only_facts(self):
         calls = [START, INVOCATION, POLL, FINAL, *CLEANUP]
         unreadable = "ActiveState unreadable"
@@ -462,6 +490,13 @@ class AdapterBlockTest(PastedBlocks):
                  "show-unknown": ("inactive", dict(state=unreadable)),
                  "show-two-lines": ("inactive", dict(state=unreadable)),
                  "show-active-exit-1": ("inactive", dict(state=unreadable, read=1)),
+                 "show-nul": ("inactive", dict(state=unreadable)),
+                 "show-trailing-nul": ("inactive", dict(state=unreadable)),
+                 "show-extra-blank": ("inactive", dict(state=unreadable)),
+                 "show-no-newline": ("inactive", dict(state=unreadable)),
+                 "show-nul-exit-1": ("inactive", dict(state=unreadable, read=1)),
+                 "show-maintenance": ("inactive", dict(state="ActiveState=maintenance")),
+                 "show-refreshing": ("inactive", dict(state=unreadable)),
                  "stays-active": ("active", dict(state="ActiveState=active")),
                  "stays-failed": ("failed", dict(state="ActiveState=failed"))}
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
@@ -474,6 +509,80 @@ class AdapterBlockTest(PastedBlocks):
                     self.assertNotIn("SECRET-STATE", stream_text)
                 for word in ("stopped", "cleared"):
                     self.assertNotIn(word, result.stderr.splitlines()[-1])
+
+    def fake_tr(self, status):
+        """A tr on PATH that copies its input and then exits with status."""
+        folder = self.root / "fake-bin"
+        folder.mkdir(exist_ok=True)
+        tr = folder / "tr"
+        tr.write_text(f"#!/bin/sh\ncat\nexit {status}\n")
+        tr.chmod(0o755)
+        return f"PATH={folder}:$PATH\n"
+
+    def test_a_failed_read_reports_systemctl_status_not_tr_status(self):
+        # First-paper-order.md step 10: the trap reports the read's own exit code.
+        self.paper()
+        calls = [START, INVOCATION, POLL, FINAL, *CLEANUP]
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        unreadable = "ActiveState unreadable"
+        for flags, facts in (("show-exit-23", dict(state=unreadable, read=23)),
+                             ("", dict(state=unreadable, read=7))):
+            with self.subTest(flags=flags):
+                self.fresh(*flags.split(), journal=stream)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=self.fake_tr(7))
+                self.assert_trapped(result, 1, calls, "inactive", trap_line(1, **facts))
+
+    def test_a_function_named_tr_cannot_hide_a_nul(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        self.fresh("show-nul", journal=stream)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix="tr() { command tr -d '\\000'; }\n")
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                            trap_line(1, state="ActiveState unreadable"))
+
+    def test_a_function_named_exit_cannot_name_a_failed_read(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        for flags, prefix, read in (("show-exit-23", "", 23), ("", self.fake_tr(7), 7)):
+            with self.subTest(read=read):
+                self.fresh(*flags.split(), journal=stream)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=prefix + "exit() { :; }\n")
+                self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                                    trap_line(1, state="ActiveState unreadable", read=read))
+
+    def test_disabled_exit_cannot_name_a_failed_read(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        for flags, prefix, read in (("show-exit-23", "", 23), ("", self.fake_tr(7), 7)):
+            with self.subTest(read=read):
+                self.fresh(*flags.split(), journal=stream)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=prefix + "enable -n exit\n")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, FINAL, *CLEANUP])
+                # Bash can report the disabled exit after step 10's STOP line.
+                stops = [line for line in result.stderr.splitlines() if line.startswith("STOP:")]
+                self.assertEqual(stops, [trap_line(1, state="ActiveState unreadable", read=read)])
+
+    def test_a_function_named_test_cannot_name_a_failed_read(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        self.fresh("show-exit-23", journal=stream)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix='test() { if [ "$1" = 23 ]; then shift; set -- 0 "$@"; fi; command test "$@"; }\n')
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                            trap_line(1, state="ActiveState unreadable", read=23))
+
+    def test_a_function_named_printf_cannot_hide_a_trailing_x(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        self.fresh("show-sentinel", journal=stream)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"), prefix="printf() { :; }\n")
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                            trap_line(1, state="ActiveState unreadable"))
 
     def test_cleanup_runs_when_stderr_has_no_reader(self):
         self.paper()
@@ -575,6 +684,16 @@ class AdapterBlockTest(PastedBlocks):
         self.assertIn("STOP: cannot check shell variables", result.stderr)
         self.assertIn("ask a person", result.stderr)
         self.assertIn("open a fresh Bash login", result.stderr)
+
+    def test_a_function_named_declare_cannot_hide_a_handler_variable(self):
+        self.paper()
+        self.fresh(journal=self.READY)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix="declare -i b4_state; declare() { return 1; }\n")
+        self.assertEqual(self.calls(), "")
+        self.assertEqual(self.state(), "inactive")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("STOP: a shell variable named b4_state is already declared", result.stderr)
 
     def test_any_inherited_handler_name_refuses_before_start(self):
         # B4 step 10 must check the loop variable before assigning it. Its attributes can

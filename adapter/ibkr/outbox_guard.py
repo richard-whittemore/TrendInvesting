@@ -251,8 +251,8 @@ def _problem(item, where, zero_rule=True):
         if problems:
             return f"ratio rule: {', '.join(problems.values())} (excess_liquidity={excess}, {net_field}={nl})"
     # The adapter queues a margin reading only as an ordinary outbox entry,
-    # so a staged copy, a run tag or an envelope is refused here, before
-    # resume can finish a move and strike it or cleanup can drop it unjudged
+    # so refuse a staged copy, a run tag or an envelope at startup,
+    # before cleanup or before writing a part from the staged file
     # (fail closed, AGENTS.md; docs/manual/ibkr-adapter.md, "Never late").
     if where != "pending" and kinds.MARGIN_READING[0] in (_content(item, where)[0], item.get("event_type")) and (
             where == "staged" or tuple(sorted(item)) != relay.OUTBOX_FIELDS):
@@ -502,7 +502,7 @@ def _do_not_edit(pending, outbox, delivery):
     return "developer intervention required; do not edit the files: " + ", ".join(files)
 
 
-# A pending file at the top of a turn is an exchange left unfinished, which
+# A pending file at either running check is an exchange left unfinished, which
 # may already have released orders; the running check cannot judge them, so
 # the person checks IBKR first (docs/manual/ibkr-adapter.md, "The margin ratio").
 _CHECK_PENDING = ("a pending input was waiting and may already have released orders: check IBKR's open orders, "
@@ -553,6 +553,43 @@ def _running_stop(err):
     if isinstance(err, relay.OutboxInvalid) and not isinstance(err, WhileRunningRefused):
         return WhileRunningRefused(*err.args)
     return err
+
+
+class _RunningCheck:
+    """Collect every refusal at one check (docs/manual/ibkr-adapter.md, "The margin ratio")."""
+
+    def __init__(self, pending, outbox, delivery):
+        # One conservative lookup decides both the check-IBKR line and
+        # whether a null pending input is a file (fail closed, AGENTS.md).
+        self.there = _pending_there(pending)
+        self.files = _do_not_edit(pending, outbox, delivery)
+        self.refusals = []
+
+    def stop(self, summary):
+        check = f"{_CHECK_PENDING} " if self.there else ""
+        return f"Saved margin readings {summary} while running: {check}{self.files}"
+
+    def judge(self, item, source, where):
+        why = _problem(item, source, zero_rule=False)
+        if why:
+            self.refusals.append(f"{where}: {_shown_id(item.get('id'))}: {why}")
+
+    def raise_if_refused(self):
+        if self.refusals:
+            raise WhileRunningRefused("\n".join(
+                ["Saved margin readings refused while running:", *self.refusals, self.stop("refused")]))
+
+
+def judge_moving_part(part, offset, pending, outbox, delivery):
+    """Check just the part about to enter the outbox, numbering from the start of the staged file.
+
+    The top-of-turn check skips the staged file and the drain can send
+    this part this turn (docs/manual/ibkr-adapter.md, "The margin ratio").
+    """
+    check = _RunningCheck(pending, outbox, delivery)
+    for line, entry in enumerate(part, offset + 1):
+        check.judge(entry, "staged", f"staged {delivery.staged.path} line {line}")
+    check.raise_if_refused()
 
 
 def check_while_running(pending, outbox, delivery=None):
@@ -606,24 +643,8 @@ def check_while_running(pending, outbox, delivery=None):
     (internal/report.UnitFailedReason), so the summary and the check-IBKR
     warning come first. The public page omits the journal line.
     """
-    refusals = []
-    # One conservative lookup decides both the check-IBKR line and whether a
-    # null pending input is a file (fail closed, AGENTS.md).
-    there = _pending_there(pending)
-    check = f"{_CHECK_PENDING} " if there else ""
-    files = _do_not_edit(pending, outbox, delivery)
-
-    def stop(summary):
-        return f"Saved margin readings {summary} while running: {check}{files}"
-
-    unreadable = stop("could not be read")
-
-    def judge(item, source, where):
-        why = _problem(item, source, zero_rule=False)
-        if why:
-            ident = item.get("id")
-            refusals.append(f"{where}: {_shown_id(ident)}: {why}")
-
+    check = _RunningCheck(pending, outbox, delivery)
+    unreadable = check.stop("could not be read")
     try:
         waiting = pending.load()
     except UnicodeDecodeError as err:
@@ -633,12 +654,12 @@ def check_while_running(pending, outbox, delivery=None):
         raise _running_stop(_restated(err, f"pending {pending.path} is not JSON: {err}\n{unreadable}"))
     except Exception as err:
         raise _running_stop(_restated(err, f"pending {pending.path} could not be read: {err}\n{unreadable}"))
-    if not isinstance(waiting, dict) and (waiting is not None or there):
+    if not isinstance(waiting, dict) and (waiting is not None or check.there):
         # Fail closed (AGENTS.md): a file that holds JSON null is not a missing file.
-        refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
-                        f"holds {_shown_value(waiting)}, not an input object")
+        check.refusals.append(f"pending {pending.path}: no usable ID: cannot be judged: "
+                              f"holds {_shown_value(waiting)}, not an input object")
     elif waiting is not None:
-        judge(waiting, "pending", f"pending {pending.path}")
+        check.judge(waiting, "pending", f"pending {pending.path}")
     try:
         entries = outbox.load()
     except relay.OutboxInvalid as err:
@@ -647,10 +668,8 @@ def check_while_running(pending, outbox, delivery=None):
     except Exception as err:
         raise _running_stop(_restated(err, f"outbox {outbox.path} could not be read: {err}\n{unreadable}"))
     for index, entry in enumerate(entries, 1):
-        judge(entry, "outbox", f"outbox {outbox.path} element {index}")
-    if refusals:
-        raise WhileRunningRefused("\n".join(
-            ["Saved margin readings refused while running:", *refusals, stop("refused")]))
+        check.judge(entry, "outbox", f"outbox {outbox.path} element {index}")
+    check.raise_if_refused()
 
 
 def _log_view(refusal, committed):

@@ -2053,6 +2053,18 @@ def _running(checked_at):
     return json.dumps({"state": "running", "checked_at": checked_at}, sort_keys=True) + "\n"
 
 
+def _write_running(status_path, checked_at):
+    """Write "running" to status_path and return None, or return the OSError that stopped it. The caller raises it
+    inside _hold_coverage_on_refusal once the ledger and its coverage are read, so a failed status write discards
+    the batch like any other refusal and holds coverage back (ADR 0019, note of 2027-01-01), while "running" is
+    still written before the ledger is read."""
+    try:
+        _write_whole(status_path, _running(checked_at))
+    except OSError as failed:
+        return failed
+    return None
+
+
 def _covered_to(statement, coverage):
     """On success, the day before the statement's toDate, never earlier than coverage's covered_to."""
     covered_to = _day_text(_flex_day(statement.to_date) - timedelta(days=1))
@@ -2145,12 +2157,14 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
     costs_status = {"state": "read", "checked_at": status["checked_at"]}
     coverage_path = costs_file + COVERAGE_SUFFIX
     try:
-        _write_whole(costs_file + STATUS_SUFFIX, _running(status["checked_at"]))
+        running_failed = _write_running(costs_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
         costs = read_costs(costs_file)
         coverage = read_coverage(coverage_path)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
+            if running_failed is not None:
+                raise running_failed
             if statement is None:
                 raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
             _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
@@ -2302,12 +2316,14 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
     dividends_status = {"state": "read", "checked_at": status["checked_at"]}
     coverage_path = dividends_file + COVERAGE_SUFFIX
     try:
-        _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
+        running_failed = _write_running(dividends_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
         dividends = read_dividends(dividends_file)
         coverage = read_coverage(coverage_path)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
+            if running_failed is not None:
+                raise running_failed
             if statement is None:
                 raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
             _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())

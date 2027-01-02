@@ -83,6 +83,15 @@ type KeyFinding struct {
 	NonASCII bool
 }
 
+// KeyPathName returns the key as WalkKeys may show it in a refusal,
+// substituting a placeholder for unsafe names (ADR 0027, "How it is read").
+func KeyPathName(key string) string {
+	if quotable(key) {
+		return key
+	}
+	return "<a key>"
+}
+
 // quotable is whether key may be named in a refusal: ^[a-z_]{1,64}$, so an
 // account number or a long or odd key is never shown.
 func quotable(key string) bool {
@@ -257,11 +266,7 @@ func match(stack []keyFrame, key string, nonASCII bool) *KeyFinding {
 	segments := make([]string, 0, len(stack))
 	for _, f := range stack {
 		if f.object {
-			name := "<a key>"
-			if quotable(f.key) {
-				name = f.key
-			}
-			segments = append(segments, "."+name)
+			segments = append(segments, "."+KeyPathName(f.key))
 		} else {
 			segments = append(segments, "["+strconv.Itoa(f.index)+"]")
 		}

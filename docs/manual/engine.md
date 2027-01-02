@@ -1184,9 +1184,17 @@ values, including the mark's schema version.
 The writer works out each mark's outcome again from the mark itself and
 the last mark it has stated, using the same check Boost uses. If Boost
 accepts a mark that check refuses, refuses one it accepts, or refuses one
-with a different error or text, construction stops before commit. After
-every input the handler's mark and its schema version must equal the
-stated mark, so a refused mark cannot move it.
+with a different error type or text, construction stops before commit.
+Before committing an accepted or refused mark, the writer checks the
+original `price` and `broker_last` numbers, in that order, including
+variants of the keys that differ only in case. The same limits as for
+snapshot figures in the book section apply. The adapter reads the
+original numbers even on a refusal, so rounding `100.00000000000000001`
+to `100` or reading `1e-400` as zero stops construction.
+Boost prints both times in a stale mark refusal in UTC so the same
+input gives the same reason on a different host.
+After every input the handler's mark and its schema version must equal
+the stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. Decision IDs use whole seconds. To avoid
@@ -1390,24 +1398,26 @@ is a valid cash-only book), an `as_of` or `total_cash` member missing
 under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
 an `as_of` with a nonzero fraction of a second, written with `.` or `,`
 (the decoder truncates a fraction finer than a nanosecond, so
-`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
-the figure written (an underflow such as `1e-400`, a subnormal, or a
-decimal a 64-bit float rounds). Explicit zero and fractional cents stay
-valid. The `daily` entry
-has the same source with its reconciliation input ID null and its cash
-unread, because the snapshot's paired reconciliation is not yet stated.
+`00.0000000001Z` would read as the whole second), or a `total_cash` that
+is subnormal or does not read back as the figure written (an underflow
+such as `1e-400` or a decimal a 64-bit float rounds). Explicit zero and
+fractional cents stay valid. The `daily` entry has the same source with
+its reconciliation input ID null and its cash unread, because the
+snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
 both entries and never carries an older reading over. Other later inputs
 that commit a state leave `book` empty.
 
-A snapshot Boost refuses, for another account, an unread version, an
-invalid or undecodable payload, a cutoff no later than the last, or a
-change between cash and no cash, commits a state with an empty `book`,
-in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose paired reconciliation has yet to arrive.
-The builder never decodes the refused snapshot. It remembers it as the
-latest snapshot. Restart looks up that snapshot's paired ID, checks the
-input type and tests whether the reconciliation's cash is readable,
+Boost can refuse a snapshot for another account, an unread version,
+a payload that fails the snapshot schema, a cutoff no later than the
+last, or a change between cash and no cash. If the raw payload passes
+the checks below, the refusal commits a state with an empty `book` in a
+dry run, right after the owner's starting book, or after an accepted
+snapshot whose paired reconciliation has yet to arrive. The builder
+checks the raw JSON without decoding it as a versioned snapshot. It
+remembers the refusal as the latest snapshot. Restart looks up that
+snapshot's paired ID, checks the input type and tests whether the
+reconciliation's cash is readable,
 regardless of whether Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
@@ -1428,18 +1438,42 @@ read back exactly, including a numeric value listed as unreadable.
 
 The writer checks both inputs' `total_cash` and the snapshot's
 `net_liquidation` and `settled_cash` (required in version 4, absent from
-version 3) before converting them, even in a refused snapshot. Each
-snapshot figure must read back exactly as its float, as the adapter's
-`exact_loads` requires. Each number must fit in 64 bytes. Even for zero, the written
+version 3), even in a refused snapshot. Each stated, non-null figure
+must be a number that reads back exactly as a zero or normal 64-bit
+float. Signed zero keeps its sign. Strings, booleans and subnormal
+numbers stop the writer even when the adapter's `exact_loads` can read
+them (ADR 0030 §2, fail closed). With several unreadable snapshot
+figures, the error names the first of `net_liquidation`, `settled_cash`
+and `total_cash`.
+
+Each cash figure and every other number in a refused snapshot must fit
+in 64 bytes before conversion. Even for zero, the written
 exponent minus the number of fractional digits must fall between
 `-1999999999999999997` and `999999999999999999`, inclusive. These are the
 limits of 64-bit CPython's `_decimal`, used by the adapter's
-`exact_loads`. Signed zero keeps its sign. Quantities and scales require
-integers and cannot carry exponents. An explicit null `quantity_scale`
-in either input, a refused snapshot included, stops the writer rather
-than reading as whole shares. With several unreadable figures, the
-error names the first of `net_liquidation`, `settled_cash` and
-`total_cash`, so the same input always gives the same error.
+`exact_loads`. The versioned decoder requires integer quantities and
+scales without exponents. An explicit null `quantity_scale` in either
+input, a refused snapshot included, stops the writer.
+
+The log keeps a refused snapshot as written. Before any section writer
+runs, the builder calls `event.RefuseAmbiguousPayload` in `boostLaterInput`
+and refuses repeated keys regardless of their values. After the cash and
+null scale checks, the book writer requires one valid JSON value with at
+most 512 levels of nesting. Each object or array counts as one level.
+This leaves room for the enclosing log objects and the float callback
+when CPython reads the log on restart.
+
+The numeric helper checks every number in document order, including
+numbers in arrays. Called on its own, it inspects every occurrence of a
+repeated key. Within the bounds above, other numbers need only read back
+exactly through `exact_loads` (ADR 0019). It reads integers exactly and compares
+each decimal or exponent form with the shortest decimal for its 64-bit
+float. For example, `5e-324` passes in a refused position's `quantity`
+but stops the writer in `settled_cash`. A quantity of `1e-400` reads as
+zero and stops the writer before commit. The error names the snapshot,
+the first failing number's location and the reason. The path shows at
+most the last 16 segments. It replaces a key with `<a key>` unless the
+name consists of 1 to 64 lowercase ASCII letters or underscores.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
@@ -2144,6 +2178,21 @@ The log reads cleanly to its previous commit.
 
 ### Apply error inspection
 
+For every input type, the live recorder stops if the handler refuses
+the input and either the refusal text or the input ID contains `(PANIC=`.
+The replay engine adds the ID to the refusal. Resume cannot distinguish
+that text, even inside an instrument or account name, from a panic
+while formatting the error. The recorder reports the inspected text,
+writes nothing for that input to the journal, log or committed index,
+and releases no decisions. An accepted input has no refusal to format,
+so this check does not restrict its ID.
+This stop's error names a refused input, so
+[the stop sentence](restart.md#the-stop-sentence) applies first, even
+with nothing of that input in the log. Where it allows a recovery,
+recover only by a fresh run you approve, with a broker reconciliation of
+positions and open orders, never by a resume: the input's refusal and
+any fatal evidence it carried are not in the journal or the log.
+
 With account-state checks enabled, every processing failure must name
 the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
@@ -2275,9 +2324,9 @@ stamp or the handler decides too many.
 If a decision fails to stamp during live recording without account-state
 checks, the plain durable recorder normally commits the input and the
 valid decisions before the bad stamp as evidence only (ADR 0027).
-An empty refusal, one whose message inspection could not read, or a
-second `Apply` during the handler or its error inspection prevents that
-append. A partial commit does not permit a resume.
+An empty or unreadable refusal, the reserved diagnostic in a refusal
+or its input ID, or a second `Apply` during the handler or its error
+inspection prevents that append. A partial commit does not permit a resume.
 
 With account-state checks enabled, the recorder checks every stamped
 envelope in order, including any output from the opening configuration.
@@ -2285,17 +2334,17 @@ The same check applies when a bar returns a `ProcessingFailedError`
 without a refusal mark and when the handler returns a plain refusal.
 At the first invalid envelope the recorder reports the input, the
 decision's position (counting from zero) and the reason, such as a
-missing source or a payload hash that does not match. If the recorder
-can inspect the application error safely, it keeps the original error,
-including its wrappers, the processing failure and its cause, and any
-errors joined with it.
+missing source or a payload hash that does not match. When the recorder
+can safely inspect the application error and its refusal passes the
+checks above, it keeps the original error, including its wrappers,
+the processing failure and its cause, and any errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
-a valid mark or state came first. Unless the refusal message was empty,
-the original run's journal keeps the input and only the decisions
-before the fault. For example, if a refusal mark fails the check, the
-journal keeps any earlier release and leaves
-out both the mark and the state that follows it. An invalid envelope on
+a valid mark or state came first. Except when the refusal checks above
+prevent any entry, the original run's journal keeps the input and only
+the decisions before the fault. For example, if a refusal mark fails
+the check, the journal keeps any earlier release and leaves out both
+the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.
 

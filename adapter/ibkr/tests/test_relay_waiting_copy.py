@@ -300,6 +300,17 @@ class WaitingCopyTests(unittest.TestCase):
                     self.assertIn(self.ident, message)
                     self.assertIn(self.pending.path, message)
 
+    def test_run_ended_refuses_a_stream_id_reserved_for_the_extra_snapshot(self):
+        # Only the adapter's extra full snapshot ends its IDs so
+        # (docs/manual/market-data.md, "A file the adapter would refuse").
+        for suffix in kinds.URGENT_SNAPSHOT_ID_SUFFIXES:
+            entry = stream(ident="stream:one" + suffix)
+            for queued in (None, entry):
+                for retry in (False, True):
+                    with self.subTest(suffix=suffix, queued=queued is not None, retry=retry), \
+                            self.historical(sent(entry), queued, retry):
+                        self.check_refused()
+
     def test_run_ended_requires_a_stream_payload_object_even_with_its_own_hash(self):
         for retry in (False, True):
             with self.subTest(retry=retry), self.historical(sent(stream(payload=[])), None, retry):

@@ -2224,6 +2224,22 @@ read of every line, a closing price for every stock the adapter must mark,
 a first session after the last file's, and no input an earlier file of the
 run already names (a session retraction may repeat unchanged).
 
+The adapter reserves `:urgent-snapshot` for the extra full snapshot and
+`:urgent-snapshot:account.reconciliation` for its reconciliation.
+The data job ends every stream ID with a date. If any line uses either
+reserved ending, the IRA job refuses the file before listing it. For both
+Boost and the IRAs, the adapter refuses the whole file before queuing
+even the first part. The message gives the line number and the ending.
+
+A stock's name can trip the same rule. The adapter names each closing mark
+it adds after the stock, so a bar or close history for a stock named
+`urgent-snapshot` (or ending `:urgent-snapshot`, or
+`urgent-snapshot:account.reconciliation`) would give that mark a reserved
+ending. The same check refuses such a line, whichever session it is in,
+with the line number, the stock and the word "reserved". A person resolving
+a waiting market-data input by hand cannot settle one whose ID uses either
+ending either: the command refuses and changes nothing.
+
 If the new file fails, the job fails (exit status 1, and it pages) with
 
 `ti-data refused: Refused: the IBKR adapter would refuse <file>: <reason>. ...`
@@ -2536,8 +2552,12 @@ every other input does ([re-delivery](redelivery.md)). So:
 - it reads a staged line only when it is exactly what it wrote: a whole
   input of this batch's run, holding no number it never writes (`NaN`,
   `Infinity`), naming no input an earlier line names, and the same as any
-  outbox copy under its ID. Anything else stops with "the staged batch ...
-  cannot be read", naming the line; nothing is struck or queued from it;
+  outbox copy under its ID. A line that fails these checks stops delivery
+  with "the staged batch ... cannot be read", naming the line. Before a
+  part read from disk enters the outbox, the adapter also checks every
+  line for unsafe readings and conflicting snapshot IDs, including IDs
+  saved by earlier builds ([the IBKR adapter](ibkr-adapter.md#how-the-balances-are-read),
+  "The margin ratio"). A refusal keeps the whole part out of the outbox;
 - if it stops between writing down the files and the outbox write, the next
   start finds nothing of them in the outbox or in the engine's log, takes a
   fresh snapshot and hands them over then; if it stops just after the

@@ -142,7 +142,12 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   fractional-second cutoff or a cash figure that does not read back).
   The test writer limits both inputs' `total_cash` and the snapshot's
   `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
-  decimal exponent range, even for zero.
+  decimal exponent range, even for zero. Each non-null figure must
+  read back exactly as a zero or normal 64-bit float. A refused snapshot
+  must also be valid JSON with at most 512 nested objects and arrays
+  so the adapter can read the log on restart. Every other number in it
+  must fit the same bounds and read back exactly through the adapter's
+  `exact_loads`, which accepts exact subnormals.
   It checks the reconciliation's original cash figure, the pair's
   currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
@@ -532,9 +537,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   both standard output and standard error. These checks exclude the
   locked reread when striking entries and the existing `.outbox.set-aside`
   file. The run record must give a nonempty run ID without leading
-  or trailing whitespace and a bare log file name. Only a missing pending file
-  counts as an input already cleared. The line it appends is the one it
-  encoded before setting anything aside.
+  or trailing whitespace and a bare log file name. If the waiting input's
+  record names a log the command inspects, the run IDs must match.
+  A mismatch stops `resolve --run-ended` before any settlement write.
+  Only a missing pending file counts as an input already cleared.
+  The command appends the line it encoded before setting anything aside.
   Before settling, the owner's `resolve --run-ended` command checks any
   outbox copy under the waiting input's ID against its source and contents
   and never sets that copy aside, even with `--set-aside-malformed`.
@@ -555,12 +562,20 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   exactly than the adapter can hold. If the adapter cannot verify the
   pending ID, or cannot read a release the engine logged for it, check IBKR
   for any order the input released.
-  Each turn checks the saved pending input and outbox for unsafe figures
-  before cleanup or sending, except that a zero is allowed.
-  The next turn checks what this turn records. If this check fails with
-  an input pending, the stop says to check IBKR for orders that input may
-  already have released. If the adapter cannot read the delivery record
-  at startup, check IBKR for those orders even if no warning appears.
+  Each turn checks the saved pending input and outbox before cleanup or
+  sending. The adapter also checks every line of each part it reads from
+  the staged file just before adding it to the outbox. Both checks allow
+  a readable zero. A staged refusal keeps the whole part out of the outbox and
+  preserves the files from that check onward. The first part built from
+  a fresh read can be sent that turn. The next turn checks fresh entries
+  still pending or queued. If either check fails with an input pending,
+  the stop says to check IBKR for orders that input may already have
+  released. If the adapter cannot read the delivery record at startup,
+  check IBKR for those orders even if no warning appears.
+  Before queuing the first part, the adapter checks the whole stream
+  file for ID endings [reserved for the extra full snapshot and its
+  reconciliation](docs/manual/market-data.md#a-file-the-adapter-would-refuse).
+  The IRA data job checks before listing the file too.
   Before replay or delivery, the adapter also checks that every stream
   envelope in the outbox names one run folder in `correlation_id`, spelled
   exactly that way. A pending stream input and its outbox copy under the
