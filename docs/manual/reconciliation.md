@@ -970,7 +970,9 @@ changed transfers in the refused window, and tell the developer.
 
 **Coverage after a refusal (built 2027-01-01).** A late posting or
 correction may fall on a day already covered. A refusal that discards a
-batch holds back the affected ledger's coverage. This includes a coverage
+batch holds back the affected ledger's coverage. This includes a failed
+write of the costs or dividends "running" status (the step is set aside
+with the batch discarded), a coverage
 gap and a refusal of a pending posting for a transaction ID containing
 `:restated:` (for a cost, `restated` anywhere) or a missing required
 symbol. From the approval day on, the reader checks new costs, dividends
@@ -1616,7 +1618,9 @@ Neither notice clears an existing expiry warning or cancels a page. While
 the date is missing or invalid, the reporter keeps using the date of the
 warning it already sent. The weekly warning still repeats. At 7 days the
 reporter sends the urgent alert and closes that date's weekly warning,
-just as it does with a valid date. A channel that failed to take an alert
+just as it does with a valid date. The weekly issue's closing comment
+says the warning reached the urgent stage and you still need to renew
+the token. A channel that failed to take an alert
 (or Pushover, still waiting for session time) is sent it at the next
 eligible firing. A warning for a token you already renewed does not come
 back, even if its alerts issue has not closed yet. Restoring the same date

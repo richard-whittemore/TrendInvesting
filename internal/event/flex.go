@@ -147,6 +147,40 @@ func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	return FlexLedgerRecord{ID: l.ID, Payload: p}, nil
 }
 
+// CheckFlexTransfer checks that a cash movement recovered from the journal
+// carries the identity the engine gives a Flex ledger record when it
+// journals one (DecodeFlexLedgerLine): source FlexSource; the envelope ID
+// FlexLedgerIDPrefix and the transaction ID; event and recorded times both
+// the payload's as of; no causation or correlation ID, which the ledger
+// never supplies; and a payload whose text decodes as written
+// (RefuseRewrittenText), so the transaction ID is the one recorded. It also
+// refuses a transaction ID that is empty, holds FlexCostRestated, or is
+// padded with white space Python's str.strip removes (flexStrips, the Flex
+// reader's rule); DecodeFlexLedgerLine itself does not refuse a padded one,
+// so only this check does. One Flex transaction then has one envelope ID,
+// so no two IDs count it twice (ADR 0019, "Explained means").
+func CheckFlexTransfer(in Envelope, p CashMovementPayload) error {
+	if err := RefuseRewrittenText(in.Payload); err != nil {
+		return err
+	}
+	switch id := p.TransactionID; {
+	case in.CausationID != "" || in.CorrelationID != "":
+		return fmt.Errorf("it states a provenance link the Flex ledger never supplies: causation %q, correlation %q", in.CausationID, in.CorrelationID)
+	case id == "" || strings.TrimFunc(id, flexStrips) != id:
+		return fmt.Errorf("its transaction ID %q is empty or padded with white space", id)
+	case strings.Contains(id, FlexCostRestated):
+		return fmt.Errorf("its transaction ID %q holds %q, which marks a restatement's record", id, FlexCostRestated)
+	case in.Source != FlexSource:
+		return fmt.Errorf("its source %q is not %s", in.Source, FlexSource)
+	case in.ID != FlexLedgerIDPrefix+id:
+		return fmt.Errorf("its ID %q is not %s and its transaction ID %q", in.ID, FlexLedgerIDPrefix, id)
+	case !in.EventTime.Equal(p.AsOf) || !in.RecordedAt.Equal(p.AsOf):
+		return fmt.Errorf("its event time %s or recorded time %s is not its as of %s", in.EventTime.UTC().Format(time.RFC3339Nano),
+			in.RecordedAt.UTC().Format(time.RFC3339Nano), p.AsOf.UTC().Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
 // The fields of a cash, costs or dividends record, and of a cash movement's
 // and a cost's payload, spelled as the reader writes them
 // (adapter/ibkr/flex.py RECORD_FIELDS, OPTIONAL_RECORD_FIELDS,
