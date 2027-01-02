@@ -736,11 +736,14 @@ func testOrderClearance(t *testing.T) {
 				s.fail(t, in, "not counted", uncountedReport, nil)
 			case "sell/snapshot_accepted", "sell/snapshot_refused", "resume/sell_snapshot":
 				s.apply(t, settlement)
+				if kind == "resume/sell_snapshot" {
+					s = s.resume(t)
+				}
 				if kind != "sell/snapshot_refused" {
 					// A clearance frees nothing, so an accepted snapshot
 					// restates the release quantity (ADR 0030 §2).
 					in := orderReport(t, s.r, "snapshot_while_selling")
-					in.Sequence = 8
+					in.Sequence = s.next
 					got, reason := s.r.commitBook(t, in)
 					want := []event.StateWorkingSell{{InstrumentID: "SPY", Quantity: new(int64(22)), ListingIDs: []string{},
 						ClientOrderIDs: []string{cid}, SnapshotID: new(in.ID)}}
