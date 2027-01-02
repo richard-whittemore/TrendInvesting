@@ -1115,12 +1115,13 @@ returns the same records and errors with or without the note. A replay
 makes a fresh note for each call, so a committed opening still resumes
 byte for byte.
 
-One case is a known limit (ADR 0030 §1): a wrapper that embeds the bound
-handler can send the honest approval to another handler under a context
-of its own and the recorded approval to the bound handler under the
-writer's. The note then names the bound handler alone and the opening
-commits the recorded approval's book. The note cannot check how a
-wrapper delegates; that is settled before the first reader.
+Every wrapper must pass the writer's context through unchanged
+(`internal/targetweight/account_state.go`, `StateHandler`). The note
+cannot detect calls made under a separate context. In
+`TestBoostOpeningAcceptedInThisApply`, a wrapper sends one approval to
+another handler under its own context and the recorded approval to the
+bound handler under the writer's context. Both accept. Only the bound
+handler appears in the note, so the writer commits its book.
 
 A refused approval leaves both comparisons empty.
 
@@ -1367,9 +1368,9 @@ paper buy or sell reservation still stops for that order.
 must also meet the reservation checks above, even after owner clearance.
 A refused snapshot after a stated sell stops construction before commit.
 
-After an accepted starting book, a later Boost
-account snapshot at version 4 that Boost accepts commits a state whose
-`book` replaces two entries, `daily` and `gate`, both stated from that
+After an accepted starting book, a later version 4 account snapshot
+that Boost accepts replaces two entries in `book`, `daily` and `gate`
+(ADR 0030 §2, "Cash has three uses"). Both entries come from that
 snapshot's own input: its ID as source and snapshot, its input number,
 its `as_of` as the cutoff, its currency, and its whole-share holdings
 with their quantity scale. The `gate` entry states the snapshot's total
@@ -1378,9 +1379,11 @@ leaves settled cash null. Before stating it, the builder reads back the
 risk gate's book and checks it against the input: the anchor ID, cutoff,
 currency, holdings, quantity scale and the cents the figure rounds to.
 Any difference stops the recorder before commit, and so does IBKR's
-unset marker, which leaves the gate's cash unreadable. The builder also
-stops before commit, recording nothing, for an accepted snapshot whose
-evidence it could not state exactly: a source other than this run's
+unset marker, which leaves the gate's cash unreadable. If the builder
+cannot state the evidence for an accepted snapshot exactly, the live
+journal keeps the input and any decisions already stamped. The recorder
+stops without committing the group or delivering decisions (ADR 0030 §1).
+The builder stops for a source other than this run's
 adapter (recorded inputs skip the socket's check, so the builder repeats
 it), text the decoder would rewrite (invalid UTF-8 or a lone surrogate
 escape), a missing or null `positions` member (an explicit empty list
@@ -1407,9 +1410,10 @@ snapshot whose paired reconciliation has yet to arrive. The builder
 checks the raw JSON without decoding it as a versioned snapshot. It
 remembers the refusal as the latest snapshot. Restart looks up that
 snapshot's paired ID, checks the input type and tests whether the
-reconciliation's cash is readable,
-regardless of whether Boost accepted the snapshot (see
-[restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
+reconciliation's cash is readable, regardless of whether Boost accepted
+the snapshot. If the first snapshot after approval is refused and still
+unpaired at restart, `operator approve -log` requires a new
+[starting book](restart.md#starting-a-fresh-run). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
 stated as above. An input of another type under the latest snapshot's
 paired `account.reconciliation` ID stops the recorder before commit.
@@ -1517,8 +1521,9 @@ incident does, after the result and engine state are stamped; replay
 ends at the previous snapshot. One gap remains: the gate keeps only
 cents, so a wrongly composed writer that handed the strategy a different
 figure rounding to the same cent would still publish the writer's figure.
-Tests pin that behaviour. The planned check that the writer's handler is
-the one its builder is bound to closes it (ADR 0030 §1).
+Tests pin that behaviour. ADR 0030 §1 requires the handler's actual
+verdict. Checking the gate's rounded cents alone cannot verify the exact
+cash figure required for the book (ADR 0030 §2).
 
 The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, an applied retirement,
@@ -1585,6 +1590,12 @@ replay an accepted opening and resume a run cut short after configuration.
 Both reproduce the same opening bytes. After a mismatch stop, resuming the
 configuration-only log with a builder that is again given a different book
 stops at the same check.
+
+One replay test starts a fresh Momentum run after a log that ended at
+approval, before any fills. The owner states a new book. The approval
+names the previous log and its final hash, but both comparisons start
+from the new approval. Each has an empty `fills_through_basis` list and
+no `follow_approval` reference (ADR 0030 §2).
 
 The builder decodes and checks the approval before comparing identities
 so that each earlier refusal keeps its specific reason. It builds no

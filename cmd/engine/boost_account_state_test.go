@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // Check the recorded result independently of the handler (ADR 0030 §2).
@@ -46,6 +48,41 @@ func testDryBoostState(t *testing.T) {
 	f := firstFixture(t, "boost", "config")
 	f.realBoost = true
 	f.replayBoostOpening(t, false, "")
+}
+
+// A refused first snapshot replaces no book (ADR 0030 §2). Its missing
+// pair still requires a stated book for the next approval (docs/manual/restart.md,
+// "A previous close whose total cash was not recorded").
+func TestBoostRefusedFirstSnapshotRestart(t *testing.T) {
+	s := newOpeningStream(t, firstFixture(t, "boost", "empty"), false)
+	for _, in := range s.inputs {
+		s.apply(t, in)
+	}
+	s.checkOpening(t, "accepted")
+	at := s.last().EventTime.Add(time.Hour)
+	p := event.AccountCashSnapshotPayload{
+		AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
+			AccountID: "other", AsOf: at, Currency: "USD", NetLiquidation: 10000, Positions: []event.AccountPosition{}},
+		TotalCash: 10000, SettledCash: new(10000.0)}
+	in := s.envelope(t, "x:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, at,
+		fsPayload(t, event.AccountSnapshotCashVersion, p))
+	_, err := s.engine.Apply(t.Context(), in)
+	requireText(t, err, "this run decides")
+	r := readStart(t, s.sink.flushed[len(s.sink.flushed)-1], false, false)
+	if len(r.Entries) != 5 || r.Entries[3].Envelope.ID != in.ID {
+		t.Fatal("missing the refused snapshot and its state after the approved opening")
+	}
+	d := r.Entries[4].Envelope
+	state, err := event.DecodeAccountState(d.Payload, d.SchemaVersion)
+	startCheck(t, err)
+	if state.InputID != in.ID || !reflect.DeepEqual(state.Book, []event.StateBook{}) {
+		t.Fatalf("refused snapshot must restate no book, got %+v", state.Book)
+	}
+	end, err := restart.ReadEndState(r.Entries, s.cfg.AccountID, filepath.Base(s.opts.logPath))
+	startCheck(t, err)
+	if !end.LatestSnapshotMissingCash {
+		t.Fatal("restart must require a stated book after the unpaired refused snapshot")
+	}
 }
 
 func TestBoostOpeningReplay(t *testing.T) {

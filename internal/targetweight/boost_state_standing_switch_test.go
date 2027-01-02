@@ -350,7 +350,11 @@ func checkEngagedBuy(t *testing.T, prefix []event.Envelope) {
 	if err := event.DecodeStrict(prefix[2].Payload, &refusal); err != nil {
 		t.Fatal(err)
 	}
-	if plan.Tag != prefix[0].ID || plan.Side != event.OrderSideBuy || plan.InstrumentID != "SPY" || plan.Quantity <= 0 ||
+	if len(target.Targets) != 1 || target.Targets[0].InstrumentID != "SPY" || target.Targets[0].Weight != 0.98 {
+		t.Errorf("want a single SPY target at 0.98, got %+v", target.Targets)
+	}
+	if plan.Tag != prefix[0].ID || plan.Side != event.OrderSideBuy || plan.InstrumentID != "SPY" ||
+		plan.TargetWeight != 0.98 || plan.Quantity != 61 || plan.LimitPrice != 105 ||
 		refusal.InstrumentID != plan.InstrumentID || refusal.Quantity != plan.Quantity ||
 		refusal.PlanID != prefix[1].ID || refusal.ClientOrderID != plan.ClientOrderID || refusal.Side != event.OrderSideBuy ||
 		refusal.Reason != event.RefusedKillSwitch ||

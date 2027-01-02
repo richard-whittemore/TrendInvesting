@@ -126,8 +126,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   match the one the handler accepted down to its bytes, ID, schema
   version, source, strategy version, configuration, input number and times.
   The writer gives the handler its own copy of the bytes, and the
-  builder requires that its own handler, and only it, accepted the
-  approval during the writer's call for that input.
+  builder checks that only its own handler recorded acceptance in the
+  writer's context. Every wrapper must pass that context through unchanged.
   The builder stops before commit for a refused first dry bar, a recovered
   decision or an incident still in force. It also stops if an accepted
   approval lacks a new book with readable cash in `USD`, or if the
@@ -204,8 +204,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   in-memory record. The writer must also show that this handler alone
   accepted it in this call. Missing or mismatched evidence stops the
   recorder before commit. On a match, the owner's book starts the
-  cumulative and daily comparisons at approval time. The gate book
-  stays empty.
+  cumulative and daily comparisons at approval time. Tests replay a
+  fresh approval with a new book after a run with no fills. The gate
+  book stays empty.
   Like Boost's, a dry calendar or accepted approval must match the run's
   build, and only an accepted approval must come from the engine. The
   gate must hold no switch, reading, alarm or incident, and the handler

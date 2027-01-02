@@ -12,7 +12,9 @@ import (
 )
 
 // StateHandler supplies the run's real Apply, approval guard and decision
-// identity (ADRs 0026, 0027 and 0030 §1). A decorator must forward arming.
+// identity (ADRs 0026, 0027 and 0030 §1). Every decorator must forward
+// arming and pass the writer's Apply context through unchanged. Losing
+// its evidence makes the builder refuse an accepted opening.
 type StateHandler interface {
 	replay.Handler
 	AwaitApproval()

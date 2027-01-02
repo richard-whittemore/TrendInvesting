@@ -284,7 +284,7 @@ func dryMomentumOpening(t *testing.T, cash bool) startFixture {
 }
 
 // Reuse the paper month's working buys and the mark after its last close.
-// The comparison-only case ends before the month, with no working orders.
+// Both comparison cases end at the first approval, before any fills.
 // Preflight checks each prior log and hash (ADR 0027, amended 2026-10-17).
 func priorMomentumOpening(t *testing.T, kind string) startFixture {
 	t.Helper()
@@ -304,7 +304,7 @@ func priorMomentumOpening(t *testing.T, kind string) startFixture {
 			SchemaVersion: p.RecordVersion(), Payload: fsPayload(t, p.RecordVersion(), p)}
 		r = craftedLog(t, f.opts.logPath, fsOpen(t, f).comp, d)
 		f.prior = readFile(t, f.opts.logPath)
-	case "prior_basis":
+	case "prior_basis", "fresh_book":
 		c := fsOpen(t, f)
 		r, f.prior = c.control(t, c.inputs)
 	default:
@@ -328,9 +328,12 @@ func priorMomentumOpening(t *testing.T, kind string) startFixture {
 			t.Fatal("incorrect previous incident")
 		}
 		a.StartingBook = f.approval.StartingBook
-	case "prior_basis":
+	case "prior_basis", "fresh_book":
 		if end.Rebalance != nil || a.StartingBook != nil {
 			t.Fatal("expected only a missing comparison basis")
+		}
+		if kind == "fresh_book" {
+			a.StartingBook = &event.StartingBook{Currency: "USD", Positions: []event.AccountPosition{}}
 		}
 	default:
 		if end.Rebalance == nil || end.Rebalance.Phase != event.RebalancePhaseBuysWorking {
@@ -550,6 +553,15 @@ func TestMomentumFirstState(t *testing.T) {
 		t.Run(kind, func(t *testing.T) { replayMomentumOpening(t, dryMomentumOpening(t, kind == "dry_cash_account"), "dry") })
 	}
 	t.Run("accepted_first", func(t *testing.T) { replayMomentumOpening(t, firstFixture(t, "momentum", "empty"), "accepted") })
+	// The prior log ends at its approval with no fills. The new book
+	// makes this approval the source for both comparisons (ADR 0030 §2).
+	t.Run("accepted_fresh_book", func(t *testing.T) {
+		f := priorMomentumOpening(t, "fresh_book")
+		if f.approval.FirstRun() || f.approval.StartingBook == nil || f.approval.IncidentInForce != nil {
+			t.Fatal("want a follow-on approval with a new book and no incident")
+		}
+		replayMomentumOpening(t, f, "accepted")
+	})
 	t.Run("accepted_cut_short", testMomentumAcceptedCutShort)
 	for _, kind := range []string{"substituted_book", "original_payload_hash"} {
 		t.Run("mismatch_refused/"+kind, func(t *testing.T) {

@@ -263,19 +263,19 @@ func checkBoostOpeningRefusal(t *testing.T, h *Handler, w *stateWriter, opening,
 		t.Fatal(err)
 	}
 	before := buf.Len()
-	var result StateResult
 	build := w.build
 	w.build = func(r StateResult) (event.AccountStatePayload, error) {
-		result = r
-		return build(r)
+		if r.ApprovalDisposition != disposition || (r.Err != nil) != applyFailed {
+			t.Fatalf("unexpected disposition %q or handler result %v", r.ApprovalDisposition, r.Err)
+		}
+		// The acceptance evidence expires when the writer returns (ADR 0030 §1).
+		s, err := build(r)
+		if err == nil || !strings.Contains(err.Error(), reason) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
+			t.Errorf("builder returned state or missed refusal %q: %+v, %v", reason, s, err)
+		}
+		return s, err
 	}
 	out, err := rec.Apply(t.Context(), in)
-	if result.ApprovalDisposition != disposition || (result.Err != nil) != applyFailed {
-		t.Fatalf("unexpected disposition %q or handler result %v", result.ApprovalDisposition, result.Err)
-	}
-	if s, err := w.build(result); err == nil || !strings.Contains(err.Error(), reason) || !reflect.DeepEqual(s, event.AccountStatePayload{}) {
-		t.Errorf("builder returned state or missed refusal %q: %v", reason, err)
-	}
 	checkNoBoostStart(t, w, in, out, err, reason)
 	if _, ok := rec.Committed(in.ID); ok || !rec.Failed() || buf.Len() != before {
 		t.Error("input must fail before commit")
@@ -1129,8 +1129,9 @@ func checkNoAcceptedIdentity(t *testing.T, h *Handler) {
 	}
 }
 
-// forgingHandler is a decorator around the handler it embeds whose Apply is
-// the test's own. It calls only the exported Apply of any handler.
+// forgingHandler substitutes the test's Apply to probe the opening evidence
+// (ADR 0030 §1). The identity_cleared case also clears the handler's
+// accepted identity directly.
 type forgingHandler struct {
 	*Handler
 	apply func(ctx context.Context, in event.Envelope) ([]event.Envelope, error)
@@ -1425,11 +1426,10 @@ func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
 			}
 		})
 	}
-	// Known residual (ADR 0030 §1): a decorator embedding the bound handler
-	// h2 applies the honest approval to another handler h1 with a context of
-	// its own, so h1 notes nothing, and the recorded input to h2 with the
-	// writer's. The slot names h2 alone and the book commits. The slot cannot
-	// verify a decorator's delegation; that is settled before the first reader.
+	// The slot sees only calls made with the writer's context (StateHandler,
+	// docs/manual/engine.md, "Account state in tests"). A decorator can
+	// hide h1's acceptance under its own context. Only h2 appears in the
+	// slot, so the writer commits the book h2 accepted.
 	t.Run("residual/delegating_decorator", func(t *testing.T) {
 		h2, _, opening := newBoostOpening(t, event.TradingModeDryRun)
 		honest, sub := boostCashPair(t, h2)
@@ -1579,13 +1579,18 @@ func TestBoostOpeningAcceptedInThisApply(t *testing.T) {
 			if err := same(t, plain, slotted, ctx, first); err != nil {
 				t.Fatal(err)
 			}
+			if !ev.only(slotted) {
+				t.Errorf("first approval must note only the accepting handler, got %v", ev.by)
+			}
 			second := momentumApprovalInput(t, plain, carriedIRAApproval())
 			second.ID, second.Sequence = "second", 3
+			ev = &acceptance{}
+			ctx = context.WithValue(t.Context(), acceptanceKey{}, ev)
 			if err := same(t, plain, slotted, ctx, second); err == nil || !strings.Contains(err.Error(), "an approval comes once") {
 				t.Fatalf("want the second approval refused, got %v", err)
 			}
-			if !plain.approved || !slotted.approved || len(ev.by) != 1 || ev.by[0] != slotted {
-				t.Fatalf("want one note of the slotted handler, got %v", ev.by)
+			if !plain.approved || !slotted.approved || len(ev.by) != 0 {
+				t.Fatalf("both handlers must stay approved without another note, got %v", ev.by)
 			}
 			checkAcceptedRecord(t, slotted, first)
 		})

@@ -537,15 +537,24 @@ func testBookBoundary(t *testing.T) {
 		t.Run("late_mate_after_"+name, func(t *testing.T) {
 			_, r := startBook(t, true)
 			cashless(t, r, "s1:account.snapshot", 3, laterDepositAt)
+			unchanged := func(res StateResult) {
+				t.Helper()
+				if got := writeBookResult(t, r, res, ""); !reflect.DeepEqual(got, []event.StateBook{}) {
+					t.Errorf("%s restated books: %+v", res.Input.ID, got)
+				}
+				if m := r.book.memory(); m.BasisID != "s1:account.snapshot" || m.Reading != nil {
+					t.Fatalf("%s changed the unpaired accepted basis: %+v", res.Input.ID, m)
+				}
+			}
 			mate := func(seq uint64) {
 				m, _ := bookResult(t, r, bookReconciliation(t, r.Handler, "s2:account.reconciliation", seq, 9000), event.ReconciliationMatched)
-				writeBookResult(t, r, m, "")
+				unchanged(m)
 			}
 			if mateFirst {
 				mate(4)
 			}
 			x := bookSnapshot(t, r.Handler, "s2:account.snapshot", 5, laterDepositAt.Add(30*time.Minute), 9000)
-			writeBookResult(t, r, StateResult{Input: x, Err: errors.New("refused")}, "")
+			unchanged(StateResult{Input: x, Err: errors.New("refused")})
 			if !mateFirst {
 				mate(6)
 			}
@@ -808,6 +817,13 @@ func testBookRefused(t *testing.T) {
 		x, _ := refusedSnapshot(t, r.Handler, "account", 4)
 		r.commitBook(t, x)
 		r.failBook(t, wrongTypeMate(t, r.Handler, 5), "pairs with")
+	})
+	t.Run("starting_book/wrong_type_mate_before_refused", func(t *testing.T) {
+		_, r := startBook(t, true)
+		r.commitBook(t, bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530))
+		r.commitBook(t, wrongTypeMate(t, r.Handler, 4))
+		x, _ := refusedSnapshot(t, r.Handler, "account", 5)
+		r.failBook(t, x, "pairs with")
 	})
 }
 

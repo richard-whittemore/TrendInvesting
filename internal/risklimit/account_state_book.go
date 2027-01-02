@@ -7,9 +7,11 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
-// BookSnapshot returns a detached copy of the gate's current book, however
-// it was set (CheckBook or SetBook), with its rounded cents or the fault that stands for them, and whether
-// there is one (ADR 0030 §2, the gate basis). Reading it changes nothing.
+// BookSnapshot reports whether the gate has a book and returns a detached
+// copy of the one CheckBook or SetBook installed (ADR 0030 §2, gate basis).
+// CashSet distinguishes absent cash from zero. When set, the copy keeps
+// the rounded cents or the fault that prevented conversion (ADR 0019).
+// Reading it changes nothing.
 func (g *Gate) BookSnapshot() (reconcile.Book, bool) {
 	if g.book == nil {
 		return reconcile.Book{}, false
