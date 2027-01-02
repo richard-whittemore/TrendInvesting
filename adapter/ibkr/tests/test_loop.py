@@ -6390,14 +6390,25 @@ class LoopTests(unittest.TestCase):
         self.assertNotIn("resolve --run-ended", message)
         return message
 
-    def queue_stream_batch(self, envelopes, *, recorded_run=None):
-        from delivery import DeliveryRecord
+    def queue_stream_batch(self, envelopes, *, recorded_run=None, staged_tail=(), queuing=False):
+        from delivery import DeliveryRecord, StagedBatch, STAGED_SUFFIX
         from test_drain_payload_identity import entry
+        from test_outbox_guard import snapshot
         record = DeliveryRecord(self.pending + DELIVERED_SUFFIX)
-        record.begin({"run": recorded_run or envelopes[0]["correlation_id"], "snapshot": "snapshot",
-                      "files": [{"name": "boost-2027-01-14.jsonl", "sha256": "0" * 64, "lines": len(envelopes)}]})
-        record.mark_queued()
-        Outbox(self.pending + OUTBOX_SUFFIX).extend([entry(e) for e in envelopes])
+        run = recorded_run or envelopes[0]["correlation_id"]
+        batch = {"run": run, "snapshot": "snapshot",
+                 "files": [{"name": "boost-2027-01-14.jsonl", "sha256": "0" * 64,
+                            "lines": len(envelopes) + len(staged_tail)}]}
+        queued = [entry(e) for e in envelopes]
+        if queuing:
+            queued.insert(0, dict(snapshot("snapshot"), run=run))
+        if staged_tail:
+            staged = StagedBatch(record.path + STAGED_SUFFIX)
+            batch["staged"] = staged.write(json.dumps(e) for e in queued + [entry(e) for e in staged_tail])
+        record.begin(batch)
+        Outbox(self.pending + OUTBOX_SUFFIX).extend(queued)
+        if not queuing:
+            record.mark_queued(len(queued) if staged_tail else None)
 
     def assert_settled_batch_kept(self, loop, ident, reason):
         before = saved_evidence(loop.pending, loop.outbox)
@@ -6499,6 +6510,31 @@ class LoopTests(unittest.TestCase):
                     spy.assert_not_called()
                 self.assertEqual(saved_evidence(loop.pending, loop.outbox), before)
 
+    def test_duplicate_commits_cannot_prove_delivery_even_when_the_last_matches(self):
+        from test_delivery import FRIDAY, session_envelopes
+        from test_drain_payload_identity import entry
+        bar = session_envelopes([FRIDAY])[0]
+        for first_close in (401.0, 400.5):
+            with self.subTest(first_close=first_close):
+                self.setUp()
+                payload = dict(bar["payload"], raw={"close": first_close})
+                digest = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+                self.engine.decide(dict(bar, sequence=self.engine.next_sequence, payload=payload, payload_hash=digest))
+                # Bypass only the double's replay lookup. Both committed groups
+                # keep their real record hashes (ADR 0027, re-delivery).
+                del self.engine.committed[bar["id"]]
+                self.engine.decide(dict(bar, sequence=self.engine.next_sequence))
+                log = read_engine_log(self.engine_log, verify_chain=True)
+                self.assertEqual([i.payload["raw"]["close"] for i in log.inputs if i.id == bar["id"]],
+                                 [first_close, 400.5])
+                loop = self.started_behind(self.loop(), [bar], entry(bar))
+                before = saved_evidence(loop.pending, loop.outbox)
+                with self.removals_watched() as spies, self.assertRaisesRegex(OutboxInvalid, "multiple commits"):
+                    loop.step()
+                for spy in spies.values():
+                    spy.assert_not_called()
+                self.assertEqual(saved_evidence(loop.pending, loop.outbox), before)
+
     def test_a_crash_resume_with_streams_checks_a_settled_input_against_its_own_runs_log(self):
         # The server's configuration: the resumed run keeps the first run's
         # stream folder under a new log name (ADR 0027), so its queued batch
@@ -6541,66 +6577,96 @@ class LoopTests(unittest.TestCase):
                 self.assertEqual(loop.outbox.load(), [])
                 self.assertEqual(engine.received, [])
 
+    def assert_batch_refused_across_restart(self, batch, reason, *, reconciliation_due=False, dropped=False, **queue):
+        from test_delivery import RUN
+        streams = Path(self.dir.name) / "streams"
+        (streams / RUN).mkdir(parents=True)
+        for attempt in range(2):
+            with contextlib.closing(self.loop(streams=str(streams))) as loop:
+                if attempt == 0:
+                    loop.start()
+                    self.queue_stream_batch(batch, **queue)
+                    if dropped:
+                        self.assertTrue(loop.delivery.record.drop_queued("earlier"))
+                    before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
+                with self.removals_watched() as spies, self.assertRaises(OutboxInvalid) as caught:
+                    if attempt:
+                        loop.start()
+                    loop._reconciliation_due = reconciliation_due
+                    with mock.patch.object(loop, "_send_reconciliation", return_value=False):
+                        loop.step()
+                for spy in spies.values():
+                    spy.assert_not_called()
+                self.assertIn(reason, str(caught.exception))
+                self.assertTrue(str(caught.exception).endswith(
+                    outbox_guard._do_not_edit(loop.pending, loop.outbox, loop.delivery)))
+                self.assertEqual(saved_evidence(loop.pending, loop.outbox, loop.delivery), before)
+                self.assertEqual(self.engine.received, [])
+
+    def test_mixed_run_tags_with_a_settled_stream_input_refuse_in_either_order(self):
+        from test_delivery import FRIDAY, RUN, session_envelopes
+        bar, close = session_envelopes([FRIDAY], run="earlier")
+        close = dict(close, correlation_id=RUN)
+        for batch in ([bar, close], [close, bar]):
+            for settled in ([bar], [close], [bar, close]):
+                with self.subTest(first=batch[0]["id"], settled=[e["id"] for e in settled]):
+                    self.setUp()
+                    for i, envelope in enumerate(settled):
+                        self.settle_as_resolve_does(envelope, run=f"prior-{i}")
+                    self.assert_batch_refused_across_restart(batch, "mixed run tags", recorded_run="earlier")
+
+    def test_a_partly_staged_earlier_batch_stops_before_the_drop_on_a_bad_settled_copy(self):
+        from test_delivery import FRIDAY, session_envelopes
+        bar, close = session_envelopes([FRIDAY], run="earlier")
+        self.settle_as_resolve_does(bar)
+        self.settle_as_resolve_does(close, run="run-1")
+        tail = session_envelopes([FRIDAY + timedelta(days=1)], run="earlier")
+        self.assert_batch_refused_across_restart([bar, dict(close, payload_hash="0" * 64)],
+                                                 "fails its payload hash", staged_tail=tail)
+
+    def test_a_queuing_earlier_batch_with_a_settled_input_stops_before_delivery_or_drain(self):
+        from test_delivery import FRIDAY, session_envelopes
+        batch = session_envelopes([FRIDAY], run="earlier")
+        for due in (False, True):
+            with self.subTest(reconciliation_due=due):
+                self.setUp()
+                self.settle_as_resolve_does(batch[0])
+                self.assert_batch_refused_across_restart(batch, "settled data in earlier batch",
+                                                         queuing=True, reconciliation_due=due)
+
+    def test_an_unsafe_sibling_id_cannot_bypass_a_settlement_and_be_dropped(self):
+        from test_delivery import FRIDAY, session_envelopes
+        bar, close = session_envelopes([FRIDAY], run="earlier")
+        self.settle_as_resolve_does(dict(close, id="close-\ufffd"))
+        self.assert_batch_refused_across_restart([bar, dict(close, id="close-\ud800")], "not valid UTF-8 text")
+
     def test_a_wrong_run_tag_cannot_drop_a_queued_batch_holding_a_settled_input(self):
         from test_delivery import FRIDAY, RUN, session_envelopes
-        streams = Path(self.dir.name) / "streams"
-        (streams / RUN).mkdir(parents=True)
         bar, close = session_envelopes([FRIDAY])
         self.settle_as_resolve_does(close)
-        self.queue_stream_batch([dict(e, correlation_id="earlier") for e in (bar, close)], recorded_run=RUN)
-        for _ in range(2):
-            with contextlib.closing(self.loop(streams=str(streams))) as loop:
-                loop.start()
-                self.assert_settled_batch_kept(loop, close["id"], "settled data in unverified batch")
+        batch = [dict(e, correlation_id="earlier") for e in (bar, close)]
+        self.assert_batch_refused_across_restart(batch, "settled data in earlier batch", recorded_run=RUN)
 
-    def test_a_settled_batch_stays_queued_if_the_delivery_record_does_not_mark_it_dropped(self):
-        from test_delivery import FRIDAY, RUN, session_envelopes
+    def test_a_listed_copy_cannot_be_struck_ahead_of_a_settled_input_in_an_earlier_batch(self):
+        from test_delivery import FRIDAY, session_envelopes
         from test_drain_payload_identity import entry
-        streams = Path(self.dir.name) / "streams"
-        (streams / RUN).mkdir(parents=True)
         bar, close = session_envelopes([FRIDAY], run="earlier")
         self.settle_as_resolve_does(close, listed=[entry(bar)])
-        self.queue_stream_batch([bar, close])
-        loop = self.loop(streams=str(streams))
-        loop.start()
-        before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
-        with mock.patch.object(loop.delivery.record, "drop_queued", return_value=False), self.removals_watched() as spies:
-            with self.assertRaisesRegex(OutboxInvalid, "settled data in unverified batch"):
-                loop.step()
-        spies["strike_all"].assert_not_called()
-        spies["_settled"].assert_not_called()
-        spies["exchange"].assert_not_called()
-        self.assertEqual(saved_evidence(loop.pending, loop.outbox, loop.delivery), before)
+        self.assert_batch_refused_across_restart([bar, close], "settled data in earlier batch")
 
-    def test_a_fresh_run_finishes_an_interrupted_drop_holding_a_settled_input(self):
-        from test_delivery import FRIDAY, RUN, session_envelopes
-        streams = Path(self.dir.name) / "streams"
-        (streams / RUN).mkdir(parents=True)
+    def test_a_fresh_run_refuses_an_interrupted_drop_holding_a_settled_input(self):
+        from test_delivery import FRIDAY, session_envelopes
         batch = session_envelopes([FRIDAY], run="earlier")
         self.settle_as_resolve_does(batch[0])
-        self.queue_stream_batch(batch)
-        with contextlib.closing(self.loop(streams=str(streams))) as loop:
-            loop.start()
-            with mock.patch.object(loop.outbox, "strike_all", side_effect=OSError("power loss")):
-                with self.assertRaisesRegex(OSError, "power loss"):
-                    loop.step()
-            self.assertEqual(loop.delivery.record.load()[-1]["state"], "dropped")
-            self.assertEqual([e["id"] for e in loop.outbox.load()], [e["id"] for e in batch])
-        restarted = self.loop(streams=str(streams))
-        restarted.start()
-        restarted.step()
-        self.assertEqual(restarted.outbox.load(), [])
-        self.assertEqual(self.engine.received, [])
+        self.assert_batch_refused_across_restart(batch, "settled data in earlier batch", dropped=True)
 
     def test_a_bad_second_settled_copy_keeps_the_whole_earlier_batch(self):
-        from test_delivery import FRIDAY, RUN, session_envelopes
+        from test_delivery import FRIDAY, session_envelopes
         from test_drain_payload_identity import entry
         bar, close = session_envelopes([FRIDAY], run="earlier")
         for listed in (None, bar, close):
             with self.subTest(listed=listed and listed["id"]):
                 self.setUp()
-                streams = Path(self.dir.name) / "streams"
-                (streams / RUN).mkdir(parents=True)
                 if listed is close:
                     self.settle_as_resolve_does(bar, listed=[entry(close)])
                     reason = "differs from .run-ended (listed)"
@@ -6611,36 +6677,17 @@ class LoopTests(unittest.TestCase):
                         self.settle_as_resolve_does(bar)
                         self.settle_as_resolve_does(close, run="run-1")
                     reason = "fails its payload hash"
-                self.queue_stream_batch([bar, dict(close, payload_hash="0" * 64)])
-                loop = self.loop(streams=str(streams))
-                loop.start()
-                self.assert_settled_batch_kept(loop, close["id"], reason)
+                self.assert_batch_refused_across_restart([bar, dict(close, payload_hash="0" * 64)],
+                                                         f"outbox {relay_module._shown_id(close['id'])} {reason}")
 
-    def test_an_earlier_runs_batch_holding_a_settled_input_is_dropped_whole_in_either_order(self):
-        from test_delivery import FRIDAY, RUN, session_envelopes
-        batch = session_envelopes([FRIDAY], run="earlier")
-        for settled in batch:
-            with self.subTest(settled=settled["id"]):
+    def test_an_earlier_runs_batch_holding_a_settled_input_stops_whole_in_either_order(self):
+        from test_delivery import FRIDAY, session_envelopes
+        bar, close = session_envelopes([FRIDAY], run="earlier")
+        for batch in ([bar, close], [close, bar]):
+            with self.subTest(first=batch[0]["id"]):
                 self.setUp()
-                streams = Path(self.dir.name) / "streams"
-                (streams / RUN).mkdir(parents=True)
-                self.settle_as_resolve_does(settled)
-                self.queue_stream_batch(batch)
-                loop = self.loop(streams=str(streams))
-                loop.start()
-                calls = mock.Mock()
-                with self.removals_watched() as spies:
-                    calls.attach_mock(spies["dropped"], "dropped")
-                    calls.attach_mock(spies["strike_all"], "strike_all")
-                    loop.step()
-                spies["strike"].assert_not_called()
-                spies["_settled"].assert_not_called()
-                self.assertEqual(calls.mock_calls, [
-                    mock.call.dropped(loop.delivery, "earlier"),
-                    mock.call.strike_all(loop.outbox, [e["id"] for e in batch])])
-                self.assertEqual(loop.delivery.record.load()[-1]["state"], "dropped")
-                self.assertEqual(loop.outbox.load(), [])
-                self.assertEqual(self.engine.received, [])
+                self.settle_as_resolve_does(bar)
+                self.assert_batch_refused_across_restart(batch, "settled data in earlier batch")
 
     def test_a_resume_without_streams_keeps_a_batch_holding_a_settled_input_in_either_order(self):
         from test_delivery import FRIDAY, session_envelopes
@@ -6654,8 +6701,10 @@ class LoopTests(unittest.TestCase):
                 resumed.write_bytes(Path(self.engine_log).read_bytes())
                 self.engine = LoggedEngine(str(resumed))
                 loop = self.loop(engine_log=str(resumed))
-                loop.start()
-                self.assert_settled_batch_kept(loop, settled["id"], "settled data in unverified batch")
+                before = saved_evidence(loop.pending, loop.outbox)
+                with self.assertRaisesRegex(OutboxInvalid, "settled data in earlier batch"):
+                    loop.start()
+                self.assertEqual(saved_evidence(loop.pending, loop.outbox), before)
 
     def test_a_changed_copy_of_an_entry_a_settlement_lists_stops_the_adapter(self):
         # Compare the entire listed entry, including the fields replaced at

@@ -108,13 +108,11 @@ engine (_held_for_later_close; docs/manual/boost.md, step 3).
 A stream entry is sent as the data job
 wrote it, with the engine's next sequence (the file's own is a file-local
 ordinal) and its send time as its recorded time, as every input the
-adapter sends. A fresh run marks an earlier run's batch dropped and
-strikes its remaining entries off unsent in one outbox write: a stop
-leaves the batch whole or wholly gone, never its stream entries without
-their snapshots. A settled stream input in this run's batch requires a
-matching commit. If the adapter cannot establish which run owns a batch
-that holds a stream entry under a settled input ID, it keeps the batch and
-stops; any other batch it cannot place is struck off as an earlier run's
+adapter sends. A settled stream input in this run's batch requires
+exactly one matching commit. An earlier batch or one with mixed run
+tags holding a settled stream input stops the adapter before delivery
+or drain changes it. Otherwise a fresh run marks an earlier run's batch
+dropped and strikes its remaining entries off unsent in one outbox write
 (ADR 0027, the restart model; docs/manual/market-data.md, "When a warm-up
 repeats a settled input").
 
@@ -200,7 +198,7 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
 from connection import PAUSE_SLICE, Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
-from delivery import (DELIVERED_SUFFIX, DROPPED, QUEUED, SESSION_OPEN, Deliverer, DeliveryRecord, PostCloseReading,
+from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, DeliveryRecord, PostCloseReading,
                       SnapshotRefused, _pending_text, check_saved_keys, market_open, nyse_calendar,
                       refuse_interrupted_drop, run_name)
 from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
@@ -900,7 +898,7 @@ class AdapterLoop:
         # reconciliation or a waiting input is asked for again
         # (docs/manual/market-data.md, "What happens to the file").
         waiting = self.pending.load()
-        self._refuse_interrupted_drop(waiting)
+        self._check_saved_batch(waiting)
         # Preserve the evidence for reconciliation before the book check
         # can create or replace .basis (docs/manual/redelivery.md,
         # "An interrupted report settlement"). Judge the same pending copy
@@ -1666,7 +1664,7 @@ class AdapterLoop:
         check_while_running(self.pending, self.outbox, self.delivery)
         # Before this turn writes a reconciliation, delivers or drains
         # (docs/manual/market-data.md, "What happens to the file").
-        self._refuse_interrupted_drop(self.pending.load())
+        self._check_saved_batch(self.pending.load())
         self._drop_unsent()
         # An open episode's page never waits for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
@@ -3348,7 +3346,7 @@ class AdapterLoop:
         # Check the same copy about to be replayed. Even with no pending
         # input, an interrupted strike must stop the drain before any write
         # (docs/manual/market-data.md, "What happens to the file").
-        self._refuse_interrupted_drop(waiting)
+        self._check_saved_batch(waiting)
         if waiting is None:
             return
         input_id = waiting.get("id")
@@ -3383,44 +3381,56 @@ class AdapterLoop:
         self._settled(envelope["id"], answered=True)
         self.urgent.answered(envelope, kinds)
 
-    def _refuse_interrupted_drop(self, waiting):
-        """Stop for a person on an interrupted drop of a batch that may be this run's (delivery.refuse_interrupted_drop).
+    def _check_saved_batch(self, waiting):
+        """Refuse an interrupted drop or an unsafe batch before resume, delivery or replay can change it.
 
-        Without a streams folder the run's name is not known (a crash resume
-        runs under a new TI_RUN, ADR 0027), so any run's interrupted drop refuses.
+        Without streams, a crash resume's new log name cannot rule out
+        an interrupted drop (ADR 0027). Delivery can finish queuing or
+        mark a partly staged batch dropped before the drain runs
+        (docs/manual/market-data.md, "What happens to the file").
         """
         record = self.delivery.record if self.delivery is not None else DeliveryRecord(
             self._pending_path + DELIVERED_SUFFIX)
         run = self.delivery.run if self.delivery is not None else None
         text = _pending_text(self.pending) if waiting is not None else None
-        refuse_interrupted_drop(record.load(), self.outbox.load(), run, waiting, text)
+        entries = self.outbox.load()
+        refuse_interrupted_drop(record.load(), entries, run, waiting, text)
+        self._check_batch(entries, run or run_name(self._engine_log_path))
 
-    def _check_batch_run(self, run, ident, states):
-        """Require the delivery record to place settled stream input ident in run before a whole-batch strike.
+    def _check_batch(self, entries, running, settled=None):
+        """Keep a settled stream input and its whole batch if any tag names another run.
 
-        Delivery queues no new batch while a stream entry remains, so only
-        the latest batch can vouch for its tag. A crash resume keeps the
-        original stream name under a new log name (ADR 0027), so without
-        streams the tag alone proves nothing. A drop interrupted before
-        the strike is already marked dropped (docs/manual/market-data.md,
-        "What happens to the file").
+        Delivery allows only one outstanding stream batch. Grouping by
+        tag first could split it. Judge all its IDs before comparing any
+        with a settlement (docs/manual/redelivery.md, "What it does").
         """
-        batches = self.delivery.record.load() if self.delivery is not None else []
-        if not batches or batches[-1]["run"] != run or batches[-1]["state"] not in states:
-            raise self._drain_stop("outbox {} settled data in unverified batch, kept unsent".format(_shown_id(ident)))
+        batch = [e for e in entries if _batch_run(e) is not None]
+        if not all(_engine_safe_id(e["id"]) for e in batch):
+            raise self._drain_stop(_UNSAFE_SETTLED_ID)
+        runs = {_batch_run(e) for e in batch}
+        if not runs or runs == {running}:
+            return
+        if settled is None:
+            settled = self.pending.run_ended()
+        self._check_settled_ids(settled, self._drain_stop)
+        inputs = {s["input"]["id"] for s in settled}
+        ident = next((e["id"] for e in batch if "envelope" in e and e["id"] in inputs), None)
+        if ident is None:
+            return
+        if len(runs) > 1:
+            raise self._drain_stop(f"outbox {_shown_id(ident)} settled data with mixed run tags, kept unsent")
+        for member in batch:
+            self._check_settled_copy(member, settled, self._drain_stop)
+        raise self._drain_stop(f"outbox {_shown_id(ident)} settled data in earlier batch, kept unsent")
 
-    def _drop_earlier_batch(self, batch, batch_run, running, settled_id):
-        """Drop a checked batch whole, confirming the drop for a settled stream input (ADR 0027)."""
-        if settled_id is not None:
-            self._check_batch_run(batch_run, settled_id, (QUEUED, DROPPED))
+    def _drop_earlier_batch(self, batch, batch_run, running):
+        """Drop an earlier batch with no settled stream input whole (ADR 0027, the restart model)."""
         # Marked dropped first, then struck off whole in one
         # write, so a stop leaves the batch whole in the outbox
         # or wholly gone, never its stream without its snapshot.
         shown = _shown_name(batch_run, preserve_order_id=False)
         if self.delivery is not None:
             self.delivery.dropped(batch_run)
-        if settled_id is not None:
-            self._check_batch_run(batch_run, settled_id, (DROPPED,))
         try:
             self.outbox.strike_all([e["id"] for e in batch])
         except OutboxLockError:
@@ -3449,6 +3459,7 @@ class AdapterLoop:
                     return
                 entry = _next_entry(entries)
                 settled = self.pending.run_ended()
+                self._check_batch(entries, running, settled)
                 if not _engine_safe_id(entry["id"]):
                     raise self._drain_stop(_UNSAFE_SETTLED_ID)
                 self._check_settled_ids(settled, self._drain_stop)
@@ -3462,9 +3473,8 @@ class AdapterLoop:
                     for member in batch:
                         if member is not entry:
                             self._check_settled_copy(member, settled, self._drain_stop)
-                    settled_id = next((e["id"] for e in batch if "envelope" in e and e["id"] in settled_inputs), None)
-                    if settled_id is not None or not settled_copy:
-                        self._drop_earlier_batch(batch, batch_run, running, settled_id)
+                    if not settled_copy:
+                        self._drop_earlier_batch(batch, batch_run, running)
                         continue
                 # Only a settled stream input needs this run's commit. A
                 # listed copy or an ordinary entry is still struck here
@@ -3485,10 +3495,17 @@ class AdapterLoop:
                     # Its content is checked against the log read whole: the
                     # followed reading keeps no payload.
                     whole = read_engine_log(self._engine_log_path, verify_chain=settled_copy)
-                    committed = {i.id: i for i in whole.inputs}.get(entry["id"])
-                    if committed is None:
-                        # The log changed between the two reads: nothing is
-                        # sent on either; it is read again.
+                    matches = [i for i in whole.inputs if i.id == entry["id"]]
+                    # Re-delivery requires one input per ID (ADR 0027).
+                    # A matching last commit cannot settle a duplicate.
+                    if settled_copy and len(matches) > 1:
+                        raise self._drain_stop("outbox {} settled data has multiple commits, kept unsent".format(
+                            _shown_id(entry["id"])))
+                    if matches:
+                        committed = matches[-1]
+                    elif not settled_copy:
+                        # The log changed between reads. Retry an ordinary
+                        # input, but a missing settled input stops below.
                         continue
                 if committed is not None:
                     _check_committed_content(entry, committed)

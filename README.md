@@ -607,9 +607,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   run's reply, the adapter stops for a person before replaying that input.
   Before replay, it checks the pending ID and every input and outbox ID
   in `.run-ended` for lone surrogates that the engine would replace.
-  Whenever the drain chooses an outbox entry, it checks that entry's ID
-  and those settlement IDs, even with no input pending. Either check
-  stops the adapter if it finds a lone surrogate.
+  The adapter checks every queued batch member's ID before comparing
+  settlements or dropping a batch. The drain also checks the chosen
+  entry's ID and the settlement IDs, even with no input pending.
+  A lone surrogate stops the adapter for a person.
   See [the adapter manual](docs/manual/ibkr-adapter.md), “The margin ratio”.
 - **A fresh warm-up stops at a settled market-data input missing from
   this run's log.** When the drain selects a stream entry under a settled
@@ -620,15 +621,17 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   a different instrument list or a warm-up start that changes the
   adjustment base stops the adapter. So does an encoder change that
   alters payload bytes and their hash, even for equal decoded data.
-  For this run's stream, the adapter strikes an unchanged repeat off
-  unsent only after verifying its committed content and the record hash
-  chain in this run's log. A broken chain, missing ID or different content
-  stops the adapter with the entry queued. Before dropping an earlier
-  run's batch, the adapter checks every copy named in `.run-ended`.
-  If the batch contains a settled stream input, the latest delivery
-  record must also confirm the run and the drop. A failed check keeps
-  the whole batch queued for a person to investigate under
+  For this run's stream, the adapter verifies the log's record hash
+  chain and requires exactly one committed input under that ID with
+  matching content. Even two identical commits stop the adapter with
+  the entry queued. Before dropping an earlier run's batch, it checks
+  every copy named in `.run-ended`. If an earlier batch or one with
+  mixed run tags holds a settled stream input, the adapter stops with
+  the outbox and delivery record unchanged.
+  The developer clears these stops under
   [market-data recovery](docs/manual/market-data.md#what-happens-to-the-file).
+  The owner chose delivery of the current copy to a fresh run on
+  2027-01-02. Until that is built, a missing commit still stops the warm-up.
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any
   decision fails this check, the relay refuses the whole reply and keeps
