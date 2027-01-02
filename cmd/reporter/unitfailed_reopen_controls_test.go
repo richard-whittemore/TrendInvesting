@@ -26,8 +26,8 @@ func (b *asideBench) githubRequest(req *http.Request) bool {
 // is reminded of the reopened episode in the firing in which GitHub works
 // again. When that firing also owes ntfy and Pushover their hourly reminder,
 // both phones are reminded before any request for the alert reaches GitHub,
-// the issue is not paged afresh on the phones, and the phones take exactly
-// what they take in the same firing with GitHub still set aside
+// the issue is not paged afresh on the phones, and the phones take the same
+// reminder and page counts as in the same firing with GitHub still set aside
 // (docs/manual/alerts-and-dashboard.md, "Alerts as GitHub Issues": every
 // reminder of a failed unit goes to the phone channels before any goes to
 // GitHub; ADR 0019, "Alerting").
