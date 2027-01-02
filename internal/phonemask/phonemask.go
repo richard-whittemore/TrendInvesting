@@ -366,7 +366,7 @@ const spanFiller byte = 0
 //
 // trusted, when not empty, is the alert's own failed-unit key
 // (unitFailedKey): the invocation ID ending each whole-word occurrence of it
-// skips the case-insensitive pass (foldedPhoneAccounts).
+// (trustedInvocations) skips the case-insensitive pass (foldedPhoneAccounts).
 func accountSpans(text string, accounts []string, trusted string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
@@ -528,15 +528,18 @@ func foldedPhoneAccounts(upper string, exempt map[int]int, record func(int, int)
 // (unitFailedKey). systemd draws that ID at random, so its folded reading
 // often holds an account shape though it is no account data
 // (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-// The key's "/" ends the word before the ID; an occurrence run into a
-// following letter or digit is a longer word and is not exempt.
+// The key's "/" ends the word before the ID. An occurrence run into a
+// following letter or digit, or into a preceding letter, digit or backslash
+// (so even the end of an escape such as \n), is a longer word and is not
+// exempt (fail closed).
 func trustedInvocations(text, key string) map[int]int {
 	if key == "" || len(key) > len(text) {
 		return nil
 	}
 	exempt := map[int]int{}
-	matchAccountLiteral(text, key, func(_, end int) {
-		if end == len(text) || !isWordByte(text[end]) {
+	matchAccountLiteral(text, key, func(start, end int) {
+		before := start == 0 || !isWordByte(text[start-1]) && text[start-1] != '\\'
+		if before && (end == len(text) || !isWordByte(text[end])) {
 			exempt[end-32] = end
 		}
 	})

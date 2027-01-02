@@ -1935,7 +1935,10 @@ the reporter watches ("A failed unit" in [the server chapter](server.md#a-failed
 systemd makes that ID up at random for each run, so it holds no account data,
 but most of them contain a run such as `f717308` that reads like an account
 and would hide the whole key. The exemption applies only to a failed-unit
-alert's own key, and only where that key is written whole. The unit name is
+alert's own key, and only where that key is written whole: a letter or
+digit just before or after it, or a backslash just before it (so even an
+escape such as `\n` written into the text), makes a longer word that gets
+the normal check. The unit name is
 still checked, and so is the ID against the accounts the reporter knows and
 against upper-case shapes. An ID of any other length or case, a key-shaped
 text in any other alert or another run's key quoted in a journal line gets

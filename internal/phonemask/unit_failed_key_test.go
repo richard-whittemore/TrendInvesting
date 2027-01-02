@@ -73,8 +73,8 @@ func TestUnitFailedKeyNearMissesStayMasked(t *testing.T) {
 			if got.Key != report.Redacted {
 				t.Errorf("the key %q went as %q, want %q", tc.text, got.Key, report.Redacted)
 			}
-			if got.Body == "Alert: "+tc.text || !strings.Contains(got.Body, report.Redacted) {
-				t.Errorf("the body %q went as %q, want it masked", "Alert: "+tc.text, got.Body)
+			if want := "Alert: " + report.Redacted; got.Body != want {
+				t.Errorf("the body %q went as %q, want %q", "Alert: "+tc.text, got.Body, want)
 			}
 		})
 	}
@@ -100,10 +100,11 @@ func TestUnitFailedKeyAnyInvocationStaysReadable(t *testing.T) {
 
 // TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey: only a failed unit's alert
 // keeps its own key's invocation ID readable, and only where that exact key
-// is written as a whole word. A key-shaped string anywhere else, such as a
-// delivery ID or another run's key quoted in a journal line, gets the normal
-// check (fail closed, docs/manual/alerts-and-dashboard.md, "Account numbers
-// on the phone").
+// is written as a whole word: a letter, digit or backslash on either side of
+// it, even the end of an escape such as \n, makes a longer word. A key-shaped
+// string anywhere else, such as a delivery ID or another run's key quoted in
+// a journal line, gets the normal check (fail closed,
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey(t *testing.T) {
 	const other = "unit-failed:ti-data.service/0123456789abcdef0123456df1234567"
 	own := report.UnitFailedAlert("host", "ti-data.service", invocationWithShapes, "stopped", unitFailedAt)
@@ -113,17 +114,26 @@ func TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey(t *testing.T) {
 		keepKey  bool
 		readable string
 		hidden   []string
+		body     string
 	}{
-		{"another kind quoting a key shape", report.Alert{Kind: "incomplete-read", Key: "incomplete-read:boost:delivery", Title: "read " + other, Body: "delivery " + other}, true, "", []string{"df1234567"}},
-		{"another kind with a key-shaped key", report.Alert{Kind: "incomplete-read", Key: other, Body: "Alert: " + other}, false, "", []string{"df1234567"}},
-		{"another run's key in the reason", withBody(own, "journal: "+other+"\nAlert: "+own.Key), true, own.Key, []string{"df1234567"}},
-		{"a hex word after the key", withBody(own, "Alert: "+own.Key+" run 0000000000000000000000f1234567ab"), true, own.Key, []string{"f1234567"}},
-		{"the key run into a word", withBody(own, "Alert: "+own.Key+"du1234567"), true, "", []string{"du1234567", invocationWithShapes}},
+		{"another kind quoting a key shape", report.Alert{Kind: "incomplete-read", Key: "incomplete-read:boost:delivery", Title: "read " + other, Body: "delivery " + other}, true, "", []string{"df1234567"}, ""},
+		{"another kind with a key-shaped key", report.Alert{Kind: "incomplete-read", Key: other, Body: "Alert: " + other}, false, "", []string{"df1234567"}, "Alert: " + report.Redacted},
+		{"another run's key in the reason", withBody(own, "journal: "+other+"\nAlert: "+own.Key), true, own.Key, []string{"df1234567"}, ""},
+		{"a hex word after the key", withBody(own, "Alert: "+own.Key+" run 0000000000000000000000f1234567ab"), true, own.Key, []string{"f1234567"}, ""},
+		{"the key run into a word", withBody(own, "Alert: "+own.Key+"du1234567"), true, "", []string{"du1234567", invocationWithShapes}, ""},
+		{"a letter before the key", withBody(own, "Alert: x"+own.Key), true, "", []string{invocationWithShapes}, ""},
+		{"a digit before the key", withBody(own, "Alert: 7"+own.Key), true, "", []string{invocationWithShapes}, ""},
+		{"an escape before the key", withBody(own, `Alert: \n`+own.Key), true, "", []string{invocationWithShapes}, ""},
+		{"a backslash before the key", withBody(own, `Alert: \`+own.Key), true, "", []string{invocationWithShapes}, ""},
+		{"the key whole beside a prefixed one", withBody(own, "Alert: "+own.Key+" x"+own.Key), true, "Alert: " + own.Key + " ", []string{" x" + own.Key}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Redact(tc.alert)
-			if tc.keepKey != (got.Key == tc.alert.Key) {
-				t.Errorf("the key %q went as %q", tc.alert.Key, got.Key)
+			if want := map[bool]string{true: tc.alert.Key, false: report.Redacted}[tc.keepKey]; got.Key != want {
+				t.Errorf("the key %q went as %q, want %q", tc.alert.Key, got.Key, want)
+			}
+			if tc.body != "" && got.Body != tc.body {
+				t.Errorf("the body %q went as %q, want %q", tc.alert.Body, got.Body, tc.body)
 			}
 			text := got.Title + "\n" + got.Body
 			if tc.readable != "" && !strings.Contains(text, tc.readable) {
