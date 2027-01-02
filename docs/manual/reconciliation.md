@@ -693,8 +693,13 @@ dividends were set aside for longer than the statement's window.
 
 **A dividend row with no symbol** is refused: a dividend always names its
 stock, so its missing symbol means the saved query does not export the
-**Symbol** field. The dividends are set aside (status `set-aside`, the unit
-fails). No dividend is written and coverage is held back. After you add
+**Symbol** field. A new one is refused whatever its amount, zero included,
+and whatever its day: the symbol is checked before the reader skips a row of
+amount 0 or one dated before the approval day (built 2027-01-01; an earlier
+dividend is still never written). The dividends are set aside (status
+`set-aside`, the unit fails), and a withholding with no symbol beside it is
+not listed under `unattributed`. No dividend is written and coverage is held
+back. After you add
 the field, the statement must still reach the uncovered day (see
 "Coverage after a refusal").
 
@@ -844,11 +849,23 @@ set aside; for a deposit or withdrawal, no transfer of that reading is
 written, and the costs are still read. For a dividend, the mark is reserved
 only when it falls entirely inside the transaction ID. For example,
 `restated:7` is a valid dividend transaction ID, and the first correction of
-`T:restated` has the record ID `ibkr-flex:T:restated:restated:1`. The engine
-still refuses the whole costs ledger for a cost with either transaction ID,
-apart from the first record of `T:restated`, as earlier builds did, and for
-any record of a cost with an empty transaction ID, which earlier builds
-refused too.
+`T:restated` has the record ID `ibkr-flex:T:restated:restated:1`.
+
+For a cost the rule is wider (built 2027-01-01). The engine splits a cost's
+record ID at the mark, so it refuses some records of a cost whose transaction
+ID merely contains `restated`: the first record of `restated:7`, and the first
+correction of `restated` or `T:restated`. The reader therefore refuses any new
+cost it would write (one dated from the approval day on), or correction of a
+recorded one, whose transaction ID contains `restated` anywhere (`unrestated`
+too), whatever its amount and before writing it. A new cost dated before the
+approval day is never written, so it is not refused: the unit's log lists it
+as dated before the approval day, as it does any such cost. The costs alone are set aside, with coverage held back (see "Coverage
+after a refusal"); transfers and dividends are still read. This prevents new
+lines only: a costs line already written is read as before, so an unchanged
+recorded cost with such an ID sets nothing aside. For a line an earlier build
+already wrote that the engine cannot read, and for any record of a cost with
+an empty transaction ID, the engine still refuses the whole costs ledger, as
+it did before.
 
 The Flex reader, adapter, engine, reporter and dashboard all refuse a cash
 ledger line whose transaction ID contains the mark. Its record could share
@@ -922,13 +939,42 @@ including transfers. Amounts use ASCII decimal digits with an optional
 sign, decimal point and exponent. Spaces and underscores are refused,
 even in a zero that would reverse a recorded cost.
 
+**What a whole-statement refusal can leave unread.** A refusal of the whole
+statement writes no transfer and leaves the cash coverage as it was. The
+costs and dividends hold their own coverage back, so a later statement that
+starts too late is a costs (or dividends) gap and fails the unit, but the
+cash ledger has nothing to hold: a later statement that no longer reaches
+the refused window can read the cash without it. So a late deposit or
+withdrawal dated in that window, or a change IBKR made there to a transfer
+already recorded, can go unread while the costs gap fails the unit
+meanwhile. Two checks back this up, and neither proves every transaction
+was read. The engine compares the account's **total** cash on an account
+whose snapshot states cash (the IRAs; the joint account only once snapshot
+version 4 is switched on, "The joint account's cash"): an unexplained
+difference goes pending and then Degraded, or Degraded at once on a day
+the reader has already read after a good reading. And the adapter's own cash-drift check,
+which runs whatever the snapshot version, keeps a reading from standing for
+the close when its cash since the previous close differs by more than 1% of
+net liquidation ("A deposit or withdrawal you make"). Both compare
+totals: a transfer with a moved date, or two differences that offset, can
+hide one. On the joint account today the
+backstop is your own check of IBKR's statement. **After any whole-statement
+refusal**, check IBKR's activity statement for deposits, withdrawals and
+changed transfers in the refused window, and tell the developer.
+
 **Coverage after a refusal (built 2027-01-01).** A late posting or
 correction may fall on a day already covered. A refusal that discards a
 batch holds back the affected ledger's coverage. This includes a coverage
 gap and a refusal of a pending posting for a transaction ID containing
-`:restated:` or a missing required symbol. Each affected ledger moves
+`:restated:` (for a cost, `restated` anywhere) or a missing required
+symbol. A new cost whose transaction ID contains `restated`, and a new
+dividend with no symbol, are checked before the reader skips a row of
+amount 0, and the dividend also before it skips a row dated before the
+approval day, so either is refused and held whatever its amount. Each
+affected ledger moves
 `covered_to` back, if necessary, to the day before its earliest discarded
-posting by New York date. That includes valid new or changed rows lost
+posting by New York date, even a new dividend dated before the approval
+day (so the next statement must reach back to that day). That includes valid new or changed rows lost
 from the same reading. The last accepted amount of a refused correction
 keeps counting.
 
@@ -939,7 +985,7 @@ and coverage can advance. No command clears a refused row.
 
 If the posting day is unknown, has no preceding date the reader can store
 or the earlier coverage cannot be saved, the reader refuses the reading
-and removes the stale coverage file. With no coverage file, the next
+and removes the stale coverage file. Once the file is removed, the next
 reading must reach the day you approved the first run. A saved bound can
 require an earlier start if IBKR moved a recorded posting to a date before
 approval. After removal, a statement starting on the approval day can pass
@@ -1785,7 +1831,7 @@ of its own, leave the file as it is and tell the developer.
 | `ti-flex@<instance>` failed; its status file says **the coverage file ... is not as this reader writes it** | Refused: the days the last reading covered are not known, so no day can be checked | Leave the file as it is, never edit it by hand, and tell the developer (the note above this table; do not restore the server for it) |
 | A ledger record has a `note` that a later (or earlier) transfer in the same interval was written first; the status file's `out_of_order` is above 0 | Information only: the transfer reached IBKR's report a day late. It is written, with the right figure; the record written before it keeps an `equity_before` that leaves this transfer out, and is not rewritten | Nothing; keep it in mind when reading that record's `equity_before` |
 | The reader's log says "transfer N is dated by day alone on the first run's approval day" | Information only: the approval came before that day's close, so it is written as after the approval (above, "The first book"); counted in `date_only_on_approval_day` | Check the transfer was made after you read the book in IBKR; if it was before, tell the developer |
-| `ti-flex@<instance>` failed; the cash status file says `"state": "read"` but the costs status file (`costs.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **cost N is stated as … which is not a cost this reader can write**, **the costs status cannot be written** (in the unit's log), **the costs ledger ... line N is not a cost as this reader writes it** (or is not UTF-8 text, or does not end with a whole line), or the first costs reading **starts after the first run's approval day** | The costs alone are set aside: the deposits and withdrawals are still written and the cash status is "read". The cash check after the close still runs when a cost is refused. A new cost is missing from the check. For a refused correction, the last accepted amount keeps counting until a valid correction is recorded. A **damaged costs ledger** (a line not as written, not UTF-8 text, or no whole last line) fails that check until it is put back: the reading is stamped at the time it was read, not the close, and the reason it gives is "the Flex ledger cannot be read, so the cash since the previous close cannot be checked: the costs ledger ...". No new cost is written; the daily summary's costs line says "costs incomplete" | For a refused amount, check the cost in IBKR's activity statement and tell the developer (see "Amounts are kept exact"). A cost whose transaction ID holds `:restated:`: tell the developer. (A restatement the reader can write exactly, including one to zero, sets nothing aside; it is recorded, said in the unit's log and counted in the daily costs text.) A costs status that cannot be written: check the folder `/var/lib/trend-investing/flex/<instance>/` is writable by the unit and that `costs.jsonl.status.json` is a file, then `sudo systemctl start ti-flex@<instance>`. A damaged ledger: leave it as it is, never edit it by hand, and tell the developer (the note above this table; do not restore the server for it). A first reading that does not reach back: set the Flex query's period to a custom range from the approval day, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
+| `ti-flex@<instance>` failed; the cash status file says `"state": "read"` but the costs status file (`costs.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **cost N is stated as … which is not a cost this reader can write**, **the costs status cannot be written** (in the unit's log), **the costs ledger ... line N is not a cost as this reader writes it** (or is not UTF-8 text, or does not end with a whole line), or the first costs reading **starts after the first run's approval day** | The costs alone are set aside: the deposits and withdrawals are still written and the cash status is "read". The cash check after the close still runs when a cost is refused. A new cost is missing from the check. For a refused correction, the last accepted amount keeps counting until a valid correction is recorded. A **damaged costs ledger** (a line not as written, not UTF-8 text, or no whole last line) fails that check until it is put back: the reading is stamped at the time it was read, not the close, and the reason it gives is "the Flex ledger cannot be read, so the cash since the previous close cannot be checked: the costs ledger ...". No new cost is written; the daily summary's costs line says "costs incomplete" | For a refused amount, check the cost in IBKR's activity statement and tell the developer (see "Amounts are kept exact"). A cost whose transaction ID contains `restated` (the reason says so): tell the developer; the reader refuses it before writing, on every reading while it is in the statement (a new cost dated before the approval day is never written, so it is listed in the log as before the approval day instead; a correction of a recorded cost is refused whatever its day). If the engine refuses the whole costs ledger for a line an earlier build wrote with such an ID: leave the file as it is and tell the developer. (A restatement the reader can write exactly, including one to zero, sets nothing aside; it is recorded, said in the unit's log and counted in the daily costs text.) A costs status that cannot be written: check the folder `/var/lib/trend-investing/flex/<instance>/` is writable by the unit and that `costs.jsonl.status.json` is a file, then `sudo systemctl start ti-flex@<instance>`. A damaged ledger: leave it as it is, never edit it by hand, and tell the developer (the note above this table; do not restore the server for it). A first reading that does not reach back: set the Flex query's period to a custom range from the approval day, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
 | `ti-flex@<instance>` failed, run with `--dividends` (off on the server today); the dividends status file (`dividends.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **dividend or withholding-tax N is stated as … which is not a dividend this reader can write**, **dividend N names no symbol**, **the dividends file ... line N is not a dividend as this reader writes it**, **no statement was read for the dividends**, or the first dividends reading **starts after the first run's approval day** | No dividend is written. A refusal confined to the dividends step still allows transfers and costs to be recorded. A whole-statement refusal stops all three steps | A row IBKR restates to one that cannot be written (no symbol, or an amount too large to record): if it is restated to no symbol, first check that the saved query still exports **Symbol** in its Cash Transactions fields ("What you set up once", step 1), the likeliest cause; if it did not, add it back and run `sudo systemctl start ti-flex@<instance>`. Otherwise check the transaction in IBKR's activity statement by its ID; tell the developer. Any refused row can lead to a coverage gap (see "Coverage after a refusal"). A transaction ID holding `:restated:`: tell the developer. A dividend with no symbol: add **Symbol** to the saved query's Cash Transactions fields ("What you set up once", step 1), then `sudo systemctl start ti-flex@<instance>`; the statement must reach back to the first uncovered day. If **Symbol** is already exported in the query and the dividend still names no symbol, tell the developer: the reading refuses it on every run. A damaged file: leave it as it is, never edit it by hand, and tell the developer (the note above this table; do not restore the server for it). No statement: fix the cash reading first (its own row above). A first reading that does not reach back (the switch turned on more than 29 days after the approval day, or the dividends set aside for longer than the statement's window): set the Flex query's period to a custom range from the day it names, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
 | `ti-flex@<instance>` failed, but the cash and costs status files both say `"read"` | The executions proof alone was set aside: the trades query was refused, or its statement is not one the reader can use (above, "Only a Trade Confirmation query can prove the evening"). Deposits, withdrawals and costs are recorded. The morning delivery waits for a later firing until 9:00, then withholds its session | `sudo cat /var/lib/trend-investing/flex/<instance>/executions.json` says why, if its `checked_at` is this reading's. If the file is missing or older, the proof could not be written: `journalctl -u ti-flex@<instance>` says `the executions proof cannot be written` and why. If the file says the query was rejected, check `TI_IBKR_FLEX_TRADES_QUERY_ID`. Then, before 9:00, `sudo systemctl start ti-flex@<instance>` |
 | The status file says `"state": "running"` with a `checked_at` more than 90 minutes old | The reading was stopped part way (above, "The status file"); the ledger is as it was | Read `journalctl -u ti-flex@<instance>`; the next firing reads again |

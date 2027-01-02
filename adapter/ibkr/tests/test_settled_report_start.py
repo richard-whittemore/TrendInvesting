@@ -549,8 +549,9 @@ class SettledReportStartTests(unittest.TestCase):
             f.write(relay.json.dumps(line, sort_keys=True).replace('"DEEP"', deep) + "\n")
 
     def test_a_line_nested_too_deeply_to_compare_refuses_by_number(self):
-        # Only a value that decodes but does not encode again reaches the
-        # re-encode refusal; the decoder's own refusal has the same words.
+        # A value that decodes but does not encode again is far past the
+        # fixed cap on a line's depth, so the cap refuses it by number before
+        # any re-encode (docs/manual/redelivery.md, "Who runs the commands").
         try:
             value = relay._strict_loads(self.DEEP)
         except RecursionError:
@@ -572,10 +573,10 @@ class SettledReportStartTests(unittest.TestCase):
                                     event_time=entry["event_time"], payload="DEEP")
                     self.append_deep_line(input=dict(self.cancel, id="other"), outbox=[dict(entry, envelope=envelope)])
                 err = self.assert_command_refused()
-                self.assertIn("line 2 is too deeply nested", err)
+                self.assertIn("line 2 nests values more than 66 levels deep", err)
                 self.assertIn("this command changed nothing", err)
                 stop = self.assert_refused(relay.HandoverRecordInvalid)
-                self.assertIn("line 2 is too deeply nested", str(stop))
+                self.assertIn("line 2 nests values more than 66 levels deep", str(stop))
 
     def test_the_cli_refuses_a_damaged_saved_id_before_comparing_it(self):
         damaged = "saved" + ACCOUNT + "x\n\ud800"

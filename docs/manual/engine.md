@@ -1137,6 +1137,9 @@ builder also stops in these cases.
 - The starting book's `currency` differs from `USD`, even in case.
 - Starting cash is [IBKR's unset marker of either sign or a nonzero
   subnormal amount](ibkr-adapter.md#the-book-basis).
+- The decoder would have to rewrite an instrument ID in the starting
+  book. The builder also refuses a literal replacement character
+  (`U+FFFD`) because it cannot tell whether the decoder put it there.
 - The handler already tracks a watched, undecided or rejected order.
   The opening state has no orders to support those references.
 - An incident is still in force. Even with a new book, the builder
@@ -1173,6 +1176,12 @@ with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
 Recorded bars and marks that Boost accepts must match the handler's
 values, including the mark's schema version.
+The writer works out each mark's outcome again from the mark itself and
+the last mark it has stated, using the same check Boost uses. If Boost
+accepts a mark that check refuses, refuses one it accepts, or refuses one
+with a different error or text, construction stops before commit. After
+every input the handler's mark and its schema version must equal the
+stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. A quiet close must have no other decisions.
@@ -1193,6 +1202,12 @@ close. The writer checks holdings and net liquidation against the handler.
 At release and on later inputs it checks the snapshot ID, cutoff, currency,
 positions, quantity scale and cash against the gate's book. Missing or
 conflicting evidence or an extra decision stops construction.
+On every input, after the book checks, the gate's account observation
+(the snapshot its sell reservations count against) must match the stated
+snapshot's cutoff and holdings, and there must be none before a snapshot is
+stated. A snapshot Boost refuses before the gate sees it commits as usual.
+If a refused snapshot still moved the observation, construction stops
+before commit.
 
 The new `orders` entry names the close and release. It starts open,
 unfilled, watched and awaiting a verdict. An exit sell also replaces
@@ -1260,6 +1275,14 @@ at 3 returns the same reply. The next fresh request starts at 6. Replay
 rebuilds the state links and standing from the flushed log. Redelivery
 applies none of the three inputs again. Interleaved Boost accounts and a
 synthetic Momentum control each produce the same log as when run alone.
+A dry Momentum run with the same two records queued on disk behaves the
+same way: its mark sent at 5 gets a reply at 7, and the switch replaces
+`standing` with its input ID. A second switch set to off, queued after
+the mark, replaces it again. After a crash, the delivery marker keeps the
+switch from being delivered again, and each fresh or resumed run applies
+and states each input once.
+An engaging switch queued the same way stops the recorder before commit,
+and the record stays in the inbox.
 
 **Paper order reports.** The first status the handler applies to a buy
 sets the venue ID and the acknowledgement's input ID and time. A
@@ -1517,7 +1540,9 @@ configuration hash, strategy version and the target-weight source, the ID
 event and recording times. The approval itself must name this account,
 state Momentum's facts and carry the same rebalance as its acceptance. Its
 book must be in `USD`, and its cash cannot be IBKR's unset marker of
-either sign or a nonzero subnormal.
+either sign or a nonzero subnormal. Like Boost, Momentum stops before
+commit if the decoder would have to rewrite a starting instrument ID
+or the ID already contains the replacement character (`U+FFFD`).
 Any opening input, accepted or refused, stops before commit if it repeats a
 key or uses a non-ASCII key at any depth, because recovery would refuse that
 log. So does any opening whose risk gate already holds a kill-switch
@@ -1579,9 +1604,32 @@ lists are empty and Momentum has no rebalance, outcome or buy budget.
 The builder checks the run identity and payload keys again. It requires
 an empty order history, including ended orders, and no rebalance,
 snapshot, universe, close history, retraction, unavailable mark or sell
-fill. The gate must still match a fresh Normal gate. Even a switch set
-to off, a book or a pending sell on another instrument stops the build.
-Any other input reaching the builder stops before commit. For example,
+fill. The builder keeps, in order, each kill switch and Flex cash
+movement it has stated. On every later input it builds a fresh Normal
+gate, replays those inputs through the same gate calls the handler
+makes, and requires the handler's whole gate to match it exactly. So a
+book, a pending sell on another instrument, or any gate change the
+builder did not state stops the build. A switch set to off is stated:
+its state's standing replacement is the fresh gate's standing naming the
+switch's input ID, and later states replace the standing again only when
+that ID changes. A stale switch (one stating an earlier time than the
+last applied) or a switch for another account keeps the handler's
+unmarked error. The builder requires that error to be the one the
+replayed gate gives for the same input, and the state has no standing
+replacement. A switch that engages needs sale evidence, so it stops the
+build, even when the handler refused it as stale or foreign. A Flex
+cash movement must apply without error; its state has empty
+replacements, and the transfer remains evidence for reconciliation
+(ADR 0019). The build also stops when the movement's amount or equity
+before is not written as the exact decimal the engine reads, or when it
+names a Flex transaction an earlier movement under another ID already
+stated: the gate knows a transfer by its ID alone, so that deposit
+would be counted twice. A test reconciles the handler's gate
+afterwards, with the book and the broker reading both at Momentum's own
+quantity scale, and the transfer explains the cash change, fresh or
+resumed. Switches and transfers, like market data, leave the handler's
+decisions, refusals and state as they are without the writer. A resumed
+run rebuilds the builder's list from the log. Any other input reaching the builder stops before commit. For example,
 a second calendar at input 3 leaves the log at `account-state:2`.
 
 The startup tests below use a synthetic writer for inherited sales,

@@ -333,6 +333,14 @@
       "occurrence": 8,
       "category": "unreachable-by-invariant",
       "reason": "A pending result's group is its own reconciliation input, which inGroup has already read at its recorded version and decoded before inputAsOf reads its time, so inputAsOf cannot fail here (TestACashReadingAtAnUnknownVersionRefusesTheReading). It stays so that inGroup ever reading less fails closed (ADR 0015) rather than reading a time of zero."
+    },
+    {
+      "file": "internal/targetweight/momentum_state_later.go",
+      "function": "(*Handler).momentumGateCandidate",
+      "statement": "return nil, err",
+      "occurrence": 3,
+      "category": "unreachable-by-invariant",
+      "reason": "Unmarshals into map[string]json.RawMessage the same payload decodeInput has just decoded into a struct without error, so it is a well-formed JSON object or null, both of which decode into the map. Reachable only if decodeInput stops decoding the payload as JSON."
     }
   ]
 }

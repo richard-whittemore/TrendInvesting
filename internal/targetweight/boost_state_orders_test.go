@@ -15,6 +15,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
 type orderFixture struct {
@@ -979,7 +980,7 @@ func testOrderDisagreement(t *testing.T) {
 		r.release(second)
 		r.watch = &watched{order: second}
 		r.verdicts.Release(second.ClientOrderID)
-		l := boostOrders{h: r.Handler, entries: []boostOrder{{release: first}, {release: second}}}
+		l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, entries: []boostOrder{{release: first}, {release: second}}}
 		if err := l.check(); err != nil {
 			t.Fatal(err)
 		}
@@ -1169,6 +1170,126 @@ func TestBoostOrderMarkRefusal(t *testing.T) {
 				r = paperBuy.resume(t, r.log.Bytes())
 			}
 			failForeignMarketInput(t, r, in, "does not follow the last", "the Boost mark source must be the configured adapter")
+		})
+	}
+	testBoostOrderMarkOutcome(t)
+}
+
+// markIn is a second mark, mark:2 at sequence 6, after paperBuy's mark at
+// sequence 5 (ADR 0030 §1).
+func markIn(t *testing.T, r *laterRun, p event.MarkRecordedPayload) event.Envelope {
+	t.Helper()
+	in := reportOf(t, r.Handler, "mark:2", event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, p)
+	in.Sequence, in.Source = 6, r.cfg.Adapter
+	return in
+}
+
+// sameTextError has the text of a genuine mark refusal but not its type.
+type sameTextError struct{ text string }
+
+func (e sameTextError) Error() string { return e.text }
+
+// A mark's outcome is the one its input earns against the stated mark: the
+// writer re-derives it with the handler's own validator and refuses any
+// other outcome, error type or text, or a retained mark the stated history
+// does not explain, as a build error (ADR 0030 §§1–2 and §6 invariant 4).
+func testBoostOrderMarkOutcome(t *testing.T) {
+	stale := event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: refusalAt, Source: event.AdapterIBKR}
+	later := stale
+	later.AsOf, later.Price = refusalAt.Add(time.Minute), 101
+	staleText := fmt.Sprintf("targetweight: mark as of %s does not follow the last, %s", refusalAt, refusalAt)
+	for _, tc := range []struct {
+		name  string
+		mark  event.MarkRecordedPayload
+		apply func(h *Handler, in event.Envelope) error
+		want  string
+	}{
+		{"accepted_stale", stale, func(*Handler, event.Envelope) error { return nil },
+			"handler accepted a Boost mark that its input and the stated mark refuse: " + staleText},
+		{"refused_valid", later, func(*Handler, event.Envelope) error { return errors.New("targetweight: refused") },
+			"handler refused a Boost mark that its input and the stated mark accept"},
+		{"refused_other_text", stale, func(*Handler, event.Envelope) error { return errors.New("targetweight: refused") },
+			"handler's Boost mark refusal disagrees with the stated mark"},
+		{"refused_other_type", stale, func(*Handler, event.Envelope) error { return sameTextError{staleText} },
+			"handler's Boost mark refusal disagrees with the stated mark"},
+		{"moved", stale, func(h *Handler, in event.Envelope) error {
+			err := h.applyMark(in)
+			h.mark = &later
+			return err
+		}, "handler's Boost mark disagrees with the stated mark"},
+		{"explained_but_moved", stale, func(h *Handler, in event.Envelope) error {
+			err := h.applyMark(in)
+			h.mark = nil
+			return err
+		}, "handler's Boost mark disagrees with the stated mark"},
+		{"markat_only", stale, func(h *Handler, in event.Envelope) error {
+			err := h.applyMark(in)
+			h.markAt = event.MarkRecordedEvidenceVersion
+			return err
+		}, "handler's Boost mark disagrees with the stated mark"},
+	} {
+		for _, resume := range []bool{false, true} {
+			name := tc.name + "/fresh"
+			if resume {
+				name = tc.name + "/resumed"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := paperBuy.start(t)
+				if resume {
+					r = paperBuy.resume(t, r.log.Bytes())
+				}
+				h := r.Handler
+				r.writer.inner = &forgingHandler{Handler: h, apply: func(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+					return nil, tc.apply(h, in)
+				}}
+				r.failBook(t, markIn(t, r, tc.mark), tc.want)
+			})
+		}
+	}
+	// Genuine refusals commit with the handler's own text (ADR 0015,
+	// ADR 0030 §1); each error's dynamic type is pinned.
+	for _, tc := range []struct {
+		name, want, typ string
+		edit            func(*event.Envelope)
+	}{
+		{"stale", staleText, "*errors.errorString", nil},
+		{"instrument", "targetweight: mark for QQQ; this account trades SPY only", "*errors.errorString", func(in *event.Envelope) {
+			p := stale
+			p.InstrumentID, p.AsOf = "QQQ", later.AsOf
+			replaceOrderPayload(t, in, p)
+		}},
+		{"schema", "schema version 99", "*errors.errorString", func(in *event.Envelope) { in.SchemaVersion = 99 }},
+		{"wrong_field_type", "targetweight:", "", func(in *event.Envelope) {
+			in.Payload = []byte(`{"instrument_id":5}`)
+			in.PayloadHash = event.HashPayload(in.Payload)
+		}},
+		{"invalid_value", "price must be finite and positive", "", func(in *event.Envelope) {
+			p := later
+			p.Price = -1
+			replaceOrderPayload(t, in, p)
+		}},
+	} {
+		t.Run("genuine/"+tc.name, func(t *testing.T) {
+			r := paperBuy.start(t)
+			in := markIn(t, r, stale)
+			if tc.edit != nil {
+				tc.edit(&in)
+			}
+			_, err := markRefusal(in, "SPY", r.mark)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || tc.typ != "" && reflect.TypeOf(err).String() != tc.typ {
+				t.Fatalf("validator: %T %v", err, err)
+			}
+			mark, at := r.mark, r.markAt
+			if _, refusal := r.commitBook(t, in); !strings.Contains(refusal, tc.want) {
+				t.Fatalf("refusal %q, want %q", refusal, tc.want)
+			}
+			if r.mark != mark || r.markAt != at {
+				t.Fatal("a refused mark moved the handler's mark")
+			}
+			again := paperBuy.resume(t, r.log.Bytes())
+			if !reflect.DeepEqual(again.mark, r.mark) || again.markAt != r.markAt {
+				t.Fatal("replay disagrees with the live mark")
+			}
 		})
 	}
 }
@@ -1367,6 +1488,101 @@ func TestBoostOrderSnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			failOrder(t, r, in, "gate book disagrees", nil)
+		})
+	} // The gate's account observation, the snapshot PendingSells nets for,
+	// is the stated snapshot's cutoff and holdings; only the observation is
+	// substituted here, so the gate book agrees (ADR 0030 §2, ADR 0026 D7-F).
+	for _, kind := range []string{"spy_121", "spy_plus_abc"} {
+		for _, resume := range []bool{false, true} {
+			name := "observation/holdings/" + kind + "/fresh"
+			if resume {
+				name = "observation/holdings/" + kind + "/resumed"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := paperSell.start(t)
+				if resume {
+					r = paperSell.resume(t, r.log.Bytes())
+				}
+				p := *r.snapshot
+				p.Positions = slices.Clone(p.Positions)
+				if kind == "spy_121" {
+					p.Positions[0].Quantity = 121
+				} else {
+					p.Positions = append(p.Positions, event.AccountPosition{InstrumentID: "ABC", Quantity: 5})
+				}
+				if err := r.gate.ObserveAccount(p); err != nil {
+					t.Fatal(err)
+				}
+				failOrder(t, r, orderClose(t, r), "gate account observation disagrees with the accepted snapshot", nil)
+			})
+		}
+	}
+	// With no stated snapshot the gate holds no observation, and the gate
+	// book's own diagnostic comes before the observation's (ADR 0030 §2).
+	t.Run("observation/before_snapshot", func(t *testing.T) {
+		r := paperBuy.approved(t, "first_holdings")
+		in := boostOpeningBar(t, r.Handler, "SPY")
+		in.Sequence = 3
+		p := event.AccountPositionsSnapshotPayload{AccountID: r.cfg.AccountID, AsOf: refusalAt, Currency: "USD", NetLiquidation: 10000}
+		if err := r.gate.ObserveAccount(p); err != nil {
+			t.Fatal(err)
+		}
+		failOrder(t, r, in, "gate account observation has no accepted Boost snapshot", nil)
+	})
+	// A book the gate took with no accepted snapshot is not the stated
+	// gate book, null before the first snapshot (ADR 0030 §2).
+	t.Run("observation/book_before_snapshot", func(t *testing.T) {
+		r := paperBuy.approved(t, "first_holdings")
+		in := boostOpeningBar(t, r.Handler, "SPY")
+		in.Sequence = 3
+		if _, held := r.gate.BookSnapshot(); held {
+			t.Fatal("the gate holds a book before the first snapshot")
+		}
+		b := reconcile.Book{AnchorID: "forged", AsOf: refusalAt, Positions: map[string]int64{"SPY": 1}, Currency: "USD"}
+		if err := r.gate.SetBook(b); err != nil {
+			t.Fatal(err)
+		}
+		failOrder(t, r, in, "gate book has no accepted Boost snapshot", nil)
+	})
+	t.Run("observation/book_first", func(t *testing.T) {
+		r := paperBuy.start(t)
+		g, _ := r.gate.BookSnapshot()
+		g.Positions["SPY"]++
+		if err := r.gate.SetBook(g); err != nil {
+			t.Fatal(err)
+		}
+		later := event.MarkRecordedPayload{InstrumentID: "SPY", Price: 101, AsOf: refusalAt.Add(time.Minute), Source: event.AdapterIBKR}
+		failOrder(t, r, markIn(t, r, later), "gate book disagrees with the accepted snapshot", nil)
+	})
+	// A snapshot refused before the gate observes it leaves the observation
+	// alone and commits; an observation a refused snapshot moved is not
+	// stated evidence and stops for a person (ADR 0030 §2).
+	for _, kind := range []string{"genuine_pre_observe", "observation_only"} {
+		t.Run("observation/refused_snapshot/"+kind, func(t *testing.T) {
+			r := paperSell.start(t)
+			in := editSnapshot(t, bookSnapshot(t, r.Handler, "s2:account.snapshot", 6, refusalAt.Add(-time.Hour), 7600), func(p *event.AccountCashSnapshotPayload) {
+				p.Positions = []event.AccountPosition{{InstrumentID: "SPY", Quantity: 120}}
+			})
+			if kind == "genuine_pre_observe" {
+				before, _, _ := r.gate.AccountObservation()
+				if _, refusal := r.commitBook(t, in); !strings.Contains(refusal, "does not follow the last") {
+					t.Fatalf("refusal %q", refusal)
+				}
+				if after, _, _ := r.gate.AccountObservation(); !after.Equal(before) {
+					t.Fatal("a snapshot refused before observation moved the observation")
+				}
+				return
+			}
+			h := r.Handler
+			r.writer.inner = &forgingHandler{Handler: h, apply: func(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+				out, err := h.Apply(ctx, in)
+				p, _ := readBoostBasis(in)
+				if observeErr := h.gate.ObserveAccount(p.p.AccountPositionsSnapshotPayload); observeErr != nil {
+					t.Fatal(observeErr)
+				}
+				return out, err
+			}}
+			r.failBook(t, in, "gate account observation disagrees with the accepted snapshot")
 		})
 	}
 }

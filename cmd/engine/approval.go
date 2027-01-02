@@ -528,7 +528,14 @@ func stateBefore(opts options, named string, latest journal.Recovery) (journal.R
 }
 
 // checkResumesLatest refuses a -resume that names a log other than the
-// latest in the directory of -log.
+// latest in the directory of -log. The abandoned-start and abandoned-attempt
+// refusals match -resume exactly (sameExactPath), as the latest-run check
+// does: on a file system that keeps case apart, an abandoned log whose name
+// differs from the crashed latest run's only in case never refuses the
+// exact latest, whose resume that refusal's own step advises. A spelling
+// that matches an abandoned log only with case folded falls through to the
+// latest-run check, which refuses every spelling but the exact latest (fail
+// closed, ADR 0027, the restart model).
 func checkResumesLatest(opts options) error {
 	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	latest, found, err := latestLog(opts)
@@ -537,7 +544,7 @@ func checkResumesLatest(opts options) error {
 	}
 	prefix, _ := filepath.Split(opts.logPath)
 	for _, start := range found.EmptyStarts {
-		if !samePath(opts.resumePath, prefix+start) {
+		if !sameExactPath(opts.resumePath, prefix+start) {
 			continue
 		}
 		step := fmt.Sprintf("start the fresh run again, with its -as-of and -approval naming the latest run, %q; only if %q itself crashed, resume that log instead", latest, latest)
@@ -545,19 +552,13 @@ func checkResumesLatest(opts options) error {
 			step = fmt.Sprintf("start the fresh run again, with its -as-of and -approval naming the latest run, %q, which was stopped cleanly and is not resumed", latest)
 		}
 		if latest == "" {
-			step = fmt.Sprintf("start the fresh run again as the account's first run; %s holds no earlier run. The engine starts a first dry run without -approval, but a dry run the IBKR adapter feeds halts on its first reading without the starting book: pass -approval with the file `operator approve -first-run` writes (with -strategy momentum for an IRA) (docs/runbooks/first-dry-run-day.md, step 2, or for an IRA step I-2)", dir)
-			// A paper or live first run decides nothing until the owner's
-			// approval states its starting book (ADR 0019 and ADR 0027,
-			// amended 2026-10-18), as firstRunApproval enforces.
-			if reachesAccount(opts.mode) {
-				step = fmt.Sprintf("start the fresh run again as the account's first run; %s holds no earlier run, and a first -mode %s run decides nothing until the owner's approval states the starting book: pass -approval with the file `operator approve -first-run` writes (with -strategy momentum for an IRA) (docs/runbooks/first-paper-order.md)", dir, opts.mode)
-			}
+			step = firstRunStep(opts, dir)
 		}
 		return fmt.Errorf("engine: -resume names %s, which holds no committed record: a fresh run that crashed before its first record, or a resume that crashed before its first copy, leaves such a log, an abandoned start with nothing to resume (ADR 0027, the restart model); keep %s as evidence and %s",
 			opts.resumePath, start, step)
 	}
 	for attempt, source := range found.Abandoned {
-		if samePath(opts.resumePath, prefix+attempt) {
+		if sameExactPath(opts.resumePath, prefix+attempt) {
 			step := fmt.Sprintf("resume the latest run, %q,", latest)
 			if found.LatestStopped {
 				step = fmt.Sprintf("start a fresh run with -approval naming the latest run, %q, which was stopped cleanly and is not resumed,", latest)
@@ -566,7 +567,25 @@ func checkResumesLatest(opts options) error {
 				opts.resumePath, source, step, attempt)
 		}
 	}
-	if latest == "" || !sameExactPath(opts.resumePath, prefix+latest) {
+	if latest == "" {
+		// The directory of -log holds no run. A -resume in that directory,
+		// such as a spelling that matches an abandoned start only with case
+		// folded, gets the abandoned start's first-run step, never a latest
+		// run named "". A -resume in another directory, or one whose
+		// directory cannot be compared, names a log this check never read: it
+		// may be the account's crashed latest run, a stopped run or a log
+		// set aside, so it is refused with a stop for a person, never a
+		// retry or first-run step (fail closed, ADR 0027, the restart
+		// model).
+		resumeDir, _ := journal.SplitAsSpelled(opts.resumePath)
+		if !sameDirectory(resumeDir, dir) {
+			return fmt.Errorf("engine: -resume names %s, a log outside the directory of -log, and %s, the directory of -log, holds no run: this check cannot tell whether that log is the account's crashed latest run, a stopped run, or a log set aside in quarantine or an evidence folder, none of which a start in this directory may resume (ADR 0027, the restart model); stop for a person: find the account's state directory and its latest run before starting again (docs/manual/restart.md)",
+				opts.resumePath, dir)
+		}
+		return fmt.Errorf("engine: -resume names %s, but %s, the directory of -log, holds no run to resume: only a crash is resumed, and the crashed run is the latest one (ADR 0027, the restart model); %s",
+			opts.resumePath, dir, firstRunStep(opts, dir))
+	}
+	if !sameExactPath(opts.resumePath, prefix+latest) {
 		step := "resume that log, or start a fresh run with -approval"
 		if found.LatestStopped {
 			step = "that run was stopped cleanly and is not resumed, so start a fresh run with -approval naming it"
@@ -575,6 +594,28 @@ func checkResumesLatest(opts options) error {
 			opts.resumePath, dir, latest, step)
 	}
 	return nil
+}
+
+// firstRunStep is the step a -resume refusal gives when the directory of
+// -log, dir, holds no run: start the account's first run again, with the
+// approval its mode needs. A paper or live first run decides nothing until
+// the owner's approval states its starting book (ADR 0019 and ADR 0027,
+// amended 2026-10-18), as firstRunApproval enforces.
+func firstRunStep(opts options, dir string) string {
+	if reachesAccount(opts.mode) {
+		return fmt.Sprintf("start the fresh run again as the account's first run; %s holds no earlier run, and a first -mode %s run decides nothing until the owner's approval states the starting book: pass -approval with the file `operator approve -first-run` writes (with -strategy momentum for an IRA) (docs/runbooks/first-paper-order.md)", dir, opts.mode)
+	}
+	return fmt.Sprintf("start the fresh run again as the account's first run; %s holds no earlier run. The engine starts a first dry run without -approval, but a dry run the IBKR adapter feeds halts on its first reading without the starting book: pass -approval with the file `operator approve -first-run` writes (with -strategy momentum for an IRA) (docs/runbooks/first-dry-run-day.md, step 2, or for an IRA step I-2)", dir)
+}
+
+// sameDirectory reports whether directories a and b are one directory on
+// disk (os.SameFile), the comparison samePath makes. A directory that cannot be stat'd is
+// never the same, the cautious side (fail closed, ADR 0027, the restart
+// model).
+func sameDirectory(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 // latestLog returns the name of the latest run in the directory of -log, or
