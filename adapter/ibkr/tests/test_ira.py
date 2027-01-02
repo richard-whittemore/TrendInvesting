@@ -320,6 +320,12 @@ def _edit(n, **changes):
     return edit
 
 
+def _bar_instrument(envelopes, instrument):
+    """The first bar envelope renamed to instrument, its payload's hash made again."""
+    n = next(i for i, e in enumerate(envelopes) if isinstance(e["payload"], dict) and "instrument_id" in e["payload"])
+    return _edit(n, payload=dict(envelopes[n]["payload"], instrument_id=instrument))(envelopes)
+
+
 def _without(kind):
     return lambda envelopes: [dict(e, sequence=n) for n, e in enumerate(
         (e for e in envelopes if e["type"] != kind), 1)]
@@ -351,6 +357,8 @@ BROKEN = (
     ("line 1 is not a JSON object", _raw(lambda b: b"[1]\n" + b), None),
     ("does not carry exactly the fields", _edit(0, extra=1), None),
     ("has an empty or non-text identifying field", _edit(0, id=""), None),
+    ("reserved for the adapter's extra full snapshot", lambda es: _edit(0, id=es[0]["id"] + ":urgent-snapshot")(es), None),
+    ("whose mark ID would end in", lambda es: _bar_instrument(es, "urgent-snapshot"), None),
     ("is not envelope version 1", _edit(0, envelope_version=2), None),
     ("has no schema version", _edit(0, schema_version=0), None),
     ("which the data job does not write", _edit(0, schema_version=999), None),

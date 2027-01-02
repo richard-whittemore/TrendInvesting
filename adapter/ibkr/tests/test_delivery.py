@@ -4333,8 +4333,10 @@ class StagedCopyTests(unittest.TestCase):
         record["queued"] = queued
         batch = {"run": RUN, "snapshot": "snap", "staged": record, "files": [{"name": "boost-2027-01-14.jsonl"}],
                  "state": delivery.QUEUED}
-        fake = mock.Mock(spec=["staged", "_outbox", "run", "record", "_tracking", "resume", "_finish_move"])
+        fake = mock.Mock(spec=["staged", "_outbox", "run", "record", "_tracking", "resume", "_finish_move",
+                               "_judge_moving"])
         fake.staged, fake._outbox, fake.run, fake._tracking = staged, outbox, RUN, None
+        fake._judge_moving = lambda part, queued: None   # a running judge that takes every part
         return fake, batch, outbox
 
     def _assert_no_strike(self, d, outbox_entries, staged_texts, reason):
