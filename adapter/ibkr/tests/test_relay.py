@@ -7,10 +7,12 @@ under its ID; the engine answers with the reply it recorded, and never
 applies the input twice. The adapter sends each released order once.
 """
 import copy
+import errno
 import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -3997,6 +3999,92 @@ class RunLogsTests(unittest.TestCase):
             with self.subTest(case):
                 self.assert_settlement_refused(lines, first["input"]["id"], relay_module._shown_id(run),
                                                "adds no outbox entry", "set-aside")
+
+    def test_run_ended_refuses_when_the_set_aside_file_cannot_be_read(self):
+        journal = self.write("fresh.log")
+
+        def waiting(name):
+            pending = PendingInput(str(Path(self.dir.name) / name))
+            pending.record_run("session:0", "earlier", "earlier.log")
+            pending.save(dict(envelope(0), recorded_at="2026-10-16T20:00:00Z"))
+            Path(pending.lock_path).touch()
+            outbox = Outbox(pending.path + OUTBOX_SUFFIX)
+            Path(outbox.path).write_bytes(b"[]\n")
+            return pending, outbox, Path(outbox.set_aside_path)
+
+        def refused(pending, side, exception, error=None, kind=None):
+            with self.assertRaises(exception) as raised:
+                resolve_run_ended(pending, "session:0", "a fresh run", journal, today=TODAY)
+            self.assertIn(str(side), str(raised.exception))
+            self.assertEqual(str(raised.exception).count(str(side)), 1, str(raised.exception))
+            if error is not None:
+                self.assertIn(os.strerror(error), str(raised.exception))
+            if kind is not None:
+                self.assertIn("not a regular file ({})".format(kind), str(raised.exception))
+
+        with self.subTest("invalid JSON"):
+            pending, outbox, side = waiting("invalid")
+            side.write_bytes(b"[")
+            before = saved_evidence(pending, outbox)
+            refused(pending, side, OutboxInvalid)
+            self.assertEqual(saved_evidence(pending, outbox), before)
+
+        with self.subTest("permission denied"):
+            if os.geteuid() == 0:
+                self.skipTest("root can read a file with mode 000")
+            pending, outbox, side = waiting("unreadable")
+            side.write_bytes(b"[]\n")
+            before = saved_evidence(pending, outbox)
+            side.chmod(0o000)
+            try:
+                refused(pending, side, ResolveRefused, errno.EACCES)
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as error:
+                    status = main(["resolve", "--run-ended", pending.path, "session:0", "--journal", journal,
+                                   "--reason", "a fresh run"], today=TODAY)
+                self.assertNotEqual(status, 0)
+                self.assertTrue(error.getvalue().startswith("refused:"), error.getvalue())
+                self.assertIn(str(side), error.getvalue())
+                self.assertNotIn("Traceback", error.getvalue())
+            finally:
+                side.chmod(0o600)
+            self.assertEqual(saved_evidence(pending, outbox), before)
+
+        with self.subTest("directory"):
+            pending, outbox, side = waiting("directory")
+            side.mkdir()
+
+            def other_files():
+                return {p: p.read_bytes() for p in side.parent.iterdir() if p != side}
+
+            before = other_files()
+            refused(pending, side, ResolveRefused, kind="a folder")
+            self.assertEqual(other_files(), before)
+            self.assertTrue(side.is_dir())
+            self.assertEqual(list(side.iterdir()), [])
+
+        for name, target in (("dangling link", "missing.json"), ("link to a file", "real.json")):
+            with self.subTest(name):
+                pending, outbox, side = waiting(name.replace(" ", "-"))
+                real = side.parent / target
+                if target == "real.json":
+                    real.write_bytes(b"[]\n")
+                side.symlink_to(real)
+                before = saved_evidence(pending, outbox)
+                refused(pending, side, ResolveRefused, kind="a link")
+                self.assertEqual(saved_evidence(pending, outbox), before)
+                self.assertTrue(side.is_symlink())
+
+        with self.subTest("FIFO"):
+            pending, outbox, side = waiting("fifo")
+            os.mkfifo(side)
+
+            def others():
+                return {p: p.read_bytes() for p in side.parent.iterdir() if p.is_file() and not p.is_symlink()}
+
+            before = others()
+            refused(pending, side, ResolveRefused, kind="a FIFO")
+            self.assertEqual(others(), before)
+            self.assertTrue(stat.S_ISFIFO(os.lstat(side).st_mode))
 
     def test_run_ended_accepts_a_new_set_aside_text_alone_on_retry(self):
         pending = PendingInput(str(Path(self.dir.name) / "set-aside.json"))
