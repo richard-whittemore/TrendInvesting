@@ -54,15 +54,12 @@ func Redact(a report.Alert, configured ...string) report.Alert {
 // (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 var escapedToken = regexp.MustCompile(`\\[A-Za-z0-9]+`)
 
-// inWordAccount finds paper (DU, DF) and live (U) account candidates inside
-// words such as delivery IDs, with or without a journal
-// (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-// A paper match takes the whole run of capitals and digits from DU or DF
-// and must hold a digit, so no account inside the run is left unchecked.
-// A live match is a U and seven or more digits and takes the whole digit run,
-// so no digit of a longer run reaches the phone (ADR 0028). Each match is
-// checked with accountid.Is, so words like DUPLICATE stay readable.
-var inWordAccount = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
+// adjacencyAnchor identifies the paper and long live matches that trigger
+// the wider masking of neighbouring runs (recordAccountsBesideSpans).
+// Keep that sweep separate from foldedPhoneAccounts, which masks every
+// account shape, including shorter live IDs (docs/manual/alerts-and-dashboard.md,
+// "Account numbers on the phone").
+var adjacencyAnchor = regexp.MustCompile(`D[UF][0-9A-Z]*\d[0-9A-Z]*|U\d{7,}`)
 
 const (
 	// The mask exempts canonical, bounded version numbers only
@@ -71,14 +68,14 @@ const (
 	versionTriple = versionNumber + `\.` + versionNumber + `\.` + versionNumber
 
 	dateTime      = `\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d`
-	foldedAccount = `(?:[Dd][UuFf]\d[A-Za-z0-9]*|[Uu]\d{7,})`
+	foldedAccount = `(?:[Dd][UuFf][A-Za-z]*\d[A-Za-z0-9]*|[Uu]\d{7,})`
 )
 
-// A service word starts after punctuation. Read a run of backslashes both
-// literally and as a possible escape before the next word. Fold case only
-// at numeric account prefixes (docs/manual/operator.md, "Checking the switch").
+// An account needs at least five bytes. Read a run of backslashes both
+// literally and as a possible escape before the next word
+// (docs/manual/operator.md, "Checking the switch").
 var (
-	serviceWord       = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
+	accountWord       = regexp.MustCompile(`\\*[A-Za-z0-9]{5,}`)
 	foldedPrefix      = regexp.MustCompile("^" + foldedAccount)
 	foldedAfterEscape = regexp.MustCompile(foldedAccount + `$|u\d{7,}`)
 	lowerHex          = regexp.MustCompile(`^[0-9a-f]+$`)
@@ -152,8 +149,7 @@ func afterLabel(before, label string) bool {
 		parsedEscapeEnd(prefix[i:]) == len(prefix)-i
 }
 
-// Short commits can be the same length as an account. Check the entire
-// value in upper case, even when the ordinary folded prefix would miss it
+// shortBuild recognises a labelled abbreviated commit
 // (docs/manual/operator.md, "Checking the switch").
 func shortBuild(before, word string) bool {
 	return len(word) >= 7 && len(word) <= 11 && lowerHex.MatchString(word) && afterLabel(before, "build ")
@@ -186,6 +182,8 @@ func serviceLiteral(before, word string) bool {
 	case 64:
 		return afterLabel(before, "sha256:") || hasUTCTime(firstRunApproval, context)
 	}
+	// Short commits can be the same length as an account. Check the entire
+	// value in upper case, even when the folded prefix would miss it.
 	return shortBuild(before, word) && !accountid.Is(asciiUpper(word))
 }
 
@@ -200,7 +198,7 @@ func ReplaceInWords(text string, repl func(string) string) string {
 		}
 		ends[start] = max(ends[start], end)
 	}
-	for _, loc := range serviceWord.FindAllStringIndex(text, -1) {
+	for _, loc := range accountWord.FindAllStringIndex(text, -1) {
 		token := text[loc[0]:loc[1]]
 		if !strings.ContainsAny(token, "0123456789") {
 			continue
@@ -260,15 +258,20 @@ func serviceAccounts(word string, start int, record func(int, int)) {
 		record(start, start+len(id))
 	}
 	if strings.ContainsAny(word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-		// Every offset 0 to len(word) is a boundary (accountid.Bounded). The
-		// last entry is appended so the allocation size has no arithmetic
-		// that could overflow.
-		edge := append(make([]bool, len(word)), true)
-		for i := range edge {
-			edge[i] = true
-		}
-		accountid.Bounded(word, edge, func(i, j int) { record(start+i, start+j) })
+		accountsInWord(word, start, record)
 	}
+}
+
+// accountsInWord treats every byte offset as a possible account boundary.
+// Bounded covers every shape accepted by accountid.Is in one linear pass,
+// including overlapping accounts (alerts-and-dashboard.md, "Account
+// numbers on the phone" and operator.md, "Checking the switch").
+func accountsInWord(word string, start int, record func(int, int)) {
+	edge := append(make([]bool, len(word)), true)
+	for i := range edge {
+		edge[i] = true
+	}
+	accountid.Bounded(word, edge, func(i, j int) { record(start+i, start+j) })
 }
 
 // matchAccountLiteral reports every occurrence of a nonempty account ID or
@@ -326,8 +329,8 @@ const spanFiller byte = 0
 // ends at the next is read whole. Strictly overlapping
 // spans merge into one redaction, so none cuts another short; key
 // occurrences that only touch stay separate redactions.
-// Last, a run with an account-shaped tail beside a span is masked
-// (recordAccountsBesideSpans). It returns nil when nothing matches. Blanking,
+// A run with an account-shaped tail beside a span is masked before adding
+// all ASCII-folded shapes (foldedPhoneAccounts). Return nil for no match. Blanking,
 // the bounded pass, that last sweep and merging are linear in the length of text.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
@@ -399,7 +402,7 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	// quoted in either case is masked (fail closed). ASCII upper-casing keeps
 	// every byte offset; strings.ToUpper can change the length of non-ASCII
 	// text and so must not be used here.
-	var upperText string
+	upperText := asciiUpper(text)
 	var aliases []string
 	for _, id := range accounts {
 		// A configured ID with the shape of a broker account number is
@@ -411,9 +414,6 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		// account configured in lower case is still masked (fail closed).
 		if len(id) > len(text) || !strings.ContainsAny(id, "0123456789") {
 			continue
-		}
-		if upperText == "" {
-			upperText = asciiUpper(text)
 		}
 		upperID := asciiUpper(id)
 		if !accountid.Is(upperID) {
@@ -446,6 +446,9 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 				cover(start, end)
 			}
 		}
+		// New shape matches also end an alias. Mark their edges without
+		// splitting the runs recordAccountsBesideSpans must still inspect.
+		foldedPhoneAccounts(text, upperText, cover)
 		for i, open := 0, 0; i <= len(text); i++ {
 			if open += delta[i]; open > 0 {
 				edge[i] = true
@@ -462,7 +465,62 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
+	// Keep the wider redactions beside existing matches before adding new
+	// ones. A short account masked early could split a run and expose text
+	// previously hidden by recordAccountsBesideSpans.
+	foldedPhoneAccounts(text, upperText, record)
 	return ends
+}
+
+// foldedPhoneAccounts adds all account shapes, even inside words, without
+// changing the spelling or byte offsets of Go escapes (ADR 0028,
+// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
+func foldedPhoneAccounts(text, upper string, record func(int, int)) {
+	for _, loc := range accountWord.FindAllStringIndex(text, -1) {
+		end := loc[1]
+		word := strings.TrimLeft(text[loc[0]:end], "\\")
+		if !strings.ContainsAny(word, "0123456789") {
+			continue
+		}
+		start := end - len(word)
+		escapeEnd := start
+		if start > loc[0] {
+			if cut := parsedEscapeEnd(text[start-1 : end]); cut > 0 {
+				escapeEnd += cut - 1
+			} else if accountid.FirstSuffix(upper[start:end], 1) >= 0 {
+				record(start, end)
+				continue
+			}
+		}
+		if phoneLiteral(text[:start], word, upper[start:end]) {
+			continue
+		}
+		accountsInWord(upper[start:end], start, func(i, j int) {
+			if j <= escapeEnd {
+				return
+			}
+			if i < escapeEnd && !strings.ContainsAny(text[i:escapeEnd], "0123456789") {
+				i = escapeEnd
+			}
+			record(i, j)
+		})
+	}
+}
+
+// phoneLiteral preserves service values and full hexadecimal invocation
+// IDs, commits and digests that happen to contain a run like EF12345.
+// Only DF paper accounts can be that long and all hex. Check the earliest
+// DF since its suffix includes every later one (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func phoneLiteral(before, word, upper string) bool {
+	if i := strings.Index(upper, "DF"); i >= 0 && accountid.Is(upper[i:]) {
+		return false
+	}
+	switch len(word) {
+	case 32, 40, 64:
+		return strings.Trim(upper, "0123456789ABCDEF") == ""
+	}
+	return serviceLiteral(before, word)
 }
 
 // asciiUpper upper-cases ASCII letters only, so the result has the same
@@ -580,7 +638,7 @@ func accountPasses(seen []byte, record func(start, end int)) {
 			blank(loc[0]+cut, loc[1])
 		}
 	}
-	for _, loc := range inWordAccount.FindAllIndex(seen, -1) {
+	for _, loc := range adjacencyAnchor.FindAllIndex(seen, -1) {
 		if !accountid.Is(string(seen[loc[0]:loc[1]])) {
 			continue
 		}

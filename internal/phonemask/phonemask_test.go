@@ -44,25 +44,16 @@ func TestPhoneMasksAccountAfterUnparsableEscapes(t *testing.T) {
 	}
 }
 
-// The in-word pattern finds neither a short live number, one behind two
-// capitals nor one behind another letter, so after an escape only the escape
-// rule masks them, whether or not the escape parses (alerts-and-dashboard.md,
-// "Account numbers on the phone", internal/accountid). No account is
-// configured; the numbers are synthetic.
+// Escapes retain their original spelling even when the account shape must
+// be read in upper case (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksOtherAccountShapesAfterEscapes(t *testing.T) {
-	for _, account := range []string{"U0004", "AB00005", "X000000006"} {
-		if !accountid.Is(account) || inWordAccount.MatchString(account) {
-			t.Fatalf("%s: want an account number the in-word pattern does not find", account)
-		}
+	for _, account := range []string{"U0004", "AB00005", "X000000006", "u0004", "aB00005", "dfAbc1234"} {
 		// Each escape maps to the part of it that stays readable: all of a
 		// parsed one, and up to the last backslash of one that cannot be.
 		for escape, kept := range map[string]string{
 			`\n`: `\n`, `\x1f`: `\x1f`, `\u2028`: `\u2028`,
 			`\e`: `\`, `\ud83d\ude00`: `\ud83d\`,
 		} {
-			if inWordAccount.MatchString(escape + account) {
-				t.Fatalf("%s%s: want text the in-word pattern does not find", escape, account)
-			}
 			got := Redact(report.Alert{Body: "order " + escape + account + " refused"}).Body
 			if want := "order " + kept + "[redacted] refused"; got != want {
 				t.Errorf("%s%s: got %q, want %q", escape, account, got, want)
@@ -71,12 +62,74 @@ func TestPhoneMasksOtherAccountShapesAfterEscapes(t *testing.T) {
 	}
 }
 
+// Shape detection uses ASCII case without changing byte offsets, even when
+// the journal names another account (ADR 0028, "Account numbers on the phone"
+// in alerts-and-dashboard.md).
+func TestPhoneMasksUnconfiguredShapes(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"ſſ df1234567 dU1234567 du1234567 u1234567", "ſſ [redacted] [redacted] [redacted] [redacted]"},
+		{"xu0000y xU000007y", "x[redacted]y [redacted]y"},
+		{"xdFaBc1234y xduAbcD7", "x[redacted] x[redacted]"},
+		{"xaB12345y 0z12345y", "x[redacted]y 0[redacted]y"},
+		{"DUPLICATE duplicate dUpLiCaTe due DuTy US up u2 U123 du123 df1234 58863d011ab", "DUPLICATE duplicate dUpLiCaTe due DuTy US up u2 U123 du123 df1234 58863d011ab"},
+	} {
+		a := report.Alert{Title: tc.text, Body: tc.text, PublicBody: tc.text, AccountID: tc.text}
+		for _, accounts := range [][]string{nil, {"DU0000009"}} {
+			got := Redact(a, accounts...)
+			if got.Title != tc.want || got.Body != tc.want || got.PublicBody != tc.want || got.AccountID != tc.want {
+				t.Errorf("accounts %q, text %q: want %q in all fields, got %+v", accounts, tc.text, tc.want, got)
+			}
+		}
+	}
+}
+
+// The account can extend beyond a possible escape. Keep a parsed escape
+// unless that would disclose digits of the match (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneFoldedAccountBoundaries(t *testing.T) {
+	for _, tc := range []struct{ text, want string }{
+		{"\\u1234567", "\\[redacted]"},
+		{"\\x1dfAbc1234", "\\x1d[redacted]"},
+		{"\\u2028du1234567", "\\u2028[redacted]"},
+		{"\\u2028", "\\u2028"},
+		{"adf1234567b", "a[redacted]"},
+		{"0ab12345c", "0[redacted]c"},
+	} {
+		if got := Redact(report.Alert{Body: tc.text}).Body; got != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+// A hash can contain a run of digits after a hex letter. A paper account
+// of the same length must still be masked (alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneKeepsHashesUnlessAccountShaped(t *testing.T) {
+	for _, n := range []int{32, 40, 64} {
+		for _, prefix := range []string{"abcdef", "ABCDEF", "abCdeF"} {
+			hash := prefix + strings.Repeat("0", n-len(prefix))
+			body := hash + " dfabc" + strings.Repeat("0", n-5)
+			if got := Redact(report.Alert{Body: body}).Body; got != hash+" [redacted]" {
+				t.Errorf("hash and paper ID of length %d: got %q", n, got)
+			}
+		}
+	}
+}
+
+func TestPhoneMasksMixedCaseKeyAndAdjacentAccount(t *testing.T) {
+	const key = "delivery:duAbcD7"
+	got := Redact(report.Alert{Key: key, Body: "ſ " + key + " aB12345" + key})
+	if got.Key != report.Redacted || got.Body != "ſ [redacted] [redacted][redacted]" {
+		t.Errorf("want the whole key and adjacent account masked, got %+v", got)
+	}
+}
+
 // An IBKR number glued inside a word, such as a delivery ID, is masked
 // even when no journal has named the configured account (internal/accountid,
 // alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountInsideWordsWithoutJournal(t *testing.T) {
 	got := Redact(report.Alert{Body: "delivery xDU1234567y and aU7654321b and DF0000004z"}).Body
-	if want := "delivery x[redacted]y and a[redacted]b and [redacted]z"; got != want {
+	if want := "delivery x[redacted] and [redacted]b and [redacted]"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -120,7 +173,7 @@ func TestRedactedKeyKeepsEscapeBeforeAccount(t *testing.T) {
 // does, so an account glued to either side of it is still masked in full
 // (internal/accountid; alerts-and-dashboard.md, "Account numbers on the phone").
 func TestRedactedKeyBoundsAdjacentAccount(t *testing.T) {
-	const key = "order:DU0000001x"
+	const key = "order:U0000001"
 	for _, account := range []string{"U12345", "AB12345", "U1234567"} {
 		for _, tc := range []struct{ body, want string }{
 			{key + account, "[redacted][redacted]"},
@@ -140,6 +193,7 @@ func TestRedactedKeyBoundsAdjacentAccount(t *testing.T) {
 func TestRedactedKeyInsideLongerAccount(t *testing.T) {
 	for _, tc := range []struct{ key, body, want string }{
 		{"DU76543", "see DU7654321 x", "see [redacted] x"},
+		{"order:DU0000001x", "order:DU0000001xU12345", "[redacted]"},
 		{"K-DU12345", "K-DU123456789", "[redacted]"},
 		{"4567-DU55555", "DU1234567-DU55555", "[redacted]"},
 		{"U1234567U1234567", "U1234567U1234567U123456789", "[redacted]"},
@@ -165,8 +219,8 @@ func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
 	// A dry-run alias with digits is not an IBKR account number, so it is not
 	// matched inside other words: a host, an instance or a figure holding the
 	// same digits stays readable.
-	alias := report.IncompleteReadUnreadableAlert("boost2", "unreadable on host0000007 after 10000007 ms", t0)
-	got := Redact(alias, "0000007")
+	alias := report.IncompleteReadUnreadableAlert("boost2", "unreadable on host0007 after 10000007 ms", t0)
+	got := Redact(alias, "0007")
 	if got.AccountID != "boost2" || got.Key != alias.Key || got.Body != alias.Body || got.Title != alias.Title {
 		t.Errorf("want text holding a digit-bearing alias kept, got %q, %q, %q", got.AccountID, got.Key, got.Body)
 	}
@@ -182,7 +236,9 @@ func TestPhoneMasksDigitAliasAsWholeWord(t *testing.T) {
 		{"0000007", "[redacted]"},
 		{"(0000007)", "([redacted])"},
 		{"host-0000007 after 10000007 ms", "host-[redacted] after 10000007 ms"},
-		{"x0000007y", "x0000007y"},
+		{"x0000007y", "[redacted]y"},
+		{"host0000007", "ho[redacted]"},
+		{"10000007y", "10000007y"},
 	} {
 		a := report.Alert{Title: tc.text, Body: tc.text, PublicBody: tc.text}
 		if got := Redact(a, "0000007"); got.Title != tc.want || got.Body != tc.want {
@@ -193,6 +249,7 @@ func TestPhoneMasksDigitAliasAsWholeWord(t *testing.T) {
 	// a word too, as for account numbers, so the alias written right beside
 	// one is masked.
 	for _, tc := range []struct{ key, body string }{
+		{"status:boost", "0000007u1234"},
 		{"status:boost", `bad\n0000007`},
 		{"x:U1234567:x", "x:U1234567:x0000007"},
 		{"x:U1234567:x", "0000007x:U1234567:x"},
@@ -216,11 +273,11 @@ func TestPhoneMasksDigitAliasAsWholeWord(t *testing.T) {
 // "Account numbers on the phone").
 func TestPhoneMasksKnownAccountAfterNonASCII(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
-		{"\u00e9t\u00e9 xU0000001y", "\u00e9t\u00e9 x[redacted]y"},
-		{"\u0130\u0130 xu0000001y", "\u0130\u0130 x[redacted]y"},
+		{"\u00e9t\u00e9 xU0000001y", "\u00e9t\u00e9 [redacted]y"},
+		{"\u0130\u0130 xu0000001y", "\u0130\u0130 [redacted]y"},
 		// strings.ToUpper turns each two-byte long s into a one-byte S, so
 		// only an offset-keeping upper-casing masks the right bytes here.
-		{"\u017f\u017f xu0000001y", "\u017f\u017f x[redacted]y"},
+		{"\u017f\u017f xu0000001y", "\u017f\u017f [redacted]y"},
 	} {
 		text, _ := strconv.Unquote(`"` + tc.text + `"`)
 		want, _ := strconv.Unquote(`"` + tc.want + `"`)
@@ -235,8 +292,8 @@ func TestPhoneMasksKnownAccountAfterNonASCII(t *testing.T) {
 // (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksWholeDigitRunAfterAccountPrefix(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
-		{"xDU0000000123y", "x[redacted]y"},
-		{"xU0000000123y", "x[redacted]y"},
+		{"xDU0000000123y", "x[redacted]"},
+		{"xU0000000123y", "[redacted]y"},
 		{"xDU0000000123", "x[redacted]"},
 	} {
 		a := report.Alert{Title: tc.text, Body: tc.text, PublicBody: tc.text}
@@ -253,7 +310,7 @@ func TestPhoneMasksEmbeddedAccountAndWholeKey(t *testing.T) {
 	const key = "incident:prefix" + account + "suffix"
 	const text = "x" + account + "y " + key + " U0000002"
 	got := Redact(report.Alert{Key: key, AccountID: account, Title: text, Body: text, PublicBody: text})
-	const want = "x[redacted]y [redacted] [redacted]"
+	const want = "x[redacted] [redacted] [redacted]"
 	if got.Key != report.Redacted || got.Title != want || got.Body != want || got.PublicBody != want {
 		t.Errorf("embedded account or key not masked: %+v", got)
 	}
@@ -296,11 +353,11 @@ func TestRedactedKeyReadsAccountBetweenOccurrences(t *testing.T) {
 		{"order:AB12345", "order:AB123456order:AB12345", "[redacted][redacted]"},
 		{"order:AB12345", "order:AB1234567order:AB123456order:AB12345", "[redacted][redacted][redacted]"},
 		{"order:AB12345", "order:AB12345x1order:AB12345", "[redacted]x1[redacted]"},
-		{"order:AB12345", "order:AB1234567890order:AB12345", "[redacted]67890[redacted]"},
+		{"order:AB12345", "order:AB1234567890order:AB12345", "[redacted]0[redacted]"},
 		{"AB12345", "xAB12345678AB12345", "x[redacted][redacted]"},
 		{"AB12345", "xAB12345U1234AB12345", "x[redacted][redacted][redacted]"},
-		{"order:DU0000001", "order:DU000000123order:DU0000001", "[redacted][redacted]"},
-		{"order:DU0000001", "order:DU0000001X12order:DU0000001", "[redacted][redacted]"},
+		{"order:DU0000001", "order:DU000000123order:DU0000001", "[redacted]"},
+		{"order:DU0000001", "order:DU0000001X12order:DU0000001", "[redacted]"},
 	} {
 		if got := Redact(report.Alert{Key: tc.key, Body: tc.body}).Body; got != tc.want {
 			t.Errorf("key %q, body %q: got %q, want %q", tc.key, tc.body, got, tc.want)
@@ -324,9 +381,9 @@ func TestRedactedKeyIsMaskedInTheAccountField(t *testing.T) {
 // on the phone").
 func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
-		{"xU1234567U12345", "x[redacted][redacted]"},
-		{"see xU1234567U12345 now", "see x[redacted][redacted] now"},
-		{"xU1234567U12345\\nend", "x[redacted][redacted]"},
+		{"xU1234567U12345", "[redacted][redacted]"},
+		{"see xU1234567U12345 now", "see [redacted][redacted] now"},
+		{"xU1234567U12345\\nend", "[redacted][redacted]"},
 	} {
 		if got := Redact(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
@@ -339,15 +396,15 @@ func TestPhoneMasksAccountLeftWholeByAnInWordMatch(t *testing.T) {
 // alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksWholeDigitRunAfterInWordLiveU(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
-		{"xU123456789", "x[redacted]"},
-		{"see xU1234567890 now", "see x[redacted] now"},
+		{"xU123456789", "[redacted]"},
+		{"see xU1234567890 now", "see [redacted] now"},
 	} {
 		if got := Redact(report.Alert{Key: "status:boost", Body: tc.body}).Body; got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.body, got, tc.want)
 		}
 	}
 	const digits = "123456789012"
-	for n := 7; n <= len(digits); n++ {
+	for n := 4; n <= len(digits); n++ {
 		for _, lead := range []string{"", "x"} {
 			for _, body := range []string{lead + "U" + digits[:n], "see " + lead + "U" + digits[:n] + " now"} {
 				if got := Redact(report.Alert{Key: "status:boost", Body: body}).Body; strings.ContainsAny(got, "0123456789") {
@@ -471,7 +528,8 @@ func TestRedactedKeyAfterEscapedAccountKeepsEscape(t *testing.T) {
 		{`\nDU0000003`, `\n`},
 	} {
 		got := Redact(report.Alert{Key: key, Body: tc.escaped + key}).Body
-		if want := tc.want + report.Redacted + report.Redacted; got != want {
+		// The folded paper shape reaches into the letters of the key.
+		if want := tc.want + report.Redacted; got != want {
 			t.Errorf("%s: got %q, want %q", tc.escaped, got, want)
 		}
 		plain := Redact(report.Alert{Key: "status:boost", Body: tc.escaped}).Body
@@ -496,7 +554,7 @@ func TestPhoneMasksChainedTailsAfterMalformedEscapeWhole(t *testing.T) {
 // malformed escape (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
-		{"see U12345DU1234567x now", "see [redacted][redacted]x now"},
+		{"see U12345DU1234567x now", "see [redacted][redacted] now"},
 		{"bad\\nU12345DU1234567", "[redacted][redacted]"},
 		{"bad\\nAB12345U1234567x", "[redacted][redacted]x"},
 		{"bad\\xU3559U1234567x", "[redacted][redacted]x"},
@@ -510,8 +568,7 @@ func TestPhoneMasksAccountLeftBeforeAnInWordMatch(t *testing.T) {
 // A configured account written in lower case is still an IBKR account
 // number, so it is masked inside words and as a whole token: the shape
 // check reads it upper-cased (alerts-and-dashboard.md, "Account numbers on
-// the phone"). The alert is labelled by host, so only the configured
-// account can mask it.
+// the phone").
 func TestPhoneMasksLowerCaseConfiguredAccount(t *testing.T) {
 	a := report.IncompleteReadUnreadableAlert("boost2", "unreadable for u0000001 and xu0000001y", t0)
 	got := Redact(a, "u0000001")

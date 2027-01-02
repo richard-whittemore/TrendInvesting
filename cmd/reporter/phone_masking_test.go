@@ -160,35 +160,61 @@ func TestPhoneMasksEscapedAccountWithoutJournal(t *testing.T) {
 	}
 }
 
+// A delivery can name a different account from the journal or arrive
+// before the journal is read (ADR 0028, alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneSendersMaskUnconfiguredDeliveries(t *testing.T) {
+	for name, configured := range map[string]string{"no_journal": "", "other_account": "DU0000009"} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct{ delivery, want string }{
+				{"df1234567", "[redacted]"},
+				{"dU1234567", "[redacted]"},
+				{"du1234567", "[redacted]"},
+				{"u1234567", "[redacted]"},
+				{"xdfABC1234", "x[redacted]"},
+				{"xu0007y", "x[redacted]y"},
+				{"xU000007y", "[redacted]y"},
+			} {
+				t.Run(tc.delivery, func(t *testing.T) {
+					checkPhoneDelivery(t, configured, tc.delivery, tc.want)
+				})
+			}
+		})
+	}
+}
+
 // Both phone senders mask another paper account inside a delivery ID
 // while keeping ordinary host and instance labels (internal/accountid,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 	const configured = "U0000001"
 	for _, tc := range []struct{ name, delivery, want string }{
-		{"DU", "xDUX12345y", "x[redacted]y"},
-		{"DF_minimum", "aDFABCD7b", "a[redacted]b"},
-		{"mixed_tail", "xDU0000002Z9y", "x[redacted]y"},
-		{"long_DF", "xDF" + strings.Repeat("A", 31) + "1y", "x[redacted]y"},
-		{"past_cap", "xDF" + strings.Repeat("A", 40) + "1y", "x[redacted]y"},
-		{"capitals_then_DU", "x" + strings.Repeat("DURATION", 4) + "DU1234567y", "x[redacted]y"},
-		{"capitals_then_DUX", "x" + strings.Repeat("DURATION", 4) + "DUX123456y", "x[redacted]y"},
-		{"capitals_then_DF", "x" + strings.Repeat("DURATION", 4) + "DF1234567y", "x[redacted]y"},
+		{"DU", "xDUX12345y", "x[redacted]"},
+		{"DF_minimum", "aDFABCD7b", "a[redacted]"},
+		{"mixed_tail", "xDU0000002Z9y", "x[redacted]"},
+		{"long_DF", "xDF" + strings.Repeat("A", 31) + "1y", "x[redacted]"},
+		{"past_cap", "xDF" + strings.Repeat("A", 40) + "1y", "x[redacted]"},
+		{"capitals_then_DU", "x" + strings.Repeat("DURATION", 4) + "DU1234567y", "x[redacted]"},
+		{"capitals_then_DUX", "x" + strings.Repeat("DURATION", 4) + "DUX123456y", "x[redacted]"},
+		{"capitals_then_DF", "x" + strings.Repeat("DURATION", 4) + "DF1234567y", "x[redacted]"},
 		{"instance", "boost2worker", "boost2worker"},
-		{"no_digit", "hostDUPLICATEwest1", "hostDUPLICATEwest1"},
-		{"lowercase", "hostdu12345east", "hostdu12345east"},
-		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
+		{"no_digit", "hostDUPLICATEwest", "hostDUPLICATEwest"},
+		{"digit_after_letters", "hostDUPLICATEwest1", "host[redacted]"},
+		{"lowercase", "hostdu12345east", "host[redacted]"},
+		{"mixed_suffix", "nodeDFABC1east", "node[redacted]"},
 		// The documented boundaries: DU and four or more digits, DU or DF and
-		// five or more capitals and digits, a live U and seven or more digits.
-		{"DU_six_digits", "xDU123456y", "x[redacted]y"},
-		{"DF_six_digits", "xDF123456y", "x[redacted]y"},
-		{"DU_four_digits", "xDU1234y", "x[redacted]y"},
+		// five or more letters and digits, a live U and four or more digits.
+		{"DU_six_digits", "xDU123456y", "x[redacted]"},
+		{"DF_six_digits", "xDF123456y", "x[redacted]"},
+		{"DU_four_digits", "xDU1234y", "x[redacted]"},
 		{"DU_three_digits", "xDU123y", "xDU123y"},
-		{"DF_five_digits", "xDF12345y", "x[redacted]y"},
-		{"DF_four_digits", "xDF1234y", "xDF1234y"},
-		{"U_six_digits", "xU123456y", "xU123456y"},
-		{"U_seven_digits", "xU1234567y", "x[redacted]y"},
-		{"U_eight_digits", "xU12345678y", "x[redacted]y"},
+		{"DF_five_digits", "xDF12345y", "x[redacted]"},
+		{"DF_four_digits", "xDF1234", "xDF1234"},
+		{"DF_four_digits_and_letter", "xDF1234y", "x[redacted]"},
+		{"U_four_digits", "xU1234y", "x[redacted]y"},
+		{"U_six_digits", "xU123456y", "[redacted]y"},
+		{"U_seven_digits", "xU1234567y", "[redacted]y"},
+		{"U_eight_digits", "xU12345678y", "[redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, configured, tc.delivery, tc.want)
@@ -199,22 +225,19 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 // Both phone channels must mask the full configured number inside a delivery
 // ID (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskConfiguredNineDigitAccount(t *testing.T) {
-	for _, account := range []string{"DU123456789", "U123456789"} {
-		t.Run(account, func(t *testing.T) {
-			checkPhoneDelivery(t, account, "x"+account+"y", "x[redacted]y")
-		})
-	}
+	checkPhoneDelivery(t, "DU123456789", "xDU123456789y", "x[redacted]")
+	checkPhoneDelivery(t, "U123456789", "xU123456789y", "[redacted]y")
 	// A configured prefix must not shorten the paper match (internal/accountid).
-	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]y")
+	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]")
 }
 
 // Both phone channels mask the union of overlapping occurrences of the
 // configured account (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskOverlappingConfiguredAccounts(t *testing.T) {
 	for _, tc := range []struct{ name, configured, delivery, want string }{
-		{"inside_live_match", "U0123456", "xU0123456712345671y", "x[redacted]y"},
+		{"inside_live_match", "U0123456", "xU0123456712345671y", "[redacted]y"},
 		{"self_overlap", "DU0DU0DU0", "DU0DU0DU0DU0DU0", "[redacted]"},
-		{"adjacent", "X1234567", "xX1234567X1234567y", "x[redacted][redacted]y"},
+		{"adjacent", "X1234567", "xX1234567X1234567y", "[redacted][redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, tc.configured, tc.delivery, tc.want)
@@ -280,17 +303,15 @@ func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	}
 }
 
-// A waiting delivery names the instance, but its order data can still
-// contain the journal's configured account (ADR 0025, ADR 0028). A live
-// number of six digits inside a word is one no pattern finds, so only the
-// account the reporter passes from the journal to both senders masks it: with
-// a journal naming another account it stays readable
-// (alerts-and-dashboard.md, "Account numbers on the phone").
+// A waiting delivery's short live account is masked even when the journal
+// names another account (ADR 0028, alerts-and-dashboard.md, "Account numbers
+// on the phone"). XU and six digits also form an account (internal/accountid).
 func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 	const account, delivery = "U000007", "xU000007y"
-	for _, tc := range []struct{ name, configured, want string }{
-		{"configured", account, "x[redacted]y"},
-		{"another_account", "U0000001", delivery},
+	const want = "[redacted]y"
+	for _, tc := range []struct{ name, configured string }{
+		{"configured", account},
+		{"another_account", "U0000001"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -305,8 +326,8 @@ func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 			}
 			form := singlePushoverForm(t, r)
 			for channel, got := range map[string]string{"ntfy": strings.Join(r.to("ntfy.sh"), "\n"), "pushover title": form.Get("title"), "pushover message": form.Get("message")} {
-				if !strings.Contains(got, "boost: delivery "+tc.want) || tc.want != delivery && strings.Contains(got, account) {
-					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, tc.want, got)
+				if !strings.Contains(got, "boost: delivery "+want) || strings.Contains(got, account) {
+					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, want, got)
 				}
 			}
 		})

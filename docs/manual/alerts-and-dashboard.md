@@ -1901,32 +1901,37 @@ The updated reporter uses `internal/phonemask` to check each copy it sends
 to Pushover, your own ntfy server or the public relay. In the title, body,
 public body and account field it replaces each word shaped like an IBKR
 account number with `[redacted]`, using the shared rule in `internal/accountid`.
-A word here is a run of letters A–Z, a–z and digits.
+A word here is a run of letters A–Z, a–z and digits. The reporter ignores
+ASCII case when checking account shapes, even inside a word. It checks
+every account whether or not the journal was read or named that account.
+
 In a quoted broker message or order ID, the reporter treats a Go escape
 such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
-`bad\nDU0000002` as `bad\n[redacted]`. This check works even without a
-journal read and covers other accounts too. An escape the reporter can parse
-is never part of an account number found inside a word, so its last hex
-digit stays readable: `\x1DU0000003` goes as `\x1D[redacted]`, also when a
+`bad\nDU0000002` as `bad\n[redacted]`. It keeps the last hex digit
+of a parsed escape, so `\x1DU0000003` goes as `\x1D[redacted]`, also when a
 hidden key follows it. If the part of the escape that would be cut off holds a
 digit, the reporter masks it with the account instead.
 
-Inside a longer word, such as a delivery ID, the reporter masks paper IDs
-(`DU` followed by four or more digits, or `DU` or `DF` followed by five or
-more characters from A–Z and 0–9 including at least one digit; the whole run of capitals and digits from the
-`DU` or `DF` is masked as one) and live IDs (`U` followed by seven or more digits;
-the whole run of digits after the `U` is masked as one, so `xU123456789` goes as `x[redacted]`).
-For example, it sends `xDUX12345y` as `x[redacted]y` even when the journal
-names a different account or was never read. It also masks
-the alert's account field if that has the shape of an IBKR number, and the
-configured account number if it learned it from the journal on this run and
-it has the shape of an IBKR number. Both checks read the ID upper-cased, and
-the text is searched for it ignoring case, so `u0000001` is masked like
-`U0000001` whichever case the journal or the alert uses. A configured dry-run alias that is not one (for example bare digits) is
-masked only where it stands as a whole word (`account 0000007 failed` goes as
-`account [redacted] failed`, and so does `host-0000007`, since the hyphen ends
-a word), never inside other words, so a figure such as `10000007` or a name
-such as `host0000007` stays readable.
+The same shapes count in a delivery ID as in a separate word.
+
+- A live ID starts with `U` and has at least four digits. The reporter masks
+  the entire digit run, so `xu0007y` goes as `x[redacted]y`.
+- A paper ID starts with `DU` and at least four digits, or with `DU` or `DF`
+  and at least five letters or digits including a digit. Letters can come
+  before the first digit. The reporter masks the whole run of letters and
+  digits from the prefix, so `xdFabc1234y` goes as `x[redacted]`.
+- One or two letters followed by five to nine digits also count. Matches
+  can overlap. In `xU000007y`, both `U000007` and `xU000007` qualify, so the
+  phone shows `[redacted]y`.
+
+The reporter also checks for the account named in the alert and any
+account learned from the journal, ignoring case. A configured dry-run
+alias such as `0000007` is masked as a whole word, as in `host-[redacted]`,
+while `10000007` stays readable. A run such as `ef12345` inside a
+hexadecimal systemd invocation ID, full commit, SHA-256 digest or
+[recognised service value](operator.md#checking-the-switch) does not by
+itself hide that value. A paper account still takes precedence.
+
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or
 `\e`) and the letters and digits after its backslash end in an account
@@ -1934,9 +1939,9 @@ number, the reporter masks that whole run: `\U123456X12345Y12345` goes as
 `\[redacted]`. Beside a redaction the reporter checks the remaining letters,
 digits and backslashes together. If any part between backslashes ends in an
 account number, it masks the whole run, even the text before or after an
-escape. For example, `xU1234567U12345` goes as `x[redacted][redacted]`,
-`xU1234567U12345\nend` as `x[redacted][redacted]`,
-`U12345DU1234567x` as `[redacted][redacted]x` and `bad\nU12345DU1234567`
+escape. For example, `xU1234567U12345` goes as `[redacted][redacted]`,
+`xU1234567U12345\nend` as `[redacted][redacted]`,
+`U12345DU1234567x` as `[redacted][redacted]` and `bad\nU12345DU1234567`
 as `[redacted][redacted]`.
 
 If the reporter finds an account number in a key, it replaces the whole
