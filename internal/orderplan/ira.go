@@ -413,6 +413,7 @@ type Budget struct {
 	proceeds   float64
 	removed    float64
 	cashBuffer float64
+	exhausted  bool
 	buys       []*committedBuy // in release order, so the sum is deterministic
 }
 
@@ -426,7 +427,7 @@ type committedBuy struct {
 // NewBudget returns a budget starting from cash.
 func NewBudget(cash float64) *Budget { return &Budget{start: cash} }
 
-// Remaining is the cash still uncommitted.
+// Remaining is the cash still uncommitted, never positive once exhausted.
 func (b *Budget) Remaining() float64 {
 	remaining := b.start + b.proceeds - b.removed
 	if b.cashBuffer > 0 {
@@ -438,6 +439,9 @@ func (b *Budget) Remaining() float64 {
 			committed = max(c.worstCost, c.spent)
 		}
 		remaining -= committed
+	}
+	if b.exhausted {
+		remaining = min(remaining, 0)
 	}
 	if b.cashBuffer > 0 {
 		return max(0, remaining)
@@ -457,6 +461,13 @@ func (b *Budget) AddProceeds(amount float64) { b.proceeds += amount }
 // snapshot shows missing beyond what the recorded fills explain (a fee or a
 // transfer). The buys are never funded from cash that is gone.
 func (b *Budget) Remove(amount float64) { b.removed += amount }
+
+// Exhaust leaves the budget nothing to commit (ADR 0019, points 2 and 3;
+// ADR 0026, point 2, "Budget"): once pending cash increases cannot be summed,
+// no cash is known to be free. Remaining is then never positive, whatever
+// proceeds come later; an overcommitment already recorded stays visible.
+// It is exact, where removing the remainder would leave float rounding.
+func (b *Budget) Exhaust() { b.exhausted = true }
 
 // Release commits a released buy's worst-case cost.
 func (b *Budget) Release(clientOrderID string, worstCost float64) {

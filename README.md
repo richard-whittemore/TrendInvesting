@@ -666,8 +666,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   state ([`pending-cash-read`](docs/manual/reconciliation.md)). While it
   waits, less cash than the book refuses every buy, and more cash is left
   out of buy sizing. If the sum of pending increases overflows in cents,
-  Momentum removes the entire remaining buy budget and records each buy
-  as skipped. A bounded difference that remains unexplained
+  Momentum leaves no buy budget at all, even after later sale proceeds,
+  and records each buy as skipped. A bounded difference that remains unexplained
   makes the account Degraded. It stops buying until the owner reviews
   and clears it. A difference that cannot be checked or bounded halts it.
 - **IB Gateway** runs twice on the server: `ti-gateway` for the joint login

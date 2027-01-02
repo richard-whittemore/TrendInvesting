@@ -476,9 +476,9 @@ liquidation):
      day is taken off, and one on a later day is not. If the engine cannot tell
      how long the snapshot's cash holds, it takes the new cash off. If the
      sum of those pending increases exceeds the largest amount the engine
-     can count in cents, Momentum removes the entire remaining buy budget,
-     including any available sale proceeds, and records each buy as skipped
-     at zero scale.
+     can count in cents, Momentum leaves no buy budget at all, including
+     any sale proceeds available then or later, and records each buy as
+     skipped at zero scale.
      The deposit is invested at the first decision after the reader's
      record explains it;
    - **less cash than the book** (a withdrawal): every buy on the account
