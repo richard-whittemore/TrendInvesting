@@ -928,6 +928,16 @@ def _close_writer(fd):
         os.close(fd)
 
 
+# None means the inspection found no file (docs/manual/redelivery.md,
+# "Who runs the commands"). Keep it distinct from a request to inspect.
+_NOT_INSPECTED = object()
+
+
+def _open_owner_record(path, flags):
+    """Never follow a link or wait on a substituted FIFO before checking identity (docs/manual/redelivery.md)."""
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 class Outbox:
     """The inputs recorded for the engine and not yet struck off, oldest first, in a JSON file rewritten atomically.
 
@@ -1067,14 +1077,29 @@ class Outbox:
         if len(kept) != len(texts):
             self._write_text("[" + ",".join(kept) + "]", self.path)
 
-    def set_aside_texts(self):
-        """The text of each entry set aside (set_aside), oldest first; a file that is not a list of entries raises OutboxInvalid."""
+    def set_aside_texts(self, *, inspected=_NOT_INSPECTED):
+        """Read the inspected set-aside entries as exact texts, oldest first, before any settlement write.
+
+        Treat a missing path as empty only if absent at inspection and open.
+        Raise ResolveRefused if the inspected file disappears, is replaced
+        or cannot be read (OSError). Raise OutboxInvalid if the file is not
+        a JSON list of objects, is too deeply nested to decode or contains
+        an entry beyond _JSON_DEPTH, counting the entry as level 1
+        (docs/manual/redelivery.md, "Who runs the commands").
+        """
+        if inspected is _NOT_INSPECTED:
+            inspected = _owner_stat(self.set_aside_path)
         try:
-            with open(self.set_aside_path, "rb") as f:
+            with open(self.set_aside_path, "rb", opener=_open_owner_record) as f:
+                opened = os.fstat(f.fileno())
+                if inspected is None or not os.path.samestat(inspected, opened) or not stat.S_ISREG(opened.st_mode):
+                    raise ResolveRefused(
+                        f"The set-aside file {self.set_aside_path} changed. This command changed nothing. "
+                        "Keep the adapter stopped and the files intact.")
                 data = f.read()
-        except FileNotFoundError:
-            return []
         except OSError as err:
+            if isinstance(err, FileNotFoundError) and inspected is None:
+                return []
             raise ResolveRefused(
                 f"Cannot read {self.set_aside_path}: {err.strerror}. This command changed nothing. "
                 "Keep the adapter stopped and the files intact.") from err
@@ -1100,7 +1125,7 @@ class Outbox:
         except ValueError as err:
             raise OutboxInvalid("{} is not JSON: {}".format(self.set_aside_path, err)) from None
 
-    def set_aside(self, texts):
+    def set_aside(self, texts, *, inspected=_NOT_INSPECTED):
         """Copy each entry's own text (load_texts) into the set-aside file behind those already there, each once.
 
         Each entry's text, and each already set aside, is copied as the file
@@ -1120,8 +1145,13 @@ class Outbox:
             # entry, or states a name twice, is never set aside (fail closed).
             raise OutboxInvalid("a text to set aside in {} is not one input as the adapter records it; nothing was "
                                 "set aside".format(self.set_aside_path))
+        # An owner command passes its own earlier inspection, so a file that
+        # changes after it is refused on the locked read (docs/manual/redelivery.md,
+        # "Who runs the commands").
+        if inspected is _NOT_INSPECTED:
+            inspected = _owner_stat(self.set_aside_path)
         with self._locked():
-            kept = self.set_aside_texts()
+            kept = self.set_aside_texts(inspected=inspected)
             added = [t for t in texts if t not in kept]
             if added:
                 self._write_text("[" + ",".join(kept + added) + "]", self.set_aside_path)
@@ -1240,11 +1270,6 @@ def _check_settlement_ownership(path, numbered):
         texts.update(aside)
 
 
-# Only the relay may omit sent_to. Owner commands must pass run_of_for_owner's
-# result, even None (docs/manual/redelivery.md, "Who runs the commands").
-_NOT_INSPECTED = object()
-
-
 class PendingInput:
     """The one input awaiting its reply, kept in a file that survives the adapter's restart."""
 
@@ -1280,12 +1305,8 @@ class PendingInput:
 
     def _read_for_owner(self, path, what, inspected, read):
         """Read only the file inspected by the owner command (docs/manual/redelivery.md, "Who runs the commands")."""
-        def open_record(path, flags):
-            # A FIFO substituted for the file must not block the identity check.
-            return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-
         try:
-            with open(path, encoding="utf-8", opener=open_record, newline="" if path == self.path else None) as f:
+            with open(path, encoding="utf-8", opener=_open_owner_record, newline="" if path == self.path else None) as f:
                 opened = os.fstat(f.fileno())
                 if inspected is None or not os.path.samestat(inspected, opened):
                     raise ResolveRefused("the {} {} changed; check the adapter's folder".format(what, path))
@@ -3095,14 +3116,22 @@ def _set_aside_notice(text, set_aside_path):
                                                         e["payload"].get("client_order_id")))
 
 
+def _single_line_notice(masked):
+    """Escape controls and line separators in a masked strike notice (docs/manual/redelivery.md).
+
+    Mask first so an escape cannot join an account number to another
+    token. Unlike _shown_id, keep the entire notice, including its JSON.
+    """
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", lambda m: json.dumps(m.group())[1:-1], masked)
+
+
 def _refuse_unshowable(texts, set_aside_path):
     """Format the notice of each (where, text) in texts, or ResolveRefused naming where for one that cannot be shown.
 
-    resolve --run-ended prints each set-aside notice (_set_aside_notice)
-    only after it returns, when the strike and the clear have run, so each
-    is checked for UTF-8 and for both output encodings before the first
-    write. An OutboxLockError sends the masked notice to stderr instead
-    of stdout. A stream that is missing (None) or closed, or that takes
+    Before the first write, check each notice for UTF-8 and both output
+    encodings. A strike refusal or lock failure sends the masked notice
+    to stderr on one line. On stdout the original line endings stand.
+    A stream that is missing (None) or closed, or that takes
     no text (no encoding), cannot show it either, so it is refused the
     same way.
     Name only the location on refusal (docs/manual/redelivery.md, "Who
@@ -3123,7 +3152,8 @@ def _refuse_unshowable(texts, set_aside_path):
                     unfit = f"{name} takes no text"
                     break
                 encoding = stream.encoding or "UTF-8"
-                masked.encode(encoding, errors="strict")
+                shown = _single_line_notice(masked) if name == "stderr" else masked
+                shown.encode(encoding, errors="strict")
         except (RecursionError, UnicodeEncodeError) as err:
             reason = ("it is too deeply nested to print" if isinstance(err, RecursionError)
                       else f"the notice cannot be encoded as {encoding}")
@@ -3794,11 +3824,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # docs/manual/redelivery.md, "Who runs the commands"). Only a regular
         # file is read: a link, dangling or not, a FIFO or a folder is refused
         # before any open, so none reads as absent or blocks the command.
-        # When copying, set_aside does this read under the outbox lock
-        # before deciding whether there is anything to add.
-        if _owner_stat(outbox.set_aside_path) is not None and not malformed:
+        # That one inspection is kept: the read here and, when copying,
+        # set_aside's locked read both verify the same file, so a file that
+        # vanishes or is replaced after it is refused, never read as absent.
+        set_aside_seen = _owner_stat(outbox.set_aside_path)
+        if not malformed:
             try:
-                _owner_read(outbox.set_aside_texts, outbox.set_aside_path)
+                _owner_read(lambda: outbox.set_aside_texts(inspected=set_aside_seen), outbox.set_aside_path)
             except OutboxInvalid as err:
                 raise OutboxInvalid(
                     f"{err}. This command changed no settlement evidence. Stop for a person: leave the adapter "
@@ -3813,6 +3845,9 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                 raise ResolveRefused("nothing is settled: {}".format(unread))
         named = [t for e in previous for t in e.get("set_aside", ())]
         unnamed = [t for t in malformed_texts if t not in named]
+        # A retry can find the same text on several settlement lines.
+        # Report each once in the order first named (docs/manual/redelivery.md).
+        strike_notices = list(dict.fromkeys(named + unnamed))
         settlement = text = None
         if input_id not in recorded or behind or unnamed:
             settlement = {
@@ -3855,7 +3890,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         _owner_read(unchanged, pending.path)
         if malformed:
             try:
-                outbox.set_aside(malformed_texts)
+                outbox.set_aside(malformed_texts, inspected=set_aside_seen)
             except OutboxInvalid as err:
                 raise OutboxInvalid(
                     f"{err}. This command changed no settlement evidence: it set nothing aside, recorded nothing "
@@ -3887,13 +3922,13 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                             "No new settlement line was recorded.")
             else:
                 progress = f"This command recorded the settlement in {pending.run_ended_path}."
-            if named or unnamed:
-                progress += " The settlement names each entry listed below."
+            if strike_notices:
+                progress += f" Each entry listed below is named in {pending.run_ended_path}."
             refusal = OutboxInvalid(
                 f"{reason}. {progress} The strike did not run: every entry queued in {outbox.path} remains queued, "
                 f"and the pending input remains in {pending.path}. Stop for a person: leave the adapter stopped "
                 "and keep the files as they are (docs/manual/redelivery.md).")
-            refusal.set_aside = named + unnamed
+            refusal.set_aside = strike_notices
             raise refusal from error
 
         # Recorded first, so a stop before the strike still keeps every
@@ -3905,7 +3940,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         except OutboxLockError as err:
             err.progress = (f"The settlement in {pending.run_ended_path} stands. The strike did not run. "
                             f"Queued entries remain queued and the pending input remains in {pending.path}.")
-            err.set_aside = named + unnamed
+            err.set_aside = strike_notices
             raise
         try:
             unchanged()
@@ -5563,13 +5598,14 @@ def _session_date(envelope):
     return at.astimezone(SESSION_ZONE).date()
 
 
-def _say(text, file=None):
+def _say(text, file=None, *, single_line=False):
     """Print one line of the operator command's output with every account number masked as <account>.
 
     Rule: ADR 0028 (the account numbers are secrets): what main prints is pasted into tickets and chats. Only the
     printed line is masked; the files the command writes keep their full evidence.
     """
-    print(mask_account_numbers(text), file=file)
+    masked = mask_account_numbers(text)
+    print(_single_line_notice(masked) if single_line else masked, file=file)
 
 
 def main(argv=None, today=None):
@@ -5690,7 +5726,8 @@ def main(argv=None, today=None):
 
             def show_set_aside(texts, file=None):
                 for text in texts:
-                    _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX), file=file)
+                    _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX),
+                         file=file, single_line=file is not None)
 
             try:
                 aside = resolve_run_ended(pending, args.client_order_id, args.reason, args.journal, today=today,
@@ -5713,7 +5750,8 @@ def main(argv=None, today=None):
     except OutboxLockError as err:
         _say(f"stopped: {err}", file=sys.stderr)
         for text in err.set_aside:
-            _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX), file=sys.stderr)
+            _say(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX),
+                 file=sys.stderr, single_line=True)
         return 1
     except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid, FileNotEncodable) as err:
         _say("refused: {}".format(err), file=sys.stderr)

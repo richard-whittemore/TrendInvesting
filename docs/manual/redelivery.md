@@ -556,9 +556,11 @@ adapter stopped and keep the files as they are.
   The command names the file and, for a depth violation, the element
   in that snapshot. It says whether it recorded a new settlement line.
   The settlement and any copies stand. **Every entry stays queued and
-  the pending input remains.** The refusal and any masked notices for
-  entries named in the settlement go to standard error. The depth check
-  does not compare identities again. A successful strike still removes
+  the pending input remains.** The refusal goes to standard error,
+  followed by one masked notice per distinct entry text named in this
+  input's settlement lines, in order of first appearance. An earlier
+  line may be the only one that names an entry. The depth check does
+  not compare identities again. A successful strike still removes
   entries by ID, leaving additions under distinct, untargeted IDs queued.
 
 An earlier build could write a `.run-ended` line or quote a set-aside
@@ -571,11 +573,20 @@ With an input pending, `resolve --run-ended` refuses without changing
 anything if it cannot read an existing `.outbox.set-aside` file, even
 when there is nothing new to set aside. A link there (dangling or not),
 a FIFO or a folder is refused the same way, never read as an absent file.
+When copying, the command inspects the file before waiting for the
+outbox lock. It opens the file under lock without following links or
+waiting on a pipe. If the file disappears or the opened file is not the
+same regular file it inspected, the command stops before any settlement
+write. Keep the adapter stopped and have the developer check what
+changed in the adapter's folder.
 
 If the initial outbox read cannot finish because of nesting, the command
 refuses with **“… .outbox cannot be read as JSON: …”**. Before writing,
 including on retries and reprints, it formats each set-aside notice and
-checks that it encodes as UTF-8. The masked notice must also encode
+checks that it encodes as UTF-8. On standard error, the command escapes
+control characters and line breaks in the retirement ID and entry text
+so each notice fits on one line. The saved text keeps its original bytes.
+The masked notice must also encode
 without replacement for both standard output and standard error, and
 neither may be missing or closed (the refusal then says there is no
 stdout, or no stderr, to print it to) or take no text ("stdout takes no

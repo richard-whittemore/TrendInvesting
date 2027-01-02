@@ -535,8 +535,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   set-aside notice, encode it as UTF-8 or encode the masked notice for
   both standard output and standard error. With an input pending, it
   refuses before changing settlement evidence if `.outbox.set-aside`
-  is unreadable, holds an entry deeper than 64 levels or is a link
-  (even dangling), FIFO or folder. Earlier settlements and copies stand.
+  is unreadable, holds an entry deeper than 64 levels, is a link
+  (even dangling), FIFO or folder, or disappears or is replaced between
+  inspection and open. Earlier settlements and copies stand.
   It checks the same 64-level limit on every outbox entry again under
   lock before removal. If that read fails or exceeds the limit, the
   settlement and copies stand, every entry stays queued and the pending

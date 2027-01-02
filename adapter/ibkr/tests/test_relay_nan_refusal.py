@@ -234,9 +234,9 @@ class ResolveRefusalTests(unittest.TestCase):
                 events.append(("encode", text))
             return text
 
-        def aside(box, texts):
+        def aside(box, texts, **options):
             events.append(("set_aside", None))
-            return set_aside(box, texts)
+            return set_aside(box, texts, **options)
 
         with mock.patch.object(relay, "_encoded", encode), mock.patch.object(Outbox, "set_aside", aside), \
                 contextlib.redirect_stdout(io.StringIO()):
