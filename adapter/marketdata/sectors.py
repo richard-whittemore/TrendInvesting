@@ -559,6 +559,8 @@ def read_nasdaq(path, f=None):
     rec = {}
     try:
         rec["rows"] = list(_nasdaq_rows(record.stream_checked(path, rec, key="rows", file=f)))
+    except record.Corrupt as e:
+        raise RefusedRecording(str(e)) from None
     except Unusable as e:
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
     return rec
@@ -661,6 +663,35 @@ def _read_evidence(path, kind, day, observed):
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
 
 
+def journal_detail(text, limit=1024, *, directory=None):
+    """Keep the timer remedy on the last journal line (ADR 0019, Alerting).
+
+    Bound the diagnostic before and after escaping, unless limit is None.
+    If an error starting with a path would be cut short, show the filename and reason
+    first and bound the directory separately (manual, Market data, "A job for the IRAs").
+    """
+    original = text
+    if limit is not None:
+        text = text[:limit + 1]
+    if not text.isprintable():
+        text = repr(text)
+    if limit is not None and len(text) > limit:
+        if directory:
+            prefix = os.path.join(directory, "")
+            if original.startswith(prefix):
+                reason = original[len(prefix):len(prefix) + limit + 1]
+                return "{} (directory: {})".format(journal_detail(reason, limit), journal_detail(str(directory), limit))
+        if limit < 3:
+            return "." * limit
+        return text[:limit - 3] + "..."
+    return text
+
+
+def installation_message(error):
+    """Keep the full cleanup path after the remedy (manual, Market data, "When a file is installed")."""
+    return error.remedy + "; " + journal_detail(error.detail, limit=None)
+
+
 def standing_refusals(directory, now=_now):
     """Return (all refusal filenames, those still standing) from one listing of the shared recordings.
 
@@ -670,15 +701,7 @@ def standing_refusals(directory, now=_now):
     try:
         return _standing_refusals(directory, now)
     except RefusedRecording as e:
-        # Keep the timer remedy on the last journal line even when a filename or a validation
-        # error contains line breaks. Bound the detail before and after escaping (ADR 0019, Alerting).
-        limit = 1024
-        reason = str(e)[:limit + 1]
-        if not reason.isprintable():
-            reason = repr(reason)
-        if len(reason) > limit:
-            reason = reason[:limit - 3] + "..."
-        raise RefusedRecording(reason) from None
+        raise RefusedRecording(journal_detail(str(e), directory=directory)) from None
 
 
 def _standing_refusals(directory, now):

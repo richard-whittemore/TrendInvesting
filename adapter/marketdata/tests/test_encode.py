@@ -998,13 +998,18 @@ class ReplayTest(unittest.TestCase):
             rec.assert_called_once_with(d, D(2026, 11, 30), settle=dt.timedelta(minutes=60))
 
     def test_the_sectors_command_names_the_installed_file_when_its_temporary_file_stays(self):
-        installed = record.NotCleanedUp("/data/sectors-iwv_2026-11-27.json", "/data/tmp1.part", OSError(13, "EACCES"))
+        installed = record.NotCleanedUp("/data\ncopy/sectors-iwv_2026-11-27.json", "/data\ncopy/tmp1.part",
+                                        OSError(13, "permission\ndenied"))
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch("marketdata.sectors.record_sectors", side_effect=installed), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             self.assertEqual(cli.main(["sectors", "--out", d, "--asof", "2026-11-29", "--settle-minutes", "5"]), 1)
-        self.assertIn("marketdata failed: NotCleanedUp: /data/sectors-iwv_2026-11-27.json is recorded", err.getvalue())
-        self.assertIn("do not record or re-fetch it again", err.getvalue())
+        line = err.getvalue()
+        self.assertEqual(len(line.splitlines()), 1, line)
+        self.assertTrue(line.startswith("marketdata failed: NotCleanedUp: keep the recording, "
+                                        "do not record or re-fetch it again"), line)
+        self.assertIn(r"/data\ncopy/sectors-iwv_2026-11-27.json is recorded and its directory synced", line)
+        self.assertIn(r"/data\ncopy/tmp1.part failed: permission\ndenied", line)
 
     def test_the_sectors_command_records_the_last_trading_day_on_or_before_asof(self):
         with tempfile.TemporaryDirectory() as d, \

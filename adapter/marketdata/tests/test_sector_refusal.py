@@ -39,11 +39,16 @@ def unavailable(url):
     raise massive.MarketDataError("HTTP 503")
 
 
-def morning_job(root, get):
-    job = MomentumJob(root, client=FakeMassive(), ranker=FakeRanker(), sectors_get=get)
+def morning_job(root, get, data=None):
+    job = MomentumJob(root, data=data, client=FakeMassive(), ranker=FakeRanker(), sectors_get=get)
     # Preloaded synthetic bars and actions include later sessions. Only the 11-25 labels are available.
     build(str(job.data), sector_session="2026-11-25")
     return job
+
+
+def long_directory(root):
+    """The installed and temporary paths together exceed the journal limit (manual, Market data, Recording)."""
+    return Path(root) / ("a" * 220) / ("b" * 220) / "data\ncopy"
 
 
 def fire(job, when=FIRING):
@@ -97,10 +102,10 @@ class SectorRefusalTest(unittest.TestCase):
         job = self.job(sectors_get=get)
         status, out, err = job.main(now or after_settle(DAY), "--backfill-from", "2026-11-23")
         self.assertEqual((status, out), (1, ""), err)
-        self.assertIn("ti-data refused: Refused: the sector recording of 2026-11-27 is refused:", err)
+        self.assertIn("ti-data refused: Refused: this stops the job for a person: "
+                      "write nothing, stop every data timer", err)
+        self.assertIn("the sector recording of 2026-11-27 is refused:", err)
         self.assertIn(str(path), err)
-        self.assertIn("this stops the job for a person", err)
-        self.assertIn("stop every data timer", err)
         self.assertIn("never restore a server snapshot", err)
         self.assertNotIn("were not recorded", err)
         get.assert_not_called()
@@ -252,6 +257,28 @@ class SectorRefusalTest(unittest.TestCase):
 class DownloadRefusalTest(unittest.TestCase):
     """A parsed source that maps no labels stops the firing (ADR 0026 point 8, 2026-10-18)."""
 
+    def test_sector_command_puts_both_instructions_before_the_escaped_refusal(self):
+        for fault in ("none", "write", "cleanup"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, renamed_iwv, data=long_directory(root))
+                write = OSError("disk\r\nfull") if fault == "write" else record.write
+                remove = OSError(13, "cleanup\nfailed") if fault == "cleanup" else os.remove
+                with mock.patch.object(record, "write", side_effect=write), \
+                        mock.patch.object(os, "remove", side_effect=remove):
+                    status, err = sector_command(job)
+                self.assertEqual(status, 1, err)
+                self.assertEqual(len(err.splitlines()), 1, err)
+                kind = "VocabularyRefusal" if fault == "write" else "RecordedRefusal"
+                self.assertTrue(err.startswith("marketdata failed: " + kind + ": stop every data timer; "
+                                               "keep the recordings and show the owner the error"), err)
+                if fault == "write":
+                    self.assertIn(r"the refusal could not be recorded: disk\r\nfull", err)
+                else:
+                    self.assertIn(r"data\ncopy/" + REFUSAL, err)
+                if fault == "cleanup":
+                    temporary, = job.data.glob("*.part")
+                    self.assertIn(r"data\ncopy/" + temporary.name + r" failed: cleanup\nfailed", err)
+
     def test_a_refused_vocabulary_is_recorded_before_the_firing_stops(self):
         def renamed_nasdaq(url):
             if url == sectors.IWV_URL:
@@ -320,6 +347,46 @@ class DownloadRefusalTest(unittest.TestCase):
             self.assertIn(REFUSAL, line[:300])
             self.assertIn("2026-11-30 16:00 New York", line[:300])
             self.assertFalse(job.stream_dir().exists())
+
+    def test_a_newline_in_the_recordings_directory_keeps_the_remedy_and_first_hold_on_one_line(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "data\ncopy"
+            data.mkdir()
+            record.write(data, dict(refusal(), session="2026-11-24", fetched_at="2026-11-24T22:15:00Z"))
+            download = tidata._record_sectors(str(data), DAY, renamed_iwv, lambda: FIRING,
+                                              tidata.steps.SETTLE, self.fail)
+            self.assertEqual(record.read(data / REFUSAL), refusal())
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._refuse_standing(str(data), lambda: FIRING, download=download)
+            message = str(caught.exception)
+            self.assertTrue(message.isprintable(), repr(message))
+            self.assertTrue(message.startswith("the sector recording of 2026-11-27 is refused: stop every data timer"))
+            first = "every IRA firing is held by sector-refusal_2026-11-24.json (2026-11-25 16:00 New York)"
+            self.assertIn(first, message[:300])
+            self.assertLess(message.index(first), message.index(r"data\ncopy/" + REFUSAL))
+
+    def test_cleanup_failure_keeps_the_temporary_name_after_a_long_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = long_directory(root)
+            data.mkdir(parents=True)
+            with mock.patch.object(os, "remove", side_effect=OSError("cleanup")):
+                with self.assertRaises(tidata.Refused) as caught:
+                    tidata._record_sectors(str(data), DAY, renamed_iwv, lambda: FIRING, tidata.steps.SETTLE, self.fail)
+            message = str(caught.exception)
+            self.assertTrue(message.isprintable(), repr(message))
+            self.assertIn("NotCleanedUp", message)
+            temporary, = data.glob("*.part")
+            self.assertIn(r"data\ncopy/" + temporary.name, message)
+
+    def test_a_write_error_cannot_split_the_download_refusal(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(record, "write", side_effect=OSError("disk\r\nfull")):
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._record_sectors(root, DAY, renamed_iwv, lambda: FIRING, tidata.steps.SETTLE, self.fail)
+            message = str(caught.exception)
+            self.assertTrue(message.isprintable(), repr(message))
+            self.assertTrue(message.startswith("the sector recording of 2026-11-27 is refused: stop every data timer"))
+            self.assertIn(r"the refusal could not be recorded: disk\r\nfull", message)
+            self.assertFalse((Path(root) / REFUSAL).exists())
 
     def test_a_refused_download_must_confirm_its_own_record_even_if_another_stands(self):
         for case in ("missing", "other standing", "verified pair", "listing error"):
@@ -730,6 +797,74 @@ class RefusalPublicationTest(unittest.TestCase):
             self.assertEqual(manifest.read_bytes(), baseline)
             self.assertEqual(list(job.stream_dir().glob("*.jsonl")), [job.path(EARLIER)])
 
+    def test_published_replay_escapes_the_stream_and_bad_sector_name_after_the_remedy(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = morning_job(root, sector_pages)
+            job.streams = Path(root) / "streams\ncopy"
+            manifest = warm_up(job)
+            stream = job.path(EARLIER)
+            before = stream.read_bytes(), manifest.read_bytes()
+            (job.data / "sectors-iwv_2026-11-25\ncopy.json").write_text("{}")
+
+            status, out, err = job.main(FIRING, "--session", str(EARLIER))
+            self.assertEqual((status, out), (1, ""), err)
+            line = err.splitlines()[-1]
+            self.assertTrue(line.startswith("ti-data refused: Refused: this stops the job for a person: "
+                                            "write nothing, stop every data timer"), err)
+            self.assertTrue(line.isprintable(), repr(line))
+            self.assertLess(line.index("bring it to the owner"), line.index(repr(str(stream))))
+            self.assertIn(r"invalid sector recording name sectors-iwv_2026-11-25\ncopy.json", line)
+            self.assertEqual((stream.read_bytes(), manifest.read_bytes()), before)
+
+    def test_published_replay_keeps_missing_iwv_or_body_on_one_line(self):
+        for fault in ("missing recording", "missing body"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, sector_pages)
+                job.streams = Path(root) / "streams\ncopy"
+                manifest = warm_up(job)
+                stream = job.path(EARLIER)
+                before = stream.read_bytes(), manifest.read_bytes()
+                path = job.data / "sectors-iwv_2026-11-25.json"
+                if fault == "missing recording":
+                    path.unlink()
+                else:
+                    rec = json.loads(path.read_bytes())["record"]
+                    del rec["body"]
+                    path.write_text(json.dumps(document(rec)))
+
+                status, out, err = job.main(FIRING, "--session", str(EARLIER))
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                self.assertTrue(line.isprintable(), repr(line))
+                self.assertIn("the run's file " + repr(str(stream)), line)
+                self.assertIn("cannot be encoded again from its recordings", line)
+                self.assertIn("this stops the job for a person", line)
+                self.assertEqual((stream.read_bytes(), manifest.read_bytes()), before)
+
+    def test_published_replay_stops_for_the_owner_on_bad_screener_or_holdings(self):
+        for fault, reason in (("digest", "sha256 digest mismatch"), ("time", "has fetch time"),
+                              ("layout", "not an iShares holdings file")):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, sector_pages, data=Path(root) / "data\ncopy")
+                job.streams = Path(root) / "streams\ncopy"
+                warm_up(job)
+                kind = "sectors-nasdaq" if fault == "digest" else "sectors-iwv"
+                path = job.data / "{}_2026-11-25.json".format(kind)
+                doc = json.loads(path.read_bytes())
+                if fault == "digest":
+                    doc["sha256"] = "0" * 64
+                else:
+                    doc["record"].update({"fetched_at": "bad\ntime"} if fault == "time" else {"body": "bad\nlayout"})
+                    doc["sha256"] = hashlib.sha256(record.canonical(doc["record"]).encode()).hexdigest()
+                path.write_text(json.dumps(doc))
+                status, out, err = job.main(FIRING, "--session", str(EARLIER))
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                self.assertTrue(line.startswith("ti-data refused: Refused: this stops the job for a person: "
+                                                "write nothing, stop every data timer"), err)
+                self.assertLess(line.index("bring it to the owner"), line.index(repr(str(job.path(EARLIER)))))
+                self.assertIn(reason, line)
+
     def test_every_replay_and_recovery_path_stops_while_a_refusal_stands(self):
         for case in ("multi", "older only", "unlisted", "rebuild", "split", "reencode", "recheck", "partial", "new"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
@@ -869,6 +1004,128 @@ class RefusalPublicationTest(unittest.TestCase):
                 self.assertIn("ti-data refused: Refused:", err)
                 self.assertIn(name, err)
                 fx.assert_not_called()
+
+
+class SectorJournalTest(unittest.TestCase):
+    def test_long_directory_cannot_hide_the_recording_name_or_digest_failure(self):
+        for stage in ("download", "assembly", "replay", "standing"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as root:
+                # Exceed the journal limit after escaping, within the filesystem's path limit (ADR 0019, Alerting).
+                data = Path(root).joinpath(*(["\n" * 180] * 3))
+                job = morning_job(root, sector_pages, data=data)
+                args = ["--backfill-from", "2026-11-23"]
+                day = DAY if stage in ("download", "standing") else EARLIER
+                if stage == "replay":
+                    warm_up(job)
+                    args = ["--session", str(EARLIER)]
+                if stage == "standing":
+                    record.write(job.data, refusal())
+                path = job.data / "sectors-iwv_{}.json".format(day)
+                path.write_text('{"record": {}, "sha256": "wrong"}')
+                status, out, err = job.main(FIRING, *args)
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                self.assertTrue(line.startswith("ti-data refused: Refused:"), err)
+                self.assertIn(path.name + " fails its digest or layout check", line)
+                self.assertLess(line.index("bring it to the owner"), line.index(path.name))
+                self.assertIn(r"\n\n", line)
+                self.assertIn("...", line)
+                self.assertNotIn(repr(str(job.data))[1:-1], line)
+
+    def test_installed_labels_keep_the_recovery_and_complete_paths_on_the_last_line(self):
+        for failure in ("NotDurable", "NotCleanedUp"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, sector_pages, data=long_directory(root))
+                installed = job.data / "sectors-iwv_2026-11-27.json"
+                sync = record._sync_dir
+
+                def sync_directory(path):
+                    if failure == "NotDurable" and installed.exists():
+                        raise OSError("sync\r\nfailed")
+                    sync(path)
+
+                remove = OSError(13, "cleanup\nfailed") if failure == "NotCleanedUp" else os.remove
+                with mock.patch.object(record, "_sync_dir", sync_directory), \
+                        mock.patch.object(os, "remove", side_effect=remove):
+                    status, out, err = fire(job)
+                self.assertEqual((status, out), (1, ""), err)
+                self.assertEqual(record.read(installed)["session"], str(DAY))
+                self.assertFalse(job.path(DAY).exists())
+                line = err.splitlines()[-1]
+                prefix = "ti-data refused: " + failure + ": "
+                self.assertTrue(line.startswith(prefix), err)
+                self.assertTrue(line.isprintable(), repr(line))
+                path = r"data\ncopy/" + installed.name
+                if failure == "NotDurable":
+                    self.assertTrue(line.startswith(prefix + "confirm it reads, do not record it again"))
+                    self.assertIn(path + r" is recorded, but syncing its directory failed: sync\r\nfailed", line)
+                else:
+                    self.assertTrue(line.startswith(prefix + "keep the recording, do not record or re-fetch it again"))
+                    self.assertLess(line.index("remove the temporary file by hand"), line.index(path))
+                    self.assertIn(path + " is recorded and its directory synced", line)
+                    temporary, = job.data.glob("*.part")
+                    self.assertIn(r"data\ncopy/" + temporary.name + r" failed: cleanup\nfailed", line)
+
+    def assert_remedy_first(self, message, keep):
+        self.assertTrue(message.isprintable(), repr(message))
+        self.assertTrue(message.startswith("this stops the job for a person: " + tidata._owner_stop(keep)), message)
+
+    def test_listing_failure_escapes_the_directory_and_error(self):
+        with mock.patch.object(os, "listdir", side_effect=OSError("disk\nerror " + "x" * 1024)):
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._sector_dates("data\ncopy", DAY, DAY)
+        message = str(caught.exception)
+        self.assert_remedy_first(message, "keep the recordings as they are")
+        self.assertIn(r"cannot list sector recordings in 'data\ncopy' ('disk\nerror ", message)
+        self.assertNotIn("x" * 1024, message)
+
+    def test_malformed_sector_name_with_a_newline(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "sectors-iwv_2026-11-27\ncopy.json").write_text("{}")
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._sector_dates(root, DAY, DAY)
+            message = str(caught.exception)
+            self.assert_remedy_first(message, "keep the recordings as they are")
+            self.assertIn(r"invalid sector recording name sectors-iwv_2026-11-27\ncopy.json", message)
+
+    def test_corrupt_recording_in_a_directory_with_a_newline(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "data\ncopy"
+            data.mkdir()
+            (data / "sectors-iwv_2026-11-27.json").write_text('{"record":')
+            download = (DAY, sector_pages, lambda: FIRING, tidata.steps.SETTLE, self.fail)
+            for check, args in ((tidata._record_sectors, download), (tidata._sector_dates, (DAY, DAY))):
+                with self.subTest(check=check.__name__):
+                    with self.assertRaises(tidata.Refused) as caught:
+                        check(str(data), *args)
+                    message = str(caught.exception)
+                    self.assert_remedy_first(message, "keep the sector recording as it is")
+                    self.assertIn(r"data\ncopy/sectors-iwv_2026-11-27.json", message)
+
+
+class JournalDetailTest(unittest.TestCase):
+    def test_printable_text_is_unchanged(self):
+        for text in ("", "Énergie", "x" * 1024):
+            self.assertEqual(sectors.journal_detail(text), text)
+
+    def test_line_breaks_are_escaped(self):
+        for text in ("a\nb", "a\rb"):
+            self.assertEqual(sectors.journal_detail(text), repr(text))
+
+    def test_the_limit_applies_after_escaping_too(self):
+        self.assertEqual(sectors.journal_detail("x" * 1025), "x" * 1021 + "...")
+        self.assertEqual(sectors.journal_detail("\n" * 600), "'" + r"\n" * 510 + "...")
+
+    def test_no_limit_keeps_the_whole_detail_before_and_after_escaping(self):
+        printable = "É" * 1025
+        self.assertEqual(sectors.journal_detail(printable, limit=None), printable)
+        for text in ("\n" * 600, printable + "\nfile.part"):
+            with self.subTest(length=len(text)):
+                self.assertEqual(sectors.journal_detail(text, limit=None), repr(text))
+
+    def test_a_custom_limit_includes_the_ellipsis(self):
+        self.assertEqual(sectors.journal_detail("abcdef", limit=5), "ab...")
+        self.assertEqual(sectors.journal_detail("abcdef", limit=2), "..")
 
 
 class StandingRefusalTest(unittest.TestCase):
