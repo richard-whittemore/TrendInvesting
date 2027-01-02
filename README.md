@@ -530,7 +530,9 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   both standard output and standard error. The depth check excludes the
   locked reread when striking entries and the existing `.outbox.set-aside`
   file. While an input is pending, `resolve --run-ended` refuses without
-  changing anything if it cannot read an existing `.outbox.set-aside` file.
+  changing anything if it cannot read an existing `.outbox.set-aside` file,
+  or if that path is not a regular file (a link, dangling or not, a FIFO
+  or a folder).
   The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. If the waiting input's
   record names a log the command inspects, the run IDs must match.

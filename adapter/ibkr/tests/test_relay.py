@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -4011,12 +4012,15 @@ class RunLogsTests(unittest.TestCase):
             Path(outbox.path).write_bytes(b"[]\n")
             return pending, outbox, Path(outbox.set_aside_path)
 
-        def refused(pending, side, exception, error=None):
+        def refused(pending, side, exception, error=None, kind=None):
             with self.assertRaises(exception) as raised:
                 resolve_run_ended(pending, "session:0", "a fresh run", journal, today=TODAY)
             self.assertIn(str(side), str(raised.exception))
+            self.assertEqual(str(raised.exception).count(str(side)), 1, str(raised.exception))
             if error is not None:
                 self.assertIn(os.strerror(error), str(raised.exception))
+            if kind is not None:
+                self.assertIn("not a regular file ({})".format(kind), str(raised.exception))
 
         with self.subTest("invalid JSON"):
             pending, outbox, side = waiting("invalid")
@@ -4053,10 +4057,34 @@ class RunLogsTests(unittest.TestCase):
                 return {p: p.read_bytes() for p in side.parent.iterdir() if p != side}
 
             before = other_files()
-            refused(pending, side, ResolveRefused, errno.EISDIR)
+            refused(pending, side, ResolveRefused, kind="a folder")
             self.assertEqual(other_files(), before)
             self.assertTrue(side.is_dir())
             self.assertEqual(list(side.iterdir()), [])
+
+        for name, target in (("dangling link", "missing.json"), ("link to a file", "real.json")):
+            with self.subTest(name):
+                pending, outbox, side = waiting(name.replace(" ", "-"))
+                real = side.parent / target
+                if target == "real.json":
+                    real.write_bytes(b"[]\n")
+                side.symlink_to(real)
+                before = saved_evidence(pending, outbox)
+                refused(pending, side, ResolveRefused, kind="a link")
+                self.assertEqual(saved_evidence(pending, outbox), before)
+                self.assertTrue(side.is_symlink())
+
+        with self.subTest("FIFO"):
+            pending, outbox, side = waiting("fifo")
+            os.mkfifo(side)
+
+            def others():
+                return {p: p.read_bytes() for p in side.parent.iterdir() if p.is_file() and not p.is_symlink()}
+
+            before = others()
+            refused(pending, side, ResolveRefused, kind="a FIFO")
+            self.assertEqual(others(), before)
+            self.assertTrue(stat.S_ISFIFO(os.lstat(side).st_mode))
 
     def test_run_ended_accepts_a_new_set_aside_text_alone_on_retry(self):
         pending = PendingInput(str(Path(self.dir.name) / "set-aside.json"))

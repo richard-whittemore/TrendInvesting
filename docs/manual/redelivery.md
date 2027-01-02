@@ -541,7 +541,8 @@ all evidence intact. Do not edit or delete the line to get past the stop.
 
 With an input pending, `resolve --run-ended` refuses without changing
 anything if it cannot read an existing `.outbox.set-aside` file, even
-when there is nothing new to set aside.
+when there is nothing new to set aside. A link there (dangling or not),
+a FIFO or a folder is refused the same way, never read as an absent file.
 
 If the initial outbox read cannot finish because of nesting, the command
 refuses with **“… .outbox cannot be read as JSON: …”**. Before writing,
