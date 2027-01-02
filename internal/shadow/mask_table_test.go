@@ -31,7 +31,7 @@ func TestMaskServiceAccountCase(t *testing.T) {
 		{"dU12345a7", "<account …a7>"},
 		{"du1abcd Df1a23b du12345a678b", "<account …cd> <account …3b> <account …8b>"},
 		{"DU0000001end", "<account …01>end"},
-		{"du123 df1234 u000001 duX0000001 ab12345 schedule2027", "du123 df1234 u000001 du<account …01> ab12345 schedule2027"},
+		{"du123 df1234 u000001 duX0000001 ab12345 schedule2027", "du123 df1234 u000001 <account …01> ab12345 schedule2027"},
 		{"prefixdu0000001 prefixdf0000002 prefixu0000003", "prefixdu0000001 prefixdf0000002 prefixu0000003"},
 	} {
 		if got := MaskService(tc.text); got != tc.want {

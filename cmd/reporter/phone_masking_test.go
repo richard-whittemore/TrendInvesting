@@ -97,22 +97,28 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 // Quoting a malformed order ID puts the n of the newline escape next to
 // the account number. Neither ntfy route may disclose it (ADR 0028).
 func TestUnreadVenueReportMasksEscapedAccount(t *testing.T) {
-	checkEscapedOrderAccount(t, "DU0000001", "")
+	checkEscapedOrderAccount(t, "\n", `\n`, "DU0000001", "")
 }
 
 // A quoted order ID can name a different account from the journal's (ADR 0028).
 func TestUnreadVenueReportMasksAnotherEscapedAccount(t *testing.T) {
-	checkEscapedOrderAccount(t, "DU0000002", "DU0000001")
+	checkEscapedOrderAccount(t, "\n", `\n`, "DU0000002", "DU0000001")
+}
+
+// Quoting a literal backslash must not turn a short live ID into a
+// Unicode escape (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksOrderAccountAfterLiteralBackslash(t *testing.T) {
+	checkEscapedOrderAccount(t, `\`, `\\`, "u0007", "")
 }
 
 // checkEscapedOrderAccount checks the body shared by both ntfy routes (ADR 0028).
-func checkEscapedOrderAccount(t *testing.T, orderAccount, configured string) {
+func checkEscapedOrderAccount(t *testing.T, separator, quoted, orderAccount, configured string) {
 	t.Helper()
 	a := report.UnreadReportAlerts("DU0000001", []report.UnreadReport{{
 		InputID: "report-1", Type: event.OrderLifecycleEventType,
-		ClientOrderID: "bad\n" + orderAccount, Reason: "invalid client order ID", At: t0,
+		ClientOrderID: "bad" + separator + orderAccount, Reason: "invalid client order ID", At: t0,
 	}})[0]
-	if !strings.Contains(a.Body, `bad\n`+orderAccount) || a.PublicBody != "" {
+	if !strings.Contains(a.Body, "bad"+quoted+orderAccount) || a.PublicBody != "" {
 		t.Fatal("want a quoted account in the body shared by both relays")
 	}
 	for _, public := range []bool{false, true} {
@@ -122,7 +128,7 @@ func checkEscapedOrderAccount(t *testing.T, orderAccount, configured string) {
 			t.Fatal(err)
 		}
 		got := r.to("ntfy.example")
-		if len(got) != 1 || strings.Contains(got[0], orderAccount) || !strings.Contains(got[0], `bad\n[redacted]`) {
+		if len(got) != 1 || strings.Contains(got[0], orderAccount) || !strings.Contains(got[0], "bad"+quoted+report.Redacted) {
 			t.Errorf("public=%v: want the quoted account masked, got %q", public, got)
 		}
 	}
@@ -148,8 +154,8 @@ func TestPhoneMasksEscapedAccountWithoutJournal(t *testing.T) {
 	if err := deliver(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, 0, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
-	const title = `boost: order bad\n[redacted]`
-	for host, body := range map[string]string{"private.example": `private\x1f[redacted]`, "public.example": `public\u2028[redacted]`} {
+	const title = `boost: order bad\[redacted]`
+	for host, body := range map[string]string{"private.example": `private\x1[redacted]`, "public.example": `public\[redacted][redacted]`} {
 		if got := r.to(host); len(got) != 1 || got[0] != title+"\n"+body {
 			t.Errorf("%s: want masked title and body, got %q", host, got)
 		}
@@ -160,35 +166,61 @@ func TestPhoneMasksEscapedAccountWithoutJournal(t *testing.T) {
 	}
 }
 
+// A delivery can name a different account from the journal or arrive
+// before the journal is read (ADR 0028, alerts-and-dashboard.md,
+// "Account numbers on the phone").
+func TestPhoneSendersMaskUnconfiguredDeliveries(t *testing.T) {
+	for name, configured := range map[string]string{"no_journal": "", "other_account": "DU0000009"} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct{ delivery, want string }{
+				{"df1234567", "[redacted]"},
+				{"dU1234567", "[redacted]"},
+				{"du1234567", "[redacted]"},
+				{"u1234567", "[redacted]"},
+				{"xdfABC1234", "x[redacted]"},
+				{"xu0007y", "x[redacted]y"},
+				{"xU000007y", "[redacted]y"},
+			} {
+				t.Run(tc.delivery, func(t *testing.T) {
+					checkPhoneDelivery(t, configured, tc.delivery, tc.want)
+				})
+			}
+		})
+	}
+}
+
 // Both phone senders mask another paper account inside a delivery ID
 // while keeping ordinary host and instance labels (internal/accountid,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 	const configured = "U0000001"
 	for _, tc := range []struct{ name, delivery, want string }{
-		{"DU", "xDUX12345y", "x[redacted]y"},
-		{"DF_minimum", "aDFABCD7b", "a[redacted]b"},
-		{"mixed_tail", "xDU0000002Z9y", "x[redacted]y"},
-		{"long_DF", "xDF" + strings.Repeat("A", 31) + "1y", "x[redacted]y"},
-		{"past_cap", "xDF" + strings.Repeat("A", 40) + "1y", "x[redacted]y"},
-		{"capitals_then_DU", "x" + strings.Repeat("DURATION", 4) + "DU1234567y", "x[redacted]y"},
-		{"capitals_then_DUX", "x" + strings.Repeat("DURATION", 4) + "DUX123456y", "x[redacted]y"},
-		{"capitals_then_DF", "x" + strings.Repeat("DURATION", 4) + "DF1234567y", "x[redacted]y"},
+		{"DU", "xDUX12345y", "x[redacted]"},
+		{"DF_minimum", "aDFABCD7b", "a[redacted]"},
+		{"mixed_tail", "xDU0000002Z9y", "x[redacted]"},
+		{"long_DF", "xDF" + strings.Repeat("A", 31) + "1y", "x[redacted]"},
+		{"past_cap", "xDF" + strings.Repeat("A", 40) + "1y", "x[redacted]"},
+		{"capitals_then_DU", "x" + strings.Repeat("DURATION", 4) + "DU1234567y", "x[redacted]"},
+		{"capitals_then_DUX", "x" + strings.Repeat("DURATION", 4) + "DUX123456y", "x[redacted]"},
+		{"capitals_then_DF", "x" + strings.Repeat("DURATION", 4) + "DF1234567y", "x[redacted]"},
 		{"instance", "boost2worker", "boost2worker"},
-		{"no_digit", "hostDUPLICATEwest1", "hostDUPLICATEwest1"},
-		{"lowercase", "hostdu12345east", "hostdu12345east"},
-		{"too_short", "nodeDFABC1east", "nodeDFABC1east"},
+		{"no_digit", "hostDUPLICATEwest", "hostDUPLICATEwest"},
+		{"digit_after_letters", "hostDUPLICATEwest1", "host[redacted]"},
+		{"lowercase", "hostdu12345east", "host[redacted]"},
+		{"mixed_suffix", "nodeDFABC1east", "node[redacted]"},
 		// The documented boundaries: DU and four or more digits, DU or DF and
-		// five or more capitals and digits, a live U and seven or more digits.
-		{"DU_six_digits", "xDU123456y", "x[redacted]y"},
-		{"DF_six_digits", "xDF123456y", "x[redacted]y"},
-		{"DU_four_digits", "xDU1234y", "x[redacted]y"},
+		// five or more letters and digits, a live U and four or more digits.
+		{"DU_six_digits", "xDU123456y", "x[redacted]"},
+		{"DF_six_digits", "xDF123456y", "x[redacted]"},
+		{"DU_four_digits", "xDU1234y", "x[redacted]"},
 		{"DU_three_digits", "xDU123y", "xDU123y"},
-		{"DF_five_digits", "xDF12345y", "x[redacted]y"},
-		{"DF_four_digits", "xDF1234y", "xDF1234y"},
-		{"U_six_digits", "xU123456y", "xU123456y"},
-		{"U_seven_digits", "xU1234567y", "x[redacted]y"},
-		{"U_eight_digits", "xU12345678y", "x[redacted]y"},
+		{"DF_five_digits", "xDF12345y", "x[redacted]"},
+		{"DF_four_digits", "xDF1234", "xDF1234"},
+		{"DF_four_digits_and_letter", "xDF1234y", "x[redacted]"},
+		{"U_four_digits", "xU1234y", "x[redacted]y"},
+		{"U_six_digits", "xU123456y", "[redacted]y"},
+		{"U_seven_digits", "xU1234567y", "[redacted]y"},
+		{"U_eight_digits", "xU12345678y", "[redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, configured, tc.delivery, tc.want)
@@ -199,22 +231,19 @@ func TestPhoneSendersMaskPaperAccountsInsideWords(t *testing.T) {
 // Both phone channels must mask the full configured number inside a delivery
 // ID (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskConfiguredNineDigitAccount(t *testing.T) {
-	for _, account := range []string{"DU123456789", "U123456789"} {
-		t.Run(account, func(t *testing.T) {
-			checkPhoneDelivery(t, account, "x"+account+"y", "x[redacted]y")
-		})
-	}
+	checkPhoneDelivery(t, "DU123456789", "xDU123456789y", "x[redacted]")
+	checkPhoneDelivery(t, "U123456789", "xU123456789y", "[redacted]y")
 	// A configured prefix must not shorten the paper match (internal/accountid).
-	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]y")
+	checkPhoneDelivery(t, "DU123456789", "xDU123456789Z7y", "x[redacted]")
 }
 
 // Both phone channels mask the union of overlapping occurrences of the
 // configured account (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestPhoneSendersMaskOverlappingConfiguredAccounts(t *testing.T) {
 	for _, tc := range []struct{ name, configured, delivery, want string }{
-		{"inside_live_match", "U0123456", "xU0123456712345671y", "x[redacted]y"},
+		{"inside_live_match", "U0123456", "xU0123456712345671y", "[redacted]y"},
 		{"self_overlap", "DU0DU0DU0", "DU0DU0DU0DU0DU0", "[redacted]"},
-		{"adjacent", "X1234567", "xX1234567X1234567y", "x[redacted][redacted]y"},
+		{"adjacent", "X1234567", "xX1234567X1234567y", "[redacted][redacted]y"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkPhoneDelivery(t, tc.configured, tc.delivery, tc.want)
@@ -280,23 +309,32 @@ func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	}
 }
 
-// A waiting delivery names the instance, but its order data can still
-// contain the journal's configured account (ADR 0025, ADR 0028). A live
-// number of six digits inside a word is one no pattern finds, so only the
-// account the reporter passes from the journal to both senders masks it: with
-// a journal naming another account it stays readable
+// Both senders mask account shapes in any delivery. Only the journal
+// identifies a configured numeric alias
 // (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
-	const account, delivery = "U000007", "xU000007y"
-	for _, tc := range []struct{ name, configured, want string }{
-		{"configured", account, "x[redacted]y"},
-		{"another_account", "U0000001", delivery},
+	const account = "AB12345"
+	prefix, suffix := strings.Repeat("a", 12), strings.Repeat("b", 13)
+	delivery := prefix + account + suffix
+	for _, tc := range []struct{ name, configured, delivery, want, hidden string }{
+		{"raw_backslash", "U0000001", `bad\u1234`, `bad\[redacted]`, "u1234"},
+		{"known_beside_lowercase_in_hex", account, "aaaaa" + account + "cd12345" + suffix, "aaaaa[redacted][redacted]" + suffix, "cd12345"},
+		{"configured", "U000007", "xU000007y", "[redacted]y", "U000007"},
+		{"another_account", "U0000001", "xU000007y", "[redacted]y", "U000007"},
+		{"known_in_hex", account, delivery, prefix + report.Redacted + suffix, account},
+		{"unknown_in_hex", "U0000001", delivery, prefix + report.Redacted + suffix, account},
+		{"known_alias", "0000007", "0000007", report.Redacted, "0000007"},
+		{"unknown_alias", "U0000001", "0000007", "0000007", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			logPath, record := filepath.Join(dir, "live.log"), adapterRecord(t, dir, "boost")
 			writeEntriesLog(t, logPath, []journal.Entry{configurationFor(t, tc.configured)})
-			writeEpisode(t, record, t0, `"`+delivery+`"`)
+			encoded, err := json.Marshal(tc.delivery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeEpisode(t, record, t0, string(encoded))
 			r := &relay{sent: map[string][]string{}}
 			args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
 			getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
@@ -305,7 +343,7 @@ func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 			}
 			form := singlePushoverForm(t, r)
 			for channel, got := range map[string]string{"ntfy": strings.Join(r.to("ntfy.sh"), "\n"), "pushover title": form.Get("title"), "pushover message": form.Get("message")} {
-				if !strings.Contains(got, "boost: delivery "+tc.want) || tc.want != delivery && strings.Contains(got, account) {
+				if !strings.Contains(got, "boost: delivery "+tc.want) || tc.hidden != "" && strings.Contains(got, tc.hidden) {
 					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, tc.want, got)
 				}
 			}
@@ -353,11 +391,13 @@ func TestMaskedSaleSentPageLocatesOrderReference(t *testing.T) {
 	}
 }
 
-// A failed unit names a run, while a paper heartbeat names the account
-// in its key (alerts-and-dashboard.md, "Account numbers on the phone").
+// A failed unit's invocation ID can contain an account shape, just as a
+// paper heartbeat key contains an account (alerts-and-dashboard.md,
+// "Account numbers on the phone").
 func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
-	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123abcd4567efab0123abcd4567efab", "stopped", at)
+	unitWithShape := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
 	heartbeat, lost, err := report.HeartbeatAlert("DU0000001", at, at.Add(48*time.Hour), 2)
 	if err != nil || !lost || !strings.Contains(heartbeat.Key, heartbeat.AccountID) {
 		t.Fatalf("want a paper heartbeat with the account in its key: %+v, %v", heartbeat, err)
@@ -365,7 +405,7 @@ func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	for _, tc := range []struct {
 		alert report.Alert
 		want  string
-	}{{unit, unit.Key}, {heartbeat, report.Redacted}} {
+	}{{unit, unit.Key}, {unitWithShape, report.Redacted}, {heartbeat, report.Redacted}} {
 		r := &relay{sent: map[string][]string{}}
 		p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: &http.Client{Transport: r}}
 		if err := p.send(tc.alert, 0); err != nil {

@@ -435,9 +435,10 @@ account's sale back to 98%.
    The upper-case shapes in `internal/accountid` count as whole words and
    inside longer words, so `runAB12345.log` prints as `run<account …45>.log`.
    Lower- and mixed-case matches must start a word, including just after
-   an escape. They need `du` or `df` followed immediately by a digit, or
-   `u` followed by at least seven digits. The paper number needs four
-   digits after `du` or at least five letters and digits after `du` or `df`.
+   an escape. A live number needs `u` followed by at least seven digits.
+   A paper number needs `du` and at least four digits, or `du` or `df` and
+   at least five letters or digits including a digit. Letters can precede
+   the first digit, so `dfABC1234` prints as `<account …34>`.
    A lower-case suffix after a complete upper-case ID stays visible.
    For example, `DU12345a678` prints as `<account …78>`, but
    `rundu0000001.log` stays visible. Check names before sharing output.
