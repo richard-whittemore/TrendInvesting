@@ -1388,24 +1388,26 @@ is a valid cash-only book), an `as_of` or `total_cash` member missing
 under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
 an `as_of` with a nonzero fraction of a second, written with `.` or `,`
 (the decoder truncates a fraction finer than a nanosecond, so
-`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
-the figure written (an underflow such as `1e-400`, a subnormal, or a
-decimal a 64-bit float rounds). Explicit zero and fractional cents stay
-valid. The `daily` entry
-has the same source with its reconciliation input ID null and its cash
-unread, because the snapshot's paired reconciliation is not yet stated.
+`00.0000000001Z` would read as the whole second), or a `total_cash` that
+is subnormal or does not read back as the figure written (an underflow
+such as `1e-400` or a decimal a 64-bit float rounds). Explicit zero and
+fractional cents stay valid. The `daily` entry has the same source with
+its reconciliation input ID null and its cash unread, because the
+snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
 both entries and never carries an older reading over. Other later inputs
 that commit a state leave `book` empty.
 
-A snapshot Boost refuses, for another account, an unread version, an
-invalid or undecodable payload, a cutoff no later than the last, or a
-change between cash and no cash, commits a state with an empty `book`,
-in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose paired reconciliation has yet to arrive.
-The builder never decodes the refused snapshot. It remembers it as the
-latest snapshot. Restart looks up that snapshot's paired ID, checks the
-input type and tests whether the reconciliation's cash is readable,
+Boost can refuse a snapshot for another account, an unread version,
+a payload that fails the snapshot schema, a cutoff no later than the
+last, or a change between cash and no cash. If the raw payload passes
+the checks below, the refusal commits a state with an empty `book` in a
+dry run, right after the owner's starting book, or after an accepted
+snapshot whose paired reconciliation has yet to arrive. The builder
+checks the raw JSON without decoding it as a versioned snapshot. It
+remembers the refusal as the latest snapshot. Restart looks up that
+snapshot's paired ID, checks the input type and tests whether the
+reconciliation's cash is readable,
 regardless of whether Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
@@ -1426,18 +1428,42 @@ read back exactly, including a numeric value listed as unreadable.
 
 The writer checks both inputs' `total_cash` and the snapshot's
 `net_liquidation` and `settled_cash` (required in version 4, absent from
-version 3) before converting them, even in a refused snapshot. Each
-snapshot figure must read back exactly as its float, as the adapter's
-`exact_loads` requires. Each number must fit in 64 bytes. Even for zero, the written
+version 3), even in a refused snapshot. Each stated, non-null figure
+must be a number that reads back exactly as a zero or normal 64-bit
+float. Signed zero keeps its sign. Strings, booleans and subnormal
+numbers stop the writer even when the adapter's `exact_loads` can read
+them (ADR 0030 §2, fail closed). With several unreadable snapshot
+figures, the error names the first of `net_liquidation`, `settled_cash`
+and `total_cash`.
+
+Each cash figure and every other number in a refused snapshot must fit
+in 64 bytes before conversion. Even for zero, the written
 exponent minus the number of fractional digits must fall between
 `-1999999999999999997` and `999999999999999999`, inclusive. These are the
 limits of 64-bit CPython's `_decimal`, used by the adapter's
-`exact_loads`. Signed zero keeps its sign. Quantities and scales require
-integers and cannot carry exponents. An explicit null `quantity_scale`
-in either input, a refused snapshot included, stops the writer rather
-than reading as whole shares. With several unreadable figures, the
-error names the first of `net_liquidation`, `settled_cash` and
-`total_cash`, so the same input always gives the same error.
+`exact_loads`. The versioned decoder requires integer quantities and
+scales without exponents. An explicit null `quantity_scale` in either
+input, a refused snapshot included, stops the writer.
+
+The log keeps a refused snapshot as written. Before any section writer
+runs, the builder calls `event.RefuseAmbiguousPayload` in `boostLaterInput`
+and refuses repeated keys regardless of their values. After the cash and
+null scale checks, the book writer requires one valid JSON value with at
+most 512 levels of nesting. Each object or array counts as one level.
+This leaves room for the enclosing log objects and the float callback
+when CPython reads the log on restart.
+
+The numeric helper checks every number in document order, including
+numbers in arrays. Called on its own, it inspects every occurrence of a
+repeated key. Within the bounds above, other numbers need only read back
+exactly through `exact_loads` (ADR 0019). It reads integers exactly and compares
+each decimal or exponent form with the shortest decimal for its 64-bit
+float. For example, `5e-324` passes in a refused position's `quantity`
+but stops the writer in `settled_cash`. A quantity of `1e-400` reads as
+zero and stops the writer before commit. The error names the snapshot,
+the first failing number's location and the reason. The path shows at
+most the last 16 segments. It replaces a key with `<a key>` unless the
+name consists of 1 to 64 lowercase ASCII letters or underscores.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
