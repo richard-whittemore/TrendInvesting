@@ -700,7 +700,8 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     commit during the read stops the check without a retry. This relies
     on the engine being the only writer and appending each group in one write
     ([ADR 0027](../adr/0027-a-live-run-streams-a-durable-log-and-sends-nothing-it-has-not-flushed.md),
-    lines 54–55 and 90–97).
+    §1 "A durable log beside the journal", §2 "The log format" and
+    §3 "The fsync policy").
     A rewrite that restores the original bytes between reads would escape
     the comparison.
 

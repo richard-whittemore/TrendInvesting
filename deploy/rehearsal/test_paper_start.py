@@ -589,6 +589,20 @@ class AdapterBlockTest(PastedBlocks):
                     faults = () if size == limit else (f"line 1 exceeds {limit} bytes.",)
                     self.check_log(block, raw, *faults)
 
+    def test_the_durable_log_line_limit_counts_bytes_in_a_utf8_record(self):
+        # internal/journal/durable_log.go, readLogLine counts bytes before the LF.
+        limit = 8 << 20
+        for block in ("stop", "adapter"):
+            with self.subTest(block=block):
+                payload = '{"s":"é"}'.encode("utf-8")
+                line = log_bytes(block, payload=payload).split(b"\n")[3]
+                padding = b"x" * (limit + 1 - len(line))
+                raw = log_bytes(block, payload=payload.replace(b'"}', padding + b'"}'))
+                record = raw.split(b"\n")[3]
+                self.assertEqual(len(record), limit + 1)
+                self.assertEqual(len(record.decode("utf-8")), limit)
+                self.check_log(block, raw, f"line 4 exceeds {limit} bytes.")
+
     def test_a_payload_of_the_wrong_shape_is_refused(self):
         for block in ("stop", "adapter"):
             with self.subTest(block=block, configuration="array"):
@@ -640,7 +654,7 @@ class AdapterBlockTest(PastedBlocks):
             with self.subTest(torn=not tail.endswith(b"\n")):
                 self.check_log("adapter", clean + tail, self.END_FAULT)
 
-    def test_a_change_during_the_read_is_refused(self):
+    def install_after_reader_change(self):
         # Keep the pasted code intact. The sudo stand-in changes the file just after the real read.
         (self.root / "preload.py").write_text(textwrap.dedent(f"""
             import sys
@@ -658,6 +672,23 @@ class AdapterBlockTest(PastedBlocks):
             engine_log.read = change_after_read
             exec(sys.stdin.read())
         """))
+
+    def test_a_broken_chain_is_reported_before_a_change_during_the_read(self):
+        self.install_after_reader_change()
+        path = self.root / "paper.log"
+        clean = log_bytes("adapter")
+        path.write_bytes(clean.replace(b'"reading"', b'"changed"'))
+        self.assertEqual(engine_log.read(path).chain_break, 2)
+        (self.root / "change").write_bytes(clean)
+        self.fresh("replace-after-reader", journal=self.READY)
+        result = self.start()
+        self.assertEqual(path.read_bytes(), clean)
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP])
+        self.assertIn("STOP: damaged log", result.stderr)
+        self.assertNotIn(self.END_FAULT, result.stderr)
+
+    def test_a_change_during_the_read_is_refused(self):
+        self.install_after_reader_change()
         path = self.root / "paper.log"
         self.paper()
         prefix = path.read_bytes()
