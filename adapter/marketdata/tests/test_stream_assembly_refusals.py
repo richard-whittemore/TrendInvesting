@@ -444,6 +444,13 @@ class StreamAssemblyTest(unittest.TestCase):
         self.assert_refused(result, "interrupted sector scan")
         self.assertFalse(job.path(LAST).exists())
 
+    def assert_sector_disagreement(self, result):
+        self.assert_refused(result, "sector listing")
+        line = result[2].splitlines()[-1]
+        self.assertTrue(line.startswith("ti-data refused: Refused: this stops the job for a person: "
+                                        "write nothing, stop every data timer"), line)
+        self.assertLess(line.index("bring it to the owner"), line.index("the encoder's sector listing"))
+
     def test_sector_listing_change_after_verification_refuses_before_ranking(self):
         for change in ("remove", "replace", "add"):
             with self.subTest(change=change):
@@ -466,7 +473,7 @@ class StreamAssemblyTest(unittest.TestCase):
 
                 with mock.patch.object(encode, "list_recordings", changed):
                     result = job.main(after_settle(LAST), *BACKFILL)
-                self.assert_refused(result, "sector listing")
+                self.assert_sector_disagreement(result)
                 self.assertEqual(job.ranker.requests, [])
                 self.assertFalse(job.path(LAST).exists())
 
@@ -483,7 +490,7 @@ class StreamAssemblyTest(unittest.TestCase):
 
         with mock.patch.object(sectors, "open", swapped, create=True):
             result = job.main(after_settle(LAST), *BACKFILL)
-        self.assert_refused(result, "sector listing")
+        self.assert_sector_disagreement(result)
         self.assertEqual(job.ranker.requests, [])
         self.assertFalse(job.path(LAST).exists())
 
@@ -509,6 +516,7 @@ class StreamAssemblyTest(unittest.TestCase):
 
     def test_unlisted_stream_refuses_a_change_to_verified_sectors_even_for_an_omission(self):
         job = self.job()
+        job.streams = job.root / "streams\ncopy"
         (job.data / "universe_2026-11-30.json").unlink()
         job.sectors_get = mock.Mock(side_effect=OSError("source down"))
         status, _, err = job.main(tidata.quiet_until(LAST), *BACKFILL)
@@ -524,7 +532,8 @@ class StreamAssemblyTest(unittest.TestCase):
 
         with mock.patch.object(encode, "list_recordings", disappear):
             result = job.main(tidata.quiet_until(LAST))
-        self.assert_refused(result, "sector listing")
+        self.assert_sector_disagreement(result)
+        self.assertIn(repr(str(job.path(LAST))), result[2].splitlines()[-1])
         self.assertEqual(json.loads(manifest.read_text())["files"], [])
 
     def test_universe_arriving_during_actions_refuses_publication(self):

@@ -1836,8 +1836,11 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - `NotDurable` or `NotCleanedUp` naming a `sectors-iwv_` or
   `sectors-nasdaq_` file: the labels are recorded and the file is in place,
   but its folder sync or the removal of its temporary file failed. The job
-  stops before any request to Massive and publishes no new
-  stream; it never reports such labels as not recorded. Settle it as in
+  and `marketdata sectors` give the recovery instruction before the paths.
+  For `NotDurable`, confirm the recording reads. For `NotCleanedUp`, keep
+  the recording and remove only the named temporary file after fixing
+  the fault. In either case, do not record the file again. The job
+  stops before any request to Massive and publishes no new stream. Follow
   "When a file is installed" ([Recording](#recording)), then start the job
   again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
   labels and fetches only the sector sources still missing for that
@@ -1855,9 +1858,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   Listing the session in the manifest does not clear the stop. Each firing
   for the latest settled session checks its recordings again. Even after
   the next session settles, a new or unlisted stream whose seven-day
-  look-back includes the damaged recording still stops the job. Replay
-  also stops if it needs that recording. Leave the file unchanged and
-  show the owner the file and the reason for refusal. Restore only from a
+  look-back includes the damaged recording still stops the job. If the
+  encoder sees a different sector listing, the job gives the same stop
+  instruction and names the file that changed. Replay also stops if it
+  needs a refused recording and identifies the stream being checked.
+  Leave the file unchanged and show the owner the file and the reason
+  for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
 - **“every IRA firing is held”** names each standing
@@ -1872,7 +1878,8 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   If this firing's own download was refused, **stop every data timer**
   even if the refusal was saved or has since cleared. Keep the recordings
   and show the owner the error. The standalone `marketdata sectors` command
-  gives the same instruction. A later firing that only finds an existing
+  puts both instructions before the refusal details on one line of
+  standard error. A later firing that only finds an existing
   hold needs no additional timer shutdown.
   “Already stands” means the first refusal still blocks recovery. “Is already
   recorded” means a verified pair or an owner decision already cleared the
@@ -1973,9 +1980,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   before those details too. To keep the message on one journal line, the
   job escapes line breaks and other non-printable characters in sector
   paths, filenames, listing errors, validation errors and download refusals.
-  Each path or error detail is limited to 1,024 characters except for the
-  download refusal. Read the service journal for its full text, including
-  the temporary filename if cleanup failed.
+  The job limits each path or error detail to 1,024 characters. If a
+  recording path would crowd out the filename or reason, the job shows
+  those first and shortens the directory separately. Download refusals
+  and failures after installation keep the full details so you can find
+  the exact temporary file if cleanup failed. Read the service journal
+  for the full line.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
   is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a

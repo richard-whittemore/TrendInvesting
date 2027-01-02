@@ -649,7 +649,8 @@ class MomentumJobTest(unittest.TestCase):
         with mock.patch.object(record.os, "remove", side_effect=self.stays):
             status, _, err = job.main(last_firing, "--backfill-from", "2026-11-23")
         self.assertEqual(status, 1, err)
-        self.assertIn("ti-data refused: NotCleanedUp: {} is recorded".format(installed), err)
+        self.assertIn("ti-data refused: NotCleanedUp: keep the recording, do not record or re-fetch it again", err)
+        self.assertIn("{} is recorded and its directory synced".format(installed), err)
         self.assertNotIn("were not recorded", err)
         self.assertEqual(record.read(str(installed))["session"], str(day))
         self.assertFalse(job.path(day).exists())

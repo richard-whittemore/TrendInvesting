@@ -1051,6 +1051,17 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
                           "the step does\"); only if the run's files were written before dividend "
                           "currency conversion, replace the run with a fresh run after this upgrade (\"Upgrading "
                           "to dividend currency conversion\")".format(path, e)) from None
+        except Refused as e:
+            # The sector listing check already supplies the owner remedy (manual, Market data, "A job for the IRAs").
+            raise Refused("{}; while checking the run's file {}".format(
+                e, sectors.journal_detail(str(path), directory=os.path.dirname(path)))) from None
+        except (sectors.RefusedRecording, sectors.Backdated, sectors.Unusable) as e:
+            raise Refused("this stops the job for a person: {}; the run's file {} cannot be encoded again "
+                          "from its recordings ({}: {})".format(
+                              _owner_stop("keep the recordings as they are"),
+                              sectors.journal_detail(str(path), directory=os.path.dirname(path)),
+                              sectors.journal_detail(type(e).__name__),
+                              sectors.journal_detail(str(e), directory=data))) from None
         except Exception as e:   # a recording missing, a gap or a conflict: the file cannot be re-derived
             raise Refused("the run's file {} cannot be encoded again from its recordings ({}: {}); this stops the "
                           "job for a person".format(path, type(e).__name__, e)) from None
@@ -1150,9 +1161,9 @@ def _labelled(day, kinds_dates):
     return all(any(day - LABEL_AGE <= d <= day for d in dates) for dates in kinds_dates.values())
 
 
-def _sector_refusal(session, reason):
+def _sector_refusal(data, session, reason):
     return Refused("this stops the job for a person: {}; the sector recording of {} is refused: {}".format(
-        _owner_stop("keep the sector recording as it is"), session, sectors.journal_detail(str(reason))))
+        _owner_stop("keep the sector recording as it is"), session, sectors.journal_detail(str(reason), directory=data)))
 
 
 def _sector_dates(data, first, last):
@@ -1184,16 +1195,16 @@ def _sector_dates(data, first, last):
         try:
             verified[name] = sectors.verify_recording(os.path.join(data, name), kind)
         except sectors.RefusedRecording as e:
-            raise _sector_refusal(day, e) from None
+            raise _sector_refusal(data, day, e) from None
         out[kind].add(day)
 
     def check_listing(listing):
         observed = {name: listing[name] for name, _, _ in files(listing)}
         for name in sorted(verified.keys() | observed.keys()):
             if verified.get(name) != observed.get(name):
-                raise Refused("the encoder's sector listing disagrees with the verified recordings for {}; "
-                              "this stops the job for a person: {}".format(
-                                  name, _owner_stop("keep the recordings as they are")))
+                raise Refused("this stops the job for a person: {}; the encoder's sector listing disagrees "
+                              "with the verified recordings for {}".format(
+                                  _owner_stop("keep the recordings as they are"), sectors.journal_detail(name)))
 
     return out, check_listing
 
@@ -1253,7 +1264,8 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             return
         except record.AlreadyRecorded:
             continue
-        except (record.NotDurable, record.NotCleanedUp):   # installed: never reported as not recorded
+        except (record.NotDurable, record.NotCleanedUp) as e:   # installed: never reported as not recorded
+            e.args = (sectors.installation_message(e),)
             raise
         except sectors.VocabularyRefusal as e:
             # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
@@ -1270,7 +1282,7 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             # A recording already on disk that the reader refuses is not a source down: waiting or a later fetch
             # cannot clear it, so nothing is published from this firing (docs/manual/market-data.md, "A job
             # for the IRAs").
-            raise _sector_refusal(session, e) from None
+            raise _sector_refusal(data, session, e) from None
         except Exception as e:   # a source down: a universe session needs labels within a week (_labelled)
             warn("the sector labels of {} were not recorded ({}: {})".format(session, type(e).__name__, e))
             return
