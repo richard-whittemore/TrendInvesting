@@ -1616,7 +1616,9 @@ Neither notice clears an existing expiry warning or cancels a page. While
 the date is missing or invalid, the reporter keeps using the date of the
 warning it already sent. The weekly warning still repeats. At 7 days the
 reporter sends the urgent alert and closes that date's weekly warning,
-just as it does with a valid date. A channel that failed to take an alert
+just as it does with a valid date. The weekly issue's closing comment
+says the warning reached the urgent stage and you still need to renew
+the token. A channel that failed to take an alert
 (or Pushover, still waiting for session time) is sent it at the next
 eligible firing. A warning for a token you already renewed does not come
 back, even if its alerts issue has not closed yet. Restoring the same date
