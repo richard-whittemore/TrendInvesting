@@ -2627,19 +2627,26 @@ engine logs. Do not edit the files or repeat `resolve --run-ended`.
 Selecting the same entry again under the same conditions repeats the stop.
 
 The two stops for a settled input, "settled data absent from run log" and
-"settled data in unverified batch", are different. The queued copy matches
-the settlement, so comparing the copies finds nothing to correct. No
-command clears these stops. The settlement in `.run-ended` is kept as
-evidence and must not be edited or removed (AGENTS.md rule 6). "Settled
-data absent from run log" comes back on every restart of the run. It also
-comes back on every later fresh run whose warm-up covers the settled
-session, because that warm-up writes the same bar or close again. "Settled
-data in unverified batch" comes back on every start without `--streams`
-while the batch is queued. While the adapter is stopped, nothing reaches
-the account's engine.
-Leave the adapter stopped, keep every file as it is and bring the message
-to the owner. How the account goes on is the owner's decision, made with
-the developer.
+"settled data in unverified batch", are different.
+
+"Settled data in unverified batch" happens only when the adapter was
+started without `--streams`, so it cannot tell which run owns the queued
+batch. The server's adapter units always pass `--streams`. Start the
+adapter again through its unit, with nothing edited: it then places the
+batch, checks the settled input against its own run's log, and either goes
+on or stops with "settled data absent from run log". Started again without
+`--streams`, it stops the same way while the batch is queued.
+
+For "settled data absent from run log", the queued copy matches the
+settlement, so comparing the copies finds nothing to correct, and no
+command clears the stop. It comes back on every restart of the run, and on
+every later fresh run whose warm-up covers the settled session, because
+that warm-up writes the same bar or close again. The settlement in
+`.run-ended` is kept as evidence and must not be edited or removed
+(AGENTS.md rule 6). While the adapter is stopped, nothing reaches the
+account's engine. Leave the adapter stopped, keep every file as it is and
+bring the message to the owner. How the account goes on is the owner's
+decision, made with the developer.
 
 **Installing this build, and rolling it back.** The first build that sends
 in parts can be installed while an earlier build's batch is still being
