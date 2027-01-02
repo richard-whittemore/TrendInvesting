@@ -1836,16 +1836,20 @@ whole order, engine, warm-up, adapter, then the daily firings, is
 - `NotDurable` or `NotCleanedUp` naming a `sectors-iwv_` or
   `sectors-nasdaq_` file: the labels are recorded and the file is in place,
   but its folder sync or the removal of its temporary file failed. The job
-  stops before any request to Massive and publishes no new
-  stream; it never reports such labels as not recorded. Settle it as in
+  and `marketdata sectors` give the recovery instruction before the paths.
+  For `NotDurable`, confirm the recording reads. For `NotCleanedUp`, keep
+  the recording and remove only the named temporary file after fixing
+  the fault. In either case, do not record the file again. The job
+  stops before any request to Massive and publishes no new stream. Follow
   "When a file is installed" ([Recording](#recording)), then start the job
   again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
   labels and fetches only the sector sources still missing for that
   session, possibly none.
-- "the sector recording of ... is refused: ...; this stops the job for a
-  person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
-  session's recording path cannot be looked up or does not resolve to a
-  regular file, or the job cannot verify the digest, kind, source, session,
+- “the sector recording of ... is refused” follows “this stops the job
+  for a person” and the timer and owner instructions. If the message
+  names a `sectors-iwv_` or `sectors-nasdaq_` file, the job cannot look
+  up the path, the path does not resolve to a regular file, or the job
+  cannot verify the digest, kind, source, session,
   fetch window or layout of the holdings text or screener rows. Reasons
   include `invalid screener row`, `the screener response has no 'sector' field`,
   `duplicate field` or `expected an object holding a "record"` for IWV,
@@ -1854,9 +1858,12 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   Listing the session in the manifest does not clear the stop. Each firing
   for the latest settled session checks its recordings again. Even after
   the next session settles, a new or unlisted stream whose seven-day
-  look-back includes the damaged recording still stops the job. Replay
-  also stops if it needs that recording. Leave the file unchanged and
-  show the owner the file and the reason for refusal. Restore only from a
+  look-back includes the damaged recording still stops the job. If the
+  encoder sees a different sector listing, the job gives the same stop
+  instruction and names the file that changed. Replay also stops if it
+  needs a refused recording and identifies the stream being checked.
+  Leave the file unchanged and show the owner the file and the reason
+  for refusal. Restore only from a
   separate, unchanged copy of the recording files with all data timers
   stopped. Never roll the server back to a snapshot for it.
 - **“every IRA firing is held”** names each standing
@@ -1871,7 +1878,8 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   If this firing's own download was refused, **stop every data timer**
   even if the refusal was saved or has since cleared. Keep the recordings
   and show the owner the error. The standalone `marketdata sectors` command
-  gives the same instruction. A later firing that only finds an existing
+  puts both instructions before the refusal details on one line of
+  standard error. A later firing that only finds an existing
   hold needs no additional timer shutdown.
   “Already stands” means the first refusal still blocks recovery. “Is already
   recorded” means a verified pair or an owner decision already cleared the
@@ -1966,9 +1974,18 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the disk fault and show the owner. If the recordings folder cannot
   be listed or a refusal or decision cannot be checked, stop every data
   timer, leave all files unchanged and show the owner the named path.
-  The job puts the timer instruction first, escapes line breaks in
-  evidence names and validation errors, and limits the error detail
-  so the instruction stays in the full private alert.
+
+  The job puts the timer and owner instructions before the error details.
+  If a refused download also reports a hold, the earliest deadline comes
+  before those details too. To keep the message on one journal line, the
+  job escapes line breaks and other non-printable characters in sector
+  paths, filenames, listing errors, validation errors and download refusals.
+  The job limits each path or error detail to 1,024 characters. If a
+  recording path would crowd out the filename or reason, the job shows
+  those first and shortens the directory separately. Download refusals
+  and failures after installation keep the full details so you can find
+  the exact temporary file if cleanup failed. Read the service journal
+  for the full line.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
   is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a

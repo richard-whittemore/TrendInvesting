@@ -24,7 +24,7 @@ import logging
 import shlex
 import sys
 
-from . import encode, history, massive, nyse_calendar, sectors, steps
+from . import encode, history, massive, nyse_calendar, record, sectors, steps
 
 
 def parse(argv, now=steps._now):
@@ -129,8 +129,14 @@ def main(argv):
                                   args.out, args.lookback_days, settle=settle)
     except Exception as e:   # includes MissingData, MarketDataError, AlreadyRecorded, CannotAdjust
         detail = str(e)
-        if args.what == "sectors" and isinstance(e, sectors.RefusedRecording):
-            detail = "stop every data timer; {}; keep the recordings and show the owner the error".format(e)
+        if args.what == "sectors":
+            if isinstance(e, sectors.RefusedRecording):
+                detail = "stop every data timer; keep the recordings and show the owner the error; {}".format(
+                    sectors.journal_detail(detail, limit=None))
+            elif isinstance(e, (record.NotDurable, record.NotCleanedUp)):
+                detail = sectors.installation_message(e)
+            else:
+                detail = sectors.journal_detail(detail)
         message = "marketdata failed: {}: {}".format(type(e).__name__, detail)
         print(message.replace(key, "[MASSIVE_API_KEY]") if key else message, file=sys.stderr)
         return 1

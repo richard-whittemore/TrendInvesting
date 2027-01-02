@@ -440,3 +440,45 @@ func TestIRAPlacesNoOrderForAHeldNameKeptOneLotShort(t *testing.T) {
 		t.Errorf("a kept name not held: %v", err)
 	}
 }
+
+// TestExhaustedBudgetCommitsNothing encodes ADR 0019, points 2 and 3, and
+// ADR 0026, point 2, "Budget": a budget whose pending cash increases cannot
+// be summed funds no buy. Exhausting it leaves nothing to commit exactly,
+// not by subtracting the remainder in floating point, and later proceeds
+// do not refill it. All figures are synthetic.
+func TestExhaustedBudgetCommitsNothing(t *testing.T) {
+	t.Run("float residue", func(t *testing.T) {
+		b := orderplan.NewBudget(92233720368547200)
+		b.Remove(92233720368547200 - 72057594037927928)
+		b.AddProceeds(16)
+		b.Exhaust()
+		if got := b.Remaining(); got > 0 {
+			t.Fatalf("remaining %v after exhausting, want none", got)
+		}
+		b.AddProceeds(16)
+		if got := b.Remaining(); got > 0 {
+			t.Fatalf("remaining %v after proceeds following exhaustion, want none", got)
+		}
+	})
+	t.Run("positive cash buffer", func(t *testing.T) {
+		b := orderplan.NewBudget(10000)
+		b.Exhaust()
+		b.WithholdCashBuffer(100)
+		b.AddProceeds(5000)
+		if got := b.Remaining(); got != 0 {
+			t.Fatalf("remaining %v with a buffer, want 0", got)
+		}
+	})
+	t.Run("already negative stays negative", func(t *testing.T) {
+		b := orderplan.NewBudget(100)
+		b.Release("tw-a", 300)
+		b.Exhaust()
+		if got := b.Remaining(); got != -200 {
+			t.Fatalf("remaining %v, want the -200 already overcommitted", got)
+		}
+		b.AddProceeds(1000)
+		if got := b.Remaining(); got != 0 {
+			t.Fatalf("remaining %v after proceeds, want 0: proceeds never refill an exhausted budget", got)
+		}
+	})
+}

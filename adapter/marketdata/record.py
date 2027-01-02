@@ -38,20 +38,24 @@ class Corrupt(Exception):
 class NotDurable(Exception):
     """The recording is installed at ``path``, but a directory sync failed."""
 
+    remedy = "confirm it reads, do not record it again"
+
     def __init__(self, path, err):
-        super().__init__("{} is recorded, but syncing its directory failed: {}; confirm it reads, "
-                         "do not record it again".format(path, err))
+        self.detail = "{} is recorded, but syncing its directory failed: {}".format(path, err)
+        super().__init__(self.detail + "; " + self.remedy)
         self.path = path
 
 
 class NotCleanedUp(Exception):
     """The recording is installed at ``path`` and its directory synced, but removing ``temporary`` failed."""
 
+    remedy = ("keep the recording, do not record or re-fetch it again (a second write to that name is "
+              "refused), and remove the temporary file by hand once the fault is fixed")
+
     def __init__(self, path, temporary, err):
-        super().__init__("{} is recorded and its directory synced, but removing its temporary file {} failed: {}; "
-                         "keep the recording, do not record or re-fetch it again (a second write to that name is "
-                         "refused), and remove the temporary file by hand once the fault is fixed".format(
-                             path, temporary, err.strerror or err))
+        self.detail = "{} is recorded and its directory synced, but removing its temporary file {} failed: {}".format(
+            path, temporary, err.strerror or err)
+        super().__init__(self.detail + "; " + self.remedy)
         self.path = path
         self.temporary = temporary
 
