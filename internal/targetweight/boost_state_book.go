@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
@@ -96,22 +97,26 @@ func boostCompletePair(basis *boostBasis, reading boostReading) (*boostReading, 
 
 // observe tracks the latest snapshot and its daily pair (ADR 0030 §2).
 // It checks readings at their recorded version (ADR 0015). A refused
-// snapshot moves only latestSnapshotID and is never decoded. A different
-// input type under the paired ID contradicts the log's evidence.
+// snapshot moves only latestSnapshotID and never supplies a basis.
+// A different input type under the paired ID contradicts the log's evidence.
 func (b *boostBook) observe(r StateResult) error {
 	in := r.Input
 	b.seen[in.ID] = in.Type
 	switch in.Type {
 	case event.AccountSnapshotEventType:
 		b.latestSnapshotID = in.ID
-		// A refused snapshot is recorded as written, so its figures must
-		// be readable too and its null scale is refused as on an accepted
-		// one; the checks read raw members, never the payload.
+		// A refusal keeps the raw payload. Check cash and null scales
+		// first (ADR 0030 §2, fail closed). Cash requires bounded numbers
+		// that read back exactly as zero or normal float64s. Other bounded
+		// numbers need only read back exactly through exact_loads.
 		if r.Err != nil {
 			if err := boostSnapshotNumbers(in); err != nil {
 				return err
 			}
 			if err := boostNullScale(in.Payload); err != nil {
+				return fmt.Errorf("snapshot %s: %w", in.ID, err)
+			}
+			if err := boostRefusedNumbers(in.Payload); err != nil {
 				return fmt.Errorf("snapshot %s: %w", in.ID, err)
 			}
 		}
@@ -327,13 +332,16 @@ func boostSnapshotNumbers(in event.Envelope) error {
 	return boostInputNumbers(in, "snapshot", "net_liquidation", "settled_cash", "total_cash")
 }
 
-// boostInputNumbers refuses a figure under any folded key the versioned
-// decoder reads whose float changes the stated decimal. The adapter's
-// exact_loads checks even refused inputs (ADR 0019; docs/manual/engine.md,
-// "The book section").
-// Missing and null figures and a payload that is not an object are left
-// to the versioned decoder (ADR 0015). Figures and keys are checked in a
-// fixed order, so the same input always gives the same error.
+// boostInputNumbers requires each stated, non-null figure under any
+// folded key the versioned decoder reads to be a number within the
+// 64-byte and exponent bounds whose float64 is zero or normal and reads
+// back exactly. The adapter's exact_loads checks even refused inputs.
+// Strings, booleans and subnormals stop the writer even when exact_loads
+// could read them (ADR 0019; ADR 0030 §2, fail closed;
+// docs/manual/engine.md, "The book section"). Missing and null figures
+// and a payload that is not an object are left to the versioned decoder
+// (ADR 0015). Figures and keys are checked in a fixed order, so the same
+// input always gives the same error.
 func boostInputNumbers(in event.Envelope, kind string, names ...string) error {
 	// A payload that is not an object leaves members empty.
 	var members map[string]json.RawMessage
@@ -353,6 +361,77 @@ func boostInputNumbers(in event.Envelope, kind string, names ...string) error {
 		}
 	}
 	return nil
+}
+
+// boostMaxRefusedDepth leaves room for the log line, record, envelope and
+// float callback on CPython's stack (docs/manual/engine.md, "The book section").
+const boostMaxRefusedDepth = 512
+
+// boostRefusedNumbers checks nesting and every number the adapter's exact_loads will
+// read in a refused snapshot (ADR 0019, docs/manual/engine.md, "The book section").
+// Walk tokens in document order to see every copy of a repeated key.
+// The payload must be one JSON value but need not be an object.
+func boostRefusedNumbers(payload json.RawMessage) error {
+	if !utf8.Valid(payload) || !json.Valid(payload) {
+		return errors.New("payload: invalid JSON")
+	}
+	d := json.NewDecoder(bytes.NewReader(payload))
+	d.UseNumber()
+	return boostWalkNumbers(d, nil)
+}
+
+// boostWalkNumbers consumes one value, bounding nesting and checking
+// numeric tokens in document order (ADR 0019). Callers must enable
+// UseNumber on d and supply one path segment per open object or array.
+func boostWalkNumbers(d *json.Decoder, path []string) error {
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	switch v := token.(type) {
+	case json.Number:
+		// Python reads integers exactly. Only decimal points and
+		// exponents send a number through engine_log._exact_float.
+		text := v.String()
+		err = boostNumberBounds(json.RawMessage(text))
+		if err == nil && strings.ContainsAny(text, ".eE") {
+			_, err = boostExactFloat(text, false)
+		}
+		if err != nil {
+			return fmt.Errorf("%q: %w", boostNumberPath(path), err)
+		}
+	case json.Delim:
+		if len(path) >= boostMaxRefusedDepth {
+			return fmt.Errorf("payload nesting exceeds %d levels", boostMaxRefusedDepth)
+		}
+		for i := 0; d.More(); i++ {
+			var part string
+			if v == '{' {
+				key, err := d.Token()
+				if err != nil {
+					return err
+				}
+				part = "." + event.KeyPathName(key.(string))
+			} else {
+				part = fmt.Sprintf("[%d]", i)
+			}
+			if err := boostWalkNumbers(d, append(path, part)); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token() // closing delimiter
+	}
+	return err
+}
+
+// boostNumberPath joins the innermost safe segments only on failure,
+// as WalkKeys does (ADR 0027, "How it is read"). An empty path names the payload.
+func boostNumberPath(path []string) string {
+	if len(path) > event.MaxKeyPathSegments {
+		tail := path[len(path)-event.MaxKeyPathSegments:]
+		return "..." + strings.TrimPrefix(strings.Join(tail, ""), ".")
+	}
+	return "payload" + strings.Join(path, "")
 }
 
 // boostNullScale refuses an explicit null quantity_scale under any folded
@@ -402,22 +481,28 @@ func boostNumberBounds(token json.RawMessage) error {
 	return nil
 }
 
-// boostExactNumber returns a figure only if the float reads back as the
-// stated decimal and is not subnormal (ADR 0030 §2, ADR 0019 and
+// boostExactNumber returns a bounded cash or price figure only if the float
+// reads back as the stated decimal and is zero or normal (ADR 0030 §2, ADR 0019 and
 // docs/manual/ibkr-adapter.md, "The book basis"). Explicit zero and
 // fractional cents stay. The gate checks IBKR's unset marker separately.
 func boostExactNumber(token json.RawMessage) (float64, error) {
 	if err := boostNumberBounds(token); err != nil {
 		return 0, err
 	}
-	text := string(token)
+	return boostExactFloat(string(token), true)
+}
+
+// boostExactFloat compares a number already checked by boostNumberBounds
+// with the shortest decimal that reads back to its float64 (ADR 0019).
+// The adapter accepts exact subnormals, but the cash rule excludes them.
+func boostExactFloat(text string, cash bool) (float64, error) {
 	// ParseFloat("1e-400", 64) returns zero without an error. Comparing
 	// the exact decimals below distinguishes that underflow from zero.
 	v, err := strconv.ParseFloat(text, 64)
 	if err != nil {
 		return 0, errors.New("not a number representable as float64")
 	}
-	if magnitude := math.Abs(v); magnitude != 0 && magnitude < 0x1p-1022 {
+	if cash && v != 0 && math.Abs(v) < 0x1p-1022 {
 		return 0, errors.New("is unreadable")
 	}
 	stated, ok := new(big.Rat).SetString(text)

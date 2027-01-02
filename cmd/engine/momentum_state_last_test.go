@@ -186,8 +186,8 @@ func TestMomentumStateLast(t *testing.T) {
 			}
 		})
 	}
-	// An engaging switch needs sale evidence, so its state is refused and
-	// the recorder stops before commit (ADR 0030 §§2–3, ADR 0019).
+	// A later state cannot state an engaged switch, so its state is refused
+	// and the recorder stops before commit (ADR 0030 §§2–3, ADR 0019).
 	t.Run("prelude/engaging/dry/direct", func(t *testing.T) {
 		f := dryMomentumOpening(t, false)
 		c := fsOpen(t, f)
@@ -216,6 +216,18 @@ func TestMomentumStateLast(t *testing.T) {
 			if id := p.clearance.Envelope(0, "", "").ID; q.applied[id] != 1 || q.built[id] != 1 || q.applied["mark:0"] != 0 {
 				t.Fatalf("engaging switch: Apply %v builds %v", q.applied, q.built)
 			}
+			// No durable commit settled the switch, whatever journal evidence
+			// the recorder keeps, so it stays pending: unchanged in the inbox
+			// with neither a delivered nor a refused note, either of which
+			// would settle it on restart (ADR 0027).
+			if got, err := os.ReadFile(filepath.Join(o.operatorDir, p.clearance.FileName())); err != nil || !bytes.Equal(got, p.clearance.Encode()) {
+				t.Fatalf("engaging switch left the inbox or changed: %q %v", got, err)
+			}
+			for _, suffix := range []string{deliveredSuffix, refusedSuffix} {
+				if _, err := os.Lstat(noteFor(o.operatorDir, p.clearance.FileName(), suffix)); !os.IsNotExist(err) {
+					t.Fatalf("engaging switch has a %s note: %v", suffix, err)
+				}
+			}
 		})
 	})
 }
@@ -232,6 +244,10 @@ func (p *momentumLaterPlan) continueLater(t *testing.T, repeat, socket bool) {
 			if resume {
 				startCheck(t, os.Mkdir(operatorNotesDir(o.operatorDir), 0o700))
 				p.queue(t, o, target)
+				// Only the marker keeps the inbox from reading the record
+				// again, so a record it cannot decode would stop the run
+				// if the marker were ignored (operatorInbox.pending).
+				startCheck(t, os.WriteFile(filepath.Join(o.operatorDir, p.clearance.FileName()), []byte("not an operator record\n"), 0o600))
 				startCheck(t, os.WriteFile(noteFor(o.operatorDir, p.clearance.FileName(), deliveredSuffix), marker, 0o600))
 			}
 		}
