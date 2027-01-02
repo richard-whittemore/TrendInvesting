@@ -1233,9 +1233,9 @@ conflicting evidence or an extra decision stops construction.
 On every input, after the book checks, the gate's account observation
 (the snapshot its sell reservations count against) must match the stated
 snapshot's cutoff and holdings, and there must be none before a snapshot is
-stated. A snapshot Boost refuses before the gate sees it commits as usual.
-If a refused snapshot still moved the observation, construction stops
-before commit.
+stated. A refused snapshot can commit only if no stated sell reserves
+shares and the book checks below pass. If the refusal moved the gate's
+observation, construction stops before commit.
 
 The new `orders` entry names the close and release. It starts open,
 unfilled, watched and awaiting a verdict. An exit sell also replaces
@@ -1246,34 +1246,57 @@ reservation against the gate. The gate must still hold the sell as open,
 unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
 
-A later accepted account snapshot restates the reservation. While every
-stated sell is unnamed, unlisted and without a venue end, and
-the Boost holding equals the last stated snapshot's, `working_sells` keeps
-one entry for the instrument: the sum of the release quantities, the
-contributing client order IDs sorted, no listing IDs and the new snapshot
-ID. The quantity is unchanged but the snapshot evidence is new. This
-also holds after owner clearance, which frees no shares. Any other
-history (a venue word or end, a listing, a fill, a holding change or
-no stated basis) stops construction
-for a person with "the Boost sell reservation history is outside the
-stated rule and stops for a person (ADR 0030 §2)". A refused snapshot
-after a stated sell still stops with "cannot change a stated Boost sell
-reservation (ADR 0030 §2)".
+A later accepted account snapshot restates `working_sells` when the Boost
+holding is unchanged and each sell remains unnamed, unlisted and without
+a venue end. The instrument's entry gives the sum of the release quantities,
+the sorted client order IDs, no listing IDs and the new snapshot ID.
+A sell the owner cleared still contributes its full quantity.
 
-The engine's own tests run this through the real builder on a first paper
-run that holds more SPY than its target: the deciding close releases one
-sell, and the next accepted snapshot restates its reservation with no
-decision. Re-sending the close returns the committed reply without applying
-it again, before or after a newer input and after a resume; a different body
-under the same input ID is refused. A crash copy resumes to the same log,
-and a copy whose only change is the reservation's snapshot ID stops at that
-input.
+The first guard to detect unsupported evidence stops construction before
+commit. These messages identify where it stopped.
 
-If an applied sell status starts a rejection count, the writer's
-rejection-history check stops construction first with "cannot state
-rejected Boost orders". Otherwise, an applied sell status stops
-construction with "cannot state how an applied venue status changes a
-Boost sell reservation (ADR 0030 §2)".
+- A holding change that raises an incident stops at the standing check
+  with "cannot state a Boost incident". With normal standing, a broker
+  snapshot that supplies a listing stops there with "cannot state Boost
+  switch or reading evidence on a later input". If a listed sell reaches
+  the gate cross-check, it reports "pending Boost sell disagrees with
+  stated release" followed by the client order ID.
+- A fill that reaches the later-input type check stops with "unsupported
+  later Boost input execution.fill".
+- An applied sell status that starts a rejection count stops at the
+  rejection-history check with "cannot state rejected Boost orders".
+  Otherwise the order report check stops an applied sell status, including
+  a venue end, with "cannot state how an applied venue status changes a
+  Boost sell reservation (ADR 0030 §2)".
+- A refused account snapshot after a stated sell stops in the order
+  writer with "cannot change a stated Boost sell reservation (ADR 0030 §2)".
+  For example, if the later snapshot repeats the previous `as_of`, the
+  handler first refuses it with "does not follow the last".
+- The reservation check itself reports "the Boost sell reservation
+  history is outside the stated rule and stops for a person (ADR 0030 §2)".
+  It needs both snapshot bases, the same Boost holding and sells matching
+  the instrument and new quantity scale. An accepted snapshot from another
+  source or one the writer cannot read leaves it without a new basis.
+  The check rejects a venue ID,
+  acknowledgement, possible naming or an end without owner clearance.
+  A refused status can leave possible naming that triggers this check on
+  the next accepted snapshot.
+- A deciding close after clearance stops first with "cannot state a Boost
+  decision after an owner clearance". The release reader rejects a second
+  release behind an open order with "cannot state a second release with
+  a Boost order open". If a new release reaches the release writer while
+  an earlier sell still reserves shares, it gives the same "outside the
+  stated rule" error as the reservation check. It cannot replace the
+  earlier reservation with the new sell alone.
+
+The engine tests use a first paper run holding more SPY than its target.
+The deciding close releases one sell. The next accepted snapshot restates
+its reservation with no decision. Re-sending the close returns the committed
+reply without applying it again, before or after a newer input and after a
+resume. A different body under the same input ID is refused. Crash copies
+taken just after the release and just after the restatement both reproduce
+the uninterrupted log through the next mark. Changing only the reservation's
+snapshot ID stops replay at that input.
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.
@@ -1376,9 +1399,10 @@ history. Only a synthetic end with both its ID and the verified dry
 cancellation is exempt. With no such history, a stale close behind a
 paper buy or sell reservation still stops for that order.
 
-**The book section.** After a stated paper sell, an accepted snapshot
-must also meet the reservation checks above, even after owner clearance.
-A refused snapshot after a stated sell stops construction before commit.
+**The book section.** After a stated paper sell, a later accepted snapshot
+that passes the order checks restates `working_sells` alongside the books.
+This includes a sell ended by owner clearance. A refused snapshot still
+stops at the order check before either book can change.
 
 After an accepted starting book, a later version 4 account snapshot
 that Boost accepts replaces two entries in `book`, `daily` and `gate`
@@ -1415,14 +1439,15 @@ that commit a state leave `book` empty.
 
 Boost can refuse a snapshot for another account, an unread version,
 a payload that fails the snapshot schema, a cutoff no later than the
-last, or a change between cash and no cash. If the raw payload passes
-the checks below, the refusal commits a state with an empty `book` in a
-dry run, right after the owner's starting book, or after an accepted
-snapshot whose paired reconciliation has yet to arrive. The builder
-checks the raw JSON without decoding it as a versioned snapshot. It
-remembers the refusal as the latest snapshot. Restart looks up that
-snapshot's paired ID, checks the input type and tests whether the
-reconciliation's cash is readable, regardless of whether Boost accepted
+last, or a change between cash and no cash. With no stated sell and a raw
+payload that passes the checks below, the refusal commits a state with
+an empty `book` in a dry run, right after the owner's starting book, or
+after an accepted snapshot whose paired reconciliation has yet to arrive.
+The builder checks the raw JSON without decoding it as a versioned
+snapshot and remembers the refusal as the latest snapshot. Restart
+looks up that snapshot's paired ID, checks the input type and tests
+whether the reconciliation's cash is readable, regardless of whether
+Boost accepted
 the snapshot. A refused first snapshot after approval requires a new
 [starting book](restart.md#starting-a-fresh-run) with `operator approve -log`
 if it is still the latest snapshot and remains unpaired at restart.
@@ -1463,9 +1488,10 @@ limits of 64-bit CPython's `_decimal`, used by the adapter's
 scales without exponents. An explicit null `quantity_scale` in either
 input, a refused snapshot included, stops the writer.
 
-The log keeps a refused snapshot as written. Before any section writer
-runs, the builder calls `event.RefuseAmbiguousPayload` in `boostLaterInput`
-and refuses repeated keys regardless of their values. After the cash and
+When a refusal commits, the log keeps the snapshot as written. Before
+any section writer runs, `boostLaterInput` calls
+`event.RefuseAmbiguousPayload` to reject repeated keys regardless of
+their values. After the cash and
 null scale checks, the book writer requires one valid JSON value with at
 most 512 levels of nesting. Each object or array counts as one level.
 This leaves room for the enclosing log objects and the float callback
