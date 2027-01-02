@@ -136,21 +136,29 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After a usable start, Boost tests link each later state to the last
   one in that run. After an accepted starting book, an accepted version 4
   account snapshot states the daily and gate books from its own input,
-  checked against the gate's book, and stops before commit on evidence
+  including when it restates a sell reservation. The writer checks the
+  gate's book and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back).
   The test writer limits both inputs' `total_cash` and the snapshot's
   `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
-  decimal exponent range, even for zero.
+  decimal exponent range, even for zero. Each non-null figure must
+  read back exactly as a zero or normal 64-bit float. A refused snapshot
+  must also be valid JSON with at most 512 nested objects and arrays
+  so the adapter can read the log on restart. Every other number in it
+  must fit the same bounds and read back exactly through the adapter's
+  `exact_loads`, which accepts exact subnormals.
   It checks the reconciliation's original cash figure, the pair's
   currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative
   or pending cash. In direct tests a matched holdings comparison without
   cash can complete just the daily pair. The writer stops if the latest
   snapshot is refused and an older daily pair is complete or completes
-  later, even if the refused snapshot's reconciliation arrived. Otherwise
-  a refused snapshot leaves the previous books in force. No applied
+  later, even if the refused snapshot's reconciliation arrived. A refused
+  snapshot after a stated sell stops before the book checks with
+  "cannot change a stated Boost sell reservation (ADR 0030 §2)".
+  A refusal that commits leaves the previous books in force. No applied
   reconciliation commits an account state yet. A handler refusal still
   stops the run with its input and refusal mark. On every later input
   the gate's account observation must match the stated snapshot's cutoff
@@ -169,10 +177,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. A later accepted account snapshot restates
-  `working_sells` with the summed release quantities and the new snapshot
-  ID if the holding is unchanged and the sells remain unnamed, unlisted
-  and without a venue end. Other sell histories stop for a person.
+  sell reservation in force. With the Boost holding unchanged and no
+  venue naming, listing or venue end, a later accepted snapshot restates
+  `working_sells` with the new snapshot ID and the sum of the release
+  quantities, including cleared sells. The release writer refuses a new
+  release while an earlier sell still reserves shares. The
+  [order checks](docs/manual/engine.md#account-state-in-tests) explain
+  which guard stops each unsupported history and the message it gives.
   Every counted close, including warm-up, requires an exact `period_end`
   key and a whole-second cutoff. Before stating a decision, the writer
   checks earlier orders for owner clearance, venue acknowledgement,
@@ -182,10 +193,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   A deciding close with no snapshot as of that close states its one
   withheld target and moves only the latch when no paper order is stated
   and no missing-bar session is pending. The writer checks each deciding
-  close against the prior latch and target in force. A refused snapshot
-  after a stated sell, applied sell statuses, rejection history, other
-  deciding closes without a release, a stale close behind a paper order,
-  a pending gap, dry sells and live releases still stop construction.
+  close against the prior latch and target in force. Applied sell
+  statuses, rejection history, other deciding closes without a release,
+  a stale close behind a paper order, a pending gap, dry sells and live
+  releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
   If a close advances the session and then fails, or the builder cannot
   state the result, the recorder stops without committing that input or
@@ -525,9 +536,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   both standard output and standard error. These checks exclude the
   locked reread when striking entries and the existing `.outbox.set-aside`
   file. The run record must give a nonempty run ID without leading
-  or trailing whitespace and a bare log file name. Only a missing pending file
-  counts as an input already cleared. The line it appends is the one it
-  encoded before setting anything aside.
+  or trailing whitespace and a bare log file name. If the waiting input's
+  record names a log the command inspects, the run IDs must match.
+  A mismatch stops `resolve --run-ended` before any settlement write.
+  Only a missing pending file counts as an input already cleared.
+  The command appends the line it encoded before setting anything aside.
   Before settling, the owner's `resolve --run-ended` command checks any
   outbox copy under the waiting input's ID against its source and contents
   and never sets that copy aside, even with `--set-aside-malformed`.
@@ -548,12 +561,20 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   exactly than the adapter can hold. If the adapter cannot verify the
   pending ID, or cannot read a release the engine logged for it, check IBKR
   for any order the input released.
-  Each turn checks the saved pending input and outbox for unsafe figures
-  before cleanup or sending, except that a zero is allowed.
-  The next turn checks what this turn records. If this check fails with
-  an input pending, the stop says to check IBKR for orders that input may
-  already have released. If the adapter cannot read the delivery record
-  at startup, check IBKR for those orders even if no warning appears.
+  Each turn checks the saved pending input and outbox before cleanup or
+  sending. The adapter also checks every line of each part it reads from
+  the staged file just before adding it to the outbox. Both checks allow
+  a readable zero. A staged refusal keeps the whole part out of the outbox and
+  preserves the files from that check onward. The first part built from
+  a fresh read can be sent that turn. The next turn checks fresh entries
+  still pending or queued. If either check fails with an input pending,
+  the stop says to check IBKR for orders that input may already have
+  released. If the adapter cannot read the delivery record at startup,
+  check IBKR for those orders even if no warning appears.
+  Before queuing the first part, the adapter checks the whole stream
+  file for ID endings [reserved for the extra full snapshot and its
+  reconciliation](docs/manual/market-data.md#a-file-the-adapter-would-refuse).
+  The IRA data job checks before listing the file too.
   Before replay or delivery, the adapter also checks that every stream
   envelope in the outbox names one run folder in `correlation_id`, spelled
   exactly that way. A pending stream input and its outbox copy under the

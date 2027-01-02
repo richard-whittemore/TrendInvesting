@@ -607,15 +607,21 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     ti-adapter-boost` and `sudo systemctl reset-failed ti-adapter-boost`
     once each, reads the adapter's `ActiveState` once and prints one
     `STOP: the paper start failed` line with the exit code of each and the
-    state (or `unreadable`). It keeps the failure's exit code (130 for
-    Ctrl-C). It does not stop the Gateway healer and does not say the
+    state. It names a state only if the read exits 0 and prints exactly
+    one of `active`, `inactive`, `failed`, `activating`, `deactivating`,
+    `reloading` or `maintenance` followed by a single newline. Otherwise
+    it reports `ActiveState unreadable`. It keeps the failure's exit code
+    (130 for Ctrl-C). It does not stop the Gateway healer and does not say the
     adapter is stopped: the adapter may still be running, or its healer
     may start it again. After that line, or any other `STOP`, stop here.
     Don't start anything else and leave the timers stopped. Keep every
-    file and bring it to a person. A person checks that the adapter and
-    its Gateway healer
-    (`ti-gateway-heal@ti-adapter-boost.service.service`) are both stopped
-    before anyone leaves ([the server chapter](../manual/server.md)).
+    file and bring it to a person. Follow the
+    [hand check](../manual/server.md#checking-the-adapter-and-its-healer-by-hand)
+    for `ti-adapter-boost.service` and its Gateway healer
+    (`ti-gateway-heal@ti-adapter-boost.service.service`). Remember that
+    before anyone leaves, the healer must read loaded and inactive, a job
+    query must show no job, and then the adapter must read loaded and
+    inactive; on any other reading change nothing and ask a person.
 
     <!-- rehearsed: paper-adapter -->
     ```sh
@@ -655,14 +661,28 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       b4_stop_exit=$?
       sudo systemctl reset-failed ti-adapter-boost
       b4_reset_exit=$?
-      b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost)
+      # Make NUL visible and guard the final newline from Bash's command substitution.
+      # Report systemctl's status if it failed, otherwise tr's. Only append x if both
+      # succeeded, so even a disabled return cannot make a failed read look valid.
+      # tr, set, return and printf bypass shell functions, and [[ cannot be one
+      # (first-paper-order.md step 10).
+      b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost | LC_ALL=C builtin command tr '\0' '?'
+        builtin set -- "${PIPESTATUS[@]}"
+        if [[ $1 != 0 ]]; then
+          builtin return "$1"
+        elif [[ $2 != 0 ]]; then
+          builtin return "$2"
+        else
+          builtin printf x
+        fi)
       b4_read_exit=$?
       case "$b4_read_exit $b4_state" in
-        "0 active" | "0 inactive" | "0 failed" | "0 activating" | "0 deactivating" | "0 reloading")
-          b4_state="ActiveState=$b4_state" ;;
+        $'0 active\nx' | $'0 inactive\nx' | $'0 failed\nx' | $'0 activating\nx' | \
+        $'0 deactivating\nx' | $'0 reloading\nx' | $'0 maintenance\nx')
+          b4_state="ActiveState=${b4_state%$'\nx'}" ;;
         *) b4_state="ActiveState unreadable" ;;
       esac
-      echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person." >&2
+      echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person. Follow the hand check in docs/manual/server.md, section 'Checking the adapter and its healer by hand', and remember that before anyone leaves, the healer must read loaded and inactive, a job query must show no job, and then the adapter must read loaded and inactive; on any other reading change nothing and ask a person." >&2
       exit "$b4_status"
     }
     if ! builtin declare -p BASH_VERSINFO >/dev/null 2>&1; then

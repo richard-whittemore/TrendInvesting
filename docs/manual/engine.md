@@ -1184,9 +1184,17 @@ values, including the mark's schema version.
 The writer works out each mark's outcome again from the mark itself and
 the last mark it has stated, using the same check Boost uses. If Boost
 accepts a mark that check refuses, refuses one it accepts, or refuses one
-with a different error or text, construction stops before commit. After
-every input the handler's mark and its schema version must equal the
-stated mark, so a refused mark cannot move it.
+with a different error type or text, construction stops before commit.
+Before committing an accepted or refused mark, the writer checks the
+original `price` and `broker_last` numbers, in that order, including
+variants of the keys that differ only in case. The same limits as for
+snapshot figures in the book section apply. The adapter reads the
+original numbers even on a refusal, so rounding `100.00000000000000001`
+to `100` or reading `1e-400` as zero stops construction.
+Boost prints both times in a stale mark refusal in UTC so the same
+input gives the same reason on a different host.
+After every input the handler's mark and its schema version must equal
+the stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. Decision IDs use whole seconds. To avoid
@@ -1220,9 +1228,9 @@ conflicting evidence or an extra decision stops construction.
 On every input, after the book checks, the gate's account observation
 (the snapshot its sell reservations count against) must match the stated
 snapshot's cutoff and holdings, and there must be none before a snapshot is
-stated. A snapshot Boost refuses before the gate sees it commits as usual.
-If a refused snapshot still moved the observation, construction stops
-before commit.
+stated. A refused snapshot can commit only if no stated sell reserves
+shares and the book checks below pass. If the refusal moved the gate's
+observation, construction stops before commit.
 
 The new `orders` entry names the close and release. It starts open,
 unfilled, watched and awaiting a verdict. An exit sell also replaces
@@ -1233,34 +1241,57 @@ reservation against the gate. The gate must still hold the sell as open,
 unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
 
-A later accepted account snapshot restates the reservation. While every
-stated sell is unnamed, unlisted and without a venue end, and
-the Boost holding equals the last stated snapshot's, `working_sells` keeps
-one entry for the instrument: the sum of the release quantities, the
-contributing client order IDs sorted, no listing IDs and the new snapshot
-ID. The quantity is unchanged but the snapshot evidence is new. This
-also holds after owner clearance, which frees no shares. Any other
-history (a venue word or end, a listing, a fill, a holding change or
-no stated basis) stops construction
-for a person with "the Boost sell reservation history is outside the
-stated rule and stops for a person (ADR 0030 §2)". A refused snapshot
-after a stated sell still stops with "cannot change a stated Boost sell
-reservation (ADR 0030 §2)".
+A later accepted account snapshot restates `working_sells` when the Boost
+holding is unchanged and each sell remains unnamed, unlisted and without
+a venue end. The instrument's entry gives the sum of the release quantities,
+the sorted client order IDs, no listing IDs and the new snapshot ID.
+A sell the owner cleared still contributes its full quantity.
 
-The engine's own tests run this through the real builder on a first paper
-run that holds more SPY than its target: the deciding close releases one
-sell, and the next accepted snapshot restates its reservation with no
-decision. Re-sending the close returns the committed reply without applying
-it again, before or after a newer input and after a resume; a different body
-under the same input ID is refused. A crash copy resumes to the same log,
-and a copy whose only change is the reservation's snapshot ID stops at that
-input.
+The first guard to detect unsupported evidence stops construction before
+commit. These messages identify where it stopped.
 
-If an applied sell status starts a rejection count, the writer's
-rejection-history check stops construction first with "cannot state
-rejected Boost orders". Otherwise, an applied sell status stops
-construction with "cannot state how an applied venue status changes a
-Boost sell reservation (ADR 0030 §2)".
+- A holding change that raises an incident stops at the standing check
+  with "cannot state a Boost incident". With normal standing, a broker
+  snapshot that supplies a listing stops there with "cannot state Boost
+  switch or reading evidence on a later input". If a listed sell reaches
+  the gate cross-check, it reports "pending Boost sell disagrees with
+  stated release" followed by the client order ID.
+- A fill that reaches the later-input type check stops with "unsupported
+  later Boost input execution.fill".
+- An applied sell status that starts a rejection count stops at the
+  rejection-history check with "cannot state rejected Boost orders".
+  Otherwise the order report check stops an applied sell status, including
+  a venue end, with "cannot state how an applied venue status changes a
+  Boost sell reservation (ADR 0030 §2)".
+- A refused account snapshot after a stated sell stops in the order
+  writer with "cannot change a stated Boost sell reservation (ADR 0030 §2)".
+  For example, if the later snapshot repeats the previous `as_of`, the
+  handler first refuses it with "does not follow the last".
+- The reservation check itself reports "the Boost sell reservation
+  history is outside the stated rule and stops for a person (ADR 0030 §2)".
+  It needs both snapshot bases, the same Boost holding and sells matching
+  the instrument and new quantity scale. An accepted snapshot from another
+  source or one the writer cannot read leaves it without a new basis.
+  The check rejects a venue ID,
+  acknowledgement, possible naming or an end without owner clearance.
+  A refused status can leave possible naming that triggers this check on
+  the next accepted snapshot.
+- A deciding close after clearance stops first with "cannot state a Boost
+  decision after an owner clearance". The release reader rejects a second
+  release behind an open order with "cannot state a second release with
+  a Boost order open". If a new release reaches the release writer while
+  an earlier sell still reserves shares, it gives the same "outside the
+  stated rule" error as the reservation check. It cannot replace the
+  earlier reservation with the new sell alone.
+
+The engine tests use a first paper run holding more SPY than its target.
+The deciding close releases one sell. The next accepted snapshot restates
+its reservation with no decision. Re-sending the close returns the committed
+reply without applying it again, before or after a newer input and after a
+resume. A different body under the same input ID is refused. Crash copies
+taken just after the release and just after the restatement both reproduce
+the uninterrupted log through the next mark. Changing only the reservation's
+snapshot ID stops replay at that input.
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
 in the same group ends it at the close and supplies the end evidence.
@@ -1363,9 +1394,10 @@ history. Only a synthetic end with both its ID and the verified dry
 cancellation is exempt. With no such history, a stale close behind a
 paper buy or sell reservation still stops for that order.
 
-**The book section.** After a stated paper sell, an accepted snapshot
-must also meet the reservation checks above, even after owner clearance.
-A refused snapshot after a stated sell stops construction before commit.
+**The book section.** After a stated paper sell, a later accepted snapshot
+that passes the order checks restates `working_sells` alongside the books.
+This includes a sell ended by owner clearance. A refused snapshot still
+stops at the order check before either book can change.
 
 After an accepted starting book, a later Boost
 account snapshot at version 4 that Boost accepts commits a state whose
@@ -1388,25 +1420,27 @@ is a valid cash-only book), an `as_of` or `total_cash` member missing
 under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
 an `as_of` with a nonzero fraction of a second, written with `.` or `,`
 (the decoder truncates a fraction finer than a nanosecond, so
-`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
-the figure written (an underflow such as `1e-400`, a subnormal, or a
-decimal a 64-bit float rounds). Explicit zero and fractional cents stay
-valid. The `daily` entry
-has the same source with its reconciliation input ID null and its cash
-unread, because the snapshot's paired reconciliation is not yet stated.
+`00.0000000001Z` would read as the whole second), or a `total_cash` that
+is subnormal or does not read back as the figure written (an underflow
+such as `1e-400` or a decimal a 64-bit float rounds). Explicit zero and
+fractional cents stay valid. The `daily` entry has the same source with
+its reconciliation input ID null and its cash unread, because the
+snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
 both entries and never carries an older reading over. Other later inputs
 that commit a state leave `book` empty.
 
-A snapshot Boost refuses, for another account, an unread version, an
-invalid or undecodable payload, a cutoff no later than the last, or a
-change between cash and no cash, commits a state with an empty `book`,
-in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose paired reconciliation has yet to arrive.
-The builder never decodes the refused snapshot. It remembers it as the
-latest snapshot. Restart looks up that snapshot's paired ID, checks the
-input type and tests whether the reconciliation's cash is readable,
-regardless of whether Boost accepted the snapshot (see
+Boost can refuse a snapshot for another account, an unread version,
+a payload that fails the snapshot schema, a cutoff no later than the
+last, or a change between cash and no cash. With no stated sell and a raw
+payload that passes the checks below, the refusal commits a state with
+an empty `book` in a dry run, right after the owner's starting book, or
+after an accepted snapshot whose paired reconciliation has yet to arrive.
+The builder checks the raw JSON without decoding it as a versioned
+snapshot and remembers the refusal as the latest snapshot. Restart
+looks up that snapshot's paired ID, checks the input type and tests
+whether the reconciliation's cash is readable, regardless of whether
+Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
 stated as above. An input of another type under the latest snapshot's
@@ -1426,18 +1460,43 @@ read back exactly, including a numeric value listed as unreadable.
 
 The writer checks both inputs' `total_cash` and the snapshot's
 `net_liquidation` and `settled_cash` (required in version 4, absent from
-version 3) before converting them, even in a refused snapshot. Each
-snapshot figure must read back exactly as its float, as the adapter's
-`exact_loads` requires. Each number must fit in 64 bytes. Even for zero, the written
+version 3), even in a refused snapshot. Each stated, non-null figure
+must be a number that reads back exactly as a zero or normal 64-bit
+float. Signed zero keeps its sign. Strings, booleans and subnormal
+numbers stop the writer even when the adapter's `exact_loads` can read
+them (ADR 0030 §2, fail closed). With several unreadable snapshot
+figures, the error names the first of `net_liquidation`, `settled_cash`
+and `total_cash`.
+
+Each cash figure and every other number in a refused snapshot must fit
+in 64 bytes before conversion. Even for zero, the written
 exponent minus the number of fractional digits must fall between
 `-1999999999999999997` and `999999999999999999`, inclusive. These are the
 limits of 64-bit CPython's `_decimal`, used by the adapter's
-`exact_loads`. Signed zero keeps its sign. Quantities and scales require
-integers and cannot carry exponents. An explicit null `quantity_scale`
-in either input, a refused snapshot included, stops the writer rather
-than reading as whole shares. With several unreadable figures, the
-error names the first of `net_liquidation`, `settled_cash` and
-`total_cash`, so the same input always gives the same error.
+`exact_loads`. The versioned decoder requires integer quantities and
+scales without exponents. An explicit null `quantity_scale` in either
+input, a refused snapshot included, stops the writer.
+
+When a refusal commits, the log keeps the snapshot as written. Before
+any section writer runs, `boostLaterInput` calls
+`event.RefuseAmbiguousPayload` to reject repeated keys regardless of
+their values. After the cash and
+null scale checks, the book writer requires one valid JSON value with at
+most 512 levels of nesting. Each object or array counts as one level.
+This leaves room for the enclosing log objects and the float callback
+when CPython reads the log on restart.
+
+The numeric helper checks every number in document order, including
+numbers in arrays. Called on its own, it inspects every occurrence of a
+repeated key. Within the bounds above, other numbers need only read back
+exactly through `exact_loads` (ADR 0019). It reads integers exactly and compares
+each decimal or exponent form with the shortest decimal for its 64-bit
+float. For example, `5e-324` passes in a refused position's `quantity`
+but stops the writer in `settled_cash`. A quantity of `1e-400` reads as
+zero and stops the writer before commit. The error names the snapshot,
+the first failing number's location and the reason. The path shows at
+most the last 16 segments. It replaces a key with `<a key>` unless the
+name consists of 1 to 64 lowercase ASCII letters or underscores.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
@@ -2125,6 +2184,21 @@ The log reads cleanly to its previous commit.
 
 ### Apply error inspection
 
+For every input type, the live recorder stops if the handler refuses
+the input and either the refusal text or the input ID contains `(PANIC=`.
+The replay engine adds the ID to the refusal. Resume cannot distinguish
+that text, even inside an instrument or account name, from a panic
+while formatting the error. The recorder reports the inspected text,
+writes nothing for that input to the journal, log or committed index,
+and releases no decisions. An accepted input has no refusal to format,
+so this check does not restrict its ID.
+This stop's error names a refused input, so
+[the stop sentence](restart.md#the-stop-sentence) applies first, even
+with nothing of that input in the log. Where it allows a recovery,
+recover only by a fresh run you approve, with a broker reconciliation of
+positions and open orders, never by a resume: the input's refusal and
+any fatal evidence it carried are not in the journal or the log.
+
 With account-state checks enabled, every processing failure must name
 the current input's ID and type, even on the opening configuration or
 a bar. If a wrapped or joined error contains several failures, they
@@ -2256,9 +2330,9 @@ stamp or the handler decides too many.
 If a decision fails to stamp during live recording without account-state
 checks, the plain durable recorder normally commits the input and the
 valid decisions before the bad stamp as evidence only (ADR 0027).
-An empty refusal, one whose message inspection could not read, or a
-second `Apply` during the handler or its error inspection prevents that
-append. A partial commit does not permit a resume.
+An empty or unreadable refusal, the reserved diagnostic in a refusal
+or its input ID, or a second `Apply` during the handler or its error
+inspection prevents that append. A partial commit does not permit a resume.
 
 With account-state checks enabled, the recorder checks every stamped
 envelope in order, including any output from the opening configuration.
@@ -2266,17 +2340,17 @@ The same check applies when a bar returns a `ProcessingFailedError`
 without a refusal mark and when the handler returns a plain refusal.
 At the first invalid envelope the recorder reports the input, the
 decision's position (counting from zero) and the reason, such as a
-missing source or a payload hash that does not match. If the recorder
-can inspect the application error safely, it keeps the original error,
-including its wrappers, the processing failure and its cause, and any
-errors joined with it.
+missing source or a payload hash that does not match. When the recorder
+can safely inspect the application error and its refusal passes the
+checks above, it keeps the original error, including its wrappers,
+the processing failure and its cause, and any errors joined with it.
 
 Nothing from that group reaches the durable log or the caller, even if
-a valid mark or state came first. Unless the refusal message was empty,
-the original run's journal keeps the input and only the decisions
-before the fault. For example, if a refusal mark fails the check, the
-journal keeps any earlier release and leaves
-out both the mark and the state that follows it. An invalid envelope on
+a valid mark or state came first. Except when the refusal checks above
+prevent any entry, the original run's journal keeps the input and only
+the decisions before the fault. For example, if a refusal mark fails
+the check, the journal keeps any earlier release and leaves out both
+the mark and the state that follows it. An invalid envelope on
 the first decision of the opening configuration leaves just the input
 in the journal and just the header in the log.
 

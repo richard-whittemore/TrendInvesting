@@ -1080,6 +1080,63 @@ class RunEndedPendingReadTests(unittest.TestCase):
             self.assertEqual([line["run"] for line in pending.run_ended()], [run])
             self.assertIsNone(pending.load())
 
+    def run_chain_site(self):
+        """Three distinct runs. The walk keeps c and b and stops at a (relay.run_logs, ADR 0027)."""
+        logs = test_relay.RunLogsTests("setUp")
+        logs.setUp()
+        self.addCleanup(logs.doCleanups)
+        first = logs.write("a.log", at="2026-10-15T15:00:00Z")
+        second = logs.write("b.log", ["a.log"], at="2026-10-17T03:30:00Z")
+        fresh = Path(logs.dir.name) / "c.log"
+        approval = test_relay.log_group(2, [("input", "operator.run.approved", 2, {
+            "previous_log": "b.log", "previous_log_final_hash": logs.final_hash("b.log")})])
+        # The approval ID names the run. Give c its own before hashing the chain (ADR 0027).
+        approval[0] = approval[0].replace('"id":"e:2"', '"id":"approval:c"')
+        lines = [test_relay.log_header()] + test_relay.log_group(1, [test_relay.CONFIGURATION]) + approval
+        fresh.write_text(test_relay.chained(lines), encoding="utf-8")
+        runs = {Path(log).name: relay.run_identity(log) for log in (first, second, str(fresh))}
+        self.assertEqual(len(set(runs.values())), 3)
+        self.assertEqual(relay.run_logs(str(fresh), today=test_relay.TODAY), [str(fresh), second])
+        return fresh, runs
+
+    def waiting_on_chain(self, fresh, log, run):
+        pending = relay.PendingInput(str(fresh.with_name("pending-" + Path(log).stem + ".json")))
+        Path(pending.lock_path).touch()
+        pending.record_run("session:0", run, log)
+        pending.save(dict(test_relay.envelope(0), recorded_at="2026-10-17T13:30:00Z"))
+        return pending, ["resolve", "--run-ended", pending.path, "session:0", "--journal", str(fresh),
+                         "--reason", "a fresh run after a reboot"]
+
+    def test_run_ended_refuses_a_run_record_whose_identity_contradicts_the_log_it_names(self):
+        def check(pending, args, log, run):
+            line = assert_refused_with_no_write(self, args, pending.run_path, log)
+            self.assertIn("this command changed nothing", line)
+            self.assertNotIn(run, line)
+
+        fresh, runs = self.run_chain_site()
+        for case, log, run in (("fresh log", "c.log", runs["b.log"]),
+                               ("a log the walk returns", "b.log", runs["a.log"]),
+                               ("the log that stopped the walk", "a.log", runs["b.log"])):
+            with self.subTest(case):
+                pending, args = self.waiting_on_chain(fresh, log, run)
+                check(pending, args, log, run)
+
+        for damaged in (False, True):
+            with self.subTest("a log the walk returns, committing an unsent release", damaged=damaged):
+                path, args = self.site(damaged=damaged)
+                pending = relay.PendingInput(path)
+                run = "synthetic-contradicting-run-X"
+                pending.record_run("session:1", run, "engine.log")
+                check(pending, args, "engine.log", run)
+
+    def test_run_ended_settles_a_run_record_that_matches_the_log_it_names(self):
+        fresh, runs = self.run_chain_site()
+        for log in ("b.log", "a.log"):
+            with self.subTest(log=log):
+                pending, args = self.waiting_on_chain(fresh, log, runs[log])
+                self.settle(args)
+                self.assertEqual([entry["run"] for entry in pending.run_ended()], [runs[log]])
+
     def test_run_ended_refuses_a_deeply_nested_run_record_naming_it(self):
         path, args = self.site()
         record = Path(relay.PendingInput(path).run_path)

@@ -445,6 +445,13 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	if walk.emptyRoot {
 		applyErr = fmt.Errorf("journal: event %s was refused without a reason, so the refusal cannot be recorded", input.ID)
 	}
+	// Replay prefixes the refusal with the input ID. Check both before
+	// either append and keep only the inspected text, as for an empty
+	// refusal (docs/manual/engine.md, "Apply error inspection").
+	reserved := !resuming && walk.text != "" && (HasPanicDiagnostic(walk.text) || HasPanicDiagnostic(input.ID))
+	if reserved {
+		applyErr = fmt.Errorf("journal: cannot record event %s with the reserved panic diagnostic in its ID or refusal: %s", input.ID, walk.text)
+	}
 	// A cause that stopped inspection, whether it panicked, gave an
 	// invalid match, was a nil journal error, closed a cycle or went past
 	// the depth or node limit, left the refusal's own reason unread, so it
@@ -491,7 +498,7 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	} else {
 		unread = false
 	}
-	if !resuming && (walk.emptyRoot || unread) {
+	if !resuming && (walk.emptyRoot || unread || reserved) {
 		r.failed = errors.Join(stampErr, invalid, applyErr)
 		return nil, r.failed
 	}

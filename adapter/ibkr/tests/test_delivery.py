@@ -3212,6 +3212,63 @@ class DeliveryTests(unittest.TestCase):
                              self.pending + ".handover.decisions", self.pending + ".run-ended"):
                     self.assertIn(path, last[files:])
 
+    def staged_move(self, judge, entry, **changes):
+        """One line queued and one still to move (docs/manual/market-data.md, "What happens to the file")."""
+        outbox = Outbox(self.pending + ".outbox")
+        outbox.extend([])
+        move = delivery.Deliverer(str(self.streams), self.pending + DELIVERED_SUFFIX, outbox, self.engine_log,
+                                  None, None, judge_moving=judge)
+        staged = move.staged.write([json.dumps(_adapter_entry("head")), json.dumps(entry)])
+        staged.update(changes)
+        move.record.begin(dict(run=RUN, snapshot="head", staged=staged,
+                               files=[dict(name="boost-2027-01-14.jsonl", sha256="1" * 64, lines=1)]))
+        move.record.mark_queued(1)
+        return move, outbox
+
+    def test_a_move_with_no_judge_is_refused(self):
+        with self.subTest("omitted"), self.assertRaisesRegex(TypeError, "judge_moving"):
+            delivery.Deliverer(str(self.streams), self.pending + DELIVERED_SUFFIX, None, self.engine_log, None, None)
+        with self.subTest("explicit None"):
+            move, outbox = self.staged_move(None, _adapter_entry("tail"))
+            files = [Path(p) for p in (outbox.path, move.record.path, move.staged.path)]
+            before = [p.read_bytes() for p in files]
+            with (mock.patch.object(outbox, "extend") as extend, mock.patch.object(move.record, "advance") as advance,
+                  self.assertRaises(outbox_guard.WhileRunningRefused) as caught):
+                move.deliver()
+            self.assertEqual(str(caught.exception), "no running judge is wired for the staged move")
+            extend.assert_not_called()
+            advance.assert_not_called()
+            self.assertEqual([p.read_bytes() for p in files], before)
+
+    def test_staged_loading_refusals_come_before_the_judge(self):
+        tail = _adapter_entry("tail")
+        missing = dict(tail)
+        del missing["event_type"]
+        invalid = "line 2 is not an outbox entry"
+        cases = [
+            ("missing event type", missing, {}, invalid),
+            ("payload", dict(tail, payload=[]), {}, invalid),
+            ("envelope", dict(_stream_entry("tail"), envelope=[]), {}, invalid),
+            ("non-finite", _adapter_entry("tail", {"x": float("inf")}), {},
+             "line 2 holds a number the adapter never writes"),
+            ("digest", tail, dict(sha256="0" * 64), "it is not the file of 2 entries the delivery record names"),
+            ("count", tail, dict(entries=3), "it is not the file of 3 entries the delivery record names"),
+        ]
+        for name, entry, changes, reason in cases:
+            with self.subTest(name):
+                self.setUp()
+                judge = mock.Mock()
+                move, outbox = self.staged_move(judge, entry, **changes)
+                with self.assertRaises(DeliveryRecordInvalid) as caught:
+                    move.deliver()
+                self.assertEqual(str(caught.exception),
+                                 f"the staged batch {move.staged.path} cannot be read: {reason}. Nothing more of the "
+                                 "batch is delivered: never edit it; restore it and the delivery record from the "
+                                 'backup as they were (docs/manual/market-data.md, "What happens to the file")')
+                judge.assert_not_called()
+                self.assertEqual(outbox.load(), [])
+                self.assertEqual(move.record.load()[-1]["staged"]["queued"], 1)
+
     def test_a_stop_between_a_parts_outbox_write_and_its_record_sends_nothing_twice(self):
         import delivery
         for method in ("mark_queued", "advance"):
@@ -3821,7 +3878,8 @@ class StreamFolderRuleTests(unittest.TestCase):
             self.assertIn(str(self.streams / "run-a"), refusal)
             self.assertIn("do not run a warm-up under this name", refusal)
             self.assertNotIn("Run it once", refusal)
-        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, log, None, None)
+        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, log, None, None,
+                          judge_moving=None)
         with self.assertRaises(StreamRefused) as checked:
             check.check()
         self.assertNotIn("Run it once", str(checked.exception))
@@ -3850,7 +3908,8 @@ class StreamFolderRuleTests(unittest.TestCase):
         log = str(fresh.path)
         self.assertEqual(stream_run(str(self.streams), log), "run-b")
         self.assertEqual(tidata.stream_run(str(self.streams), log, tidata.read_engine_log(log)), "run-b")
-        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, log, None, None)
+        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, log, None, None,
+                          judge_moving=None)
         with self.assertRaises(StreamRefused) as checked:
             check.check()
         self.assertIn("Run it once", str(checked.exception))
@@ -3897,7 +3956,8 @@ class StreamFolderRuleTests(unittest.TestCase):
         approve(fresh, str(self.root / "run-a.log"))
         commit(fresh, "operator-kill-switch:1", kind="operator.kill_switch.set")
         self.assertEqual(self.found(fresh), ("run-b", "run-b"))
-        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, str(fresh.path), None, None)
+        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, str(fresh.path), None, None,
+                          judge_moving=None)
         with self.assertRaises(StreamRefused) as checked:
             check.check()
         self.assertIn("Run it once", str(checked.exception))
@@ -3924,7 +3984,8 @@ class StreamFolderRuleTests(unittest.TestCase):
         fresh = self.engine("run-b")
         approve(fresh, str(self.root / "run-a.log"))
         self.assertEqual(self.found(fresh), ("run-b", "run-b"))
-        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, str(fresh.path), None, None)
+        check = Deliverer(str(self.streams), str(self.root / "record.json"), None, str(fresh.path), None, None,
+                          judge_moving=None)
         with self.assertRaises(StreamRefused) as checked:
             check.check()
         self.assertIn("Run it once", str(checked.exception))
@@ -4272,8 +4333,10 @@ class StagedCopyTests(unittest.TestCase):
         record["queued"] = queued
         batch = {"run": RUN, "snapshot": "snap", "staged": record, "files": [{"name": "boost-2027-01-14.jsonl"}],
                  "state": delivery.QUEUED}
-        fake = mock.Mock(spec=["staged", "_outbox", "run", "record", "_tracking", "resume", "_finish_move"])
+        fake = mock.Mock(spec=["staged", "_outbox", "run", "record", "_tracking", "resume", "_finish_move",
+                               "_judge_moving"])
         fake.staged, fake._outbox, fake.run, fake._tracking = staged, outbox, RUN, None
+        fake._judge_moving = lambda part, queued: None   # a running judge that takes every part
         return fake, batch, outbox
 
     def _assert_no_strike(self, d, outbox_entries, staged_texts, reason):
