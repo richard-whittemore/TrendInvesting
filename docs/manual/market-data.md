@@ -2231,6 +2231,15 @@ reserved ending, the IRA job refuses the file before listing it. For both
 Boost and the IRAs, the adapter refuses the whole file before queuing
 even the first part. The message gives the line number and the ending.
 
+A stock's name can trip the same rule. The adapter names each closing mark
+it adds after the stock, so a bar or close history for a stock named
+`urgent-snapshot` (or ending `:urgent-snapshot`, or
+`urgent-snapshot:account.reconciliation`) would give that mark a reserved
+ending. The same check refuses such a line, whichever session it is in,
+with the line number, the stock and the word "reserved". A person resolving
+a waiting market-data input by hand cannot settle one whose ID uses either
+ending either: the command refuses and changes nothing.
+
 If the new file fails, the job fails (exit status 1, and it pages) with
 
 `ti-data refused: Refused: the IBKR adapter would refuse <file>: <reason>. ...`
