@@ -3242,7 +3242,13 @@ dashboard](alerts-and-dashboard.md#maintenance-windows)).
   (by a later failed run, or by a reporter firing that finds the unit still
   failed), saying since when and, once two or more runs have failed, how
   many, as a reminder of the same failure. A failure after the unit was seen well pages
-  again. The record is `unit-failures.json` in
+  again. A late hook, or an older sample, naming a run of an engine or of the
+  data job that a reporter firing already saw
+  well is not a new failure: it pages nothing and leaves the
+  incident closed, even if the save after the close was lost, since the run
+  is marked handled in the save made before anything is closed. The reporter
+  remembers the 16 runs of each unit it most recently marked handled; a late
+  hook naming a run handled before those pages again as a new failure. The record is `unit-failures.json` in
   `/var/lib/trend-investing/reports/`.
 - The data job is the exception to reminders and to the heartbeat. The same
   holds for the Flex readers, the memory sampler, the CPU steal check, the
