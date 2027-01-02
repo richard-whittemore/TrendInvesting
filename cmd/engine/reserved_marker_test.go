@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,31 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
+// refusalGroups builds constructed log groups: group marks any input as
+// refused with a valid version 1 mark, and fill does so for an execution
+// fill input with the given ID.
+func refusalGroups(t *testing.T, comp composition) (group func(event.Envelope, string, uint64) []journal.Entry, fill func(string, string, uint64) []journal.Entry) {
+	t.Helper()
+	group = func(in event.Envelope, reason string, seq uint64) []journal.Entry {
+		in.Sequence, in.Source = seq, feedSource(t, in.Type)
+		mark := conclusionEnvelope(t, in, "input-refused:"+in.ID, event.InputRefusedEventType, event.InputRefusedSchemaVersion,
+			event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: reason})
+		return []journal.Entry{{Kind: journal.KindInput, Envelope: in}, {Kind: journal.KindDecision, Envelope: replay.Stamp(in, mark, seq-1)}}
+	}
+	fill = func(id, reason string, seq uint64) []journal.Entry {
+		return group(fillInput(t, comp, id, fmt.Sprintf("execution:%d", seq)), reason, seq)
+	}
+	return group, fill
+}
+
+// fillInput is an execution fill input on the composed account.
+func fillInput(t *testing.T, comp composition, id, fillID string) event.Envelope {
+	t.Helper()
+	p := event.TargetWeightFillPayload{AccountID: comp.accountID, ClientOrderID: "tw-unknown", FillID: fillID,
+		InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 1, Price: 100, FilledAt: boostSession(0)}
+	return conclusionEnvelope(t, comp.configEnvelope, id, event.FillEventType, p.SchemaVersion(), p)
+}
+
 // Construct crash logs directly because the live recorder rejects these
 // refusals before append. The durable mark must stop resume before log
 // creation (ADR 0030 §4, docs/manual/restart.md, "The stop sentence").
@@ -23,17 +49,7 @@ func TestResumeRefusesAConstructedReservedMarkerRefusal(t *testing.T) {
 	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
 	startCheck(t, err)
 	const marker = "(PANIC=synthetic"
-	group := func(in event.Envelope, reason string, seq uint64) []journal.Entry {
-		in.Sequence, in.Source = seq, feedSource(t, in.Type)
-		mark := conclusionEnvelope(t, in, "input-refused:"+in.ID, event.InputRefusedEventType, event.InputRefusedSchemaVersion,
-			event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: reason})
-		return []journal.Entry{{Kind: journal.KindInput, Envelope: in}, {Kind: journal.KindDecision, Envelope: replay.Stamp(in, mark, seq-1)}}
-	}
-	fill := func(id, reason string, seq uint64) []journal.Entry {
-		p := event.TargetWeightFillPayload{AccountID: comp.accountID, ClientOrderID: "tw-unknown", FillID: fmt.Sprintf("execution:%d", seq),
-			InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 1, Price: 100, FilledAt: boostSession(0)}
-		return group(conclusionEnvelope(t, comp.configEnvelope, id, event.FillEventType, p.SchemaVersion(), p), reason, seq)
-	}
+	group, fill := refusalGroups(t, comp)
 
 	// Each existing stop comes after a valid marked refusal so a check
 	// that returns too early would hide it (ADR 0030 §§3–4).
@@ -58,6 +74,7 @@ func TestResumeRefusesAConstructedReservedMarkerRefusal(t *testing.T) {
 	}{
 		{"ID only", fill("fill:"+marker, "synthetic refusal", 2), nil, "", nil},
 		{"reason only", fill("fill:first", "refused "+marker, 2), nil, "", nil},
+		{"ID with a line break", fill("fill:"+marker+"\nforged", "synthetic refusal", 2), nil, "", nil},
 		{"first in log", first, fill("a", "later "+marker, 3), "", nil},
 		{"invalid mark", first, invalid, "inspect invalid mark input-refused:bad", nil},
 		{"observation", first, observation, "the run stopped for a person at account.broker.snapshot snapshot", nil},
@@ -88,11 +105,47 @@ func TestResumeRefusesAConstructedReservedMarkerRefusal(t *testing.T) {
 				}
 			default:
 				startCheck(t, refusalStop(log.Entries))
-				want := fmt.Sprintf(`engine: -resume refuses this log: input execution.fill %s was refused with the reserved panic diagnostic in its ID or reason, so the log cannot be resumed (docs/manual/restart.md, "The stop sentence")`, tc.first[0].Envelope.ID)
+				// The recorded type and ID are untrusted, so the error
+				// prints them Go-quoted: a line break cannot forge a line.
+				want := `engine: -resume refuses this log: input "execution.fill" ` + strconv.Quote(tc.first[0].Envelope.ID) + ` was refused with the reserved panic diagnostic in its ID or reason, so the log cannot be resumed (docs/manual/restart.md, "The stop sentence")`
 				if err == nil || err.Error() != want {
 					t.Errorf("run() = %v, want %s", err, want)
 				}
+				if err != nil && strings.ContainsAny(err.Error(), "\n\r") {
+					t.Errorf("run() error holds a raw line break: %q", err.Error())
+				}
 			}
 		})
+	}
+}
+
+// The restart pre-check inspects only valid refusal marks. An accepted
+// input carrying the marker in its ID or payload, beside an ordinary
+// refusal, still resumes (ADR 0030 §4, docs/manual/restart.md, "The stop
+// sentence").
+func TestResumeAcceptsReservedMarkerInAcceptedInputs(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	startCheck(t, err)
+	const marker = "(PANIC=synthetic"
+	_, fill := refusalGroups(t, comp)
+	accepted := func(id, fillID string, seq uint64) journal.Entry {
+		in := fillInput(t, comp, id, fillID)
+		in.Sequence, in.Source = seq, feedSource(t, in.Type)
+		return journal.Entry{Kind: journal.KindInput, Envelope: in}
+	}
+	log := journal.Recovery{Header: logHeader(comp), Entries: []journal.Entry{
+		{Kind: journal.KindInput, Envelope: comp.configEnvelope},
+		accepted("fill:"+marker, "execution:2", 2),
+		accepted("fill:payload", "execution:"+marker, 3),
+	}}
+	log.Entries = append(log.Entries, fill("fill:ordinary", "ordinary refusal", 4)...)
+	if refusals := journal.Refusals(log.Entries); len(refusals) != 1 {
+		t.Fatalf("got %d refusal marks, want the one ordinary refusal", len(refusals))
+	}
+	if err := resumeRefusal(log.Entries); err != nil {
+		t.Errorf("resumeRefusal() = %v, want nil", err)
+	}
+	if err := checkResumable(log, log.Header, comp.configEnvelope); err != nil {
+		t.Errorf("checkResumable() = %v, want nil", err)
 	}
 }

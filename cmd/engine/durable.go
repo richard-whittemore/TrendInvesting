@@ -168,7 +168,9 @@ var errDifferentConfigurationInput = errors.New("engine: the durable log opens w
 // log, so a refused restart leaves nothing new behind. A counted input
 // followed by failure, multiple marks on one input, or a refused broker
 // snapshot or reconciliation (even with a damaged mark) also blocks resume
-// (resumeRefusal, docs/manual/restart.md).
+// (resumeRefusal, docs/manual/restart.md). So, after every stronger stop,
+// does a valid refusal mark carrying the reserved panic diagnostic in its
+// input ID or reason (docs/manual/restart.md, "The stop sentence").
 func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, configEnvelope event.Envelope) error {
 	if err := resumeRefusal(recovery.Entries); err != nil {
 		return err
@@ -204,7 +206,11 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 // "A report counted before the engine failed" and "A report marked more
 // than once"). A refused observation can hide an order or a reason to halt,
 // even if its mark is unreadable (docs/manual/restart.md, "When the engine
-// refuses a broker snapshot or reconciliation").
+// refuses a broker snapshot or reconciliation"). Only after every stronger
+// stop does it check the third case: a valid refusal mark carrying the
+// reserved panic diagnostic in its input ID or reason refuses resume, and
+// the error names the first such input in recording order
+// (docs/manual/restart.md, "The stop sentence").
 func resumeRefusal(entries []journal.Entry) error {
 	if err := refusalStop(entries); err != nil {
 		return fmt.Errorf("engine: -resume refuses this log: %w", err)
@@ -226,7 +232,9 @@ func resumeRefusal(entries []journal.Entry) error {
 	for _, i := range positions {
 		input, refusal := entries[i].Envelope, refusals[i]
 		if refusal.Damaged == nil && (journal.HasPanicDiagnostic(input.ID) || journal.HasPanicDiagnostic(refusal.Reason)) {
-			return fmt.Errorf(`engine: -resume refuses this log: input %s %s was refused with the reserved panic diagnostic in its ID or reason, so the log cannot be resumed (docs/manual/restart.md, "The stop sentence")`, input.Type, input.ID)
+			// The recorded type and ID are untrusted, so print them
+			// Go-quoted: a line break or control character is escaped.
+			return fmt.Errorf(`engine: -resume refuses this log: input %q %q was refused with the reserved panic diagnostic in its ID or reason, so the log cannot be resumed (docs/manual/restart.md, "The stop sentence")`, input.Type, input.ID)
 		}
 	}
 	return nil

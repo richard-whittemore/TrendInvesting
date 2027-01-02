@@ -2203,8 +2203,12 @@ any fatal evidence it carried are not in the journal or the log.
 If a log already holds a valid version 1 refusal mark with `(PANIC=`
 in the input ID or the recorded reason, `-resume` refuses the log before
 creating a new one. Invalid marks, refused broker observations, processing
-failures and multiple marks still take precedence. Otherwise the error
-names the first such refused input in recording order. Follow
+failures and multiple marks still take precedence. The startup checks
+that run earlier also answer first: a log that is not the latest run in
+its folder gets that refusal, and a log whose engine stopped cleanly gets
+the clean-stop advice instead. Otherwise the error names the first such
+refused input in recording order, with its type and ID in quotes so any
+line break or control character in them shows escaped. Follow
 [the stop sentence](restart.md#the-stop-sentence).
 
 With account-state checks enabled, every processing failure must name
