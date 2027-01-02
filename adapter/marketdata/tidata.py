@@ -1064,7 +1064,10 @@ def _verify_momentum(files, data, cfg, base, identity, engine_log, ranker, manif
                               sectors.journal_detail(str(e), directory=data))) from None
         except Exception as e:   # a recording missing, a gap or a conflict: the file cannot be re-derived
             raise Refused("the run's file {} cannot be encoded again from its recordings ({}: {}); this stops the "
-                          "job for a person".format(path, type(e).__name__, e)) from None
+                          "job for a person".format(
+                              sectors.journal_detail(str(path), directory=os.path.dirname(path)),
+                              sectors.journal_detail(type(e).__name__),
+                              sectors.journal_detail(str(e), directory=data))) from None
         if _file_digest(path) != again:
             raise Refused("{} differs from the stream its recordings and the engine log {} give now; the "
                           "engine may already have read it, so it is not rewritten and nothing more is written "

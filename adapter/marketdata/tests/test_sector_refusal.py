@@ -816,6 +816,31 @@ class RefusalPublicationTest(unittest.TestCase):
             self.assertIn(r"invalid sector recording name sectors-iwv_2026-11-25\ncopy.json", line)
             self.assertEqual((stream.read_bytes(), manifest.read_bytes()), before)
 
+    def test_published_replay_keeps_missing_iwv_or_body_on_one_line(self):
+        for fault in ("missing recording", "missing body"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root:
+                job = morning_job(root, sector_pages)
+                job.streams = Path(root) / "streams\ncopy"
+                manifest = warm_up(job)
+                stream = job.path(EARLIER)
+                before = stream.read_bytes(), manifest.read_bytes()
+                path = job.data / "sectors-iwv_2026-11-25.json"
+                if fault == "missing recording":
+                    path.unlink()
+                else:
+                    rec = json.loads(path.read_bytes())["record"]
+                    del rec["body"]
+                    path.write_text(json.dumps(document(rec)))
+
+                status, out, err = job.main(FIRING, "--session", str(EARLIER))
+                self.assertEqual((status, out), (1, ""), err)
+                line = err.splitlines()[-1]
+                self.assertTrue(line.isprintable(), repr(line))
+                self.assertIn("the run's file " + repr(str(stream)), line)
+                self.assertIn("cannot be encoded again from its recordings", line)
+                self.assertIn("this stops the job for a person", line)
+                self.assertEqual((stream.read_bytes(), manifest.read_bytes()), before)
+
     def test_published_replay_stops_for_the_owner_on_bad_screener_or_holdings(self):
         for fault, reason in (("digest", "sha256 digest mismatch"), ("time", "has fetch time"),
                               ("layout", "not an iShares holdings file")):
