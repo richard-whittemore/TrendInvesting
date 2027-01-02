@@ -210,13 +210,23 @@ func resumeRefusal(entries []journal.Entry) error {
 		return fmt.Errorf("engine: -resume refuses this log: %w", err)
 	}
 	refusals := journal.Refusals(entries)
-	for _, i := range slices.Sorted(maps.Keys(refusals)) {
+	positions := slices.Sorted(maps.Keys(refusals))
+	for _, i := range positions {
 		refusal := refusals[i]
 		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
 			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
 		}
 		if errors.Is(refusal.Damaged, journal.ErrMoreThanOneMark) {
 			return fmt.Errorf("engine: -resume refuses this log, which marks one report more than once, so whether its engine counted the report is unknown (docs/manual/engine.md, \"A report marked more than once\"): %w", refusal.Damaged)
+		}
+	}
+	// Check the durable refusal only after every stronger stop. Replay
+	// includes the input ID in the error it inspects (ADR 0030 §4,
+	// docs/manual/engine.md, "Apply error inspection").
+	for _, i := range positions {
+		input, refusal := entries[i].Envelope, refusals[i]
+		if refusal.Damaged == nil && (journal.HasPanicDiagnostic(input.ID) || journal.HasPanicDiagnostic(refusal.Reason)) {
+			return fmt.Errorf(`engine: -resume refuses this log: input %s %s was refused with the reserved panic diagnostic in its ID or reason, so the log cannot be resumed (docs/manual/restart.md, "The stop sentence")`, input.Type, input.ID)
 		}
 	}
 	return nil

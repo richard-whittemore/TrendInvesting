@@ -2191,13 +2191,21 @@ that text, even inside an instrument or account name, from a panic
 while formatting the error. The recorder reports the inspected text,
 writes nothing for that input to the journal, log or committed index,
 and releases no decisions. An accepted input has no refusal to format,
-so this check does not restrict its ID.
+so this check allows the marker in its ID or payload.
+
 This stop's error names a refused input, so
 [the stop sentence](restart.md#the-stop-sentence) applies first, even
 with nothing of that input in the log. Where it allows a recovery,
 recover only by a fresh run you approve, with a broker reconciliation of
 positions and open orders, never by a resume: the input's refusal and
 any fatal evidence it carried are not in the journal or the log.
+
+If a log already holds a valid version 1 refusal mark with `(PANIC=`
+in the input ID or the recorded reason, `-resume` refuses the log before
+creating a new one. Invalid marks, refused broker observations, processing
+failures and multiple marks still take precedence. Otherwise the error
+names the first such refused input in recording order. Follow
+[the stop sentence](restart.md#the-stop-sentence).
 
 With account-state checks enabled, every processing failure must name
 the current input's ID and type, even on the opening configuration or

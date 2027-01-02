@@ -142,14 +142,17 @@ func TestLiveReservedDiagnosticPreventsStampPrefixCommit(t *testing.T) {
 	}
 }
 
-type emptyOnceError struct{ calls int }
+type onceRefusal struct {
+	calls int
+	text  string
+}
 
-func (e *emptyOnceError) Error() string {
+func (e *onceRefusal) Error() string {
 	e.calls++
 	if e.calls > 1 {
-		panic("empty refusal formatted again")
+		panic("refusal formatted again")
 	}
-	return ""
+	return e.text
 }
 
 // Reading either failure must not call the handler's Error again, even
@@ -157,29 +160,33 @@ func (e *emptyOnceError) Error() string {
 func TestLiveEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		reason     string
 		decisions  []event.Envelope
 		diagnostic string
 	}{
-		{"refusal", nil, ""},
-		{"reserved ID", nil, ""},
-		{"stamp", invalidGroup(1), "emission 1"},
-		{"ceiling", make([]event.Envelope, journal.MaxEmissionsPerInput+1), "more than"},
+		{"refusal", "", nil, "without a reason"},
+		{"reserved ID", "synthetic refusal", []event.Envelope{decisionFor(1, 0)}, "reserved panic diagnostic in its ID or refusal: synthetic refusal"},
+		{"stamp", "", invalidGroup(1), "emission 1"},
+		{"ceiling", "", make([]event.Envelope, journal.MaxEmissionsPerInput+1), "more than"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cause := &emptyOnceError{}
+			cause := &onceRefusal{text: tc.reason}
 			r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 				return tc.decisions, cause
 			}), &disk{})
 			for _, in := range testInputs(2) {
 				if tc.name == "reserved ID" {
 					in.ID += "(PANIC=example"
+					if event.RecordsRefusal(in.Type) {
+						t.Fatal("expected an input that carries no refusal mark")
+					}
 				}
 				out, err := r.Apply(t.Context(), in)
-				if err == nil || !r.Failed() || len(out) != 0 {
+				if _, ok := r.Committed(in.ID); ok || err == nil || !r.Failed() || len(out) != 0 || r.Len() != 0 {
 					t.Fatalf("event %s did not stop recording", in.ID)
 				}
 				msg := err.Error()
-				if !strings.Contains(msg, "without a reason") || !strings.Contains(msg, tc.diagnostic) || errors.Is(err, cause) || cause.calls != 1 {
+				if (cause.text == "" && !strings.Contains(msg, "without a reason")) || !strings.Contains(msg, tc.diagnostic) || errors.Is(err, cause) || cause.calls != 1 {
 					t.Fatalf("event %s: got %q after %d calls to Error", in.ID, msg, cause.calls)
 				}
 			}
@@ -262,7 +269,7 @@ func TestResumeEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
 	} {
 		for _, path := range []string{"direct", "engine"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
-				cause := &emptyOnceError{}
+				cause := &onceRefusal{}
 				d := &disk{}
 				r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
 					return tc.decisions, cause
