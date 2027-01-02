@@ -21,11 +21,19 @@ if tests_dir not in sys.path:
 import relay
 import test_loop
 import test_relay
-from test_relay_nan_refusal import assert_refused_with_no_write, snapshot
+from test_relay_nan_refusal import assert_refused_with_no_write, snapshot, writers_watched
 
 
 BAD_LOG_NAMES = ("", "a/b", "/abs.log", ".", "..", "a\x00.log")
 NESTED_RUN = "[" * 200 + "]" * 200
+
+
+def nested(depth):
+    """A JSON array depth levels deep, the outermost array level 1."""
+    value = []
+    for _ in range(depth - 1):
+        value = [value]
+    return value
 
 
 def refuse_nested_run():
@@ -1125,6 +1133,360 @@ class RunEndedPendingReadTests(unittest.TestCase):
         line = assert_refused_with_no_write(self, args, path, "cannot be read as JSON: ")
         self.assertNotIn("nothing is settled", line)
         self.assertIn("this command changed nothing", line)
+
+    # The fixed nesting cap resolve --run-ended judges values by: 64 levels
+    # for a pending input, a queued outbox entry and a quoted set-aside text,
+    # 66 for a saved .run-ended line, the top level counted as 1
+    # (docs/manual/redelivery.md, "Who runs the commands"; fail closed,
+    # AGENTS.md rule 5).
+
+    def without_copy(self, path, change):
+        """Drop the waiting input's same-ID copy from the outbox, then change the pending input by change; the input."""
+        outbox = Path(path + relay.OUTBOX_SUFFIX)
+        entries = [e for e in json.loads(outbox.read_bytes()) if e["id"] != "session:1"]
+        outbox.write_text(json.dumps(entries, separators=(",", ":")), encoding="utf-8")
+        waiting = json.loads(Path(path).read_bytes())
+        change(waiting)
+        Path(path).write_text(json.dumps(waiting), encoding="utf-8")
+        return waiting
+
+    @staticmethod
+    def pending_changes(depth):
+        # (a) an array beside a 401-digit integer; (b) a fill's version. The
+        # input object is level 1, so nested(depth - 1) nests it depth deep.
+        return (("a", lambda w: w.update(deep=nested(depth - 1), big=10 ** 400)),
+                ("b", lambda w: w.update(type=relay.FILL_TYPE, schema_version=nested(depth - 1))))
+
+    def test_run_ended_refuses_a_pending_value_nested_past_the_cap(self):
+        for case, change in self.pending_changes(65):
+            with self.subTest(case=case):
+                path, args = self.site()
+                self.without_copy(path, change)
+                line = assert_refused_with_no_write(self, args, path, "nests values more than 64 levels deep")
+                self.assertIn("this command changed nothing", line)
+                self.assertNotIn("does not match", line)
+                self.assertNotIn("this build reads only versions", line)
+                self.assertNotIn("[[", line, "no damaged value is printed")
+
+    def test_run_ended_settles_a_pending_value_nested_exactly_to_the_cap(self):
+        (_, settles), (_, fill) = self.pending_changes(64)
+        path, args = self.site()
+        waiting = self.without_copy(path, settles)
+        self.settle(args)
+        self.assertEqual(relay.PendingInput(path).run_ended()[0]["input"], waiting)
+        path, args = self.site()
+        self.without_copy(path, fill)
+        line = assert_refused_with_no_write(self, args, "session:1", "this build reads only versions")
+        self.assertNotIn("levels deep", line)
+
+    def stop_before_strike(self, path):
+        """The first settlement of the site's input stopped by a failed strike: recorded and set aside, nothing struck."""
+        with mock.patch.object(relay.Outbox, "strike_all", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                relay.resolve_run_ended(relay.PendingInput(path), "session:1", "a fresh run after a reboot",
+                                        str(Path(path).parent / "run-2.log"), today=test_loop.SESSION,
+                                        set_aside_malformed=True)
+        self.assertEqual(len(relay.PendingInput(path).run_ended()), 1)
+
+    @staticmethod
+    def rewrite_outbox(path, change):
+        outbox = Path(path + relay.OUTBOX_SUFFIX)
+        entries = json.loads(outbox.read_bytes())
+        change(entries)
+        outbox.write_text(json.dumps(entries, separators=(",", ":")), encoding="utf-8")
+
+    @staticmethod
+    def report(depth):
+        """A lifecycle report on the earlier run's order tw-paper-1, nested depth deep (the entry is level 1)."""
+        payload = dict(test_relay.lifecycle_payload("tw-paper-1", "submitted"), deep=nested(depth - 2))
+        return dict(id="ibkr:execution.order.lifecycle:early", event_type=relay.LIFECYCLE_TYPE, schema_version=2,
+                    event_time="2026-10-16T20:00:01Z", payload=payload)
+
+    def test_run_ended_refuses_a_queued_entry_nested_past_the_cap(self):
+        deep = nested(63)  # level 3 to 65 under an entry's payload
+
+        def copy(entries):
+            entries[0]["payload"]["deep"] = deep
+
+        def retirement(entries):
+            entries[1]["payload"]["deep"] = deep
+
+        cases = (("a", copy, False, 1), ("b", lambda entries: entries.append(self.report(65)), False, 3),
+                 ("c-flag-on", retirement, False, 2), ("c-flag-off", retirement, False, 2),
+                 ("r1", copy, True, 1), ("r2", retirement, True, 2))
+        for case, change, retry, element in cases:
+            with self.subTest(case=case):
+                path, args = self.site()
+                if case == "c-flag-off":
+                    args = args[:-1]
+                if retry:
+                    self.stop_before_strike(path)
+                self.rewrite_outbox(path, change)
+                outbox = path + relay.OUTBOX_SUFFIX
+                line = assert_refused_with_no_write(
+                    self, args, "{} element {} nests values more than 64 levels deep".format(outbox, element),
+                    "this command changed nothing")
+                self.assertNotIn("[[", line, "no damaged value is printed")
+        with self.subTest("r1 control: the retry appends nothing"):
+            path, args = self.site()
+            self.stop_before_strike(path)
+            recorded = Path(relay.PendingInput(path).run_ended_path).read_bytes()
+            self.settle(args)
+            self.assertEqual(Path(relay.PendingInput(path).run_ended_path).read_bytes(), recorded)
+
+    def test_run_ended_settles_a_queued_report_nested_exactly_to_the_cap(self):
+        path, args = self.site()
+        report = self.report(64)
+        self.rewrite_outbox(path, lambda entries: entries.append(report))
+        self.settle(args)
+        self.assertEqual(relay.PendingInput(path).run_ended()[0]["outbox"], [report])
+
+    @staticmethod
+    def stream_entry(ident, payload):
+        """An outbox entry with an envelope naming the same five fields, as a stream's entry is recorded."""
+        fields = {"id": ident, "schema_version": 1, "event_time": "2026-10-16T20:00:03Z", "payload": payload}
+        return dict(fields, event_type="t", envelope=dict(fields, type="t"))
+
+    def test_run_ended_refuses_an_outbox_whose_stream_check_recurses(self):
+        marker = {"marker": "stream"}
+        same_json, loads = relay._same_json, json.loads
+
+        for case in ("a", "b"):
+            for retry in (False, True):
+                with self.subTest(case=case, retry=retry):
+                    path, args = self.site()
+                    if retry:
+                        self.stop_before_strike(path)
+                    self.rewrite_outbox(path, lambda entries: entries.append(self.stream_entry("s:1", marker)))
+                    text = Path(path + relay.OUTBOX_SUFFIX).read_text(encoding="utf-8")
+                    reached = []
+
+                    def compare(a, b):
+                        if a == marker or b == marker:
+                            reached.append(a)
+                            raise RecursionError("maximum recursion depth exceeded")
+                        return same_json(a, b)
+
+                    def decode(s, *options, **named):
+                        if s == text:
+                            reached.append(s)
+                            raise RecursionError("maximum recursion depth exceeded")
+                        return loads(s, *options, **named)
+
+                    patch = (mock.patch.object(relay, "_same_json", compare) if case == "a"
+                             else mock.patch.object(relay.json, "loads", decode))
+                    with patch:
+                        assert_refused_with_no_write(self, args, path + relay.OUTBOX_SUFFIX,
+                                                     "cannot be read as JSON")
+                    self.assertTrue(reached, "the injected fault was reached")
+
+    def settled_line(self, path, change):
+        """Rewrite the site's first settlement with change, after two blank lines so it is line 3; its path."""
+        pending = relay.PendingInput(path)
+        line = json.loads(Path(pending.run_ended_path).read_bytes().splitlines()[0])
+        change(line)
+        Path(pending.run_ended_path).write_text("\n\n" + json.dumps(line) + "\n", encoding="utf-8")
+        return pending
+
+    def test_run_ended_reader_refuses_a_line_nested_past_the_cap(self):
+        # The line is level 1 and its input level 2, so nested(depth - 2)
+        # nests the line depth deep.
+        for depth in (66, 67):
+            with self.subTest(depth=depth):
+                path, args = self.site()
+                self.settle(args)
+                pending = self.settled_line(path, lambda line: line["input"].update(deep=nested(depth - 2)))
+                if depth == 66:
+                    self.assertEqual(pending.run_ended()[0]["input"]["deep"], nested(64))
+                    continue
+                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                    pending.run_ended()
+                self.assertEqual(str(caught.exception), "{} line 3 nests values more than 66 levels deep".format(
+                    pending.run_ended_path))
+
+    def test_run_ended_refuses_a_saved_line_nested_past_the_cap_before_any_write(self):
+        for waiting in (False, True):
+            with self.subTest(waiting=waiting):
+                path, args = self.site()
+                saved = Path(path).read_bytes()
+                self.settle(args)
+                pending = self.settled_line(path, lambda line: line["outbox"].append(nested(65)))
+                if waiting:
+                    Path(path).write_bytes(saved)
+                expected = "refused: {} line 3 nests values more than 66 levels deep".format(pending.run_ended_path)
+                if waiting:
+                    expected += "; this command changed nothing"
+                line = assert_refused_with_no_write(self, args, pending.run_ended_path, "levels deep")
+                self.assertEqual(line, expected)
+
+    def test_run_ended_refuses_a_set_aside_text_it_cannot_show_before_any_write(self):
+        notice = relay._set_aside_notice
+        for case in ("first", "retry", "reprint"):
+            with self.subTest(case=case):
+                path, args = self.site()
+                pending = relay.PendingInput(path)
+                [(_, text)] = [(e, t) for e, t in relay.Outbox(path + relay.OUTBOX_SUFFIX).load_texts()
+                               if e["id"] == "order-retired:tw-paper-1"]
+                where = "{} element 2".format(path + relay.OUTBOX_SUFFIX)
+                if case == "retry":
+                    self.stop_before_strike(path)
+                    where = "{} line 1".format(pending.run_ended_path)
+                elif case == "reprint":
+                    self.settle(args)
+                    Path(pending.run_ended_path).write_bytes(b"\n" + Path(pending.run_ended_path).read_bytes())
+                    where = "{} line 2".format(pending.run_ended_path)
+                reached = []
+
+                def shown(quoted, set_aside_path):
+                    if quoted == text:
+                        reached.append(quoted)
+                        raise RecursionError("maximum recursion depth exceeded")
+                    return notice(quoted, set_aside_path)
+
+                with mock.patch.object(relay, "_set_aside_notice", shown):
+                    line = assert_refused_with_no_write(self, args, where, "cannot be shown")
+                self.assertTrue(reached, "the injected fault was reached")
+                self.assertIn("this command changed nothing", line)
+
+    def test_run_ended_refuses_a_notice_either_output_stream_cannot_encode(self):
+        for stdout, stderr in (("ascii", "utf-8"), ("utf-8", "ascii")):
+            with self.subTest(stdout=stdout, stderr=stderr):
+                path, args = self.site()
+                self.rewrite_outbox(path, lambda entries: entries[1]["payload"].update(client_order_id="café"))
+                before = snapshot(Path(path).parent)
+                output, error = io.BytesIO(), io.BytesIO()
+                with io.TextIOWrapper(output, encoding=stdout, write_through=True) as out, \
+                        io.TextIOWrapper(error, encoding=stderr, errors="backslashreplace", write_through=True) as err, \
+                        writers_watched() as writers, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                    self.assertEqual(output.getvalue(), b"")
+                    [message] = error.getvalue().decode(stderr).splitlines()
+                self.assertIn(f"refused: {path}{relay.OUTBOX_SUFFIX} element 2 holds a set-aside text that cannot be shown",
+                              message)
+                self.assertIn("this command changed nothing", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
+    def test_run_ended_refuses_a_notice_when_an_output_stream_is_closed(self):
+        for closed in ("stdout", "stderr"):
+            with self.subTest(closed=closed):
+                path, args = self.site()
+                before = snapshot(Path(path).parent)
+                output, err = io.StringIO(), io.StringIO()
+                out_stream = None if closed == "stdout" else output
+                err_stream = None if closed == "stderr" else err
+                with writers_watched() as writers, contextlib.redirect_stdout(out_stream), \
+                        contextlib.redirect_stderr(err_stream):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                shown = err if closed == "stdout" else output
+                [message] = shown.getvalue().splitlines()
+                self.assertIn(f"refused: {path}{relay.OUTBOX_SUFFIX} element 2 holds a set-aside text that cannot "
+                              "be shown", message)
+                self.assertIn(f"there is no {closed} to print it to", message)
+                self.assertIn("this command changed nothing", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
+    def test_run_ended_refuses_a_notice_when_stdout_is_closed_or_takes_no_text(self):
+        closed = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        closed.close()
+        for case, stream, reason in (("closed", closed, "there is no stdout to print it to"),
+                                     ("binary", io.BytesIO(), "stdout takes no text")):
+            with self.subTest(case=case):
+                path, args = self.site()
+                before = snapshot(Path(path).parent)
+                err = io.StringIO()
+                with writers_watched() as writers, contextlib.redirect_stdout(stream), \
+                        contextlib.redirect_stderr(err):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                [message] = err.getvalue().splitlines()
+                self.assertIn(f"refused: {path}{relay.OUTBOX_SUFFIX} element 2 holds a set-aside text that cannot "
+                              "be shown", message)
+                self.assertIn(reason, message)
+                self.assertIn("this command changed nothing", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
+    def test_run_ended_refuses_a_saved_notice_that_cannot_encode_as_utf8(self):
+        def add_bad_notice(line):
+            entry = json.loads(line["set_aside"][0])
+            entry["id"] = "unprintable:\ud800"
+            line["set_aside"].append(json.dumps(entry))
+
+        for retry in (True, False):
+            with self.subTest(retry=retry):
+                path, args = self.site()
+                if retry:
+                    self.stop_before_strike(path)
+                else:
+                    self.settle(args)
+                pending = self.settled_line(path, add_bad_notice)
+                before = snapshot(Path(path).parent)
+                output, err = io.BytesIO(), io.StringIO()
+                with io.TextIOWrapper(output, encoding="utf-8", write_through=True) as out, \
+                        writers_watched() as writers, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+                    self.assertEqual(output.getvalue(), b"")
+                [message] = err.getvalue().splitlines()
+                self.assertIn(f"refused: {pending.run_ended_path} line 3 holds a set-aside text that cannot be shown",
+                              message)
+                self.assertIn("UTF-8", message)
+                self.assertIn("this command changed nothing", message)
+                self.assertNotIn("unprintable", message)
+                for writer in writers:
+                    writer.assert_not_called()
+                self.assertEqual(snapshot(Path(path).parent), before)
+
+    def test_run_ended_reader_refuses_a_quoted_text_nested_past_the_cap(self):
+        def quote(depth):
+            def change(line):
+                entry = json.loads(line["set_aside"][0])
+                entry["payload"]["client_order_id"] = nested(depth - 2)
+                line["set_aside"][0] = json.dumps(entry, separators=(",", ":"))
+            return change
+
+        for retry in (False, True):
+            for depth in (64, 65):
+                with self.subTest(retry=retry, depth=depth):
+                    path, args = self.site()
+                    if retry:
+                        self.stop_before_strike(path)
+                    else:
+                        self.settle(args)
+                    pending = self.settled_line(path, quote(depth))
+                    if depth == 64:
+                        self.assertEqual(len(pending.run_ended()), 1)
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            self.assertEqual(relay.main(args, today=test_loop.SESSION), 0)
+                        continue
+                    expected = "refused: {} line 3 names a set-aside text nested more than 64 levels deep".format(
+                        pending.run_ended_path)
+                    if retry:
+                        expected += "; this command changed nothing"
+                    line = assert_refused_with_no_write(self, args, pending.run_ended_path, "levels deep")
+                    self.assertEqual(line, expected)
+        with self.subTest("a quoted stream entry is never compared past the cap"):
+            path, args = self.site()
+            self.settle(args)
+            deep = {"deep": nested(62)}  # entry, envelope and payload bring the depth to 65
+            quoted = json.dumps(self.stream_entry("s:1", deep), separators=(",", ":"))
+            pending = self.settled_line(path, lambda line: line["set_aside"].append(quoted))
+            same_json = relay._same_json
+
+            def compare(a, b):
+                if deep in (a, b):
+                    raise AssertionError("compared past the cap")
+                return same_json(a, b)
+
+            with mock.patch.object(relay, "_same_json", compare):
+                self.assertFalse(relay._is_entry_text(quoted))
+                with self.assertRaises(relay.HandoverRecordInvalid) as caught:
+                    pending.run_ended()
+            self.assertEqual(str(caught.exception), "{} line 3 names a set-aside text nested more than 64 levels "
+                             "deep".format(pending.run_ended_path))
 
 
 @unittest.skipIf(os.geteuid() == 0, "the legitimate owner is a non-root user")

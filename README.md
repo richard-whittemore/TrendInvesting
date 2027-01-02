@@ -504,7 +504,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
   not, a FIFO or a folder), and a settlement too deeply nested to write or
-  read back. The run record must give a nonempty run ID without leading
+  read back. Before writing, the command checks a depth limit of 64 levels
+  for the pending input, each entry from the initial outbox read and each
+  quoted set-aside text, and 66 levels for a saved `.run-ended` line.
+  It also refuses if that initial read fails or it cannot format a
+  set-aside notice, encode it as UTF-8 or encode the masked notice for
+  both standard output and standard error. These checks exclude the
+  locked reread when striking entries and the existing `.outbox.set-aside`
+  file. The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
