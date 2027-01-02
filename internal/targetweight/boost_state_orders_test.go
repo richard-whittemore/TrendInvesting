@@ -18,6 +18,11 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
+// committedBuyStrategy is the strategy history after the fixture's one
+// decided close: latch off before and after, 0.98 in force (ADR 0026, the
+// target is the invested fraction unlatched; docs/manual/boost.md).
+var committedBuyStrategy = boostStrategy{inForce: 0.98, inForceSet: true}
+
 type orderFixture struct {
 	mode string
 	held int64
@@ -754,10 +759,11 @@ func unsupportedDecisions(t *testing.T, r *laterRun, s *StateResult, kind string
 		LimitPrice: o.LimitPrice, Reason: event.RefusedMissingMark, Detail: "no mark", Figures: o.Figures}
 	sale := event.SaleWithheldPayload{AccountID: o.AccountID, Tag: "incident", ClientOrderID: "tw-sale", InstrumentID: "SPY",
 		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Reason: event.SaleWithheldUnreadable, Detail: "fixture"}
+	prefix := "sale-withheld:"
 	if kind == "lapse" {
-		sale.Reason = event.SaleWithheldLapsed
+		prefix, sale.Reason = "sale-lapsed:", event.SaleWithheldLapsed
 	}
-	extra := reportOf(t, r.Handler, "sale:"+kind, event.SaleWithheldEventType, event.SaleWithheldSchemaVersion, sale)
+	extra := reportOf(t, r.Handler, prefix+sale.ClientOrderID+":"+s.Input.ID, event.SaleWithheldEventType, event.SaleWithheldSchemaVersion, sale)
 	switch kind {
 	case "refused_plan", "refused_plan_sale":
 		if kind == "refused_plan_sale" {
@@ -980,7 +986,7 @@ func testOrderDisagreement(t *testing.T) {
 		r.release(second)
 		r.watch = &watched{order: second}
 		r.verdicts.Release(second.ClientOrderID)
-		l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, entries: []boostOrder{{release: first}, {release: second}}}
+		l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, strategy: committedBuyStrategy, entries: []boostOrder{{release: first}, {release: second}}}
 		if err := l.check(); err != nil {
 			t.Fatal(err)
 		}
@@ -1467,9 +1473,16 @@ func TestBoostOrderSnapshot(t *testing.T) {
 				}
 				return
 			}
-			failOrder(t, r, orderClose(t, r), "expected one target", nil)
+			// A cutoff before or after the close withholds one target, which
+			// the builder states with no release (ADR 0030 §§1–2).
+			in := orderClose(t, r)
+			s, reason := r.commitBook(t, in)
+			group, _ := r.rec.Committed(in.ID)
+			if reason != "" || len(s.Orders) != 0 || len(r.released) != 0 || len(group.Decisions) != 2 {
+				t.Fatalf("stale close: %s", reason)
+			}
 			var target event.TargetsDecidedPayload
-			if len(r.prefix) != 1 || json.Unmarshal(r.prefix[0].Payload, &target) != nil || target.WithheldReason != event.WithheldStaleAccountSnapshot {
+			if json.Unmarshal(group.Decisions[0].Payload, &target) != nil || json.Unmarshal(r.prefix[0].Payload, &target) != nil || target.WithheldReason != event.WithheldStaleAccountSnapshot {
 				t.Fatal("expected handler to withhold for snapshot cutoff")
 			}
 		})
@@ -1688,6 +1701,40 @@ func TestBoostOrderPriceEvidence(t *testing.T) {
 	}
 }
 
+// boostExitClose stages the inputs up to a close in the five-session exit
+// series from TestBoostSecondDryBuy (docs/manual/boost.md, "The rule in
+// plain words"). Only the fifth adjusted close exceeds the five-day mean.
+func (f orderFixture) boostExitClose(t *testing.T, r *laterRun, day int, current bool, commit func(event.Envelope) event.AccountStatePayload) (event.Envelope, event.AccountStatePayload) {
+	t.Helper()
+	at := refusalAt.AddDate(0, 0, day)
+	bar := boostOpeningBar(t, r.Handler, "SPY")
+	bar.ID = fmt.Sprintf("bar:%d", day)
+	var b event.CompletedBarAdjustedPayload
+	if err := json.Unmarshal(bar.Payload, &b); err != nil {
+		t.Fatal(err)
+	}
+	b.PeriodEnd, b.AdjustedBase = at, "2024-12-27"
+	if day == 1 {
+		b.Adjusted.High, b.Adjusted.Close = 101, 101
+	}
+	replaceOrderPayload(t, &bar, b)
+	barState := commit(bar)
+	if current {
+		snap := editSnapshot(t, f.snapshot(t, r), func(p *event.AccountCashSnapshotPayload) { p.AsOf = at })
+		snap.ID = fmt.Sprintf("s%d:account.snapshot", day+1)
+		mark := reportOf(t, r.Handler, fmt.Sprintf("mark:%d", day), event.MarkRecordedEventType, event.MarkRecordedEvidenceVersion,
+			event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: at, Source: event.AdapterIBKR, BrokerLastSet: true, BrokerLast: 101})
+		mark.Source = r.cfg.Adapter
+		if len(commit(snap).Orders) != 0 || len(commit(mark).Orders) != 0 {
+			t.Fatal("unexpected order replacement before close")
+		}
+	}
+	in := orderClose(t, r)
+	in.ID = fmt.Sprintf("close:%d", day)
+	replaceOrderPayload(t, &in, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}})
+	return in, barState
+}
+
 // The approval restores the latch. Three quiet closes and the first
 // decision at 100 put the next close above its five-day mean, so the
 // target changes and the unchanged holding needs another dry buy
@@ -1710,38 +1757,14 @@ func TestBoostSecondDryBuy(t *testing.T) {
 	var second event.StateOrder
 	for _, day := range []int{-6, -3, -2, 0, 1} {
 		at := refusalAt.AddDate(0, 0, day)
-		bar := boostOpeningBar(t, r.Handler, "SPY")
-		bar.ID = fmt.Sprintf("bar:%d", day)
-		var b event.CompletedBarAdjustedPayload
-		if err := json.Unmarshal(bar.Payload, &b); err != nil {
-			t.Fatal(err)
-		}
-		b.PeriodEnd, b.AdjustedBase = at, "2024-12-27"
+		closeInput, barState := dryBuy.boostExitClose(t, r, day, day >= 0, commit)
 		if day == 1 {
-			b.Adjusted.High, b.Adjusted.Close = 101, 101
-		}
-		replaceOrderPayload(t, &bar, b)
-		s := commit(bar)
-		if day == 1 {
-			first.Delivery, first.ReleasingInputID = "released", &bar.ID
-			if !reflect.DeepEqual(s.Orders, []event.StateOrder{first}) {
+			first.Delivery, first.ReleasingInputID = "released", new("bar:1")
+			if !reflect.DeepEqual(barState.Orders, []event.StateOrder{first}) {
 				t.Fatal("first buy changed at delivery")
 			}
 		}
-		if day >= 0 {
-			snap := editSnapshot(t, dryBuy.snapshot(t, r), func(p *event.AccountCashSnapshotPayload) { p.AsOf = at })
-			snap.ID = fmt.Sprintf("s%d:account.snapshot", day+1)
-			mark := reportOf(t, r.Handler, fmt.Sprintf("mark:%d", day), event.MarkRecordedEventType, event.MarkRecordedEvidenceVersion,
-				event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: at, Source: event.AdapterIBKR, BrokerLastSet: true, BrokerLast: 101})
-			mark.Source = r.cfg.Adapter
-			if len(commit(snap).Orders) != 0 || len(commit(mark).Orders) != 0 {
-				t.Fatal("unexpected order replacement before close")
-			}
-		}
-		closeInput := orderClose(t, r)
-		closeInput.ID = fmt.Sprintf("close:%d", day)
-		replaceOrderPayload(t, &closeInput, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}})
-		s = commit(closeInput)
+		s := commit(closeInput)
 		if day < 0 {
 			continue
 		}

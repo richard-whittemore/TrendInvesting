@@ -251,7 +251,7 @@ func TestBoostLaterState(t *testing.T) {
 			}
 		})
 		for _, kind := range []string{
-			"account_snapshot", "deciding_session", "urgent_release", "broker_clear", "margin", "engaged_switch",
+			"account_snapshot", "urgent_release", "broker_clear", "margin", "engaged_switch",
 			"refused_fill", "dry_status", "recovered", "engine_state", "calendar",
 			"cost", "flex_status", "corporate_action", "history_released", "history_working", "history_cleared",
 			"history_named", "history_retired", "history_watched", "history_undecided", "history_rejected", "rejection_count",
@@ -329,17 +329,15 @@ func TestBoostResumeRecordedDecisionTime(t *testing.T) {
 	for _, r := range []*laterRun{live, resumed} {
 		in := laterInput(t, r.Handler, "deciding_session")
 		in.Sequence = 3
-		before := bytes.Clone(r.log.Bytes())
 		out, err := r.rec.Apply(t.Context(), in)
 		checkLaterEffect(t, r.boostOpeningProbe, in, "deciding_session")
-		if err == nil || !strings.Contains(err.Error(), "cannot state Boost decisions") || len(out) != 0 || !r.rec.Failed() {
+		// With no snapshot the close withholds one stale-snapshot target,
+		// which the builder states (ADR 0030 §§1–2).
+		if _, ok := r.rec.Committed(in.ID); err != nil || len(out) != 2 || r.rec.Failed() || !ok {
 			t.Fatalf("deciding close: %d delivered decisions, %v", len(out), err)
 		}
-		if _, ok := r.rec.Committed(in.ID); ok || !bytes.Equal(before, r.log.Bytes()) {
-			t.Fatal("failed deciding close reached the durable log")
-		}
 	}
-	if !reflect.DeepEqual(live.prefix, resumed.prefix) {
+	if !reflect.DeepEqual(live.prefix, resumed.prefix) || !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
 		t.Fatal("restart changed the session decisions")
 	}
 }
@@ -413,8 +411,6 @@ func checkLaterBoundary(t *testing.T, kind, fault string) {
 		want = "provenance of a recovered decision"
 	case "rejection_count":
 		want = "rejection count"
-	case "deciding_session":
-		want = "decisions"
 	case "engaged_switch":
 		want = "engaged"
 	case "margin", "broker_clear", "urgent_release":

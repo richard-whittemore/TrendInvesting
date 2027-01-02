@@ -112,11 +112,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
   The Boost opening builder reads the handler and risk gate after a
-  successful dry bar or an approval. An accepted starting book supplies
-  both cash comparisons, even on a fresh run with a previous log. The
-  gate still has no snapshot. Both Boost and Momentum stop before commit
-  if the decoder would have to rewrite a starting instrument ID or the ID
-  already contains the replacement character (`U+FFFD`).
+  successful dry bar or an approval. The opening latch must match the
+  accepted approval. It must be off for a dry bar or a refused approval.
+  An accepted starting book supplies both cash comparisons, even on a
+  fresh run with a previous log. The gate still has no snapshot.
+  Both Boost and Momentum stop before commit if the decoder would have
+  to rewrite a starting instrument ID or the ID already contains
+  the replacement character (`U+FFFD`).
   The dry bar or accepted approval must match the run's configuration
   hash and full strategy version, including the build. The Boost builder
   refuses repeated or non-ASCII keys at any depth in the dry bar or a
@@ -137,8 +139,7 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   checked against the gate's book, and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
-  fractional-second cutoff or a cash figure that does not read back). While
-  a sell is reserved, any new account snapshot stops construction.
+  fractional-second cutoff or a cash figure that does not read back).
   The test writer limits both inputs' `total_cash` and the snapshot's
   `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
   decimal exponent range, even for zero.
@@ -168,18 +169,27 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. A later accepted account snapshot, while the
-  stated sells are open, unnamed and unended and the Boost holding is
-  unchanged, restates `working_sells` with the release quantity and the new
-  snapshot ID; any other history stops for a person. A refused snapshot
-  after a stated sell, applied sell statuses, rejection history,
-  deciding closes without a release, dry sells and live releases still
-  stop construction.
+  sell reservation in force. A later accepted account snapshot restates
+  `working_sells` with the summed release quantities and the new snapshot
+  ID if the holding is unchanged and the sells remain unnamed, unlisted
+  and without a venue end. Other sell histories stop for a person.
+  Every counted close, including warm-up, requires an exact `period_end`
+  key and a whole-second cutoff. Before stating a decision, the writer
+  checks earlier orders for owner clearance, venue acknowledgement,
+  acceptance, possible naming, a venue ID or an end without proof of
+  synthetic cancellation. Any of these stops construction, even if the
+  target omits that history.
+  A deciding close with no snapshot as of that close states its one
+  withheld target and moves only the latch when no paper order is stated
+  and no missing-bar session is pending. The writer checks each deciding
+  close against the prior latch and target in force. A refused snapshot
+  after a stated sell, applied sell statuses, rejection history, other
+  deciding closes without a release, a stale close behind a paper order,
+  a pending gap, dry sells and live releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
-  If a close
-  advances the session and then fails, or the builder cannot state the
-  result, the recorder stops without committing that input or delivering
-  any decisions, even a release triggered by a broker snapshot.
+  If a close advances the session and then fails, or the builder cannot
+  state the result, the recorder stops without committing that input or
+  delivering any decisions, even a release triggered by a broker snapshot.
   Interleaved runs keep separate logs even when both starts use
   `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
