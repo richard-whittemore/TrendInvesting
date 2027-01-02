@@ -1151,8 +1151,8 @@ def _labelled(day, kinds_dates):
 
 
 def _sector_refusal(session, reason):
-    return Refused("the sector recording of {} is refused: {}; this stops the job for a person: {}".format(
-        session, reason, _owner_stop("keep the sector recording as it is")))
+    return Refused("this stops the job for a person: {}; the sector recording of {} is refused: {}".format(
+        _owner_stop("keep the sector recording as it is"), session, sectors.journal_detail(str(reason))))
 
 
 def _sector_dates(data, first, last):
@@ -1163,8 +1163,9 @@ def _sector_dates(data, first, last):
     try:
         names = os.listdir(data)   # glob would silently drop a listing error
     except OSError as e:
-        raise Refused("cannot list sector recordings in {} ({}); this stops the job for a person: {}".format(
-            data, e, _owner_stop("keep the recordings as they are"))) from None
+        raise Refused("this stops the job for a person: {}; cannot list sector recordings in {} ({})".format(
+            _owner_stop("keep the recordings as they are"), sectors.journal_detail(str(data)),
+            sectors.journal_detail(str(e)))) from None
 
     def files(names):
         for name in sorted(names):
@@ -1174,8 +1175,8 @@ def _sector_dates(data, first, last):
             try:
                 day = sectors.recording_day(name, kind)
             except sectors.RefusedRecording as e:
-                raise Refused("{}; this stops the job for a person: {}".format(
-                    e, _owner_stop("keep the recordings as they are"))) from None
+                raise Refused("this stops the job for a person: {}; {}".format(
+                    _owner_stop("keep the recordings as they are"), sectors.journal_detail(str(e)))) from None
             if first - LABEL_AGE <= day <= last:
                 yield name, kind, day
 
@@ -1258,7 +1259,9 @@ def _record_sectors(data, session, sectors_get, now, settle, warn):
             # Put the remedy before paths the failure page can truncate (ADR 0019, Alerting).
             remedy = ("the sector recording of {} is refused: stop every data timer; "
                       "keep the recordings and show the owner the error".format(session))
-            detail = '; {} (docs/manual/market-data.md, "A job for the IRAs")'.format(sectors.journal_detail(str(e)))
+            # Keep the temporary filename for cleanup (docs/manual/market-data.md, "When a file is installed").
+            detail = '; {} (docs/manual/market-data.md, "A job for the IRAs")'.format(
+                sectors.journal_detail(str(e), limit=None))
             # The writer chains a sync or cleanup failure even when the name is already visible.
             if isinstance(e, sectors.RecordedRefusal) and e.__cause__ is None:
                 return "sector-refusal_{}.json".format(session), remedy, detail

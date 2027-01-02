@@ -97,10 +97,10 @@ class SectorRefusalTest(unittest.TestCase):
         job = self.job(sectors_get=get)
         status, out, err = job.main(now or after_settle(DAY), "--backfill-from", "2026-11-23")
         self.assertEqual((status, out), (1, ""), err)
-        self.assertIn("ti-data refused: Refused: the sector recording of 2026-11-27 is refused:", err)
+        self.assertIn("ti-data refused: Refused: this stops the job for a person: "
+                      "write nothing, stop every data timer", err)
+        self.assertIn("the sector recording of 2026-11-27 is refused:", err)
         self.assertIn(str(path), err)
-        self.assertIn("this stops the job for a person", err)
-        self.assertIn("stop every data timer", err)
         self.assertIn("never restore a server snapshot", err)
         self.assertNotIn("were not recorded", err)
         get.assert_not_called()
@@ -337,6 +337,19 @@ class DownloadRefusalTest(unittest.TestCase):
             first = "every IRA firing is held by sector-refusal_2026-11-24.json (2026-11-25 16:00 New York)"
             self.assertIn(first, message[:300])
             self.assertLess(message.index(first), message.index(r"data\ncopy/" + REFUSAL))
+
+    def test_cleanup_failure_keeps_the_temporary_name_after_a_long_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / ("a" * 220) / ("b" * 220) / "data\ncopy"
+            data.mkdir(parents=True)
+            with mock.patch.object(os, "remove", side_effect=OSError("cleanup")):
+                with self.assertRaises(tidata.Refused) as caught:
+                    tidata._record_sectors(str(data), DAY, renamed_iwv, lambda: FIRING, tidata.steps.SETTLE, self.fail)
+            message = str(caught.exception)
+            self.assertTrue(message.isprintable(), repr(message))
+            self.assertIn("NotCleanedUp", message)
+            temporary, = data.glob("*.part")
+            self.assertIn(r"data\ncopy/" + temporary.name, message)
 
     def test_a_write_error_cannot_split_the_download_refusal(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(record, "write", side_effect=OSError("disk\r\nfull")):
@@ -898,6 +911,44 @@ class RefusalPublicationTest(unittest.TestCase):
                 fx.assert_not_called()
 
 
+class SectorJournalTest(unittest.TestCase):
+    def assert_remedy_first(self, message, keep):
+        self.assertTrue(message.isprintable(), repr(message))
+        self.assertTrue(message.startswith("this stops the job for a person: " + tidata._owner_stop(keep)), message)
+
+    def test_listing_failure_escapes_the_directory_and_error(self):
+        with mock.patch.object(os, "listdir", side_effect=OSError("disk\nerror " + "x" * 1024)):
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._sector_dates("data\ncopy", DAY, DAY)
+        message = str(caught.exception)
+        self.assert_remedy_first(message, "keep the recordings as they are")
+        self.assertIn(r"cannot list sector recordings in 'data\ncopy' ('disk\nerror ", message)
+        self.assertNotIn("x" * 1024, message)
+
+    def test_malformed_sector_name_with_a_newline(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "sectors-iwv_2026-11-27\ncopy.json").write_text("{}")
+            with self.assertRaises(tidata.Refused) as caught:
+                tidata._sector_dates(root, DAY, DAY)
+            message = str(caught.exception)
+            self.assert_remedy_first(message, "keep the recordings as they are")
+            self.assertIn(r"invalid sector recording name sectors-iwv_2026-11-27\ncopy.json", message)
+
+    def test_corrupt_recording_in_a_directory_with_a_newline(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "data\ncopy"
+            data.mkdir()
+            (data / "sectors-iwv_2026-11-27.json").write_text('{"record":')
+            download = (DAY, sector_pages, lambda: FIRING, tidata.steps.SETTLE, self.fail)
+            for check, args in ((tidata._record_sectors, download), (tidata._sector_dates, (DAY, DAY))):
+                with self.subTest(check=check.__name__):
+                    with self.assertRaises(tidata.Refused) as caught:
+                        check(str(data), *args)
+                    message = str(caught.exception)
+                    self.assert_remedy_first(message, "keep the sector recording as it is")
+                    self.assertIn(r"data\ncopy/sectors-iwv_2026-11-27.json", message)
+
+
 class JournalDetailTest(unittest.TestCase):
     def test_printable_text_is_unchanged(self):
         for text in ("", "Énergie", "x" * 1024):
@@ -910,6 +961,17 @@ class JournalDetailTest(unittest.TestCase):
     def test_the_limit_applies_after_escaping_too(self):
         self.assertEqual(sectors.journal_detail("x" * 1025), "x" * 1021 + "...")
         self.assertEqual(sectors.journal_detail("\n" * 600), "'" + r"\n" * 510 + "...")
+
+    def test_no_limit_keeps_the_whole_detail_before_and_after_escaping(self):
+        printable = "É" * 1025
+        self.assertEqual(sectors.journal_detail(printable, limit=None), printable)
+        for text in ("\n" * 600, printable + "\nfile.part"):
+            with self.subTest(length=len(text)):
+                self.assertEqual(sectors.journal_detail(text, limit=None), repr(text))
+
+    def test_a_custom_limit_includes_the_ellipsis(self):
+        self.assertEqual(sectors.journal_detail("abcdef", limit=5), "ab...")
+        self.assertEqual(sectors.journal_detail("abcdef", limit=2), "..")
 
 
 class StandingRefusalTest(unittest.TestCase):

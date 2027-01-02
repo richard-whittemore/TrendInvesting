@@ -661,16 +661,18 @@ def _read_evidence(path, kind, day, observed):
         raise RefusedRecording("{} cannot be checked: {}".format(path, e)) from None
 
 
-def journal_detail(text):
+def journal_detail(text, limit=1024):
     """Keep the timer remedy on the last journal line (ADR 0019, Alerting).
 
-    Bound the diagnostic both before and after escaping filenames and error text.
+    Bound the diagnostic before and after escaping, unless limit is None.
     """
-    limit = 1024
-    text = text[:limit + 1]
+    if limit is not None:
+        text = text[:limit + 1]
     if not text.isprintable():
         text = repr(text)
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
+        if limit < 3:
+            return "." * limit
         return text[:limit - 3] + "..."
     return text
 

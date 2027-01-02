@@ -1842,10 +1842,11 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   again (`sudo systemctl start ti-data@trad-ira`): it reads the recorded
   labels and fetches only the sector sources still missing for that
   session, possibly none.
-- "the sector recording of ... is refused: ...; this stops the job for a
-  person", naming a `sectors-iwv_` or `sectors-nasdaq_` file: that
-  session's recording path cannot be looked up or does not resolve to a
-  regular file, or the job cannot verify the digest, kind, source, session,
+- “the sector recording of ... is refused” follows “this stops the job
+  for a person” and the timer and owner instructions. If the message
+  names a `sectors-iwv_` or `sectors-nasdaq_` file, the job cannot look
+  up the path, the path does not resolve to a regular file, or the job
+  cannot verify the digest, kind, source, session,
   fetch window or layout of the holdings text or screener rows. Reasons
   include `invalid screener row`, `the screener response has no 'sector' field`,
   `duplicate field` or `expected an object holding a "record"` for IWV,
@@ -1966,10 +1967,15 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   the disk fault and show the owner. If the recordings folder cannot
   be listed or a refusal or decision cannot be checked, stop every data
   timer, leave all files unchanged and show the owner the named path.
-  The job puts the timer instruction first, followed by the earliest
-  deadline if a hold applies. To keep them in the full private alert,
-  it escapes line breaks in recording paths, download errors and
-  validation errors and limits each error detail to 1,024 characters.
+
+  The job puts the timer and owner instructions before the error details.
+  If a refused download also reports a hold, the earliest deadline comes
+  before those details too. To keep the message on one journal line, the
+  job escapes line breaks and other non-printable characters in sector
+  paths, filenames, listing errors, validation errors and download refusals.
+  Each path or error detail is limited to 1,024 characters except for the
+  download refusal. Read the service journal for its full text, including
+  the temporary filename if cleanup failed.
 - **`NotDurable` or `NotCleanedUp` naming a refusal** means the record
   is installed. Stop every data timer and keep the message. Follow
   [When a file is installed](#recording). After a
