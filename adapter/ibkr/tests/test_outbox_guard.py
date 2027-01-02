@@ -9,9 +9,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-adapter_dir = str(Path(__file__).resolve().parents[1])
-if adapter_dir not in sys.path:
-    sys.path.insert(0, adapter_dir)
+tests_dir = Path(__file__).resolve().parent
+adapter_dir = str(tests_dir.parent)
+for directory in (adapter_dir, str(tests_dir)):
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
 
 import test_delivery as fixtures
 import test_urgent_snapshot as test_urgent
@@ -41,6 +43,7 @@ SNAPSHOTS = [(1, False), (2, False), (2, True), (3, False), (3, True)]
 STOP = "developer intervention required; do not edit the files"
 # A pending input may have released orders before the stop (docs/manual/ibkr-adapter.md, "The margin ratio").
 CHECK_PENDING = "check IBKR's open orders, executions and order history"
+URGENT_CONFLICT = "it ends as an extra full snapshot's input does but is not one as the adapter records it"
 # The most of a unit's last journal line a private failed-unit page keeps
 # (internal/report.UnitFailedReason; docs/manual/ibkr-adapter.md, "The margin ratio").
 PAGE_REASON = 300
@@ -1468,13 +1471,7 @@ class StartTests(unittest.TestCase):
 
 
 class RunningTests(unittest.TestCase):
-    """The check at the top of every turn, before step()'s cleanup (docs/manual/ibkr-adapter.md, "The margin ratio").
-
-    Faults are written to disk between start() and step(). A refusal is a
-    stop with the saved evidence as it was, and the next start refuses the
-    same files; zeros are not refused while running
-    (docs/manual/ibkr-adapter.md, "The margin ratio").
-    """
+    """Checks before cleanup and before a staged part moves (docs/manual/ibkr-adapter.md, "The margin ratio")."""
 
     fresh = StartTests.fresh
     waiting = StartTests.waiting
@@ -1516,6 +1513,212 @@ class RunningTests(unittest.TestCase):
             self.loop = self.site.loop()
             self.refused(*words[:1], exception=exception)
         return message
+
+    def refused_part(self, *problems, waiting=False):
+        """The entire part waits, including passing entries before the first refusal."""
+        loop = self.loop
+        record = loop.delivery.record
+        sent = list(self.engine.received)
+        judge = loop.delivery._judge_moving
+        snapshots = []
+
+        def capture(part, offset):
+            snapshots.append(evidence(loop))
+            judge(part, offset)
+
+        with (mock.patch.object(loop.delivery, "_judge_moving", side_effect=capture),
+              mock.patch.object(loop.outbox, "extend", wraps=loop.outbox.extend) as extend,
+              mock.patch.object(record, "advance", wraps=record.advance) as advance,
+              mock.patch.object(loop.relay, "exchange", wraps=loop.relay.exchange) as exchange,
+              self.assertRaises(outbox_guard.WhileRunningRefused) as caught):
+            loop.step()
+        extend.assert_not_called()
+        advance.assert_not_called()
+        exchange.assert_not_called()
+        self.assertEqual(self.engine.received, sent)
+        self.assertEqual(snapshots, [evidence(loop)])
+        self.assertEqual(Path(loop.pending.path).exists(), waiting)
+        warning = ("a pending input was waiting and may already have released orders: "
+                   f"{CHECK_PENDING} before anything restarts. ") if waiting else ""
+        files = [loop.pending.path, loop.outbox.path, loop.pending.handover_path, loop.pending.decisions_path,
+                 loop.pending.run_ended_path, record.path, loop.delivery.staged.path]
+        heading = "Saved margin readings refused while running:"
+        lines = [f"staged {loop.delivery.staged.path} line {n}: {_shown(ident)}: {why}" for n, ident, why in problems]
+        message = str(caught.exception)
+        self.assertEqual(message.splitlines(), [heading, *lines, f"{heading} {warning}{STOP}: {', '.join(files)}"])
+        assert_page_line(self, message, waiting)
+        loop.close()
+        self.loop = self.site.loop()
+        self.refused("Saved margin readings refused at start:", *lines)
+
+    def test_running_refused_part_at_offset_zero_is_not_written(self):
+        for excess, nl in RATIOS:
+            with self.subTest(excess=excess, nl=nl):
+                loop = self.started()
+                stage(loop, [snapshot(excess=excess, nl=nl), fixtures._adapter_entry("tail")])
+                fault = "is not finite" if abs(excess) > nl else "underflows to zero"
+                self.refused_part((1, "daily", f"ratio rule: its ratio to net liquidation {fault} "
+                                   f"(excess_liquidity={excess}, net_liquidation={nl})"))
+
+    def test_running_unjudgeable_head_line_stops_before_the_move(self):
+        cases = [
+            (dict(unreadable=[1]), "unreadable must be a list of strings"),
+            (dict(unreadable=["other"]), 'unreadable component "other" is not recognised'),
+            (dict(unreadable=["positions", "net-liquidation"]),
+             'unreadable components must be strictly ascending; "net-liquidation" follows "positions"'),
+            (dict(unreadable=["excess-liquidity"]), "an unreadable excess liquidity carries no value "
+             "(excess_liquidity is 40)"),
+            (dict(as_of_close=1), "as_of_close must be a boolean"),
+            (dict(Net_Liquidation=20), 'net_liquidation is stated in another case, as "Net_Liquidation"'),
+        ]
+        entries = []
+        for fields, why in cases:
+            entry = snapshot()
+            entry["payload"].update(fields)
+            entries.append((entry, why))
+        close = snapshot(close=True)
+        del close["payload"]["read_net_liquidation"]
+        entries.extend([
+            (close, "a close snapshot must state read_net_liquidation"),
+            (account(version=4, total_cash=sys.float_info.max),
+             "total_cash is IBKR's unset marker or cannot be sent exactly"),
+            (dict(account(), schema_version=9), "unknown schema_version 9 for account.snapshot"),
+        ])
+        for entry, why in entries:
+            with self.subTest(why=why):
+                loop = self.started()
+                stage(loop, [entry])
+                self.refused_part((1, entry["id"], "cannot be judged: " + why))
+
+    def test_running_refused_later_part_keeps_the_whole_part(self):
+        margin = dict(reading(), run=fixtures.RUN)
+        urgent = snapshot("tail" + ID_SUFFIX)
+        # An earlier build could already have staged a stream ID reserved for
+        # the extra snapshot (docs/manual/ibkr-adapter.md, "The margin ratio").
+        cases = [(margin, "a margin reading is never part of a stream batch"), (urgent, URGENT_CONFLICT)]
+        cases.extend((fixtures._stream_entry("bar" + suffix), URGENT_CONFLICT) for suffix in urgent_snapshot.SENT_IDS)
+        for entry, why in cases:
+            with self.subTest(ident=entry["id"]), mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                loop = self.started()
+                entries = [fixtures._adapter_entry(f"item-{i}") for i in range(6)]
+                stage(loop, entries + [entry, fixtures._adapter_entry("last")], queued=4)
+                self.refused_part((7, entry["id"], "cannot be judged: " + why))
+
+    def assert_reserved_stream_id_refused(self, chunk):
+        # Three adapter entries put stream line 4 at batch entry 7. Changing
+        # part size must not change the refusal (docs/manual/market-data.md,
+        # "A file the adapter would refuse").
+        for suffix in urgent_snapshot.SENT_IDS:
+            with self.subTest(suffix=suffix), mock.patch.object(delivery, "CHUNK_ENTRIES", chunk):
+                loop = self.started()
+                written = fixtures.session_envelopes([fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13),
+                                                      fixtures.FRIDAY])
+                written[3]["id"] += suffix
+                fixtures.write_stream(self.site.folder, fixtures.FRIDAY, written)
+                before = evidence(loop)
+                with self.assertRaisesRegex(delivery.StreamRefused, "line 4 .*reserved") as caught:
+                    loop.step()
+                self.assertIn(suffix, str(caught.exception))
+                self.assertEqual(self.site.types(), [])
+                self.assertEqual(evidence(loop), before)
+
+    def test_reserved_stream_id_in_first_part_refuses_entire_file(self):
+        self.assert_reserved_stream_id_refused(8)
+
+    def test_reserved_stream_id_in_later_part_refuses_entire_file(self):
+        self.assert_reserved_stream_id_refused(4)
+
+    def assert_reserved_mark_instrument_refused(self, chunk):
+        # A reserved mark ending refuses the file at the bar or history line,
+        # with or without a prefix and whatever the part size
+        # (docs/manual/market-data.md, "A file the adapter would refuse").
+        sessions = [fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13), fixtures.FRIDAY]
+        session = str(fixtures.FRIDAY)
+        for suffix in urgent_snapshot.SENT_IDS:
+            for instrument in (suffix[1:], "ABC" + suffix):
+                for kind, line in (("bar", 5), ("history", 7)):
+                    with (self.subTest(instrument=instrument, kind=kind),
+                          mock.patch.object(delivery, "CHUNK_ENTRIES", chunk)):
+                        loop = self.started()
+                        written = fixtures.session_envelopes(sessions)
+                        bar, close = written[4], written[5]
+                        if kind == "bar":
+                            written[4] = fixtures._envelope(
+                                *fixtures.kinds.BAR, f"marketdata:bar:{instrument}:{session}", bar["event_time"],
+                                dict(bar["payload"], instrument_id=instrument), 5)
+                            written[5] = fixtures._envelope(
+                                *fixtures.kinds.SESSION_CLOSED, close["id"], close["event_time"],
+                                dict(close["payload"], instrument_ids=[instrument]), 6)
+                        else:
+                            universe = fixtures._envelope(
+                                *fixtures.kinds.UNIVERSE, f"marketdata:universe:{session}", bar["event_time"],
+                                dict(session=session, rows=[dict(instrument_id=instrument, close=400.5)]), 6)
+                            history = fixtures._envelope(
+                                *fixtures.kinds.HISTORY, f"marketdata:history:{instrument}:{session}", bar["event_time"],
+                                dict(instrument_id=instrument, session=session, adjusted_base="2027-01-12",
+                                     closes=[dict(session=session, close=400.5)]), 7)
+                            written[5:] = [universe, history, dict(close, sequence=8)]
+                        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, written)
+                        before = evidence(loop)
+                        with self.assertRaisesRegex(delivery.StreamRefused, f"line {line} .*reserved") as caught:
+                            loop.step()
+                        self.assertIn(instrument, str(caught.exception))
+                        self.assertIn(suffix, str(caught.exception))
+                        self.assertEqual(self.site.types(), [])
+                        self.assertEqual(evidence(loop), before)
+
+    def test_reserved_mark_instrument_in_first_part_refuses_entire_file(self):
+        # Even the history batch fits in one part with three adapter inputs,
+        # eight stream lines and two marks (docs/manual/market-data.md,
+        # "A file the adapter would refuse").
+        self.assert_reserved_mark_instrument_refused(16)
+
+    def test_reserved_mark_instrument_in_later_part_refuses_entire_file(self):
+        self.assert_reserved_mark_instrument_refused(4)
+
+    def test_running_reports_every_refusal_in_the_part_and_warns_about_pending_orders(self):
+        loop = self.started()
+        pending = reading("waiting")
+        self.waiting(pending)
+        loop.outbox.append(pending)
+        stage(loop, [dict(snapshot(), schema_version=9), fixtures._adapter_entry("ok"),
+                     dict(reading(), run=fixtures.RUN)])
+        self.refused_part((1, "daily", "cannot be judged: unknown schema_version 9 for " + BROKER_SNAPSHOT_TYPE),
+                          (3, "tick", "cannot be judged: a margin reading is never part of a stream batch"),
+                          waiting=True)
+
+    def test_running_good_part_moves_and_sends_unchanged(self):
+        # Ready, uncommitted and unobstructed, so the drain can send each part this turn.
+        loop = self.started()
+        entries = [snapshot(excess=0)] + [fixtures._adapter_entry(f"input-{i}") for i in range(5)]
+        stage(loop, entries)
+        record = loop.delivery.record
+        written = []
+        advance_count = record.advance
+
+        def count(queued):
+            written.append(Path(loop.outbox.path).read_bytes())
+            advance_count(queued)
+
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            for offset in (0, 4):
+                part = entries[offset:offset + 4]
+                queued = offset + len(part)
+                with (self.subTest(offset=offset), self.assertLogs("ibkr", level="INFO") as logs,
+                      mock.patch.object(outbox_guard, "_problem", wraps=outbox_guard._problem) as problem,
+                      mock.patch.object(record, "advance", side_effect=count) as advance,
+                      mock.patch.object(loop.outbox, "extend", wraps=loop.outbox.extend) as extend):
+                    loop.step()
+                    extend.assert_called_once_with(part)
+                    advance.assert_called_once_with(queued)
+                    self.assertEqual(written.pop(), json.dumps(part, separators=(",", ":")).encode())
+                    self.assertEqual(record.load()[-1]["staged"]["queued"], queued)
+                    self.assertEqual([e["id"] for e in self.engine.received], [e["id"] for e in entries[:queued]])
+                    lines = [r.getMessage() for r in logs.records if "ibkr stream part queued" in r.getMessage()]
+                    self.assertEqual(lines, [f"ibkr stream part queued run={fixtures.RUN} files=boost-2027-01-14.jsonl "
+                                             f"entries={offset + 1}-{queued} of {len(entries)}"])
+                    judged = [c.args[0] for c in problem.call_args_list if c.args[1] == "staged"]
+                    self.assertEqual(judged, part)
 
     def test_running_ratio_refusal_keeps_an_unsent_margin_reading(self):
         for excess, nl in RATIOS:
@@ -1771,7 +1974,7 @@ class RunningTests(unittest.TestCase):
         self.assertEqual([e["id"] for e in self.engine.received].count("r"), 1)
         self.assertNotIn("r", [e["id"] for e in loop.outbox.load()])
 
-    def test_running_check_does_not_scan_staged_files(self):
+    def test_running_check_does_not_repeat_the_start_scan(self):
         loop = self.started()
         with mock.patch.object(type(loop.delivery), "scan_staged_at_start") as scan:
             loop.step()
@@ -2337,7 +2540,7 @@ class RawNumberGuardTests(unittest.TestCase):
                         self.write(location, entry, "0")
                     self.refused("daily", said)
                     if location == "staged":
-                        # The running check reads the pending input and the outbox only.
+                        # The top-of-turn check reads the pending input and the outbox only.
                         continue
                     self.loop.close()
                     self.started()

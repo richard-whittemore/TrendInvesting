@@ -988,11 +988,13 @@ class Deliverer:
     when it cannot be taken now (the link went during the read, say; nothing
     is then delivered, and the next step tries again), and raises
     SnapshotRefused when it cannot be taken at all; new_id an input ID for
-    an event type.
+    an event type. judge_moving(part, offset) must raise on a refused part
+    read from the staged file, before the outbox write. offset counts the
+    lines already queued (docs/manual/ibkr-adapter.md, "The margin ratio").
     """
 
     def __init__(self, streams, record_path, outbox, engine_log_path, snapshot, new_id, wait_reason=lambda: "",
-                 pending=None):
+                 pending=None, *, judge_moving):
         self._streams = streams
         # The log's own run name until check finds the run's folder.
         self.run = run_name(engine_log_path)
@@ -1001,6 +1003,7 @@ class Deliverer:
         self.staged = StagedBatch(record_path + STAGED_SUFFIX)
         self._outbox = outbox
         self._pending = pending
+        self._judge_moving = judge_moving
         self._engine_log_path = engine_log_path
         self._snapshot = snapshot
         self._new_id = new_id
@@ -1169,6 +1172,13 @@ class Deliverer:
             return  # a part is still being sent
         staged = batch["staged"]
         part = self.staged.read(staged, batch["run"], staged["queued"], CHUNK_ENTRIES)
+        # Fail closed even with missing wiring. A refusal leaves the entire
+        # part and its count as they were at this check (AGENTS.md;
+        # docs/manual/ibkr-adapter.md, "The margin ratio").
+        if self._judge_moving is None:
+            from outbox_guard import WhileRunningRefused
+            raise WhileRunningRefused("no running judge is wired for the staged move")
+        self._judge_moving(part, staged["queued"])
         self._outbox.extend(part)
         queued = staged["queued"] + len(part)
         self.record.advance(queued)

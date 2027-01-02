@@ -555,12 +555,20 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   exactly than the adapter can hold. If the adapter cannot verify the
   pending ID, or cannot read a release the engine logged for it, check IBKR
   for any order the input released.
-  Each turn checks the saved pending input and outbox for unsafe figures
-  before cleanup or sending, except that a zero is allowed.
-  The next turn checks what this turn records. If this check fails with
-  an input pending, the stop says to check IBKR for orders that input may
-  already have released. If the adapter cannot read the delivery record
-  at startup, check IBKR for those orders even if no warning appears.
+  Each turn checks the saved pending input and outbox before cleanup or
+  sending. The adapter also checks every line of each part it reads from
+  the staged file just before adding it to the outbox. Both checks allow
+  a readable zero. A staged refusal keeps the whole part out of the outbox and
+  preserves the files from that check onward. The first part built from
+  a fresh read can be sent that turn. The next turn checks fresh entries
+  still pending or queued. If either check fails with an input pending,
+  the stop says to check IBKR for orders that input may already have
+  released. If the adapter cannot read the delivery record at startup,
+  check IBKR for those orders even if no warning appears.
+  Before queuing the first part, the adapter checks the whole stream
+  file for ID endings [reserved for the extra full snapshot and its
+  reconciliation](docs/manual/market-data.md#a-file-the-adapter-would-refuse).
+  The IRA data job checks before listing the file too.
   Before replay or delivery, the adapter also checks that every stream
   envelope in the outbox names one run folder in `correlation_id`, spelled
   exactly that way. A pending stream input and its outbox copy under the
