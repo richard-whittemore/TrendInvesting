@@ -238,7 +238,7 @@ func TestBoostBookState(t *testing.T) {
 					case "undecodable_writer_input":
 						in = rawSnapshot(t, in, `"currency":"USD"`, `"currency":1`)
 					case "no_gate_book":
-						sw.swap[in.ID] = laterInput(t, r.Handler, "mark")
+						sw.swap[in.ID] = laterInput(t, r.Handler, "cash_movement")
 					case "writer_cash_unreadable":
 						in = editSnapshot(t, in, func(p *event.AccountCashSnapshotPayload) {
 							p.TotalCash, p.SettledCash = math.MaxFloat64, new(math.MaxFloat64)

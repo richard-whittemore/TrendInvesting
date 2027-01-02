@@ -426,7 +426,7 @@ func testReportAck(t *testing.T) {
 				s.fail(t, canceled.in, "not counted", uncountedReport, nil)
 			case "next_decision":
 				s.apply(t, canceled)
-				s.failNextClose(t, "named")
+				s.failNextClose(t, "named", venueHistoryStop)
 			default:
 				t.Fatal(kind)
 			}
@@ -794,7 +794,7 @@ func testOrderClearance(t *testing.T) {
 				s.check(t, settlement, refusedStep(v, "owner cleared as never sent", false, cid))
 			case "next_decision":
 				s.apply(t, settlement)
-				s.failNextClose(t, "cleared")
+				s.failNextClose(t, "cleared", clearanceHistoryStop)
 			default:
 				t.Fatal(kind)
 			}
@@ -806,7 +806,7 @@ func TestBoostOrdersClearedSellGuard(t *testing.T) {
 	r := paperSell.committed(t)
 	o := paperSell.want(r)
 	clearedStep(clearanceInput(t, r, o), o.ClientOrderID).change(&o)
-	l := boostOrders{h: r.Handler, entries: []boostOrder{{release: r.released[o.ClientOrderID], state: o}}}
+	l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, entries: []boostOrder{{release: r.released[o.ClientOrderID], state: o}}}
 	// With no stated basis, even an accepted snapshot stops for a person
 	// (ADR 0030 §2); a refused one keeps the reservation refusal.
 	for cause, want := range map[error]string{nil: "stops for a person", fmt.Errorf("refused snapshot"): "cannot change a stated Boost sell reservation"} {
@@ -821,7 +821,11 @@ func testReportNaming(t *testing.T) {
 	t.Run("never_later", testNamingBeforeRelease)
 	t.Run("releases/zero", func(t *testing.T) {
 		r := paperBuy.start(t)
-		l := boostOrders{h: r.Handler}
+		basis, err := readBoostBasis(paperBuy.snapshot(t, r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, snapshot: &basis}
 		in := laterInput(t, r.Handler, "refused_lifecycle")
 		ev := &acceptance{}
 		d, cause := r.Handler.Apply(context.WithValue(t.Context(), acceptanceKey{}, ev), in)
@@ -893,9 +897,9 @@ func testReportPair(t *testing.T, kind string) {
 	} else {
 		r.verdicts.undecided = slices.Insert(r.verdicts.undecided, 0, first)
 	}
-	l := boostOrders{h: r.Handler, snapshot: &basis, entries: []boostOrder{
+	l := boostOrders{h: r.Handler, mark: r.mark, markAt: r.markAt, snapshot: &basis, entries: []boostOrder{
 		{release: prior, state: old}, {release: r.released[current.ClientOrderID], state: current},
-	}}
+	}, strategy: committedBuyStrategy}
 	in := venueInput(t, r, current, "report", "canceled", "B", reportAt)
 	var want reportStep
 	switch kind {
@@ -977,13 +981,12 @@ func testReportInterleaved(t *testing.T) {
 	}
 }
 
-// A bar alone leaves the snapshot stale. The withheld target already
-// carries the history, but the missing plan and release stop construction
-// before the target history check (Handler.applySession, ADR 0030 §2).
-func (s reportRun) failNextClose(t *testing.T, history string) {
+// A bar alone leaves the snapshot stale. Staged history must stop the
+// decision before routing, even when the target also states it (ADR 0030 §2).
+func (s reportRun) failNextClose(t *testing.T, history, want string) {
 	t.Helper()
 	s.apply(t, reportStep{in: laterInput(t, s.r.Handler, "bar")})
-	s.fail(t, reportClose(t, s.r), "expected one target, plan and release", func(_ *laterRun, x *StateResult) {
+	s.fail(t, reportClose(t, s.r), want, func(_ *laterRun, x *StateResult) {
 		var p event.TargetsDecidedPayload
 		if x.Err != nil || len(x.Decisions) != 1 || json.Unmarshal(x.Decisions[0].Payload, &p) != nil || p.WithheldReason != event.WithheldStaleAccountSnapshot {
 			t.Fatal("expected a single stale-snapshot target")

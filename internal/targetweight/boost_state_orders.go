@@ -26,6 +26,7 @@ type boostOrders struct {
 	snapshot *boostBasis
 	entries  []boostOrder
 	cleared  []string // client IDs in clearance order
+	strategy boostStrategy
 }
 
 type boostOrder struct {
@@ -45,6 +46,11 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 	p.Orders = []event.StateOrder{}
 	p.WorkingSells = []event.StateWorkingSell{}
 	in := r.Input
+	if f.opening {
+		if err := l.seedStrategy(f); err != nil {
+			return err
+		}
+	}
 	before := l.entries
 	var staged, needEvidence bool
 	if f.report == nil && (in.Type == event.OrderLifecycleEventType || in.Type == event.RebalanceClearedEventType) {
@@ -132,6 +138,11 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	if len(r.Decisions) > 0 && !event.RecordsRefusal(in.Type) && (in.Type != event.SessionClosedEventType || r.Err != nil) {
 		return nil, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
+	if in.Type == event.MarkRecordedEventType {
+		if err := l.checkMarkOutcome(r); err != nil {
+			return nil, err
+		}
+	}
 	kind := in.Type
 	if r.Err != nil {
 		// A failed input retains no evidence and releases nothing
@@ -149,10 +160,8 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		}
 		l.bar = &bar
 	case event.MarkRecordedEventType:
-		mark, err := decodeVersions[event.MarkRecordedPayload](in, event.MarkRecordedVersions())
-		if err != nil {
-			return nil, err
-		}
+		// checkMarkOutcome has accepted this mark against the stated one.
+		mark, _ := markRefusal(in, l.h.cfg.Boost.InstrumentID, l.mark)
 		if in.SchemaVersion != l.h.markAt || !reflect.DeepEqual(l.h.mark, &mark) {
 			return nil, errors.New("recorded Boost mark disagrees with the handler's accepted mark or schema version")
 		}
@@ -175,6 +184,61 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		}
 	}
 	return nil, nil
+}
+
+// checkMarkOutcome re-derives a mark's outcome from the input and the
+// stated mark with the handler's own validator, before the stated mark is
+// replaced. An outcome, error type or text the stated evidence does not
+// explain is a build error that stops for a person (ADR 0030 §§1–2). The
+// error's type is compared before any of its methods is called.
+func (l *boostOrders) checkMarkOutcome(r StateResult) error {
+	_, refusal := markRefusal(r.Input, l.h.cfg.Boost.InstrumentID, l.mark)
+	switch {
+	case r.Err == nil && refusal != nil:
+		return errors.New("handler accepted a Boost mark that its input and the stated mark refuse: " + refusal.Error())
+	case r.Err == nil:
+		return nil
+	case refusal == nil:
+		return errors.New("handler refused a Boost mark that its input and the stated mark accept")
+	case reflect.TypeOf(r.Err) != reflect.TypeOf(refusal):
+		return errors.New("handler's Boost mark refusal disagrees with the stated mark")
+	}
+	if text, ok := refusalText(r.Err); !ok || text != refusal.Error() {
+		return errors.New("handler's Boost mark refusal disagrees with the stated mark")
+	}
+	return nil
+}
+
+// observe ties the gate's book and account observation, the snapshot
+// PendingSells nets for, to the stated snapshot on every input: neither
+// before one, since the stated gate book is null until the gate takes a
+// snapshot, and the stated cutoff and holdings after, with the gate book's
+// own diagnostics first (ADR 0030 §2, the gate basis; ADR 0026 D7-F). A
+// book or observation the stated snapshot does not explain, such as a
+// refused snapshot the gate observed, is a build error.
+func (l *boostOrders) observe(StateResult, boostStateFrame, *event.AccountStatePayload) error {
+	asOf, held, observed := l.h.gate.AccountObservation()
+	if l.snapshot == nil {
+		if _, book := l.h.gate.BookSnapshot(); book {
+			return errors.New("gate book has no accepted Boost snapshot")
+		}
+		if observed {
+			return errors.New("gate account observation has no accepted Boost snapshot")
+		}
+		return nil
+	}
+	if _, err := boostGateBook(l.h, l.snapshot); err != nil {
+		return err
+	}
+	p := l.snapshot.p
+	positions := make(map[string]int64, len(p.Positions))
+	for _, q := range p.Positions {
+		positions[q.InstrumentID] = q.Quantity
+	}
+	if !observed || !asOf.Equal(p.AsOf) || !maps.Equal(held, positions) {
+		return fmt.Errorf("gate account observation disagrees with the accepted snapshot %s", l.snapshot.in.ID)
+	}
+	return nil
 }
 
 // checkSnapshot ties the valuation to the accepted input and gate book.
@@ -204,6 +268,9 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 	if !h.counted || !at.Equal(h.lastPeriod) {
 		return nil, errors.New("session does not match the handler's counted close")
 	}
+	if err := checkSessionCutoff(r.Input.Payload); err != nil {
+		return nil, err
+	}
 	id := h.cfg.Boost.InstrumentID
 	if at.Before(h.decideFrom) || !at.After(h.quietUntil) {
 		if len(r.Decisions) != 0 {
@@ -215,10 +282,25 @@ func (l *boostOrders) readSession(r StateResult) (*boostOrder, error) {
 		if l.bar != nil && l.bar.InstrumentID == id && l.bar.PeriodEnd.Equal(at) && !slices.Contains(closeInput.InstrumentIDs, id) {
 			return nil, errors.New("quiet session does not name the stated Boost bar")
 		}
+		// Any close with a bar clears a pending gap; a close without one
+		// leaves it pending (ADR 0026 point 5: a quiet session with a bar
+		// between a gap and the first decision after it skips the gap).
+		l.strategy.gap = l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at)
 		return nil, nil
 	}
 	if !slices.Contains(closeInput.InstrumentIDs, id) || l.bar == nil || l.bar.InstrumentID != id || !l.bar.PeriodEnd.Equal(at) {
 		return nil, errors.New("session does not match the stated Boost bar")
+	}
+	if err := l.checkCleanHistory(); err != nil {
+		return nil, err
+	}
+	// A stale close emits one withheld target. Other sequences keep the
+	// release reader, so stated identities are still checked first (ADR 0030 §4).
+	if (l.snapshot == nil || !l.snapshot.p.AsOf.Equal(at)) && (len(r.Decisions) == 1 || len(l.entries) == 0) {
+		if err := l.readStale(r, at); err != nil {
+			return nil, fmt.Errorf("cannot state Boost decisions for %s: %w", r.Input.Type, err)
+		}
+		return nil, nil
 	}
 	o, err := l.readRelease(r, at)
 	if err != nil {
@@ -270,7 +352,7 @@ func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, erro
 	if t.Boost.Close != l.bar.Adjusted.Close {
 		return entry, errors.New("target disagrees with the adjusted close")
 	}
-	if err := checkBoostTargetHistory(t.Boost); err != nil {
+	if err := l.checkPrior(t.Boost); err != nil {
 		return entry, err
 	}
 	tag := decisionID(h.cfg.AccountID, at)
@@ -337,6 +419,9 @@ func (l *boostOrders) readRelease(r StateResult, at time.Time) (boostOrder, erro
 		entry.state.SyntheticEndID = new(d[3].ID)
 		entry.state.End = &event.StateOrderEnd{CauseID: d[3].ID, Status: end.Status, EndedAt: end.OccurredAt}
 	}
+	// Only now is the decided target proved (ADR 0026, latch and target
+	// recorded before and after).
+	l.strategy.latched, l.strategy.inForce, l.strategy.inForceSet = h.latched, t.Targets[0].Weight, true
 	return entry, nil
 }
 
@@ -410,6 +495,13 @@ func orderDecision[T interface {
 // (ADR 0026 point 2, ADR 0030 §2).
 func (l *boostOrders) check() error {
 	h := l.h
+	// The handler retains exactly the stated mark (ADR 0030 §1).
+	if !reflect.DeepEqual(h.mark, l.mark) || h.markAt != l.markAt {
+		return errors.New("handler's Boost mark disagrees with the stated mark")
+	}
+	if err := l.checkStrategy(); err != nil {
+		return err
+	}
 	if len(h.released) != len(l.entries) {
 		return errors.New("released Boost orders disagree with stated history")
 	}

@@ -112,11 +112,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or if a refusal at input 2 stops the run. In all these cases the
   writer refuses every later input before the strategy sees it.
   The Boost opening builder reads the handler and risk gate after a
-  successful dry bar or an approval. An accepted starting book supplies
-  both cash comparisons, even on a fresh run with a previous log. The
-  gate still has no snapshot. Both Boost and Momentum stop before commit
-  if the decoder would have to rewrite a starting instrument ID or the ID
-  already contains the replacement character (`U+FFFD`).
+  successful dry bar or an approval. The opening latch must match the
+  accepted approval. It must be off for a dry bar or a refused approval.
+  An accepted starting book supplies both cash comparisons, even on a
+  fresh run with a previous log. The gate still has no snapshot.
+  Both Boost and Momentum stop before commit if the decoder would have
+  to rewrite a starting instrument ID or the ID already contains
+  the replacement character (`U+FFFD`).
   The dry bar or accepted approval must match the run's configuration
   hash and full strategy version, including the build. The Boost builder
   refuses repeated or non-ASCII keys at any depth in the dry bar or a
@@ -137,8 +139,7 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   checked against the gate's book, and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
-  fractional-second cutoff or a cash figure that does not read back). While
-  a sell is reserved, any new account snapshot stops construction.
+  fractional-second cutoff or a cash figure that does not read back).
   The test writer limits both inputs' `total_cash` and the snapshot's
   `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
   decimal exponent range, even for zero.
@@ -151,7 +152,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   later, even if the refused snapshot's reconciliation arrived. Otherwise
   a refused snapshot leaves the previous books in force. No applied
   reconciliation commits an account state yet. A handler refusal still
-  stops the run with its input and refusal mark.
+  stops the run with its input and refusal mark. On every later input
+  the gate's account observation must match the stated snapshot's cutoff
+  and holdings (none before one), and the writer re-checks each mark's
+  outcome, error and text against the last stated mark; the handler's
+  mark must equal the stated one. Anything else stops before commit.
   The Boost test writer records an ordinary paper buy or sell at the
   deciding close, including the shares reserved for a sell. A dry buy
   ends by synthetic cancellation in the same group. The next stated input,
@@ -164,18 +169,27 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. A later accepted account snapshot, while the
-  stated sells are open, unnamed and unended and the Boost holding is
-  unchanged, restates `working_sells` with the release quantity and the new
-  snapshot ID; any other history stops for a person. A refused snapshot
-  after a stated sell, applied sell statuses, rejection history,
-  deciding closes without a release, dry sells and live releases still
-  stop construction.
+  sell reservation in force. A later accepted account snapshot restates
+  `working_sells` with the summed release quantities and the new snapshot
+  ID if the holding is unchanged and the sells remain unnamed, unlisted
+  and without a venue end. Other sell histories stop for a person.
+  Every counted close, including warm-up, requires an exact `period_end`
+  key and a whole-second cutoff. Before stating a decision, the writer
+  checks earlier orders for owner clearance, venue acknowledgement,
+  acceptance, possible naming, a venue ID or an end without proof of
+  synthetic cancellation. Any of these stops construction, even if the
+  target omits that history.
+  A deciding close with no snapshot as of that close states its one
+  withheld target and moves only the latch when no paper order is stated
+  and no missing-bar session is pending. The writer checks each deciding
+  close against the prior latch and target in force. A refused snapshot
+  after a stated sell, applied sell statuses, rejection history, other
+  deciding closes without a release, a stale close behind a paper order,
+  a pending gap, dry sells and live releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
-  If a close
-  advances the session and then fails, or the builder cannot state the
-  result, the recorder stops without committing that input or delivering
-  any decisions, even a release triggered by a broker snapshot.
+  If a close advances the session and then fails, or the builder cannot
+  state the result, the recorder stops without committing that input or
+  delivering any decisions, even a release triggered by a broker snapshot.
   Interleaved runs keep separate logs even when both starts use
   `account-state:2`.
   The Momentum opening builder records the risk gate's standing and the
@@ -503,7 +517,14 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   pending input whose `type` is not a string, a run record
   (`PENDING_FILE.run`) that is not a regular file (a link, dangling or
   not, a FIFO or a folder), and a settlement too deeply nested to write or
-  read back. The run record must give a nonempty run ID without leading
+  read back. Before writing, the command checks a depth limit of 64 levels
+  for the pending input, each entry from the initial outbox read and each
+  quoted set-aside text, and 66 levels for a saved `.run-ended` line.
+  It also refuses if that initial read fails or it cannot format a
+  set-aside notice, encode it as UTF-8 or encode the masked notice for
+  both standard output and standard error. These checks exclude the
+  locked reread when striking entries and the existing `.outbox.set-aside`
+  file. The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. Only a missing pending file
   counts as an input already cleared. The line it appends is the one it
   encoded before setting anything aside.
@@ -547,11 +568,15 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   a matching copy stops cleanup before replay or release of held reports.
   On later turns the pending ID stays for replay. At startup and on
   each turn, cleanup refuses margin readings with a retirement ID, run
-  tag or stream envelope. Before dropping anything it checks the remaining
-  candidates against every commit under their IDs in this run's log.
-  A disagreement (even one hidden by rounding), a lone surrogate in a
-  checked ID, an unreadable log or a broken record hash chain stops
-  cleanup with nothing dropped. Otherwise one write removes committed
+  tag or stream envelope. Before dropping anything it checks every
+  remaining candidate that `.run-ended` names against that record, as the
+  drain does, before reading the log, and then checks the candidates
+  against every commit under their IDs in this run's log. A settlement
+  match never skips the commit check. A disagreement with either (a
+  commit's even one hidden by rounding), a lone surrogate in a checked ID
+  or in `.run-ended`, an unreadable or malformed `.run-ended`, an
+  unreadable log or a broken record hash chain stops cleanup with nothing
+  dropped. Otherwise one write removes committed
   copies and unsent entries together.
   If `.run-ended` names the ID of a pending input awaiting the current
   run's reply, the adapter stops for a person before replaying that input.
@@ -706,7 +731,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
 `docs/architecture.md` draws the boundaries, `docs/adr/` records architecture
 decisions, `docs/live-trading/plan.md` is the owner's plan and its gates, and
 `docs/runbooks/` are the step-by-step procedures (for example the first
-dry-run day, first paper order, [a restart mid-rebalance](docs/runbooks/missed-rebalance.md#a-restart-mid-rebalance),
+dry-run day, [first paper order](docs/runbooks/first-paper-order.md),
+[a restart mid-rebalance](docs/runbooks/missed-rebalance.md#a-restart-mid-rebalance),
 Gateway login and halted account).
 
 ## What runs on the server
@@ -1020,10 +1046,14 @@ words. Lower- and mixed-case matches start with `du` or `df` followed by a
 digit, or `u` followed by at least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
-number. Check file names before sharing output. The mask preserves inbox
-timestamps, labelled `sha256:` digests and the fingerprint of a dirty build
-stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag, in
-recognised contexts; a delivery key keeps its value only with a real UTC time. Ambiguous backslashes can still cause masking.
+number. Check file names before sharing output. The mask preserves valid
+inbox timestamps even after a backslash. After `build ` it keeps 40 hex
+digits, or 7–11 only if the upper-case value has no account shape.
+In recognised contexts it keeps labelled `sha256:` digests, full commits in
+Boost and Momentum strategy versions, and the fingerprint of a dirty build
+stamped from a hex commit or a `vMAJOR.MINOR.PATCH` release tag. A first-run
+approval hash or delivery key needs a real UTC start time. Ambiguous
+backslashes can still cause masking.
 The inbox files, private refusal notes and durable log retain full identifiers.
 
 Keep real account IDs, credentials and market data out of this repository.

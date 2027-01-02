@@ -1053,11 +1053,16 @@ In startup tests, the writer waits for the usual handler to finish before
 recording whether the owner's approval took effect. The same checks apply
 on replay.
 
-The Boost opening builder reads the handler's latch and order history
-and the risk gate's restrictions. A successful first bar in a dry run
-has no approval and no book. If Boost accepts an approval with a readable
-starting book and no incident in force, the daily and cumulative comparisons
-each get a separate copy of the owner's whole shares and total cash,
+The Boost opening builder takes the latch from the verified, accepted
+approval. A successful first bar in a dry run has no approval and no
+book. For that bar or a refused approval the latch starts off, even if
+the refused approval says it is on. A different latch in the handler
+stops construction before commit (ADR 0030 §2). The builder also checks
+the handler's order history and the risk gate's restrictions.
+
+If Boost accepts an approval with a readable starting book and no
+incident in force, the daily and cumulative comparisons each get a
+separate copy of the owner's whole shares and total cash,
 including an explicit zero. Both comparisons use the approval time as
 their cutoff, including fractional seconds. The gate still has no
 snapshot. On a fresh run the prior log name and hash stay
@@ -1176,9 +1181,25 @@ with no refusal mark or report. The next input links to that state.
 The same holds for a duplicate close refused before the session advances.
 Recorded bars and marks that Boost accepts must match the handler's
 values, including the mark's schema version.
+The writer works out each mark's outcome again from the mark itself and
+the last mark it has stated, using the same check Boost uses. If Boost
+accepts a mark that check refuses, refuses one it accepts, or refuses one
+with a different error or text, construction stops before commit. After
+every input the handler's mark and its schema version must equal the
+stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
-counted the recorded period. A quiet close must have no other decisions.
+counted the recorded period. Decision IDs use whole seconds. To avoid
+giving two targets the same ID, the writer checks the original
+`period_end` text before distinguishing quiet and deciding closes.
+A nonzero fraction stops construction, even after a comma or beyond
+the ninth decimal place where decoding loses it. All-zero fractions
+are allowed. A key spelled only as `Period_End` fails the exact-key
+check. Repeated keys, including case variants, fail the earlier key
+check. A missing period gets the handler's ordinary refusal before
+the session advances.
+
+A quiet close must have no other decisions.
 A quiet close with a SPY bar pending for its period must name SPY. A gap
 with neither SPY nor that bar stays quiet.
 If Boost advances the session and then fails to build the target, the
@@ -1196,6 +1217,12 @@ close. The writer checks holdings and net liquidation against the handler.
 At release and on later inputs it checks the snapshot ID, cutoff, currency,
 positions, quantity scale and cash against the gate's book. Missing or
 conflicting evidence or an extra decision stops construction.
+On every input, after the book checks, the gate's account observation
+(the snapshot its sell reservations count against) must match the stated
+snapshot's cutoff and holdings, and there must be none before a snapshot is
+stated. A snapshot Boost refuses before the gate sees it commits as usual.
+If a refused snapshot still moved the observation, construction stops
+before commit.
 
 The new `orders` entry names the close and release. It starts open,
 unfilled, watched and awaiting a verdict. An exit sell also replaces
@@ -1207,13 +1234,14 @@ unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
 
 A later accepted account snapshot restates the reservation. While every
-stated sell is still open, unnamed, unlisted and without a venue end, and
+stated sell is unnamed, unlisted and without a venue end, and
 the Boost holding equals the last stated snapshot's, `working_sells` keeps
 one entry for the instrument: the sum of the release quantities, the
 contributing client order IDs sorted, no listing IDs and the new snapshot
-ID. The quantity is unchanged but the snapshot evidence is new. An owner
-clearance frees nothing. Any other history (a venue word or end, a
-listing, a fill, a holding change or no stated basis) stops construction
+ID. The quantity is unchanged but the snapshot evidence is new. This
+also holds after owner clearance, which frees no shares. Any other
+history (a venue word or end, a listing, a fill, a holding change or
+no stated basis) stops construction
 for a person with "the Boost sell reservation history is outside the
 stated rule and stops for a person (ADR 0030 §2)". A refused snapshot
 after a stated sell still stops with "cannot change a stated Boost sell
@@ -1325,13 +1353,19 @@ after an order ends, the writer checks the input ID, type, schema version
 and payload hash recorded by its own handler during that call.
 Missing or conflicting evidence, rewritten text or a time the state
 cannot represent stops construction.
-A later deciding close after an end or clearance still lies outside the
-test writer's supported release history.
 
-**The book section.** After a stated paper sell, both accepted and
-refused account snapshots stop construction before commit, even after
-owner clearance. The writer cannot yet state how a new reading affects
-the reservation. The following snapshot rules apply without such a sell.
+Before a later deciding close can record a release or a target withheld
+for a stale snapshot, the writer checks the orders it has already stated
+(ADR 0030 §2). An owner clearance stops construction first, since it also
+ends the order. A venue acknowledgement, acceptance, possible naming,
+venue ID or end also stops construction, even when the target omits that
+history. Only a synthetic end with both its ID and the verified dry
+cancellation is exempt. With no such history, a stale close behind a
+paper buy or sell reservation still stops for that order.
+
+**The book section.** After a stated paper sell, an accepted snapshot
+must also meet the reservation checks above, even after owner clearance.
+A refused snapshot after a stated sell stops construction before commit.
 
 After an accepted starting book, a later Boost
 account snapshot at version 4 that Boost accepts commits a state whose
@@ -1464,8 +1498,18 @@ The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, an applied retirement,
 a second release while an order is open, a safety sale, a dry sell or a
 live release. A deciding close without a release also stops construction,
-including a withheld target, a target requiring no order or a refused
-plan. Other examples include a recovered decision, a session calendar,
+including a target requiring no order or a refused plan. The one
+exception is a target withheld because the account snapshot is missing or
+not as of the close: with no paper order stated and no missing-bar
+session pending, the builder states it and moves only the latch. The
+target must name the run, the close, the exact withheld text the handler
+gives for that snapshot, the stated prior latch and target in force, and
+no gap sessions. A stale close behind a paper buy or sell reservation, or
+after a missing-bar session that no bar has since cleared, still stops
+construction, and so does any deciding close whose prior latch or target
+in force disagrees with the states before it. After every input the
+handler's latch, target in force and pending gap must match that stated
+history. Other examples include a recovered decision, a session calendar,
 a cost, a Flex status update and a corporate action. An engaged switch,
 a snapshot it cannot state, a margin reading or an incident still in
 force also stops the builder. It refuses later inputs with the
