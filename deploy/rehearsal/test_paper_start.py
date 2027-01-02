@@ -2,9 +2,11 @@
 import ast
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,7 +16,7 @@ import time
 import unittest
 from datetime import date, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 IBKR = HERE.parents[1] / "adapter/ibkr"
@@ -40,8 +42,13 @@ def deliver(engine, kind, payload, ident=None, at="2026-10-26T20:00:00Z", source
 
 START = "start ti-adapter-boost"
 INVOCATION = "show -p InvocationID --value ti-adapter-boost"
+ID = "0123456789abcdef0123456789abcdef"
+START_STOP = "STOP: cannot read this adapter start's invocation."
+FINAL_STOP = "STOP: cannot confirm the same adapter start is still active."
+SUCCESS = "risk.reconciliation.result classification=matched action=continue"
 POLL = "is-active --quiet ti-adapter-boost"
 FINAL = "is-active ti-adapter-boost"
+BOTH = "show -p ActiveState -p InvocationID ti-adapter-boost"
 CLEANUP = ["stop ti-adapter-boost", "reset-failed ti-adapter-boost", "show -p ActiveState --value ti-adapter-boost"]
 HAND_CHECK = "../manual/server.md#checking-the-adapter-and-its-healer-by-hand"
 HAND_CHECK_ON_SERVER = "the hand check in docs/manual/server.md, section 'Checking the adapter and its healer by hand',"
@@ -164,6 +171,79 @@ class PaperStartTest(unittest.TestCase):
             self.check()
 
 
+class RehearsalGatewayTest(unittest.TestCase):
+    """The fake Gateway used for the paper switch (paper-trading.md, The rehearsal)."""
+
+    RUN = ["python3", "-m", "adapter.ibkr", "run"]
+    MARKER = "rehearsal gateway: placement logging on\n"
+
+    def setUp(self):
+        paths = [str(IBKR), str(IBKR / "tests"), str(IBKR.parent), *sys.path]
+        self.enterContext(patch.object(sys, "path", paths))
+        self.stderr = self.enterContext(patch.object(sys, "stderr", io.StringIO()))
+        self.stderr.flush = Mock()
+        spec = importlib.util.spec_from_file_location("gateway_adapter", HERE / "gateway-adapter.py")
+        self.wrapper = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "argv", ["python3"]):
+            spec.loader.exec_module(self.wrapper)
+        self.main = self.enterContext(patch.object(self.wrapper, "adapter_main", return_value=0))
+        self.pin = self.enterContext(patch.object(self.wrapper.ibapi_pin, "read_pin",
+                                                 return_value=("1.2.3", None, "4.5.6")))
+
+    def test_a_placement_attempt_is_logged_before_the_order_is_mapped(self):
+        from real_client import OrderShapeRefused
+        gateway = self.wrapper.AnyNameGateway()
+        with self.assertRaises(OrderShapeRefused):
+            gateway.place_order(7, None, {})
+        self.assertEqual(self.stderr.getvalue(), "rehearsal gateway: placement attempt order_id=7\n")
+        self.stderr.flush.assert_called_once_with()
+        self.assertNotIn("place_order", [call[0] for call in gateway.calls])
+
+    def test_the_marker_is_printed_before_the_adapter_runs(self):
+        def adapter(argv, **kwargs):
+            self.assertEqual(argv, ["run"])
+            self.assertEqual(self.stderr.getvalue(), self.MARKER)
+            self.stderr.flush.assert_called_once_with()
+            return 3
+
+        self.main.side_effect = adapter
+        self.assertEqual(self.wrapper.run(self.RUN), 3)
+        self.main.assert_called_once()
+        self.pin.assert_called_once_with("/opt/trend-investing/adapter/versions.env")
+
+    def test_the_probe_prints_no_marker(self):
+        self.main.return_value = 2
+        self.assertEqual(self.wrapper.run([*self.RUN[:3], "probe", "--mode", "dry-run"]), 2)
+        self.main.assert_called_once_with(["probe", "--mode", "dry-run"])
+        self.pin.assert_not_called()
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def check_account(self, contents, expected):
+        with tempfile.TemporaryDirectory() as folder:
+            secrets = Path(folder) / "accounts"
+            secrets.write_text(contents)
+            argv = [*self.RUN, "--secrets", str(secrets), "--account-key", "IRA"]
+            self.assertEqual(self.wrapper.run(argv), 0)
+        self.assertEqual(self.main.call_args.args, (argv[3:],))
+        gateway = self.main.call_args.kwargs["api_factory"](None)
+        self.assertEqual(gateway.managed_accounts, (expected,))
+        self.assertEqual({row[0] for row in gateway.summary}, {expected})
+        self.assertEqual(self.wrapper.ACCOUNT, "DUX1234567")
+
+    def test_the_account_comes_from_the_credential_file(self):
+        self.check_account("BOOST=DUX1234567\nIRA=DUX1234568\n", "DUX1234568")
+
+    def test_the_default_account_without_a_credential_line(self):
+        self.check_account("OTHER=DUX1234568\n", "DUX1234567")
+
+    def test_another_command_is_refused(self):
+        self.assertEqual(self.wrapper.run([*self.RUN[:3], "other"]),
+                         "gateway-adapter: not the adapter's command: -m adapter.ibkr other")
+        self.main.assert_not_called()
+        self.pin.assert_not_called()
+        self.assertEqual(self.stderr.getvalue(), "")
+
+
 class PastedBlocks(unittest.TestCase):
     """Paste B4's blocks in one shell against stand-ins for sudo, systemd and the journal."""
 
@@ -201,7 +281,8 @@ class PastedBlocks(unittest.TestCase):
         stub_flag() {{ test -e "$root/flag.$1"; }}
         stub_set() {{ env printf '%s\\n' "$1" >"$root/adapter.state"; }}
         systemctl() {{
-          local now
+          local now id={ID}
+          if test -e "$root/invocation.id"; then read -r id <"$root/invocation.id"; fi
           env printf '%s\\n' "$*" >>"$root/systemctl.calls"
           now=inactive
           if test -e "$root/adapter.state"; then read -r now <"$root/adapter.state"; fi
@@ -217,12 +298,36 @@ class PastedBlocks(unittest.TestCase):
               fi
               if stub_flag stop-fails; then return 1; fi
               if stub_flag stays-failed; then stub_set failed
-              elif ! stub_flag stays-active && test "$now" = active; then stub_set inactive; fi ;;
+              elif ! stub_flag stays-active; then
+                case "$now" in active|reloading|activating) stub_set inactive ;; esac
+              fi ;;
             "reset-failed ti-adapter-boost")
               if stub_flag reset-fails; then return 1; fi
               if test "$now" = failed && ! stub_flag stays-failed; then stub_set inactive; fi ;;
             "show -p InvocationID --value ti-adapter-boost")
-              if stub_flag invocation-empty; then echo; else echo invocation; fi ;;
+              if stub_flag invocation-empty; then return 0; fi
+              if stub_flag invocation-nul; then printf '%s\\0\\n' '{ID}'; return 0; fi
+              if stub_flag invocation-question-mark; then echo '{ID[:-1]}?'; return 0; fi
+              if stub_flag invocation-two-lines; then echo '{ID}'; echo '{ID}'; return 0; fi
+              if stub_flag invocation-extra-blank; then printf '%s\\n\\n' '{ID}'; return 0; fi
+              if stub_flag invocation-no-newline; then printf '%s' '{ID}'; return 0; fi
+              if stub_flag invocation-upper; then echo '{ID.upper()}'; return 0; fi
+              if stub_flag invocation-non-ascii; then echo '{ID[:-1]}é'; return 0; fi
+              echo "$id"
+              if stub_flag invocation-exit-5; then return 5; fi ;;
+            "{BOTH}")
+              if stub_flag both-reversed-order; then
+                printf 'InvocationID=%s\\nActiveState=%s\\n' "$id" "$now"
+                return
+              fi
+              if stub_flag both-upper; then id={ID.upper()}; fi
+              if stub_flag both-nul; then printf 'ActiveState=ac\\0tive\\n'
+              else echo "ActiveState=$now"; fi
+              if stub_flag both-no-newline; then printf 'InvocationID=%s' "$id"; return; fi
+              echo "InvocationID=$id"
+              if stub_flag both-extra-blank; then echo; fi
+              if stub_flag both-duplicate; then echo "InvocationID=$id"; fi
+              if stub_flag both-exit-4; then return 4; fi ;;
             "show -p ActiveState --value ti-adapter-boost")
               if stub_flag show-fails; then echo SECRET-STATE; return 1; fi
               if stub_flag show-empty; then return 0; fi
@@ -246,7 +351,19 @@ class PastedBlocks(unittest.TestCase):
               echo "$now"; test "$now" = active || return 3 ;;
           esac
         }}
-        journalctl() {{ env printf '%s\\n' "$*" >>"$root/journalctl.calls"; cat "$root/journal.txt" 2>/dev/null || true; }}
+        stub_restart() {{ echo fedcba9876543210fedcba9876543210 >"$root/invocation.id"; }}
+        journalctl() {{
+          if stub_flag restart-during-journal; then stub_restart; fi
+          env printf '%s\\n' "$*" >>"$root/journalctl.calls"
+          if stub_flag journal-second && ! test -e "$root/journal.count"; then
+            echo 1 >"$root/journal.count"
+            sed '$d' "$root/journal.txt"
+            return
+          fi
+          cat "$root/journal.txt" 2>/dev/null || true
+          if stub_flag journal-exit-3; then return 3; fi
+          if stub_flag fail-during-journal; then stub_set failed; fi
+        }}
         sleep() {{
           if stub_flag sleep-unset; then : "$ti_unset_probe"; fi
           if test -e "$root/sleep.seconds"; then
@@ -264,7 +381,12 @@ class PastedBlocks(unittest.TestCase):
               elif test "$6" = "$root/paper.log" && (stub_flag append-after-reader || stub_flag replace-after-reader); then
                 python3 -I "$root/preload.py" "$6"
               else
-                shift 2; "$@"
+                shift 2; "$@" || return $?
+                if test "$4" = "$root/paper.log"; then
+                  if stub_flag restart-after-reader; then stub_restart; fi
+                  if stub_flag fail-after-reader; then stub_set failed; fi
+                  if stub_flag reload-after-reader; then stub_set reloading; fi
+                fi
               fi ;;
             ls|find|sed|test|journalctl) "$@" ;;
             *) return 1 ;;
@@ -444,8 +566,8 @@ class AdapterBlockTest(PastedBlocks):
             engine.decisions["state"] = [{"type": "strategy.engine.state", "payload": {"state": "degraded"}}]
             deliver(engine, "account.flex-status", {}, "state", source="ibkr")
 
-    def start(self):
-        return self.paste("settled=2026-10-26; next=paper", self.block("adapter"))
+    def start(self, prefix=""):
+        return self.paste("settled=2026-10-26; next=paper", self.block("adapter"), prefix=prefix)
 
     def calls(self):
         path = self.root / "systemctl.calls"
@@ -453,13 +575,38 @@ class AdapterBlockTest(PastedBlocks):
 
     def test_ready_adapter_keeps_running(self):
         self.paper()
-        (self.root / "journal.txt").write_text(self.READY)
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("classification=matched action=continue", result.stdout)
-        self.assertEqual(self.state(), "active")
-        self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, FINAL])
-        self.assertNotIn("STOP", result.stderr)
+        for flags in ((), ("both-reversed-order",)):
+            with self.subTest(flags=flags):
+                self.fresh(*flags, journal=self.READY)
+                result = self.start()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[-1], SUCCESS)
+                self.assertEqual(self.state(), "active")
+                self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, FINAL, BOTH])
+                self.assertEqual((self.root / "journalctl.calls").read_text().splitlines(),
+                                 [f"_SYSTEMD_INVOCATION_ID={ID} --no-pager -o cat"])
+                self.assertNotIn("STOP", result.stderr)
+
+    def test_the_final_check_needs_the_same_active_start(self):
+        self.paper()
+        for flag in ("restart-during-journal", "restart-after-reader", "fail-after-reader", "reload-after-reader",
+                     "both-nul", "both-extra-blank", "both-no-newline", "both-duplicate", "both-upper",
+                     "both-exit-4", "tr-fails"):
+            with self.subTest(flag=flag):
+                self.fresh(flag, journal=self.READY)
+                prefix = "shopt -s nocasematch\n" if flag == "both-upper" else ""
+                if flag == "tr-fails":
+                    prefix = self.fake_tr(7, f"ActiveState=active\nInvocationID={ID}\n")
+                status = {"both-exit-4": 4, "tr-fails": 7}.get(flag, 1)
+                result = self.start(prefix)
+                self.assert_trapped(result, status, [START, INVOCATION, POLL, FINAL, BOTH, *CLEANUP])
+                self.assertEqual(result.stderr.splitlines(), [FINAL_STOP, trap_line(status)])
+
+    def test_disabled_exit_cannot_accept_a_failed_final_read(self):
+        self.paper()
+        self.fresh("both-exit-4", journal=self.READY)
+        result = self.start("enable -n exit\n")
+        self.assert_disabled_exit_trapped(result, [START, INVOCATION, POLL, FINAL, BOTH, *CLEANUP], FINAL_STOP)
 
     def test_proof_that_does_not_cover_the_session_through_midnight_leaves_the_adapter_stopped(self):
         for name, proof in (("ends before today's midnight", dict(to_date="20261026", fetched="2026-10-26T09:30:00Z")),
@@ -479,8 +626,10 @@ class AdapterBlockTest(PastedBlocks):
     def fresh(self, *flags, journal=None):
         """Forget the last subtest's stub state, then set these flags and this journal."""
         for name in ("systemctl.calls", "journalctl.calls", "adapter.state", "journal.txt", "sleep.seconds",
-                     "block.pid", "child.pid", "stop.waiting", "release"):
+                     "block.pid", "child.pid", "stop.waiting", "release", "grep.calls", "journal.count", "invocation.id"):
             (self.root / name).unlink(missing_ok=True)
+        if (self.root / "fake-bin").exists():
+            shutil.rmtree(self.root / "fake-bin")
         for old in self.root.glob("flag.*"):
             old.unlink()
         for flag in flags:
@@ -783,6 +932,88 @@ class AdapterBlockTest(PastedBlocks):
                 siblings = b'[{"a":1},{"a":1}]'
                 self.check_keys(block, log_bytes(block, payload=siblings), 4, siblings, None)
 
+    def test_the_start_read_needs_one_invocation(self):
+        self.paper()
+        cases = [("exit-5", False, 5), ("empty", False, 1), ("valid", True, 7), ("exit-5", True, 5)]
+        cases.extend((fault, False, 1) for fault in ("nul", "question-mark", "two-lines", "extra-blank",
+                                                     "no-newline", "upper", "non-ascii"))
+        for fault, tr_fails, status in cases:
+            for prefix in ("", "shopt -s nocasematch\n") if fault == "upper" else ("",):
+                with self.subTest(fault=fault, tr_fails=tr_fails, prefix=prefix):
+                    self.fresh("invocation-" + fault, journal=self.READY)
+                    if tr_fails:
+                        prefix += self.fake_tr(7, ID + "\n")
+                    result = self.start(prefix)
+                    self.assert_trapped(result, status, [START, INVOCATION, *CLEANUP])
+                    self.assertFalse((self.root / "journalctl.calls").exists())
+                    self.assertEqual(result.stderr.splitlines(), [START_STOP, trap_line(status)])
+
+    def assert_disabled_exit_trapped(self, result, calls, message):
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls().splitlines(), calls)
+        self.assertEqual(self.state(), "inactive")
+        self.assertNotIn("classification=matched action=continue", result.stdout)
+        stops = [line for line in result.stderr.splitlines() if line.startswith("STOP:")]
+        self.assertEqual(stops, [message, trap_line(1)])
+
+    def test_disabled_exit_cannot_accept_a_failed_invocation_read(self):
+        self.paper()
+        for flag in ("invocation-exit-5", "tr-fails"):
+            with self.subTest(flag=flag):
+                self.fresh(flag, journal=self.READY)
+                prefix = self.fake_tr(7, ID + "\n") if flag == "tr-fails" else ""
+                result = self.start(prefix + "enable -n exit\n")
+                self.assert_disabled_exit_trapped(result, [START, INVOCATION, *CLEANUP], START_STOP)
+                self.assertFalse((self.root / "journalctl.calls").exists())
+
+    def test_a_declared_readiness_name_refuses_before_start(self):
+        self.paper()
+        for name, declaration in (("invocation", "declare -l invocation"), ("both", "declare -n both=x"),
+                                  ("seen", "declare -r seen"), ("close", "declare -u close"),
+                                  ("b4_i", "declare -i b4_i")):
+            with self.subTest(name=name):
+                self.fresh(journal=self.READY)
+                prefix = f"if (( BASH_VERSINFO[0] >= 4 )); then {declaration}; else {name}=value; fi\n"
+                result = self.start(prefix)
+                self.assertEqual(self.calls(), "")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"STOP: a shell variable named {name} is already declared.", result.stderr)
+
+    def test_a_journal_grep_error_keeps_its_status(self):
+        self.paper()
+        for nth, calls in ((1, [POLL]), (2, [POLL, FINAL])):
+            with self.subTest(nth=nth):
+                self.fresh(journal=self.READY)
+                result = self.start(f"""
+                    grep() {{
+                      if [[ $1 == -F* ]]; then
+                        echo "$1" >>"$root/grep.calls"
+                        if [[ $(wc -l <"$root/grep.calls") -eq {nth} ]]; then return 2; fi
+                      fi
+                      command grep "$@"
+                    }}
+                """)
+                self.assert_trapped(result, 2, [START, INVOCATION, *calls, *CLEANUP])
+                self.assertEqual((self.root / "grep.calls").read_text().splitlines(), ["-F"] * nth)
+                self.assertNotIn("STOP: no 2026-10-26 close.", result.stderr)
+
+    def test_a_close_on_the_second_poll_is_accepted(self):
+        self.paper()
+        self.fresh("journal-second", journal=self.READY)
+        result = self.start()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, POLL, FINAL, BOTH])
+
+    def test_a_failed_journal_read_keeps_its_status(self):
+        self.paper()
+        self.fresh("journal-exit-3", journal=self.READY)
+        self.assert_trapped(self.start(), 3, [START, INVOCATION, POLL, *CLEANUP])
+
+    def test_a_failure_during_the_journal_read_stops_at_the_active_check(self):
+        self.paper()
+        self.fresh("fail-during-journal", journal=self.READY)
+        self.assert_trapped(self.start(), 3, [START, INVOCATION, POLL, FINAL, *CLEANUP])
+
     def test_failed_readiness_stops_the_adapter(self):
         self.paper()
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
@@ -790,15 +1021,15 @@ class AdapterBlockTest(PastedBlocks):
         cases = {"no close within the wait": ("ibkr adapter starting mode=paper\n", (),
                                                [START, INVOCATION, *[POLL] * 60, FINAL, *CLEANUP]),
                  "no queued stream": (stream, (), broke),
-                 "invocation-empty": (self.READY, ("invocation-empty",), [START, INVOCATION, *CLEANUP]),
                  "unset variable in the wait": ("ibkr adapter starting mode=paper\n", ("sleep-unset",),
                                                 [START, INVOCATION, POLL, *CLEANUP])}
         for name, (journal, flags, calls) in cases.items():
             with self.subTest(name=name):
                 self.fresh(*flags, journal=journal)
-                self.assert_trapped(self.start(), 1, calls)
-                if name == "invocation-empty":
-                    self.assertFalse((self.root / "journalctl.calls").exists())
+                result = self.start()
+                self.assert_trapped(result, 1, calls)
+                if name == "no close within the wait":
+                    self.assertIn("STOP: no 2026-10-26 close.", result.stderr)
         with self.subTest(name="final check prints STOP"):
             self.paper(("unmatched", "degrade"))
             self.fresh(journal=self.READY)
@@ -858,12 +1089,18 @@ class AdapterBlockTest(PastedBlocks):
                 for word in ("stopped", "cleared"):
                     self.assertNotIn(word, result.stderr.splitlines()[-1])
 
-    def fake_tr(self, status):
-        """A tr on PATH that copies its input and then exits with status."""
+    def fake_tr(self, status, pattern):
+        """Copy every byte before failing just the selected systemctl reply."""
         folder = self.root / "fake-bin"
         folder.mkdir(exist_ok=True)
         tr = folder / "tr"
-        tr.write_text(f"#!/bin/sh\ncat\nexit {status}\n")
+        tr.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import sys
+            data = sys.stdin.buffer.read()
+            sys.stdout.buffer.write(data)
+            sys.exit({status} if data == {pattern.encode()!r} else 0)
+        """))
         tr.chmod(0o755)
         return f"PATH={folder}:$PATH\n"
 
@@ -878,7 +1115,7 @@ class AdapterBlockTest(PastedBlocks):
             with self.subTest(flags=flags):
                 self.fresh(*flags.split(), journal=stream)
                 result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
-                                    prefix=self.fake_tr(7))
+                                    prefix=self.fake_tr(7, "inactive\n"))
                 self.assert_trapped(result, 1, calls, "inactive", trap_line(1, **facts))
 
     def test_a_function_named_tr_cannot_hide_a_nul(self):
@@ -893,9 +1130,10 @@ class AdapterBlockTest(PastedBlocks):
     def test_a_function_named_exit_cannot_name_a_failed_read(self):
         self.paper()
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
-        for flags, prefix, read in (("show-exit-23", "", 23), ("", self.fake_tr(7), 7)):
+        for flags, read in (("show-exit-23", 23), ("", 7)):
             with self.subTest(read=read):
                 self.fresh(*flags.split(), journal=stream)
+                prefix = self.fake_tr(7, "inactive\n") if read == 7 else ""
                 result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
                                     prefix=prefix + "exit() { :; }\n")
                 self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
@@ -904,9 +1142,10 @@ class AdapterBlockTest(PastedBlocks):
     def test_disabled_exit_cannot_name_a_failed_read(self):
         self.paper()
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
-        for flags, prefix, read in (("show-exit-23", "", 23), ("", self.fake_tr(7), 7)):
+        for flags, read in (("show-exit-23", 23), ("", 7)):
             with self.subTest(read=read):
                 self.fresh(*flags.split(), journal=stream)
+                prefix = self.fake_tr(7, "inactive\n") if read == 7 else ""
                 result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
                                     prefix=prefix + "enable -n exit\n")
                 self.assertEqual(result.returncode, 1, result.stderr)

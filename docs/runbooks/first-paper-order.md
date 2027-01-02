@@ -687,11 +687,19 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     readiness check only with proof in hand. If the proof check fails,
     leave the adapter stopped, correct the Flex setup above and repeat
     this step after a successful reading. If there was a trade after the
-    close, stop and [reconcile](reconciliation.md). Check this start's
-    journal for your run name, position count and last close. Require
-    every reconciliation the engine has committed to match, no
-    Degraded or Halted record before restarting the timers: a reconnect
-    during the warm-up reconciles again (step 12).
+    close, stop and [reconcile](reconciliation.md). If Bash already
+    declares a variable the block needs for readiness or cleanup, the
+    block stops before starting the adapter. Follow the instructions
+    in the `STOP` line.
+
+    The block reads the start's systemd ID (`InvocationID`) and uses it
+    to read only that start's journal. Check the output for your run
+    name, position count and last close. The block looks for the close
+    up to 60 times, waiting five seconds after each miss. An error
+    reading or searching the journal ends the check immediately.
+    A reconnect during the warm-up reconciles again (step 12). Before
+    restarting the timers, require every committed reconciliation to
+    match and check that the engine recorded no Degraded or Halted state.
 
     The paper log must pass the line and payload checks in step 4 and end
     with the newline of its last commit. If the reader finds a broken
@@ -704,6 +712,13 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     §3 "The fsync policy").
     A rewrite that restores the original bytes between reads would escape
     the comparison.
+
+    After checking the paper log, the block asks systemd for the state
+    and start ID together. It prints the final
+    `classification=matched action=continue` line only if the same
+    start is still `active`.
+    A restart, a reload still in progress or an unreadable reply stops
+    the block even if the earlier journal and log checks passed.
 
     A failed check ends the block. If the start itself fails, or any check
     after it fails, or you press Ctrl-C during the wait, the block runs
@@ -800,31 +815,52 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       fi
     }
     check_b4_name b4_name
-    for b4_name in b4_status b4_stop_exit b4_reset_exit b4_state b4_read_exit; do
+    for b4_name in b4_status b4_stop_exit b4_reset_exit b4_state b4_read_exit invocation both seen close b4_i; do
       check_b4_name "$b4_name"
     done
     b4_status= b4_stop_exit= b4_reset_exit= b4_state= b4_read_exit=
+    builtin shopt -u nocasematch
     trap '' PIPE
     trap 'stop_adapter "$?"' EXIT
     trap 'stop_adapter 130' INT
     sudo systemctl start ti-adapter-boost
-    invocation=$(systemctl show -p InvocationID --value ti-adapter-boost)
-    test -n "$invocation" || {
-      { echo "STOP: the adapter has no invocation." >&2 || true; }
-      exit 1
+    invocation=$(systemctl show -p InvocationID --value ti-adapter-boost | LC_ALL=C builtin command tr '\0' '?'
+      builtin set -- "${PIPESTATUS[@]}"
+      if [[ $1 != 0 ]]; then
+        builtin exit "$1"
+      elif [[ $2 != 0 ]]; then
+        builtin exit "$2"
+      else
+        builtin printf x
+      fi) || {
+      builtin set -- "$?"
+      { echo "STOP: cannot read this adapter start's invocation." >&2 || true; }
+      builtin exit "$1"
     }
+    [[ $invocation =~ ^[0123456789abcdef]{32}$'\n'x$ ]] || {
+      { echo "STOP: cannot read this adapter start's invocation." >&2 || true; }
+      builtin exit 1
+    }
+    invocation=${invocation%$'\n'x}
     close="input=marketdata:session-closed:$settled type=market.session.closed answered with"
     seen=
-    for _ in $(seq 60); do
+    for ((b4_i = 0; b4_i < 60; b4_i++)); do
       systemctl is-active --quiet ti-adapter-boost || exit
       seen=$(sudo journalctl _SYSTEMD_INVOCATION_ID="$invocation" --no-pager -o cat)
-      if grep -Fq "$close" <<<"$seen"; then break; fi
+      if grep -F -- "$close" <<<"$seen" >/dev/null; then
+        break
+      else
+        builtin set -- "$?"
+        [[ $1 == 1 ]] || builtin exit "$1"
+      fi
       sleep 5
     done
     systemctl is-active ti-adapter-boost
-    grep -Fq "$close" <<<"$seen" || {
+    grep -F -- "$close" <<<"$seen" >/dev/null || {
+      builtin set -- "$?"
+      [[ $1 == 1 ]] || builtin exit "$1"
       { echo "STOP: no $settled close. Check sudo journalctl -u ti-adapter-boost -n 30 and ti-flex@boost midnight coverage." >&2 || true; }
-      exit 1
+      builtin exit 1
     }
     grep -E 'adapter starting|connecting host|link connected|account values ended|reconciled|stopped|refused' <<<"$seen"
     grep -F "ibkr stream queued run=$next " <<<"$seen"
@@ -934,8 +970,28 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
             sys.exit("STOP: a committed reconciliation did not match. Check the approved book against IBKR.")
     if any(d["type"] == "strategy.engine.state" for g in log.groups for _, _, d in g[1:]):
         sys.exit("STOP: the engine recorded Degraded or Halted. Follow its incident before going on.")
-    print("risk.reconciliation.result classification=matched action=continue")
     PY
+    both=$(systemctl show -p ActiveState -p InvocationID ti-adapter-boost | LC_ALL=C builtin command tr '\0' '?'
+      builtin set -- "${PIPESTATUS[@]}"
+      if [[ $1 != 0 ]]; then
+        builtin exit "$1"
+      elif [[ $2 != 0 ]]; then
+        builtin exit "$2"
+      else
+        builtin printf x
+      fi) || {
+      builtin set -- "$?"
+      { echo "STOP: cannot confirm the same adapter start is still active." >&2 || true; }
+      builtin exit "$1"
+    }
+    case "$both" in
+      "ActiveState=active"$'\n'"InvocationID=$invocation"$'\n'x | \
+      "InvocationID=$invocation"$'\n'"ActiveState=active"$'\n'x) ;;
+      *)
+        { echo "STOP: cannot confirm the same adapter start is still active." >&2 || true; }
+        builtin exit 1 ;;
+    esac
+    echo 'risk.reconciliation.result classification=matched action=continue'
     trap - EXIT INT
     )
     ```
