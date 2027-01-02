@@ -303,6 +303,11 @@ approvals survive the switch. It supplies the fake Gateway's book for
 approval and checks that missing Flex proof blocks adapter startup. With
 proof through the morning's New York midnight, the first reconciliation
 must match and the engine must receive every warm-up session in order.
+The rehearsal's fake Gateway writes `rehearsal gateway: placement logging on`
+to the journal when the adapter starts. It logs each order ID as soon as
+the adapter tries to place an order, even if the fake Gateway then refuses
+the order. The same-day probe skips this logging. A missing journal entry
+doesn't prove that no order was attempted.
 
 B4 steps 4 and 10 check every complete log line through the final commit.
 Each line must fit in 8 MiB excluding the newline (LF) and contain strict
@@ -318,11 +323,19 @@ during the read and end at its last commit. If the reader finds a broken
 record chain, step 10 reports `damaged log` before checking either condition.
 
 Before starting the adapter, B4 step 10 refuses if Bash already declares
-the loop variable `b4_name` or any of the five variables used to report a
-failure. Keep every file and ask a person. If cleared to retry, use a
+the loop variable `b4_name`, any of the five variables used to report a
+failure, or any of the readiness variables `invocation`, `both`, `seen`,
+`close` and `b4_i`. Keep every file and ask a person. If cleared to retry, use a
 fresh Bash login. Restore `next` from the existing run's `TI_RUN` in
 `run.env` and `settled` from the date in the `boost-YYYY-MM-DD.jsonl`
 filename checked in step 9. Repeat only step 10.
+
+Step 10 reads the adapter's start ID from systemd and checks only that
+start's journal. It looks for the close up to 60 times, waiting five
+seconds after each miss. A failed read or search ends the wait
+immediately. After checking the paper log,
+it reads the state and start ID together. It reports success only if
+the same start is still `active`. A new start needs its own checks.
 
 If the switch's adapter start fails, a readiness check fails or you press
 Ctrl-C while it waits, the B4 block runs `stop` and `reset-failed` on the

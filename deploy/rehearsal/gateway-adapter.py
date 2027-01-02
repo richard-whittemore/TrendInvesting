@@ -19,7 +19,7 @@ sys.path.append("/opt/rehearsal/tests")
 import hashlib  # noqa: E402
 
 import ibapi_pin  # noqa: E402
-from cli import main  # noqa: E402
+from cli import main as adapter_main  # noqa: E402
 from fake_tws import FakeTWS, contract_details  # noqa: E402
 
 # The rehearsal's stand-in paper accounts (synthetic, never a real number):
@@ -28,18 +28,6 @@ from fake_tws import FakeTWS, contract_details  # noqa: E402
 # is the one the scripted Gateway's login manages: Boost's DUX1234567, the
 # Traditional IRA's DUX1234568.
 ACCOUNT = "DUX1234567"
-
-if sys.argv[1:4] == ["-m", "adapter.ibkr", "probe"]:
-    # The same-day probe reads two files and talks to no Gateway: it runs as installed.
-    sys.exit(main(sys.argv[3:]))
-if sys.argv[1:4] != ["-m", "adapter.ibkr", "run"]:
-    sys.exit("gateway-adapter: not the adapter's command: " + " ".join(sys.argv[1:]))
-args = sys.argv[4:]
-if "--secrets" in args and "--account-key" in args:
-    key = args[args.index("--account-key") + 1]
-    with open(args[args.index("--secrets") + 1], encoding="utf-8") as f:
-        named = [line.split("=", 1)[1].strip() for line in f.read().splitlines() if line.startswith(key + "=")]
-    ACCOUNT = named[0] if named else ACCOUNT
 
 
 class AnyNameGateway(FakeTWS):
@@ -52,23 +40,48 @@ class AnyNameGateway(FakeTWS):
             self.contract_details[contract_.symbol] = [contract_details(contract_.symbol, con_id)]
         super().req_contract_details(req_id, contract_)
 
+    def place_order(self, order_id, contract_, order_):
+        # Log even a call the mapper refuses (paper-trading.md, The rehearsal).
+        print(f"rehearsal gateway: placement attempt order_id={order_id}", file=sys.stderr, flush=True)
+        return super().place_order(order_id, contract_, order_)
 
-pin = ibapi_pin.read_pin("/opt/trend-investing/adapter/versions.env")
-gateway = AnyNameGateway()
-# IB Gateway's clock is the (rehearsal's) clock the adapter sees.
-gateway.server_time = int(datetime.now(timezone.utc).timestamp())
-gateway.managed_accounts = (ACCOUNT,)
-gateway.summary = [(ACCOUNT, "NetLiquidation", "100000.00", "USD"),
-                   (ACCOUNT, "TotalCashValue", "100000.00", "USD"),
-                   (ACCOUNT, "ExcessLiquidity", "100000.00", "USD"),
-                   # IBKR's settled cash, which only an IRA's adapter reads (account_snapshot_version 4); a
-                   # Boost reading takes no notice of it.
-                   (ACCOUNT, "SettledCash", "100000.00", "USD")]
-gateway.positions = []
-# As IB Gateway 10.50 did on 2026-10-25: two account summaries a connection,
-# a cancel frees neither, every later one refused with IBKR's error 322. The
-# adapter reads its balances from the account values, so it never meets it.
-gateway.summary_slots = 2
-sys.exit(main(sys.argv[3:], api_factory=lambda cfg: gateway,
-              ibapi_version=lambda: tuple(int(p) for p in pin[0].split(".")),
-              protobuf_version=lambda: pin[2]))
+
+def run(argv):
+    if argv[1:4] == ["-m", "adapter.ibkr", "probe"]:
+        # The same-day probe reads two files and talks to no Gateway: it runs as installed.
+        return adapter_main(argv[3:])
+    if argv[1:4] != ["-m", "adapter.ibkr", "run"]:
+        return "gateway-adapter: not the adapter's command: " + " ".join(argv[1:])
+
+    print("rehearsal gateway: placement logging on", file=sys.stderr, flush=True)
+    account = ACCOUNT
+    args = argv[4:]
+    if "--secrets" in args and "--account-key" in args:
+        key = args[args.index("--account-key") + 1]
+        with open(args[args.index("--secrets") + 1], encoding="utf-8") as f:
+            named = [line.split("=", 1)[1].strip() for line in f.read().splitlines() if line.startswith(key + "=")]
+        account = named[0] if named else account
+
+    pin = ibapi_pin.read_pin("/opt/trend-investing/adapter/versions.env")
+    gateway = AnyNameGateway()
+    # IB Gateway's clock is the (rehearsal's) clock the adapter sees.
+    gateway.server_time = int(datetime.now(timezone.utc).timestamp())
+    gateway.managed_accounts = (account,)
+    gateway.summary = [(account, "NetLiquidation", "100000.00", "USD"),
+                       (account, "TotalCashValue", "100000.00", "USD"),
+                       (account, "ExcessLiquidity", "100000.00", "USD"),
+                       # IBKR's settled cash, which only an IRA's adapter reads (account_snapshot_version 4); a
+                       # Boost reading takes no notice of it.
+                       (account, "SettledCash", "100000.00", "USD")]
+    gateway.positions = []
+    # As IB Gateway 10.50 did on 2026-10-25: two account summaries a connection,
+    # a cancel frees neither, every later one refused with IBKR's error 322. The
+    # adapter reads its balances from the account values, so it never meets it.
+    gateway.summary_slots = 2
+    return adapter_main(argv[3:], api_factory=lambda cfg: gateway,
+                        ibapi_version=lambda: tuple(int(p) for p in pin[0].split(".")),
+                        protobuf_version=lambda: pin[2])
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv))
