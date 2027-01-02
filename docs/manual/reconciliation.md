@@ -970,7 +970,9 @@ changed transfers in the refused window, and tell the developer.
 
 **Coverage after a refusal (built 2027-01-01).** A late posting or
 correction may fall on a day already covered. A refusal that discards a
-batch holds back the affected ledger's coverage. This includes a coverage
+batch holds back the affected ledger's coverage. This includes a failed
+write of the costs or dividends "running" status (the step is set aside
+with the batch discarded), a coverage
 gap and a refusal of a pending posting for a transaction ID containing
 `:restated:` (for a cost, `restated` anywhere) or a missing required
 symbol. From the approval day on, the reader checks new costs, dividends

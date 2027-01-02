@@ -417,6 +417,17 @@ class ReadOnceHarness(unittest.TestCase):
         path = Path(str(ledger or self.ledger) + flex.COVERAGE_SUFFIX)
         return json.loads(path.read_text()) if path.exists() else None
 
+    def fail_running_status(self, ledger):
+        """Fail only this ledger's running status, leaving coverage and the final status writable."""
+        write_whole = flex._write_whole
+
+        def write(path, text, **kwargs):
+            if path == str(ledger) + flex.STATUS_SUFFIX and json.loads(text)["state"] == "running":
+                raise OSError(errno.EIO, "running status failed")
+            return write_whole(path, text, **kwargs)
+
+        return unittest.mock.patch.object(flex, "_write_whole", write)
+
     def engine_files(self):
         """The first run's own files, before any reading, so a subtest can start again from them (reset)."""
         return {p.name for p in self.dir.iterdir()}
@@ -1818,6 +1829,15 @@ class ReadOnceTests(ReadOnceHarness):
 
     def costs_status(self):
         return json.loads(Path(str(self.costs_ledger) + flex.STATUS_SUFFIX).read_text())
+
+    def test_a_failed_running_status_holds_cost_coverage_back(self):
+        self.assertTrue(self.read(FakeFlex()))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        xml = self.statement(("900000120", "20270113", "-2", "USD", "Other Fees"))
+        with self.fail_running_status(self.costs_ledger):
+            self.assert_costs_set_aside(xml, "running status failed")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
+        self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
 
     def assert_costs_set_aside(self, statement, *said, state="set-aside"):
         """A reading of statement sets aside the costs alone: the cash reading is read and its transfers written."""
@@ -3897,6 +3917,17 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
         self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113", "the dividend is read again")
         self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
+
+    def test_a_failed_running_status_holds_dividend_coverage_back(self):
+        self.seed_dividends()
+        xml = self.with_dividends(("900000308", "Dividends", "20270113", "12.00", "SPY"),
+                                  ("900000310:restated:1", "Withholding Tax", "20270114", "-1.80", "SPY"))
+        with self.fail_running_status(self.dividends_file):
+            self.assert_dividends_alone_set_aside(xml, "running status failed")
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
+        self.assertFalse(self.read_dividends(self.empty_statement("20270114", "20270116")))
+        self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+        self.assertIn("20270113", self.dividends_status()["reason"])
 
     def seed_dividends(self):
         """Dividends read through Jan 14 with 900000301 recorded; returns the file's bytes."""
