@@ -621,9 +621,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   adjustment base stops the adapter. So does an encoder change that
   alters payload bytes and their hash, even for equal decoded data.
   For this run's stream, the adapter strikes an unchanged repeat off
-  unsent only after verifying its committed content in this run's log.
-  If the ID is absent or the content differs, the adapter stops and
-  keeps the entry queued for a person to investigate under
+  unsent only after verifying its committed content and the record hash
+  chain in this run's log. A broken chain, missing ID or different content
+  stops the adapter with the entry queued. Before dropping an earlier
+  run's batch, the adapter checks every copy named in `.run-ended`.
+  If the batch contains a settled stream input, the latest delivery
+  record must also confirm the run and the drop. A failed check keeps
+  the whole batch queued for a person to investigate under
   [market-data recovery](docs/manual/market-data.md#what-happens-to-the-file).
 - **Before handing over any order**, the relay checks that every decision
   in the engine's reply is an object with a non-empty text `type`. If any

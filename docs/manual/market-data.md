@@ -2598,11 +2598,14 @@ invalid or wrong, the adapter stops with "outbox ... fails its payload
 hash, kept unsent", even if both copies give the same hash.
 
 Only the five [run and send fields](redelivery.md#what-it-does) may differ.
-For this run's stream, the adapter strikes an unchanged settled input off
-unsent only after checking that its committed content matches. If the run's
-log does not hold the ID, the adapter stops with "outbox ... settled data
-absent from run log, kept unsent". The chosen entry stays queued. Earlier
-work in the same drain stands. This also applies after a crash resume.
+For this run's stream, including after a crash resume, the adapter strikes
+an unchanged settled input off unsent only if the committed content matches.
+The engine log's record hash chain must verify on both the ID lookup and
+the full read for content. A break on either read stops the adapter with
+"breaks its record hash chain". A missing ID stops it with "outbox ...
+settled data absent from run log, kept unsent". Either way, the entry
+stays queued and the adapter counts no delivery for it. Earlier work in
+the same drain stands.
 Skipping both a bar and its close could otherwise leave Boost with no
 record of a missing session.
 
@@ -2612,11 +2615,19 @@ stops the adapter. So does an encoder change that alters the payload bytes
 and therefore `payload_hash`, even when the decoded payloads are equal.
 The chosen entry stays queued. Earlier work in the same drain stands.
 
-Without `--streams`, a different log name alone cannot prove that a batch
-belongs to an earlier run. A crash resume keeps the original stream name.
-If dropping that batch would remove a stream entry under a settled input
-ID, the adapter stops with "outbox ... settled data in unverified batch,
-kept unsent". The whole batch stays queued even if another entry came first.
+Before dropping an earlier run's batch, the adapter checks every member
+named in `.run-ended`, including entries listed behind a settled input.
+One bad copy keeps the whole batch queued, even if the first copy matches.
+
+If the batch contains a settled stream input, the adapter must also
+verify which run owns the batch. A crash resume keeps the original
+stream name, so the adapter needs `--streams`. Even with that folder,
+the latest batch in `.delivered` must name the run on the queued entries
+and show the batch as queued or dropped. The adapter confirms the drop in
+`.delivered` before striking the batch. A fresh run can finish a strike
+interrupted after that mark. If the adapter cannot verify the run or the
+drop, it stops with "outbox ... settled data in unverified batch, kept
+unsent" and leaves the whole batch queued.
 
 **Recovery requires a person.** If the message says a pending input was
 waiting, check IBKR's open orders, executions and order history first.
@@ -2626,16 +2637,14 @@ to compare the queued and settled copies with the recordings and the
 engine logs. Do not edit the files or repeat `resolve --run-ended`.
 Selecting the same entry again under the same conditions repeats the stop.
 
-The two stops for a settled input, "settled data absent from run log" and
-"settled data in unverified batch", are different.
+For "breaks its record hash chain", preserve the engine log exactly as
+found. See the [durable log runbook](../runbooks/durable-log.md).
 
-"Settled data in unverified batch" happens only when the adapter was
-started without `--streams`, so it cannot tell which run owns the queued
-batch. The server's adapter units always pass `--streams`. Start the
-adapter again through its unit, with nothing edited: it then places the
-batch, checks the settled input against its own run's log, and either goes
-on or stops with "settled data absent from run log". Started again without
-`--streams`, it stops the same way while the batch is queued.
+For "settled data in unverified batch", check whether the adapter started
+without `--streams`. In that case, start it again through its server unit,
+which supplies the folder, with nothing edited. If the adapter already
+had `--streams` or the refusal repeats, leave it stopped and give the
+developer the message and the delivery record.
 
 For "settled data absent from run log", the queued copy matches the
 settlement, so comparing the copies finds nothing to correct, and no

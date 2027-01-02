@@ -6390,11 +6390,11 @@ class LoopTests(unittest.TestCase):
         self.assertNotIn("resolve --run-ended", message)
         return message
 
-    def queue_stream_batch(self, envelopes):
+    def queue_stream_batch(self, envelopes, *, recorded_run=None):
         from delivery import DeliveryRecord
         from test_drain_payload_identity import entry
         record = DeliveryRecord(self.pending + DELIVERED_SUFFIX)
-        record.begin({"run": envelopes[0]["correlation_id"], "snapshot": "snapshot",
+        record.begin({"run": recorded_run or envelopes[0]["correlation_id"], "snapshot": "snapshot",
                       "files": [{"name": "boost-2027-01-14.jsonl", "sha256": "0" * 64, "lines": len(envelopes)}]})
         record.mark_queued()
         Outbox(self.pending + OUTBOX_SUFFIX).extend([entry(e) for e in envelopes])
@@ -6469,6 +6469,36 @@ class LoopTests(unittest.TestCase):
                         spies["exchange"].assert_not_called()
                         self.assertEqual(loop.outbox.load(), [])
 
+    def test_a_broken_record_chain_cannot_prove_delivery_of_a_settled_input(self):
+        from test_delivery import FRIDAY, session_envelopes
+        from test_drain_payload_identity import entry
+        bar = session_envelopes([FRIDAY])[0]
+        for broken_read in ("followed", "whole"):
+            with self.subTest(broken_read=broken_read):
+                self.setUp()
+                self.engine.decide(dict(bar, sequence=self.engine.next_sequence))
+                loop = self.started_behind(self.loop(), [bar], entry(bar))
+                before = saved_evidence(loop.pending, loop.outbox)
+                path = Path(self.engine_log)
+                # Change a hashed ID after startup, leaving the bar and its payload intact.
+                original = path.read_bytes()
+                damaged = original.replace(b'"id":"configuration:', b'"id":"changed:', 1)
+                follow = loop._read_followed_log
+
+                def switch_log_after_read():
+                    reading = follow()
+                    path.write_bytes(damaged if broken_read == "whole" else original)
+                    return reading
+
+                if broken_read == "followed":
+                    path.write_bytes(damaged)
+                with mock.patch.object(loop, "_read_followed_log", switch_log_after_read), self.removals_watched() as spies:
+                    with self.assertRaisesRegex(ResolveRefused, "breaks its record hash chain"):
+                        loop.step()
+                for spy in spies.values():
+                    spy.assert_not_called()
+                self.assertEqual(saved_evidence(loop.pending, loop.outbox), before)
+
     def test_a_crash_resume_with_streams_checks_a_settled_input_against_its_own_runs_log(self):
         # The server's configuration: the resumed run keeps the first run's
         # stream folder under a new log name (ADR 0027), so its queued batch
@@ -6510,6 +6540,81 @@ class LoopTests(unittest.TestCase):
                 spies["exchange"].assert_not_called()
                 self.assertEqual(loop.outbox.load(), [])
                 self.assertEqual(engine.received, [])
+
+    def test_a_wrong_run_tag_cannot_drop_a_queued_batch_holding_a_settled_input(self):
+        from test_delivery import FRIDAY, RUN, session_envelopes
+        streams = Path(self.dir.name) / "streams"
+        (streams / RUN).mkdir(parents=True)
+        bar, close = session_envelopes([FRIDAY])
+        self.settle_as_resolve_does(close)
+        self.queue_stream_batch([dict(e, correlation_id="earlier") for e in (bar, close)], recorded_run=RUN)
+        for _ in range(2):
+            with contextlib.closing(self.loop(streams=str(streams))) as loop:
+                loop.start()
+                self.assert_settled_batch_kept(loop, close["id"], "settled data in unverified batch")
+
+    def test_a_settled_batch_stays_queued_if_the_delivery_record_does_not_mark_it_dropped(self):
+        from test_delivery import FRIDAY, RUN, session_envelopes
+        from test_drain_payload_identity import entry
+        streams = Path(self.dir.name) / "streams"
+        (streams / RUN).mkdir(parents=True)
+        bar, close = session_envelopes([FRIDAY], run="earlier")
+        self.settle_as_resolve_does(close, listed=[entry(bar)])
+        self.queue_stream_batch([bar, close])
+        loop = self.loop(streams=str(streams))
+        loop.start()
+        before = saved_evidence(loop.pending, loop.outbox, loop.delivery)
+        with mock.patch.object(loop.delivery.record, "drop_queued", return_value=False), self.removals_watched() as spies:
+            with self.assertRaisesRegex(OutboxInvalid, "settled data in unverified batch"):
+                loop.step()
+        spies["strike_all"].assert_not_called()
+        spies["_settled"].assert_not_called()
+        spies["exchange"].assert_not_called()
+        self.assertEqual(saved_evidence(loop.pending, loop.outbox, loop.delivery), before)
+
+    def test_a_fresh_run_finishes_an_interrupted_drop_holding_a_settled_input(self):
+        from test_delivery import FRIDAY, RUN, session_envelopes
+        streams = Path(self.dir.name) / "streams"
+        (streams / RUN).mkdir(parents=True)
+        batch = session_envelopes([FRIDAY], run="earlier")
+        self.settle_as_resolve_does(batch[0])
+        self.queue_stream_batch(batch)
+        with contextlib.closing(self.loop(streams=str(streams))) as loop:
+            loop.start()
+            with mock.patch.object(loop.outbox, "strike_all", side_effect=OSError("power loss")):
+                with self.assertRaisesRegex(OSError, "power loss"):
+                    loop.step()
+            self.assertEqual(loop.delivery.record.load()[-1]["state"], "dropped")
+            self.assertEqual([e["id"] for e in loop.outbox.load()], [e["id"] for e in batch])
+        restarted = self.loop(streams=str(streams))
+        restarted.start()
+        restarted.step()
+        self.assertEqual(restarted.outbox.load(), [])
+        self.assertEqual(self.engine.received, [])
+
+    def test_a_bad_second_settled_copy_keeps_the_whole_earlier_batch(self):
+        from test_delivery import FRIDAY, RUN, session_envelopes
+        from test_drain_payload_identity import entry
+        bar, close = session_envelopes([FRIDAY], run="earlier")
+        for listed in (None, bar, close):
+            with self.subTest(listed=listed and listed["id"]):
+                self.setUp()
+                streams = Path(self.dir.name) / "streams"
+                (streams / RUN).mkdir(parents=True)
+                if listed is close:
+                    self.settle_as_resolve_does(bar, listed=[entry(close)])
+                    reason = "differs from .run-ended (listed)"
+                else:
+                    if listed is bar:
+                        self.settle_as_resolve_does(close, listed=[entry(bar)])
+                    else:
+                        self.settle_as_resolve_does(bar)
+                        self.settle_as_resolve_does(close, run="run-1")
+                    reason = "fails its payload hash"
+                self.queue_stream_batch([bar, dict(close, payload_hash="0" * 64)])
+                loop = self.loop(streams=str(streams))
+                loop.start()
+                self.assert_settled_batch_kept(loop, close["id"], reason)
 
     def test_an_earlier_runs_batch_holding_a_settled_input_is_dropped_whole_in_either_order(self):
         from test_delivery import FRIDAY, RUN, session_envelopes
