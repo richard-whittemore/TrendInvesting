@@ -8,7 +8,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// A MiB key that carries an account number and nearly matches a long,
+// A multi-MiB key that carries an account number and nearly matches a long,
 // repetitive body at almost every offset is searched for and not found without
 // rescanning the key at each offset, so one such record cannot spend the
 // reporter's service deadline (ADR 0028). The account sits at the key's end in
@@ -20,10 +20,10 @@ import (
 // The deadline is relative to masking the same body with a short key, which
 // pays for the same passes over the body under whatever instrumentation is
 // active, so a slower build does not fail a linear search. A search that
-// rescans the key at each offset makes about a million million byte
+// rescans the key at each offset makes about four million million byte
 // comparisons and overruns it.
 func TestPhoneMasksLongNearMatchKeyQuickly(t *testing.T) {
-	run := strings.Repeat("a", 1<<21)
+	run := strings.Repeat("a", 1<<22)
 	body := run + " U5678"
 
 	began := time.Now()
@@ -32,8 +32,8 @@ func TestPhoneMasksLongNearMatchKeyQuickly(t *testing.T) {
 	deadline := 5*baseline + 5*time.Second
 
 	for _, tc := range []struct{ name, key string }{
-		{"account at the key's end", run[:1<<20] + ":U1234"},
-		{"account at the key's start", "U1234:" + run[:1<<20]},
+		{"account at the key's end", run[:1<<21] + ":U1234"},
+		{"account at the key's start", "U1234:" + run[:1<<21]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			done := make(chan report.Alert, 1)
