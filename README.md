@@ -530,9 +530,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   both standard output and standard error. These checks exclude the
   locked reread when striking entries and the existing `.outbox.set-aside`
   file. The run record must give a nonempty run ID without leading
-  or trailing whitespace and a bare log file name. Only a missing pending file
-  counts as an input already cleared. The line it appends is the one it
-  encoded before setting anything aside.
+  or trailing whitespace and a bare log file name. If the waiting input's
+  record names a log the command inspects, the run IDs must match.
+  A mismatch stops `resolve --run-ended` before any settlement write.
+  Only a missing pending file counts as an input already cleared.
+  The command appends the line it encoded before setting anything aside.
   Before settling, the owner's `resolve --run-ended` command checks any
   outbox copy under the waiting input's ID against its source and contents
   and never sets that copy aside, even with `--set-aside-malformed`.
