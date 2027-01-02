@@ -112,18 +112,32 @@ func TestGateAccountObservation(t *testing.T) {
 		}
 	})
 	t.Run("detached", func(t *testing.T) {
-		g := gate(t, limits(), "paper")
+		g := gate(t, limits(), event.TradingModeDryRun)
+		sale := urgentSale(t, g)
+		if _, _, err := g.CheckBook(reconcile.PositionsBook("snapshot:1", positions)); err != nil {
+			t.Fatal(err)
+		}
 		if err := g.ObserveAccount(positions); err != nil {
 			t.Fatal(err)
 		}
+		book, ok := g.BookSnapshot()
+		if !ok {
+			t.Fatal("missing gate book before reading the observation")
+		}
+		standing := g.StandingSnapshot()
+		pendingIs(t, g, 54, "before reading the observation")
 		_, held, _ := g.AccountObservation()
 		held["SPY"] = 1
 		held["NEW"] = 2
 		if _, again, _ := g.AccountObservation(); !reflect.DeepEqual(again, map[string]int64{"SPY": 147}) {
 			t.Fatalf("a caller changed the gate's observation: %v", again)
 		}
-		if g.PendingSells("SPY") != 0 {
-			t.Fatal("reading the observation changed the pending rule")
+		pendingIs(t, g, 54, "after reading the observation")
+		if got, ok := g.UnlistedPendingSell(sale.ClientOrderID, sale.InstrumentID); !ok || got != sale.Quantity {
+			t.Fatal("reading the observation lost the sell reservation")
+		}
+		if after, ok := g.BookSnapshot(); !ok || !reflect.DeepEqual(after, book) || !reflect.DeepEqual(g.StandingSnapshot(), standing) {
+			t.Fatal("reading the observation changed the gate book or standing")
 		}
 	})
 }

@@ -1184,9 +1184,13 @@ values, including the mark's schema version.
 The writer works out each mark's outcome again from the mark itself and
 the last mark it has stated, using the same check Boost uses. If Boost
 accepts a mark that check refuses, refuses one it accepts, or refuses one
-with a different error or text, construction stops before commit. After
-every input the handler's mark and its schema version must equal the
-stated mark, so a refused mark cannot move it.
+with a different error type or text, construction stops before commit.
+The writer also stops if a refusal contains `(PANIC=`, even inside an
+instrument ID. Journal replay reserves that text for a panic while
+formatting an error. Boost prints both times in a stale mark refusal in
+UTC so the same input gives the same reason on a different host.
+After every input the handler's mark and its schema version must equal
+the stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
 counted the recorded period. Decision IDs use whole seconds. To avoid

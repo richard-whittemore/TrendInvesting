@@ -138,6 +138,13 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 	return nil
 }
 
+// HasPanicDiagnostic reports whether text contains the marker fmt prints
+// for a panic. Resume cannot distinguish it from a failed rendering of
+// the original refusal (ADR 0030 §1, ADR 0027 §6).
+func HasPanicDiagnostic(text string) bool {
+	return strings.Contains(text, "(PANIC=")
+}
+
 // resumeReport separates the first difference and recorder-generated
 // diagnostics from the untrusted Apply error. The diagnostic origins are
 // used only to count reports for this input (ADR 0027 §6, ADR 0030 §3).
@@ -225,7 +232,7 @@ func (r *Recorder) resumeError(in event.Envelope, applyErr error) error {
 		// after a wrapper's ": " prefix. A wrapper such as the replay
 		// engine's formats it again, and fmt prints a panic there, which
 		// may quote the refusal, instead of raising it (ADR 0027 §6).
-		if r.stagedRefusal != "" && (strings.Contains(walk.text, "(PANIC=") ||
+		if r.stagedRefusal != "" && (HasPanicDiagnostic(walk.text) ||
 			walk.text != r.stagedRefusal && !strings.HasSuffix(walk.text, ": "+r.stagedRefusal)) {
 			r.unstage()
 			r.failed = &ResumeDivergenceError{Input: in.ID, Reason: "the handler's error no longer states the refusal the recorder inspected"}
