@@ -136,7 +136,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After a usable start, Boost tests link each later state to the last
   one in that run. After an accepted starting book, an accepted version 4
   account snapshot states the daily and gate books from its own input,
-  checked against the gate's book, and stops before commit on evidence
+  including when it restates a sell reservation. The writer checks the
+  gate's book and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back).
@@ -154,8 +155,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or pending cash. In direct tests a matched holdings comparison without
   cash can complete just the daily pair. The writer stops if the latest
   snapshot is refused and an older daily pair is complete or completes
-  later, even if the refused snapshot's reconciliation arrived. Otherwise
-  a refused snapshot leaves the previous books in force. No applied
+  later, even if the refused snapshot's reconciliation arrived. A refused
+  snapshot after a stated sell stops before the book checks with
+  "cannot change a stated Boost sell reservation (ADR 0030 §2)".
+  A refusal that commits leaves the previous books in force. No applied
   reconciliation commits an account state yet. A handler refusal still
   stops the run with its input and refusal mark. On every later input
   the gate's account observation must match the stated snapshot's cutoff
@@ -174,10 +177,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. A later accepted account snapshot restates
-  `working_sells` with the summed release quantities and the new snapshot
-  ID if the holding is unchanged and the sells remain unnamed, unlisted
-  and without a venue end. Other sell histories stop for a person.
+  sell reservation in force. With the Boost holding unchanged and no
+  venue naming, listing or venue end, a later accepted snapshot restates
+  `working_sells` with the new snapshot ID and the sum of the release
+  quantities, including cleared sells. The release writer refuses a new
+  release while an earlier sell still reserves shares. The
+  [order checks](docs/manual/engine.md#account-state-in-tests) explain
+  which guard stops each unsupported history and the message it gives.
   Every counted close, including warm-up, requires an exact `period_end`
   key and a whole-second cutoff. Before stating a decision, the writer
   checks earlier orders for owner clearance, venue acknowledgement,
@@ -187,10 +193,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   A deciding close with no snapshot as of that close states its one
   withheld target and moves only the latch when no paper order is stated
   and no missing-bar session is pending. The writer checks each deciding
-  close against the prior latch and target in force. A refused snapshot
-  after a stated sell, applied sell statuses, rejection history, other
-  deciding closes without a release, a stale close behind a paper order,
-  a pending gap, dry sells and live releases still stop construction.
+  close against the prior latch and target in force. Applied sell
+  statuses, rejection history, other deciding closes without a release,
+  a stale close behind a paper order, a pending gap, dry sells and live
+  releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
   If a close advances the session and then fails, or the builder cannot
   state the result, the recorder stops without committing that input or
@@ -527,9 +533,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   quoted set-aside text, and 66 levels for a saved `.run-ended` line.
   It also refuses if that initial read fails or it cannot format a
   set-aside notice, encode it as UTF-8 or encode the masked notice for
-  both standard output and standard error. These checks exclude the
+  both standard output and standard error. The depth check excludes the
   locked reread when striking entries and the existing `.outbox.set-aside`
-  file. The run record must give a nonempty run ID without leading
+  file. While an input is pending, `resolve --run-ended` refuses without
+  changing anything if it cannot read an existing `.outbox.set-aside` file,
+  or if that path is not a regular file (a link, dangling or not, a FIFO
+  or a folder).
+  The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. If the waiting input's
   record names a log the command inspects, the run IDs must match.
   A mismatch stops `resolve --run-ended` before any settlement write.
@@ -555,12 +565,20 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   exactly than the adapter can hold. If the adapter cannot verify the
   pending ID, or cannot read a release the engine logged for it, check IBKR
   for any order the input released.
-  Each turn checks the saved pending input and outbox for unsafe figures
-  before cleanup or sending, except that a zero is allowed.
-  The next turn checks what this turn records. If this check fails with
-  an input pending, the stop says to check IBKR for orders that input may
-  already have released. If the adapter cannot read the delivery record
-  at startup, check IBKR for those orders even if no warning appears.
+  Each turn checks the saved pending input and outbox before cleanup or
+  sending. The adapter also checks every line of each part it reads from
+  the staged file just before adding it to the outbox. Both checks allow
+  a readable zero. A staged refusal keeps the whole part out of the outbox and
+  preserves the files from that check onward. The first part built from
+  a fresh read can be sent that turn. The next turn checks fresh entries
+  still pending or queued. If either check fails with an input pending,
+  the stop says to check IBKR for orders that input may already have
+  released. If the adapter cannot read the delivery record at startup,
+  check IBKR for those orders even if no warning appears.
+  Before queuing the first part, the adapter checks the whole stream
+  file for ID endings [reserved for the extra full snapshot and its
+  reconciliation](docs/manual/market-data.md#a-file-the-adapter-would-refuse).
+  The IRA data job checks before listing the file too.
   Before replay or delivery, the adapter also checks that every stream
   envelope in the outbox names one run folder in `correlation_id`, spelled
   exactly that way. A pending stream input and its outbox copy under the
@@ -864,12 +882,14 @@ maintenance hold does not stand at the ping ("The unit record at the ping").
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.
-Inside longer words it masks paper IDs (`DU` followed by four or more digits,
-or `DU` or `DF` followed by five or more uppercase letters or digits including
-at least one digit; everything from the `DU` or `DF` to the end of the run of
-capitals and digits is masked), live IDs (`U` followed by
-seven or more digits, with the whole digit run masked) and any account number
-known from this run's journal.
+It also masks a number after a quoted literal backslash, so
+`bad\\u0007` becomes `bad\\[redacted]`.
+It checks account shapes without regard to ASCII case, even inside delivery
+IDs and even when the journal names another account or was never read.
+This includes live IDs (`U` and at least four digits), paper IDs (`DU` and
+at least four digits, or `DU` or `DF` and at least five letters or digits
+including a digit) and one or two letters followed by five to nine digits.
+Overlapping matches can hide surrounding letters too.
 It replaces any key containing a detected number with `[redacted]`. It may
 also hide surrounding text when keys overlap or an escape sits beside a
 redaction. For a repeating alert,
@@ -1050,8 +1070,9 @@ and errors, and the operator tool's
 replace JSON `account_id` values with `<account>`. Elsewhere they keep the
 last two characters of a recognised account number, as in `<account …01>`.
 Upper-case account shapes match both whole words and IDs inside longer
-words. Lower- and mixed-case matches start with `du` or `df` followed by a
-digit, or `u` followed by at least seven digits. The mask checks word
+words. Lower- and mixed-case matches start with a paper prefix (`du` or
+`df`, with letters allowed before the first digit) or `u` followed by at
+least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
 number. Check file names before sharing output. The mask preserves valid
