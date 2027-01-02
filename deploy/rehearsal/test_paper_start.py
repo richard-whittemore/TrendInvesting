@@ -3,6 +3,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import signal
 import subprocess
@@ -324,6 +325,22 @@ class OwnerBlocksTest(PastedBlocks):
                 self.assertRegex(result.stderr, r"STOP: (dry\.log does not end in a clean stop|.*cannot be read)")
                 self.assertIn("latest=\n", result.stdout)
 
+    def test_stop_refuses_a_complete_record_before_the_clean_stop_mark(self):
+        log = self.dry_run()
+        committed, mark = log.read_bytes().rsplit(b"\n", 1)
+        log.write_bytes(committed + b"\n")
+        deliver(LoggedEngine(log), "account.reconciliation", {})
+        # ADR 0027, "The marker": keep the next input but omit its commit.
+        pending, commit, end = log.read_bytes().rsplit(b"\n", 2)
+        self.assertIn("commit", json.loads(commit))
+        self.assertEqual(end, b"")
+        log.write_bytes(pending + b"\n" + mark)
+        result = self.stop()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "latest=\n")
+        self.assertIn("STOP: dry.log does not end in a clean stop's mark after its last commit.", result.stderr)
+        self.assertNotIn("stopped cleanly", result.stderr)
+
     def test_stop_refuses_a_predecessor_that_is_not_a_dry_run(self):
         self.dry_run(mode="paper")
         result = self.stop()
@@ -486,9 +503,9 @@ class AdapterBlockTest(PastedBlocks):
                 return ast.get_source_segment(code, node)
         self.fail(f"{block} has no line_fault")
 
-    def line_fault(self):
-        namespace = {"json": json}
-        exec(self.line_helper("stop"), namespace)
+    def line_fault(self, block="stop"):
+        namespace = {"json": json, "math": math}
+        exec(self.line_helper(block), namespace)
         return namespace["line_fault"]
 
     def test_the_line_helper_is_the_same_in_steps_4_and_10(self):
@@ -539,10 +556,20 @@ class AdapterBlockTest(PastedBlocks):
 
     def test_a_line_that_is_not_strict_json_is_refused(self):
         for block in ("stop", "adapter"):
-            for constant in (b"NaN", b"Infinity", b"-Infinity"):
+            for constant in (b"NaN", b"Infinity", b"-Infinity", b"9" * 309):
                 with self.subTest(block=block, constant=constant):
                     raw = log_bytes(block, payload=b'{"n":' + constant + b'}')
                     self.check_log(block, raw, "line 4 is not strict JSON.")
+            for exponent in (b"1e999", b"-1e999"):
+                with self.subTest(block=block, exponent=exponent):
+                    raw = log_bytes(block, payload=b'{"n":' + exponent + b'}')
+                    self.check_log(block, raw, "cannot be read at line 4.")
+                    self.assertEqual(self.line_fault(block)(raw.split(b"\n")[3]), "is not strict JSON.")
+            for payload in (br'{"s":"a\ud800b"}', br'{"s":[["\udfff"]]}'):
+                with self.subTest(block=block, payload=payload):
+                    self.check_log(block, log_bytes(block, payload=payload), "line 4 is not strict JSON.")
+            with self.subTest(block=block, case="paired surrogates"):
+                self.check_log(block, log_bytes(block, payload=br'{"s":"\ud800\udfff"}'))
             with self.subTest(block=block, case="invalid UTF-8"):
                 raw = log_bytes(block).replace(b'"reading"', b'"\xff"')
                 self.assertIn(b"\xff", raw)
@@ -550,6 +577,17 @@ class AdapterBlockTest(PastedBlocks):
             with self.subTest(block=block, case="10001 levels including line, record and envelope"):
                 raw = log_bytes(block, payload=b"[" * 9998 + b"]" * 9998)
                 self.check_log(block, raw, "line 4 nests deeper than 10000 levels.", "cannot be read.")
+
+    def test_the_durable_log_line_limit_excludes_the_newline(self):
+        # internal/journal/journal.go, maxLineBytes, and durable_log.go, readLogLine.
+        limit = 8 << 20
+        for block in ("stop", "adapter"):
+            header, rest = log_bytes(block).split(b"\n", 1)
+            for size in (limit, limit + 1):
+                with self.subTest(block=block, size=size):
+                    raw = header.ljust(size) + b"\n" + rest
+                    faults = () if size == limit else (f"line 1 exceeds {limit} bytes.",)
+                    self.check_log(block, raw, *faults)
 
     def test_a_payload_of_the_wrong_shape_is_refused(self):
         for block in ("stop", "adapter"):
@@ -573,6 +611,25 @@ class AdapterBlockTest(PastedBlocks):
                 self.check_log(block, raw, "cannot be read.")
 
     END_FAULT = "changed while it was read or does not end at its last commit."
+
+    def test_a_broken_chain_is_reported_before_a_partial_tail(self):
+        path = self.root / "paper.log"
+        damaged = log_bytes("adapter").replace(b'"reading"', b'"changed"')
+        path.write_bytes(damaged + b'{"record":')
+        self.assertEqual(engine_log.read(path).chain_break, 2)
+        self.fresh(journal=self.READY)
+        result = self.start()
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP])
+        self.assertIn("STOP: damaged log", result.stderr)
+        self.assertNotIn(self.END_FAULT, result.stderr)
+
+    def test_a_missing_reconciliation_is_reported_separately(self):
+        LoggedEngine(self.root / "paper.log", configuration={"mode": "paper"})
+        self.fresh(journal=self.READY)
+        result = self.start()
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP])
+        self.assertIn("STOP: missing committed reconciliation", result.stderr)
+        self.assertNotIn("damaged log", result.stderr)
 
     def test_the_paper_log_must_end_at_its_last_commit(self):
         self.paper(("unmatched", "degrade"))
@@ -603,17 +660,24 @@ class AdapterBlockTest(PastedBlocks):
         """))
         path = self.root / "paper.log"
         self.paper()
-        clean = path.read_bytes()
+        prefix = path.read_bytes()
         path.unlink()
         self.paper(("unmatched", "degrade"))
         appended = path.read_bytes()
-        self.assertTrue(appended.startswith(clean))
-        replaced = log_bytes("adapter", result=b'{"classification":"unmatched","action":"degrade"}')
+        self.assertTrue(appended.startswith(prefix))
+        clean = log_bytes("adapter")
+        replaced = log_bytes("adapter", ident="second", result=b'{"classification":"unmatched","action":"degrade"}')
+        self.assertEqual(len(replaced), len(clean))
         self.assertEqual(replaced.count(b"\n"), clean.count(b"\n"))
-        for flag, changed in (("append-after-reader", appended), ("replace-after-reader", replaced)):
+        self.assertNotEqual(replaced, clean)
+        for raw in (clean, replaced):
+            path.write_bytes(raw)
+            self.assertIsNone(engine_log.read(path).chain_break)
+        for flag, original, changed in (("append-after-reader", prefix, appended),
+                                        ("replace-after-reader", clean, replaced)):
             with self.subTest(flag=flag):
-                (self.root / "change").write_bytes(changed[len(clean):] if flag.startswith("append") else changed)
-                self.check_log("adapter", clean, self.END_FAULT, flags=(flag,))
+                (self.root / "change").write_bytes(changed[len(original):] if flag.startswith("append") else changed)
+                self.check_log("adapter", original, self.END_FAULT, flags=(flag,))
                 self.assertEqual(path.read_bytes(), changed)
                 log = engine_log.read(path)
                 self.assertIsNone(log.chain_break)
@@ -647,8 +711,8 @@ class AdapterBlockTest(PastedBlocks):
             clean = log_bytes(block)
             # Insert a member immediately before the original, preserving the surviving value.
             for level, number, key in (("header", 1, b"log_version"), ("record", 2, b"sequence"),
-                                       ("commit", 3, b"sequence"), ("envelope", 2, b"id"),
-                                       ("line", 2, b"record")):
+                                       ("commit", 3, b"sequence"), ("final commit", 6, b"sequence"),
+                                       ("envelope", 2, b"id"), ("line", 2, b"record")):
                 for extra, fault in ((key, twice), (key.upper(), twice), (br"\u00e9", outside)):
                     if level == "line" and extra == key:
                         continue  # Exercise two complete records below.

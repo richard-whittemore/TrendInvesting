@@ -304,10 +304,18 @@ approval and checks that missing Flex proof blocks adapter startup. With
 proof through the morning's New York midnight, the first reconciliation
 must match and the engine must receive every warm-up session in order.
 
-B4 steps 4 and 10 check each complete log line for strict JSON, nesting depth and
-[unique ASCII keys](../runbooks/durable-log.md#a-log-that-repeats-a-key), check configuration
-and reconciliation result payloads, and require the paper log in step 10 to stay unchanged
-during the read and end at its last commit.
+B4 steps 4 and 10 check every complete log line through the final commit.
+Each line must fit in 8 MiB excluding the newline (LF) and contain strict
+UTF-8 JSON with [unique ASCII keys](../runbooks/durable-log.md#a-log-that-repeats-a-key).
+The checks refuse numbers that are nonfinite as 64-bit floats, unpaired
+surrogate escapes in strings and nesting beyond 10,000 levels. Python may
+stop at a shallower depth. Both steps check the shape of configuration
+and reconciliation result payloads.
+
+Step 4 requires the clean stop's mark immediately after the last dry-run
+commit. Step 10 requires the paper log to stay byte for byte unchanged
+during the read and end at its last commit. If the reader finds a broken
+record chain, step 10 reports `damaged log` before checking either condition.
 
 Before starting the adapter, B4 step 10 refuses if Bash already declares
 the loop variable `b4_name` or any of the five variables used to report a

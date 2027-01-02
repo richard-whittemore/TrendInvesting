@@ -405,11 +405,16 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
        sudo test -s "$dir/${run:?missing TI_RUN}.log" || { echo "STOP: check TI_RUN against the logs" >&2; exit 1; }
        sudo -u ti-trader python3 -I - "$dir/$run.log" <<'PY' >&2
    import json
+   import math
    import sys
    sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
    import engine_log
 
    def line_fault(raw):
+       # internal/journal/durable_log.go, readLogLine: maxLineBytes excludes the LF.
+       limit = 8 << 20
+       if len(raw) > limit:
+           return f"exceeds {limit} bytes."
        # Count containers from the line's root (internal/journal/repeated_key.go, maxKeyDepth).
        depth = 0
        quoted = escaped = False
@@ -427,8 +432,11 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
            elif not quoted and byte in b"]}":
                depth -= 1
 
-       def refuse_constant(value):
-           raise ValueError
+       def finite_number(text):
+           value = float(text)
+           if not math.isfinite(value):
+               raise ValueError
+           return value
 
        # durable-log.md, "A log that repeats a key": check decoded names within each object.
        fault = "is not strict JSON."
@@ -441,9 +449,19 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
            if len({key.lower() for key, _ in pairs}) != len(pairs):
                fault = "states a key twice."
                raise ValueError
+           return [value for _, value in pairs]
 
        try:
-           json.loads(raw.decode("utf-8"), object_pairs_hook=check_keys, parse_constant=refuse_constant)
+           decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=check_keys,
+                                parse_constant=finite_number, parse_float=finite_number, parse_int=finite_number)
+           # A lone surrogate escape decodes to a string that cannot be written as UTF-8.
+           pending = [decoded]
+           while pending:
+               value = pending.pop()
+               if isinstance(value, list):
+                   pending.extend(value)
+               elif isinstance(value, str):
+                   value.encode("utf-8")
        except (ValueError, RecursionError):
            return fault
        return None
@@ -500,19 +518,25 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
 
    Check that `TI_RUN` names the last dry run you stopped and that its log
    and journal are listed. The block saves that name in `latest` for step 5,
-   even after step 6 replaces `run.env`. It saves it only when the log ends
-   in a clean stop's mark naming its last commit (ADR 0027, "The marker").
+   even after step 6 replaces `run.env`. It saves the name only if the log
+   ends with a clean stop's mark naming the last commit. The mark must
+   follow that commit immediately (ADR 0027, "The marker").
    A journal does not show this, because the engine also writes one when it
    stops itself with an error, and that run gets no mark. A crash, a kill or
    a stop that overran systemd's timeout leaves no mark either. If the block
    prints `does not end in a clean stop's mark`, do not go on: keep every
    file and bring it to a person. It stops the same way for a log whose
    first committed input is not a dry run's configuration (`is not a dry
-   run's log`). Steps 4 and 10 also check each complete line for strict
-   UTF-8 JSON, refusing `NaN`, `Infinity`, `-Infinity` and nesting beyond
-   10000 objects and arrays from the line's root. Python may stop sooner
-   if it cannot read that deeply. In each object, keys must be ASCII and
-   unique after decoding escapes and ignoring letter case
+   run's log`).
+
+   Steps 4 and 10 check every complete line from the header through the
+   final commit. Each line may use at most 8 MiB (8,388,608 bytes) before
+   the newline (LF). It must be strict UTF-8 JSON. The blocks refuse
+   unpaired surrogate escapes in strings, `NaN`, `Infinity`, `-Infinity`
+   and numbers that overflow a 64-bit float, such as `1e999`. Nesting
+   may reach 10,000 objects and arrays from the line's root. Python may
+   stop sooner if it cannot read that deeply. In each object, keys must
+   be ASCII and unique after decoding escapes and ignoring letter case
    ([A log that repeats a key](durable-log.md#a-log-that-repeats-a-key)).
    Each configuration must be an object and each reconciliation result
    must be an object with text fields `classification` and `action`.
@@ -670,10 +694,11 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     during the warm-up reconciles again (step 12).
 
     The paper log must pass the line and payload checks in step 4 and end
-    with the newline of its last commit. The block compares the bytes
-    before and after reading the log. Even a new commit during the read
-    stops the check without a retry. This relies on the engine being the
-    only writer and appending each group in one write
+    with the newline of its last commit. If the reader finds a broken
+    record chain, the block reports `damaged log` before checking the
+    ending or comparing the bytes before and after the read. Even a new
+    commit during the read stops the check without a retry. This relies
+    on the engine being the only writer and appending each group in one write
     ([ADR 0027](../adr/0027-a-live-run-streams-a-durable-log-and-sends-nothing-it-has-not-flushed.md),
     lines 54–55 and 90–97).
     A rewrite that restores the original bytes between reads would escape
@@ -806,11 +831,16 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     grep -F "$close" <<<"$seen"
     sudo -u ti-trader python3 -I - "/var/lib/trend-investing/engines/boost/$next.log" <<'PY'
     import json
+    import math
     import sys
     sys.path.insert(0, "/opt/trend-investing/adapter/adapter/marketdata")
     import engine_log
 
     def line_fault(raw):
+        # internal/journal/durable_log.go, readLogLine: maxLineBytes excludes the LF.
+        limit = 8 << 20
+        if len(raw) > limit:
+            return f"exceeds {limit} bytes."
         # Count containers from the line's root (internal/journal/repeated_key.go, maxKeyDepth).
         depth = 0
         quoted = escaped = False
@@ -828,8 +858,11 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
             elif not quoted and byte in b"]}":
                 depth -= 1
 
-        def refuse_constant(value):
-            raise ValueError
+        def finite_number(text):
+            value = float(text)
+            if not math.isfinite(value):
+                raise ValueError
+            return value
 
         # durable-log.md, "A log that repeats a key": check decoded names within each object.
         fault = "is not strict JSON."
@@ -842,9 +875,19 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
             if len({key.lower() for key, _ in pairs}) != len(pairs):
                 fault = "states a key twice."
                 raise ValueError
+            return [value for _, value in pairs]
 
         try:
-            json.loads(raw.decode("utf-8"), object_pairs_hook=check_keys, parse_constant=refuse_constant)
+            decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=check_keys,
+                                 parse_constant=finite_number, parse_float=finite_number, parse_int=finite_number)
+            # A lone surrogate escape decodes to a string that cannot be written as UTF-8.
+            pending = [decoded]
+            while pending:
+                value = pending.pop()
+                if isinstance(value, list):
+                    pending.extend(value)
+                elif isinstance(value, str):
+                    value.encode("utf-8")
         except (ValueError, RecursionError):
             return fault
         return None
@@ -860,6 +903,8 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
     except (OSError, ValueError, RecursionError) as err:
         where = f" at line {err.line}" if isinstance(err, engine_log.LogUnreadable) and err.line is not None else ""
         sys.exit(f"STOP: {name} cannot be read{where}.")
+    if log.chain_break is not None:
+        sys.exit(f"STOP: damaged log {name} (broken record chain).")
     if (before != after or not after.endswith(b"\n") or not log.groups
             or after.count(b"\n") != log.groups[-1][-1][0] + 1):
         sys.exit(f"STOP: {name} changed while it was read or does not end at its last commit.")
@@ -880,8 +925,8 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
             if not valid:
                 sys.exit(f"STOP: {name} line {number} is not in the expected shape.")
     readings = [g for g in log.groups if g[0][2]["type"] == "account.reconciliation"]
-    if log.chain_break is not None or not readings:
-        sys.exit("STOP: damaged log or missing committed reconciliation")
+    if not readings:
+        sys.exit("STOP: missing committed reconciliation")
     for reading in readings:
         results = [d["payload"] for _, _, d in reading[1:] if d["type"] == "risk.reconciliation.result"]
         if [(r["classification"], r["action"]) for r in results] != [("matched", "continue")]:
