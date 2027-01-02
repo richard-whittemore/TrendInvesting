@@ -444,3 +444,28 @@ func TestAppendDiagnosticTrustsOnlyAppendsWrapper(t *testing.T) {
 		})
 	}
 }
+
+// An empty group or missing failure cannot establish a count, even if
+// another failure names the input (ADR 0030 §3).
+func TestReservedMarkerCountNeedsInputAndFailure(t *testing.T) {
+	in := event.Envelope{ID: "fill:(PANIC=synthetic", Type: event.FillEventType}
+	group := []Entry{{Kind: KindInput, Envelope: in}}
+	failed := &event.ProcessingFailedError{InputID: in.ID, InputType: in.Type, Err: errors.New("synthetic cause")}
+	var walk errorWalk
+	for _, tc := range []struct {
+		name     string
+		group    []Entry
+		failures []*event.ProcessingFailedError
+	}{
+		{"empty group", nil, []*event.ProcessingFailedError{failed}},
+		{"no failure", group, nil},
+		{"typed nil", group, []*event.ProcessingFailedError{nil}},
+		{"typed nil after match", group, []*event.ProcessingFailedError{failed, nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if cause, ok := walk.reservedCountedCause(tc.group, tc.failures, false, nil, nil); ok || cause != "" {
+				t.Fatalf("got cause %q, keep=%t", cause, ok)
+			}
+		})
+	}
+}

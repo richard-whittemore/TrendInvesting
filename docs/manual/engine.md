@@ -2207,17 +2207,24 @@ For every input type, the live recorder stops if the handler refuses
 the input and either the refusal text or the input ID contains `(PANIC=`.
 The replay engine adds the ID to the refusal. Resume cannot distinguish
 that text, even inside an instrument or account name, from a panic
-while formatting the error. The recorder reports the inspected text,
-writes nothing for that input to the journal, log or committed index,
+while formatting the error. The recorder reports the inspected text
 and releases no decisions. An accepted input has no refusal to format,
 so this check allows the marker in its ID or payload.
+
+If the engine counted a fill, order status, retirement or clearance
+and then failed, the recorder keeps the report, any decisions and the
+final version 2 processing failure mark together. It does so only when
+it can verify the whole group, including the exact cause of the failure.
+It writes no account state. The run stops and `-resume` refuses the log
+because the engine failed after counting the report. For every other
+refusal carrying this marker, the recorder writes nothing for that
+input to the journal, log or committed index.
 
 This stop's error names a refused input, so
 [the stop sentence](restart.md#the-stop-sentence) applies first, even
 with nothing of that input in the log. Where it allows a recovery,
 recover only by a fresh run you approve, with a broker reconciliation of
-positions and open orders, never by a resume: the input's refusal and
-any fatal evidence it carried are not in the journal or the log.
+positions and open orders, never by a resume.
 
 If a log already holds a valid version 1 refusal mark with `(PANIC=`
 in the input ID or the recorded reason, `-resume` refuses the log before
@@ -2236,7 +2243,8 @@ a bar. If a wrapped or joined error contains several failures, they
 must agree on whether the engine refused or counted the input. When a
 mark is required, the first processing failure supplies its reason.
 The recorder keeps the original error and all its causes when it can
-inspect them safely.
+inspect them safely, except that the reserved diagnostic stop above
+reports a copy of the processing failure made from the inspected text.
 An order release or an engine state change may precede the mark. A
 second mark stops recording even if the two marks agree. An earlier
 input's mark never counts for this input, even when both inputs are

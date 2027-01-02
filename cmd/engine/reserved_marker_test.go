@@ -149,3 +149,39 @@ func TestResumeAcceptsReservedMarkerInAcceptedInputs(t *testing.T) {
 		t.Errorf("checkResumable() = %v, want nil", err)
 	}
 }
+
+// A counted fill's live version 2 mark stops resume as a processing
+// failure before the reserved diagnostic check or log creation (ADR 0030 §§3–4).
+func TestResumeRefusesALiveKeptReservedMarkerGroup(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	startCheck(t, err)
+	dir := t.TempDir()
+	opts := boostOptions(t, dir)
+	opts.resumePath = filepath.Join(dir, "crash.log")
+	file, err := os.Create(opts.resumePath)
+	startCheck(t, err)
+	log, err := journal.CreateLog(file, logHeader(comp))
+	startCheck(t, err)
+	in := fillInput(t, comp, "fill:(PANIC=synthetic", "execution:2")
+	in.Sequence, in.Source = 2, feedSource(t, in.Type)
+	var applied int
+	h := failsAfterCounting(t, &applied, func(e event.Envelope) bool { return e.ID == in.ID })
+	r := journal.NewDurableRecorder(h, log, journal.DefaultMaxRecords)
+	_, err = r.Apply(t.Context(), comp.configEnvelope)
+	startCheck(t, err)
+	out, stop := r.Apply(t.Context(), in)
+	startCheck(t, file.Close())
+	if _, ok := r.Committed(in.ID); !ok || stop == nil || !r.Failed() || len(out) != 0 {
+		t.Fatalf("committed=%t failed=%t released=%d error=%v", ok, r.Failed(), len(out), stop)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err = run(ctx, opts, io.Discard)
+	if !errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "-resume") || !strings.Contains(err.Error(), processingFailedReason) {
+		t.Errorf("got %v, want resume refused for the counted fill's processing failure", err)
+	}
+	if _, err := os.Stat(opts.logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected no new log, stat returned %v", err)
+	}
+}

@@ -498,7 +498,15 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	} else {
 		unread = false
 	}
-	if !resuming && (walk.emptyRoot || unread || reserved) {
+	// A counted report needs its evidence even when its refusal cannot
+	// be replayed. Prove the group and capture the cause before the
+	// writer can change the handler's error (ADR 0030 §§3–4).
+	var cause string
+	var keep bool
+	if reserved {
+		cause, keep = walk.reservedCountedCause(group, failures, unread, stampErr, invalid)
+	}
+	if !resuming && (walk.emptyRoot || unread || reserved && !keep) {
 		r.failed = errors.Join(stampErr, invalid, applyErr)
 		return nil, r.failed
 	}
@@ -559,6 +567,10 @@ func (r *Recorder) Apply(ctx context.Context, input event.Envelope) ([]event.Env
 	// A writer can attempt another Apply during an otherwise successful
 	// append. Keep that commit as evidence but release nothing (ADR 0027 §4).
 	if r.failed != nil {
+		return nil, r.failed
+	}
+	if keep {
+		r.failed = newReservedMarkerStop(input, walk.text, cause)
 		return nil, r.failed
 	}
 	return decisions, applyErr
