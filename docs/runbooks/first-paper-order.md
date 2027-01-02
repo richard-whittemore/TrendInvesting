@@ -662,7 +662,14 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       sudo systemctl reset-failed ti-adapter-boost
       b4_reset_exit=$?
       # Make NUL visible and guard the final newline from Bash's command substitution.
-      b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost | LC_ALL=C tr '\0' '?' && printf x)
+      # The read's exit code is systemctl's own, or tr's when systemctl exited 0, so a
+      # failed read is never named as a state; tr bypasses shell functions
+      # (first-paper-order.md step 10).
+      b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost | LC_ALL=C builtin command tr '\0' '?'
+        set -- "${PIPESTATUS[@]}"
+        test "$1" = 0 || exit "$1"
+        test "$2" = 0 || exit "$2"
+        printf x)
       b4_read_exit=$?
       case "$b4_read_exit $b4_state" in
         $'0 active\nx' | $'0 inactive\nx' | $'0 failed\nx' | $'0 activating\nx' | \
@@ -670,7 +677,7 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
           b4_state="ActiveState=${b4_state%$'\nx'}" ;;
         *) b4_state="ActiveState unreadable" ;;
       esac
-      echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person. Follow ../manual/server.md#checking-the-adapter-and-its-healer-by-hand and remember that before anyone leaves, the healer must read loaded and inactive, a job query must show no job, and then the adapter must read loaded and inactive; on any other reading change nothing and ask a person." >&2
+      echo "STOP: the paper start failed (exit $b4_status). stop exit $b4_stop_exit, reset-failed exit $b4_reset_exit, $b4_state (exit $b4_read_exit). The adapter may still be running or may be started again by its Gateway healer (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person. Follow the hand check in docs/manual/server.md, section 'Checking the adapter and its healer by hand', and remember that before anyone leaves, the healer must read loaded and inactive, a job query must show no job, and then the adapter must read loaded and inactive; on any other reading change nothing and ask a person." >&2
       exit "$b4_status"
     }
     if ! builtin declare -p BASH_VERSINFO >/dev/null 2>&1; then

@@ -123,6 +123,17 @@ func TestGatewayHealerHandCheckIsReadOnly(t *testing.T) {
 	if strings.Count(body, "systemctl") != 5 {
 		t.Error("the hand check must have exactly five systemctl commands")
 	}
+	// Each account's adapter is named with its own healer: swapped examples
+	// would check one account's adapter beside the other's healer.
+	prose := strings.Join(strings.Fields(body), " ")
+	for _, want := range []string{
+		"Replace `<adapter>` with the full unit name, such as `ti-adapter@trad-ira.service`. Replace `<healer>` with `ti-gateway-heal@<adapter>.service`, keeping the adapter's own suffix.",
+		"For Boost, use `ti-adapter-boost.service` and `ti-gateway-heal@ti-adapter-boost.service.service`.",
+	} {
+		if !strings.Contains(prose, want) {
+			t.Errorf("hand check lacks the unit pairing %q", want)
+		}
+	}
 	for _, want := range []string{
 		"Run each command once, in order.",
 		"1. `SYSTEMD_COLORS=0 systemctl show -p LoadState --value <healer>` exits 0 and prints exactly `loaded`.",
