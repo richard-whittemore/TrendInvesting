@@ -182,12 +182,14 @@ func TestAPendingCashIncreaseIsNotInvestedUntilTheReaderExplainsIt(t *testing.T)
 
 func TestOverflowingPendingCashIncreasesLeaveNoBuyBudget(t *testing.T) {
 	// Both readings fall within the close snapshot's New York day. Their
-	// distinct differences against the same book must both leave the buy
-	// budget (ADR 0019, points 2 and 3).
+	// distinct differences overflow the sum in cents, and the snapshot
+	// holds more than MaxInt64 cents (ADR 0019, points 2 and 3).
 	const closeDay = "2025-01-31"
 	run := simulateMomentum(t, momentumOptions{
-		stopAfter: closeDay,
-		mutate:    wholeFractional,
+		stopAfter:  closeDay,
+		mutate:     wholeFractional,
+		noSnapshot: map[string]bool{closeDay: true},
+		rawScale:   map[string]float64{"CCC": 2}, // Keep the unscaled share count in range in ten-thousandths.
 		beforeClose: func(s *stream, session string) []event.Envelope {
 			if session != closeDay {
 				return nil
@@ -197,10 +199,12 @@ func TestOverflowingPendingCashIncreasesLeaveNoBuyBudget(t *testing.T) {
 			first.AsOf = end.Add(30 * time.Minute)
 			second := observation(iraAccount, 0, 6e16)
 			second.AsOf, second.ReconciliationID = end.Add(time.Hour), "morning:2"
+			snapshot := (&ira{account: iraAccount, scale: event.FractionalQuantityScale, settled: 1e17}).snapshot(end, nil)
 			return []event.Envelope{
 				flexStatusInput(t, s, event.FlexStateRead, previousDay(session), end.Add(-time.Hour)),
 				reconciliationInput(t, s, "reconciliation:1", first),
 				reconciliationInput(t, s, "reconciliation:2", second),
+				s.envelope(t, event.AccountSnapshotEventType, snapshot.SchemaVersion(), "snapshot:"+session, end, snapshot),
 			}
 		},
 	})
@@ -216,7 +220,10 @@ func TestOverflowingPendingCashIncreasesLeaveNoBuyBudget(t *testing.T) {
 		}
 	}
 	if n := len(planned(t, run.decisions)); n != 0 {
-		t.Fatalf("planned %d buys from cash with overflowing pending increases, want none", n)
+		t.Errorf("planned %d buys from cash with overflowing pending increases, want none", n)
+	}
+	if n := len(released(t, run.decisions)); n != 0 {
+		t.Errorf("released %d buys from cash with overflowing pending increases, want none", n)
 	}
 	skips := skippedBy(t, run.decisions, event.OrderSkippedScaledBelowIncrement)
 	if len(skips) != 2 || skips[0].Scale != 0 || skips[1].Scale != 0 {

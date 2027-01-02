@@ -554,34 +554,28 @@ func (g *Gate) withheldOnCash() *pendingCash {
 	return nil
 }
 
-// PendingCashIncrease is the sum, in dollars, of every pending cash
-// increase still undecided that snapshot's cash could hold: cash IBKR shows
-// that no journalled transfer or fill explains yet, found by a reading at
-// or before the moment the snapshot's cash is held until
-// (reconcile.HeldUntil: a snapshot stamped at the close was read after it,
-// with the evening's reconciliation, and holds the rest of that New York
-// day). When that moment is unknown, every pending increase counts.
-// The sum never wraps. On overflow it saturates at math.MaxInt64 cents
-// so the buy budget fails closed (ADR 0019, points 2 and 3).
+// PendingCashIncrease sums the pending increases the snapshot could hold
+// in dollars and reports whether the sum overflowed and saturated at
+// math.MaxInt64 cents (ADR 0019, points 2 and 3, amended 2026-10-21).
+// Count each unexplained credit through reconcile.HeldUntil, including
+// the rest of the New York day for a close snapshot read with the evening's
+// reconciliation. If the cutoff is unknown, count every pending increase.
 //
-// Buys are sized from the snapshot's cash less this sum, so a credit
-// that is reversed or posted in error is never invested. A later reading's
-// increase is absent from that cash and is not deducted. Once the Flex
-// reader's records explain an increase, it leaves the sum and the next
-// decision invests it (ADR 0019, point 3, amended 2026-10-21).
-func (g *Gate) PendingCashIncrease(snapshot reconcile.Book) float64 {
+// Deduct the sum before sizing buys so a reversed or erroneous credit is
+// never invested. On overflow remove the entire buy budget, which can
+// exceed the saturated sum. An increase leaves the sum once Flex explains it.
+func (g *Gate) PendingCashIncrease(snapshot reconcile.Book) (float64, bool) {
 	until, err := reconcile.HeldUntil(snapshot)
 	var sum int64
 	for _, pc := range g.pendingCash {
 		if pc.cash.Residual > 0 && (err != nil || !pc.to.After(until)) {
 			if sum > math.MaxInt64-pc.cash.Residual {
-				sum = math.MaxInt64
-				break
+				return float64(math.MaxInt64) / 100, true
 			}
 			sum += pc.cash.Residual
 		}
 	}
-	return float64(sum) / 100
+	return float64(sum) / 100, false
 }
 
 // settlePending decides each pending cash difference reported before p, the

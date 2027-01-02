@@ -427,7 +427,7 @@ func TestARepeatedReadingOfAPendingDifferenceIsTheSameDifference(t *testing.T) {
 	if !strings.Contains(r.Result.Detail, "the same difference reconciliation morning (reconciliation:1) found") {
 		t.Errorf("the repeat names the reading that found it: %q", r.Result.Detail)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(again.AsOf)); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(again.AsOf)); got != 500 {
 		t.Fatalf("one difference of $500 pends, got %v", got)
 	}
 	if r.Result.RepeatOf != "morning" {
@@ -455,7 +455,7 @@ func TestARepeatedReadingOfAPendingDifferenceIsTheSameDifference(t *testing.T) {
 	if next.Settled[0].ResultID == next.Settled[1].ResultID {
 		t.Errorf("each has its own ID: %s", next.Settled[0].ResultID)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(day(1, 1500).AsOf)); got != 0 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(day(1, 1500).AsOf)); got != 0 {
 		t.Errorf("decided: %v pends", got)
 	}
 }
@@ -490,7 +490,7 @@ func TestAPendingDifferenceReadAgainAfterAFillIsTheSameDifference(t *testing.T) 
 	if r.Result.RepeatOf != "morning" {
 		t.Errorf("the repeat names the reading that found the difference: %q", r.Result.RepeatOf)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(again.AsOf)); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(again.AsOf)); got != 500 {
 		t.Fatalf("one difference of $500 pends, got %v", got)
 	}
 }
@@ -519,18 +519,43 @@ func TestPendingCashIncreaseSaturatesOnlyForReadingsTheSnapshotHolds(t *testing.
 		}
 	}
 	for _, tc := range []struct {
-		asOf time.Time
-		want float64
+		asOf      time.Time
+		want      float64
+		saturated bool
 	}{
-		{first.AsOf.Add(-time.Minute), 0},
-		{first.AsOf, dollars},
-		{second.AsOf.Add(-time.Minute), dollars},
-		{second.AsOf, float64(math.MaxInt64) / 100},
-		{second.AsOf.Add(time.Minute), float64(math.MaxInt64) / 100},
+		{first.AsOf.Add(-time.Minute), 0, false},
+		{first.AsOf, dollars, false},
+		{second.AsOf.Add(-time.Minute), dollars, false},
+		{second.AsOf, float64(math.MaxInt64) / 100, true},
+		{second.AsOf.Add(time.Minute), float64(math.MaxInt64) / 100, true},
 	} {
-		if got := g.PendingCashIncrease(snapshotAt(tc.asOf)); got != tc.want {
-			t.Errorf("snapshot at %v: pending increase %v, want %v", tc.asOf, got, tc.want)
+		if got, saturated := g.PendingCashIncrease(snapshotAt(tc.asOf)); got != tc.want || saturated != tc.saturated {
+			t.Errorf("snapshot at %v: pending increase %v, saturated %t, want %v, %t", tc.asOf, got, saturated, tc.want, tc.saturated)
 		}
+	}
+}
+
+func TestPendingCashIncreaseSumsDistinctIncreasesUntilSettled(t *testing.T) {
+	g := booked(t)
+	flexRead(t, g, "20250304", at.Add(-12*time.Hour))
+	reconcileWith(t, g, "reconciliation:1", day(0, 1500))
+	rebook(g, 0, 1500)
+	second := day(1, 1750.25)
+	reconcileWith(t, g, "reconciliation:2", second)
+	snapshot := snapshotAt(second.AsOf)
+	if got, saturated := g.PendingCashIncrease(snapshot); got != 750.25 || saturated {
+		t.Fatalf("pending increase %v, saturated %t, want 750.25 without saturation", got, saturated)
+	}
+
+	rebook(g, 1, 1750.25)
+	deposited(t, g, "T1", 500, 30)
+	flexRead(t, g, "20250305", second.AsOf.Add(time.Hour))
+	next := reconcileWith(t, g, "reconciliation:3", day(2, 1750.25))
+	if len(next.Settled) != 1 || next.Settled[0].Result.InputID != "reconciliation:1" || next.Settled[0].Result.Classification != event.ReconciliationExplained {
+		t.Fatalf("want only the first increase explained, got %+v", next.Settled)
+	}
+	if got, saturated := g.PendingCashIncrease(snapshot); got != 250.25 || saturated {
+		t.Fatalf("pending increase after settlement %v, saturated %t, want 250.25 without saturation", got, saturated)
 	}
 }
 
@@ -544,8 +569,9 @@ func TestPendingCashIncreaseAtMaxInt64Cents(t *testing.T) {
 	if r.Classification != event.ReconciliationPendingCashRead || r.Components[0].Residual != math.MaxInt64 {
 		t.Fatalf("want a pending increase of MaxInt64 cents, got %+v", r)
 	}
-	if got, want := g.PendingCashIncrease(snapshotAt(reading.AsOf)), float64(math.MaxInt64)/100; got != want {
-		t.Fatalf("pending increase %v, want %v", got, want)
+	const want = float64(math.MaxInt64) / 100
+	if got, saturated := g.PendingCashIncrease(snapshotAt(reading.AsOf)); got != want || saturated {
+		t.Fatalf("pending increase %v, saturated %t, want %v without saturation", got, saturated, want)
 	}
 }
 
@@ -562,26 +588,26 @@ func TestAPendingCashIncreaseLeavesOnlyABudgetWhoseSnapshotSawIt(t *testing.T) {
 	flexRead(t, g, "20250304", at.Add(-12*time.Hour))
 	found := morningOf(1500, 10)
 	reconcileWith(t, g, "reconciliation:1", found)
-	if got := g.PendingCashIncrease(snapshotAt(found.AsOf.Add(time.Hour))); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(found.AsOf.Add(time.Hour))); got != 500 {
 		t.Errorf("a snapshot after the reading holds the increase: %v leaves the budget, want 500", got)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(found.AsOf)); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(found.AsOf)); got != 500 {
 		t.Errorf("a snapshot at the reading holds the increase: %v leaves the budget, want 500", got)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(found.AsOf.Add(-time.Minute))); got != 0 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(found.AsOf.Add(-time.Minute))); got != 0 {
 		t.Errorf("a snapshot before the reading never saw the increase: %v leaves the budget, want 0", got)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(at.Add(-18 * time.Hour))); got != 0 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(at.Add(-18 * time.Hour))); got != 0 {
 		t.Errorf("the previous close's snapshot holds only its own New York day: %v leaves the budget, want 0", got)
 	}
-	if got := g.PendingCashIncrease(snapshotAt(time.Date(1900, time.March, 5, 21, 0, 0, 0, time.UTC))); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(time.Date(1900, time.March, 5, 21, 0, 0, 0, time.UTC))); got != 500 {
 		t.Errorf("a snapshot whose held-until is not known may hold the increase: %v leaves the budget, want 500", got)
 	}
 	// A repeat reading is the same difference, found at the first reading.
 	again := morningOf(1500, 10)
 	again.AsOf, again.ReconciliationID = again.AsOf.Add(time.Hour), "reconnect"
 	reconcileWith(t, g, "reconciliation:2", again)
-	if got := g.PendingCashIncrease(snapshotAt(found.AsOf.Add(30 * time.Minute))); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(found.AsOf.Add(30 * time.Minute))); got != 500 {
 		t.Errorf("a snapshot between the first reading and its repeat holds the increase: %v, want 500", got)
 	}
 	// Explained, it leaves no budget, whenever the snapshot.
@@ -591,7 +617,7 @@ func TestAPendingCashIncreaseLeavesOnlyABudgetWhoseSnapshotSawIt(t *testing.T) {
 	decided := day(1, 1500)
 	reconcileWith(t, g, "reconciliation:3", decided)
 	for _, asOf := range []time.Time{found.AsOf.Add(-time.Minute), found.AsOf, decided.AsOf} {
-		if got := g.PendingCashIncrease(snapshotAt(asOf)); got != 0 {
+		if got, _ := g.PendingCashIncrease(snapshotAt(asOf)); got != 0 {
 			t.Errorf("explained: %v leaves the budget of a snapshot at %s, want 0", got, asOf)
 		}
 	}
@@ -609,7 +635,7 @@ func TestAPendingCashIncreaseFoundAfterTheCloseLeavesTheCloseSnapshotsBudget(t *
 	evening := morningOf(1500, 10)
 	evening.AsOf, evening.ReconciliationID = closed.Add(30*time.Minute), "after-close"
 	reconcileWith(t, g, "reconciliation:1", evening)
-	if got := g.PendingCashIncrease(snapshotAt(closed)); got != 500 {
+	if got, _ := g.PendingCashIncrease(snapshotAt(closed)); got != 500 {
 		t.Errorf("the close snapshot read with the evening's reconciliation holds the increase: %v leaves the budget, want 500", got)
 	}
 }

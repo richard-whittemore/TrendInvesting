@@ -1177,7 +1177,9 @@ func wholeBuySkip(o event.OrderPlannedPayload, reason string) event.OrderSkipped
 // reading of IBKR's statement that the decision's snapshot's cash could
 // hold, one found by a reading at or before the moment that cash is held
 // until, which the budget counts only once the Flex reader's records
-// explain it (ADR 0019, points 2 and 3, amended 2026-10-21).
+// explain it (ADR 0019, points 2 and 3, amended 2026-10-21). If the pending
+// increases overflow in cents, remove the entire budget before the cash
+// buffer so ScaleBuys records every buy as skipped at zero scale.
 func (r *momentumRun) planBuys(b *emissions) {
 	reb := r.rebalance
 	if short := r.unexplainedCashDrop(reb); short > 0 {
@@ -1186,7 +1188,10 @@ func (r *momentumRun) planBuys(b *emissions) {
 	// The book's anchor is the decision ID, not the snapshot's envelope id:
 	// PendingCashIncrease reads only the book's AsOf (through HeldUntil), so
 	// the anchor is informational here.
-	if unexplained := r.h.gate.PendingCashIncrease(reconcile.CashBook(reb.decisionID, reb.snapshot)); unexplained > 0 {
+	unexplained, saturated := r.h.gate.PendingCashIncrease(reconcile.CashBook(reb.decisionID, reb.snapshot))
+	if saturated {
+		reb.budget.Remove(max(0, reb.budget.Remaining()))
+	} else if unexplained > 0 {
 		reb.budget.Remove(unexplained)
 	}
 	// ADR 0026, owner decision 2026-10-31: reserve only when buys start,
