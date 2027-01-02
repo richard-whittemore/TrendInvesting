@@ -1289,8 +1289,9 @@ The deciding close releases one sell. The next accepted snapshot restates
 its reservation with no decision. Re-sending the close returns the committed
 reply without applying it again, before or after a newer input and after a
 resume. A different body under the same input ID is refused. Crash copies
-taken just after the release and just after the restatement both reproduce
-the uninterrupted log through the next mark. Changing only the reservation's
+taken just before the release, just after it and just after the restatement
+each reproduce the uninterrupted replies and log through the next mark.
+Changing only the reservation's
 snapshot ID stops replay at that input.
 
 In an approved dry run, a buy has `send=false`. A synthetic cancellation
