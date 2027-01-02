@@ -132,3 +132,18 @@ func (p *pagingPolicy) flexTokenStep(instance, ledger string, senders []sender, 
 	}
 	return failures
 }
+
+// flexTokenClosingLine distinguishes escalation from a clear at close time
+// (docs/manual/alerts-and-dashboard.md, "How an issue closes"). flexTokenStep
+// marks the urgent alert observed before delivery, even if GitHub refuses
+// it, and forgets that clock on renewal. The same test holds on a retry.
+func flexTokenClosingLine(key string, sent map[string]time.Time) string {
+	prefix, date, routine := strings.Cut(key, ":"+string(report.Routine)+":")
+	if routine && strings.HasPrefix(prefix, string(report.KindFlexExpiry)+":") {
+		urgent := prefix + ":" + string(report.Urgent) + ":" + date
+		if !sent[channelKey("observed", urgent)].IsZero() {
+			return flexEscalatedLine
+		}
+	}
+	return clearedLine
+}

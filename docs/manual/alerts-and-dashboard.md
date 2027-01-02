@@ -338,7 +338,7 @@ The outside Healthchecks heartbeat is capital-safety.
 | `<account>: daily summary <date>` | Class: capital-safety. Routine, sent only to your own ntfy server, with no paging delay. The program's rule has no entry for its kind, so it takes the default |
 | `<account>: the daily summary has no channel: name your own ntfy server` | Class: capital-safety. Routine, said once, with no paging delay |
 | `<account>: Flex token expiry date <problem>` | Class: operational. Routine, never paged |
-| `<account>: Flex token <expires or expired> on <date>` | Class: operational. Routine weekly warning from 30 days out, urgent page from 7 days out |
+| `<account>: Flex token <expires or expired> on <date>` | Class: operational. Routine weekly warning from 30 days out, urgent page from 7 days out. The weekly issue closes on escalation. Renew the token. |
 | `<account>: no Flex reading began on the last trading morning (ti-flex@<account>.service)` | Class: capital-safety. Urgent, paged once per episode; the program's rule has no entry for its kind, so it takes the default |
 | `<account>: the history of earlier runs is unavailable` | Class: operational |
 | `<account>: a restored log looks newer than the current run` | Class: operational |
@@ -512,7 +512,7 @@ account.
 | "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), or a start time reset after a clock step or a restored state file, and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included; the engine applies only the approval recorded straight after the run's configuration, which opens the log, so an approval anywhere else in the log, which it refuses, changes nothing here, nor the state any other page's advice names, nor the dashboard's, nor Boost's count of rejections and the orders a clearance may name; an IRA's approval counts only once its run has recorded that it accepted that approval (`strategy.run.approval-accepted`, naming the approval, its place in the log and the account), since the log keeps an approval the run refused with no mark of the refusal; so when the IRA approval straight after the configuration has no such record that fits it exactly, whether its state (perhaps Halted) is in force is unknown, and the reporter refuses the journal as unreadable rather than show the account Normal. It does the same when such a record cannot be read (for example one written by a newer engine than the installed reporter, or one that states a key twice or in another case, such as `Account_ID` for `account_id`, at any depth: the reporter reads it with the restart readers' decoder, so it applies their exact-key check), names that approval at another place in the log or for another account, names an approval for another account or one with no IRA state, states another rebalance in progress than the approval does, was caused by an input other than the approval it names (its `causation_id` is not that approval's ID), or accepts an approval whose recorded configuration hash is not the configuration's (the two hashes compared as recorded, never recomputed); when such a record is not among the decisions the run made on that approval (one recorded as an input, or one after a later input); when the log holds a second such record; when a Boost account's approval straight after its configuration is for another account or carries IRA state; and when a Boost account's log holds such a record at all, since only an IRA run makes one: the engine refuses each of these too), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged (for the joint account, every order refused but the one sale back to 98%; for an IRA, every order refused, with no exception, since that sale is the margin account's alone), every pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged, except one for information, which is sent once (see "The delivery rules") | urgent | channel: once, when the channel begins |
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failed checks in a row, or on the first if the reporter cannot use or save the count; once it has reached any channel, the next firing sends it to the channels it missed without waiting for the count. A page whose delivery cannot be saved may repeat | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
-| [Flex token expiry](reconciliation.md#flex-token-expiry) for Boost or the Traditional IRA | routine for a missing or invalid date or within 30 days, urgent within 7 days and after expiry | account and date, weekly while routine and once when urgent. A missing or invalid date gets one notice per problem |
+| [Flex token expiry](reconciliation.md#flex-token-expiry) for Boost or the Traditional IRA | routine for a missing or invalid date or within 30 days, urgent within 7 days and after expiry | account and date, weekly while routine and once when urgent. The urgent alert closes the weekly issue for that date as escalated. A missing or invalid date gets one notice per problem |
 | No Flex reading began ([reconciliation](reconciliation.md), "When no reading ran") by 09:00 New York on the last trading day, for Boost or the Traditional IRA, checked at every firing; a status file missing, unreadable or not as the reader writes it pages at any firing, whatever the day or hour, and a page still open stays open over a weekend or holiday | urgent | account: once while no reading begins; resolved once one has begun, and a later trading morning with none is a new alert |
 | The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
 
@@ -2172,6 +2172,19 @@ The reason for closing an issue depends on the alert.
   warning. The reading check needs a configured ledger and no missing
   reading. The notice needs `-summary`, a readable journal and a channel
   that takes summaries, even if no summary is due.
+
+  When the reporter sends the urgent Flex token alert for the same expiry
+  date, it closes the weekly issue with “Closed: this warning reached the
+  urgent stage. The Flex token still needs renewal: follow
+  docs/manual/reconciliation.md, "Flex token expiry", to renew it and
+  record the new date.” The comment names the renewal steps itself, so it
+  holds even if no channel delivered the urgent alert. This applies even
+  if the reporter used the saved date because the setting was missing or
+  invalid, or GitHub refused to open the urgent issue. If you renew the
+  token and record a new expiry date before that closing comment is
+  posted, the old alert's issue closes with “Resolved: this alert has
+  cleared.” A closing comment already posted is kept when a failed close
+  is retried, so an issue whose escalation comment went through keeps it.
 
   If the issue closes but the last save is lost, the next such firing
   drops the delivery without a second closing comment. If the fault comes
@@ -3927,7 +3940,7 @@ a page can repeat at every eligible check (see [Paging invariant](#paging-invari
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: account changed` | Class: operational. routine; never paged | this chapter, below |
 | `<account>: Flex token expiry date <problem>` | Class: operational. routine once per problem, never paged | [Flex token expiry](reconciliation.md#flex-token-expiry) |
-| `<account>: Flex token <expires or expired> on <date>` | Class: operational. routine weekly from 30 days out, urgent from 7 days out and after expiry | [Flex token expiry](reconciliation.md#flex-token-expiry) |
+| `<account>: Flex token <expires or expired> on <date>` | Class: operational. routine weekly from 30 days out, urgent from 7 days out and after expiry. The weekly issue closes on escalation. Renewal is still due. | [Flex token expiry](reconciliation.md#flex-token-expiry) |
 | `<account>: no Flex reading began on the last trading morning (ti-flex@<account>.service)` | Class: capital-safety. urgent, once per episode | [reconciliation](reconciliation.md), "When no reading ran" |
 | `<account>: the history of earlier runs is unavailable` | Class: operational. routine | this chapter, below |
 | `<account>: a restored log looks newer than the current run` | Class: operational. routine | this chapter, below |

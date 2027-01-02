@@ -2275,9 +2275,34 @@ including after a weekend window wait and immediately before starting the adapte
 `reset-failed` is the only supported account-specific veto. It cannot reach a
 healer that has already passed its last adapter check: that healer can still
 start the adapter after the veto, so an inactive adapter straight after
-`reset-failed` does not prove it stays stopped. After a veto, check by hand
-that the adapter and its healer (`ti-gateway-heal@<adapter>.service`) both
-read `inactive` before you leave.
+`reset-failed` does not prove it stays stopped. After a veto, follow the
+hand check below before you leave.
+
+### Checking the adapter and its healer by hand
+
+Use this read-only check after a veto or any `STOP` in B4 of the first
+paper order runbook. Replace `<adapter>` with the full unit name, such as
+`ti-adapter@trad-ira.service`. Replace `<healer>` with
+`ti-gateway-heal@<adapter>.service`, keeping the adapter's own suffix.
+For Boost, use `ti-adapter-boost.service` and
+`ti-gateway-heal@ti-adapter-boost.service.service`. A short name can miss
+a pending job.
+
+Run each command once, in order. Check its output and exit code
+(`echo $?` immediately afterwards) before going on. Stop at the first
+failed check.
+
+1. `SYSTEMD_COLORS=0 systemctl show -p LoadState --value <healer>` exits 0 and prints exactly `loaded`.
+2. `SYSTEMD_COLORS=0 systemctl show -p ActiveState --value <healer>` exits 0 and prints exactly `inactive`.
+3. `SYSTEMD_COLORS=0 systemctl list-jobs --no-pager <adapter> <healer>` exits 0 and prints exactly `No jobs running.` or `No jobs listed.`.
+4. `SYSTEMD_COLORS=0 systemctl show -p LoadState --value <adapter>` exits 0 and prints exactly `loaded`.
+5. `SYSTEMD_COLORS=0 systemctl show -p ActiveState --value <adapter>` exits 0 and prints exactly `inactive`.
+
+If any command exits non-zero or prints anything else, change nothing:
+do not run stop, reset-failed or start on either unit. Keep every file and ask a person.
+Only when all five pass, in this order, may you leave.
+
+This is the end of the hand check.
 
 **What the checks cannot close.** Before each mutation, the healer reads the
 Gateway's status and confirms the unchanged invocation, reads the counter and

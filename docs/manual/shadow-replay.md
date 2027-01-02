@@ -1061,7 +1061,8 @@ and writes it to the run's summary page, and preserves a non-zero engine
 status, and that the summary page shows the check's own result. Both scripts reject a missing, incomplete, repeated or contradictory
 verdict (one after punctuation included), a count the engine cannot print, a report holding anything but printable ASCII, tabs and "…", and any line after a PASS, even on exit 0; the replay script also rejects a verdict line, or any such character, on the engine's standard error. The writer records
 `FAIL` in each case and for a difference, an engine that could not run or
-a refused log. The test also checks that the release workflow records the
+a refused log. For a missing engine, the test checks that both the replay
+script's message and the recorded result name it. The test also checks that the release workflow records the
 replay of the engine it built before attesting it, attests and publishes
 the result and keeps it out of
 `checksums.txt`, and the nightly workflow replays main's build; and that in

@@ -313,9 +313,14 @@ filename checked in step 9. Repeat only step 10.
 
 If the switch's adapter start fails, a readiness check fails or you press
 Ctrl-C while it waits, the B4 block runs `stop` and `reset-failed` on the
-adapter once each and prints their exit codes and the adapter's state. It
-never says the adapter is stopped: its Gateway healer may start it again,
-so stop there and ask a person.
+adapter once each and prints their exit codes and the adapter's state
+or `ActiveState unreadable`. Its Gateway healer may start it again.
+After any B4 `STOP`, keep every file, ask a person and follow the
+[hand check](server.md#checking-the-adapter-and-its-healer-by-hand).
+Remember that before anyone leaves, the healer must read loaded and
+inactive, a job query must show no job, and then the adapter must read
+loaded and inactive; on any other reading change nothing and ask a person.
+
 The command below covers an account starting in paper
 with no previous log and follows its orders through the paper days.
 

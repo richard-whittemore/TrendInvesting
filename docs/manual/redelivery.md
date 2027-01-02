@@ -442,13 +442,21 @@ inode on the same device does the message say "is not a regular file
 The commands also refuse an empty run ID, one made up entirely of
 whitespace or one with leading or trailing whitespace. The `log` field
 must be a bare file name. The commands refuse an empty name, `.`, `..`
-or any name containing `/` or a NUL byte. A crash resume can copy the
-run to a new file, so the original name need not appear in the chain.
+or any name containing `/` or a NUL byte.
 The commands never trim either field or treat a damaged record as missing.
 A regular record for a different input cannot supply the run for a
 decision. With an input waiting, `settle-ended-run` needs a matching
 record. Once the input is cleared, it checks the ended run against the
 recorded decisions.
+
+Before settling a waiting input, `resolve --run-ended` checks the run ID
+if the input's `.run` record names a log the command inspects. That
+includes the fresh log, the earlier logs it searches for the input and
+the log that stops the search. If the named log belongs to a different
+run, the command refuses before it sets anything aside or writes a
+settlement. A crash resume can copy the run to a new file, so the
+original name need not appear in the chain. The command never extends
+the search to find it.
 
 A run-record refusal leaves the pending input and all records intact.
 The command makes no mark, records no decision or settlement and neither

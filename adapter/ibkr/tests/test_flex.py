@@ -417,6 +417,26 @@ class ReadOnceHarness(unittest.TestCase):
         path = Path(str(ledger or self.ledger) + flex.COVERAGE_SUFFIX)
         return json.loads(path.read_text()) if path.exists() else None
 
+    def fail_running_status(self, ledger):
+        """Fail only this ledger's running status, leaving coverage and the final status writable."""
+        write_whole = flex._write_whole
+
+        def write(path, text, **kwargs):
+            if path == str(ledger) + flex.STATUS_SUFFIX and json.loads(text)["state"] == "running":
+                raise OSError(errno.EIO, "running status failed")
+            return write_whole(path, text, **kwargs)
+
+        return unittest.mock.patch.object(flex, "_write_whole", write)
+
+    def engine_files(self):
+        """The first run's own files, before any reading, so a subtest can start again from them (reset)."""
+        return {p.name for p in self.dir.iterdir()}
+
+    def reset(self, kept):
+        for p in self.dir.iterdir():
+            if p.name not in kept:
+                p.unlink()
+
 
 class AccountCapabilitiesTests(ReadOnceHarness):
     EARLIER = b'{"capability": "Cash", "checked_at": "2027-01-14T10:30:00Z", "state": "present"}\n'
@@ -1810,6 +1830,15 @@ class ReadOnceTests(ReadOnceHarness):
     def costs_status(self):
         return json.loads(Path(str(self.costs_ledger) + flex.STATUS_SUFFIX).read_text())
 
+    def test_a_failed_running_status_holds_cost_coverage_back(self):
+        self.assertTrue(self.read(FakeFlex()))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        xml = self.statement(("900000120", "20270113", "-2", "USD", "Other Fees"))
+        with self.fail_running_status(self.costs_ledger):
+            self.assert_costs_set_aside(xml, "running status failed")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
+        self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
+
     def assert_costs_set_aside(self, statement, *said, state="set-aside"):
         """A reading of statement sets aside the costs alone: the cash reading is read and its transfers written."""
         before = self.costs_ledger.read_bytes() if self.costs_ledger.exists() else None
@@ -1995,15 +2024,6 @@ class ReadOnceTests(ReadOnceHarness):
         self.assert_costs_set_aside(xml, "900000121:restated:1")
         self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270111")
 
-    def engine_files(self):
-        """The first run's own files, before any reading, so a subtest can start again from them (reset)."""
-        return {p.name for p in self.dir.iterdir()}
-
-    def reset(self, kept):
-        for p in self.dir.iterdir():
-            if p.name not in kept:
-                p.unlink()
-
     def hold_cost_restatement(self):
         """Costs read through Jan 14, then the recorded fee 900000107 restated inexactly: costs held to Jan 12
         (docs/manual/reconciliation.md, "Coverage after a refusal")."""
@@ -2139,7 +2159,7 @@ class ReadOnceTests(ReadOnceHarness):
             status = self.costs_status()
             self.assertEqual(status["state"], "set-aside")
             self.assertIn(ident, status["reason"])
-            self.assertIn("restated", status["reason"])
+            self.assertIn("transaction ID contains 'restated'", status["reason"])
             self.assertEqual(self.costs_ledger.read_bytes(), before, "nothing is written")
             self.assertEqual(self.status()["state"], "read", "cash proceeds")
             self.assertEqual(json.loads(Path(str(self.dir / flex.DIVIDENDS_NAME) + flex.STATUS_SUFFIX)
@@ -2147,12 +2167,13 @@ class ReadOnceTests(ReadOnceHarness):
             self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
             self.assertFalse(read(self.empty_statement("20270114", "20270116")))
             self.assertEqual(self.costs_status()["state"], "coverage-gap")
-            self.assertIn("20270113", self.costs_status()["reason"])
+            self.assertIn("reach back to 20270113", self.costs_status()["reason"])
 
         for name, ident, amount in (("a new restated:7", "restated:7", "-2"), ("a new bare restated", "restated", "-2"),
                                     ("a new T:restated", "900000120:restated", "-2"),
                                     ("a new unrestated", "unrestated", "-2"),
-                                    ("a new zero restated:7", "restated:7", "0")):
+                                    ("a new zero restated:7", "restated:7", "0"),
+                                    ("zero-cost-mark", "900000120:restated:1", "0")):
             with self.subTest(name):
                 self.reset(kept)
                 seeded(None)
@@ -3651,6 +3672,51 @@ class DividendTests(ReadOnceHarness):
         self.assertTrue(self.read_dividends(xml.replace(b":restated:1", b"")))
         self.assertEqual(self.latest_total(self.dividends()), Decimal("13"))
 
+    def test_a_repeated_refusal_keeps_the_held_bound_and_writes_nothing(self):
+        kept = self.engine_files()
+        costs = self.dir / flex.COSTS_NAME
+        for ledger, status_of, ident, amount, kind, symbol in (
+                (costs, lambda: self.costs_status_at(costs), "900000107", "-10", "Other Fees", ""),
+                (self.dividends_file, self.dividends_status, "900000103", "12.34", "Dividends", "SPY")):
+            with self.subTest(ledger=ledger.name):
+                self.reset(kept)
+                original = fixture("statement.xml")
+                self.assertTrue(self.read_dividends(original))
+                self.assertEqual(self.coverage(ledger)["covered_to"], "20270114")
+                before = ledger.read_bytes()
+                correction = original.replace('amount="{}" transactionID="{}"'.format(amount, ident).encode(),
+                                              'amount="1e-400" transactionID="{}"'.format(ident).encode())
+                # Only Jan 14 is pending here. A later refusal cannot advance a hold (ADR 0019, 2027-01-01).
+                later = self.with_dividends(("900000320", kind, "20270114", "1e-400", symbol))
+                for xml, refused in ((correction, ident), (correction, ident), (later, "900000320")):
+                    self.assertFalse(self.read_dividends(xml))
+                    status = status_of()
+                    self.assertEqual(status["state"], "set-aside")
+                    self.assertIn(refused, status["reason"])
+                    self.assertIn("exactly", status["reason"])
+                    self.assertEqual(ledger.read_bytes(), before)
+                    self.assertEqual(self.coverage(ledger)["covered_to"], "20270112")
+
+    def test_a_recorded_withholding_restated_without_a_symbol_is_refused_and_held(self):
+        kept = self.engine_files()
+        recorded = ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY")
+        # The discarded correction's own New York day determines the hold (ADR 0019, 2027-01-01).
+        for amount, day, covered_to, reason in (
+                ("-2.50", "20270112", "20270111", "write (a symbol"),
+                ("0", "20270112", "20270111", "write (a symbol"),
+                ("-1e-400", "20270112", "20270111", "write exactly as a JSON number"),
+                ("-15.00", "20270113", "20270112", "write (a symbol"),
+                ("-2.50", "20270114", "20270113", "write (a symbol")):
+            with self.subTest(amount=amount, day=day):
+                self.reset(kept)
+                self.assertTrue(self.read_dividends(self.with_dividends(recorded)))
+                self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
+                xml = self.with_dividends(("900000302", "Withholding Tax", day, amount, ""))
+                self.assert_dividends_alone_set_aside(xml, "900000302", "on symbol ''", reason,
+                                                      "recorded: withholding-tax SPY -15.0 USD")
+                self.assertNotIn("unattributed", self.dividends_status())
+                self.assertEqual(self.coverage(self.dividends_file)["covered_to"], covered_to)
+
     def test_an_inexact_amount_is_refused_even_without_a_symbol(self):
         for kind in ("Dividends", "Withholding Tax"):
             with self.subTest(kind=kind):
@@ -3852,6 +3918,17 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270113", "the dividend is read again")
         self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
 
+    def test_a_failed_running_status_holds_dividend_coverage_back(self):
+        self.seed_dividends()
+        xml = self.with_dividends(("900000308", "Dividends", "20270113", "12.00", "SPY"),
+                                  ("900000310:restated:1", "Withholding Tax", "20270114", "-1.80", "SPY"))
+        with self.fail_running_status(self.dividends_file):
+            self.assert_dividends_alone_set_aside(xml, "running status failed")
+        self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270112")
+        self.assertFalse(self.read_dividends(self.empty_statement("20270114", "20270116")))
+        self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+        self.assertIn("20270113", self.dividends_status()["reason"])
+
     def seed_dividends(self):
         """Dividends read through Jan 14 with 900000301 recorded; returns the file's bytes."""
         self.assertTrue(self.read_dividends(self.with_dividends(
@@ -3863,22 +3940,101 @@ class DividendTests(ReadOnceHarness):
         """A reading of xml sets the dividends aside alone, holds them to covered_to, and a following window from
         gap_from is a coverage gap."""
         self.assert_dividends_alone_set_aside(xml, *said)
+        self.assertNotIn("unattributed", self.dividends_status())
         self.assertEqual(self.coverage(self.dividends_file)["covered_to"], covered_to)
-        self.assertFalse(self.read_dividends(self.empty_statement(gap_from, "20270116")))
+        self.assertFalse(self.read_dividends(self.empty_statement(gap_from, "20270116"),
+                                             now=datetime(2027, 1, 17, 12, tzinfo=timezone.utc)))
         self.assertEqual(self.dividends_status()["state"], "coverage-gap")
 
     def test_a_reserved_dividend_or_withholding_id_alone_holds_dividend_coverage_back(self):
-        kept = {p.name for p in self.dir.iterdir()}
+        kept = self.engine_files()
         for ibkr_type, amount in (("Dividends", "12.00"), ("Withholding Tax", "-1.80")):
             with self.subTest(ibkr_type):
-                for p in self.dir.iterdir():
-                    if p.name not in kept:
-                        p.unlink()
+                self.reset(kept)
                 self.seed_dividends()
                 self.assert_dividends_held(self.with_dividends(
                     ("900000301", "Dividends", "20270113", "100.00", "SPY"),
                     ("900000310:restated:1", ibkr_type, "20270114", amount, "SPY")), "20270113", "20270115",
                     "900000310:restated:1")
+
+    def test_a_new_row_before_approval_is_skipped_before_checking_for_a_reserved_id(self):
+        # The window includes Jan 10, before the Jan 12 approval (ADR 0019, note of 2027-01-01).
+        kept = self.engine_files()
+        for ibkr_type, amount, symbol in (
+                ("Dividends", "0", "SPY"),
+                ("Dividends", "12.00", "SPY"),
+                ("Withholding Tax", "0", ""),
+                ("Withholding Tax", "-1.80", "")):
+            with self.subTest(ibkr_type=ibkr_type, amount=amount):
+                self.reset(kept)
+                self.assertTrue(self.read_dividends(self.empty_statement("20270110", "20270115")))
+                before = self.coverage(self.dividends_file)
+                xml = self.with_dividends(("X:restated:1", ibkr_type, "20270110", amount, symbol))
+                xml = xml.replace(b'fromDate="20270112"', b'fromDate="20270110"')
+                self.assertTrue(self.read_dividends(xml), self.out.getvalue())
+                status = self.dividends_status()
+                self.assertEqual(status["state"], "read")
+                self.assertEqual(status["dividends_written"], 0)
+                self.assertFalse(self.dividends_file.exists())
+                self.assertNotIn("unattributed", status)
+                self.assertEqual(self.coverage(self.dividends_file), before)
+
+    def test_a_reserved_id_is_refused_before_the_zero_and_unattributed_skips(self):
+        kept = self.engine_files()
+        for name, ibkr_type, amount, symbol in (
+                ("zero-dividend-mark", "Dividends", "0", "SPY"),
+                ("zero-withholding-mark", "Withholding Tax", "0", "SPY"),
+                ("unattributed-withholding-mark", "Withholding Tax", "-0.40", ""),
+                ("zero-withholding-no-symbol-mark", "Withholding Tax", "0", "")):
+            with self.subTest(name):
+                self.reset(kept)
+                self.seed_dividends()
+                xml = self.with_dividends(("900000310:restated:1", ibkr_type, "20270113", amount, symbol))
+                self.assert_dividends_held(xml, "20270112", "20270114", "900000310:restated:1",
+                                           "transaction ID not holding ':restated:'")
+                self.assertIn("reach back to 20270113", self.dividends_status()["reason"])
+
+    def test_a_zero_withholding_without_a_symbol_is_named_on_every_reading(self):
+        before = self.seed_dividends()
+        xml = self.with_dividends(("900000305", "Withholding Tax", "20270113", "0", ""))
+        for reading in (1, 2):
+            with self.subTest(reading=reading):
+                start = self.out.tell()
+                self.assertTrue(self.read_dividends(xml))
+                status = self.dividends_status()
+                self.assertEqual(status["state"], "read")
+                self.assertEqual(status.get("unattributed"), ["900000305"])
+                self.assertIn("flex: withholding 900000305 names no symbol, so it is not written; its cash is left "
+                              "an unexplained difference (docs/manual/reconciliation.md)",
+                              self.out.getvalue()[start:].splitlines())
+                self.assertEqual(status["dividends_written"], 0)
+                self.assertEqual(self.dividends_file.read_bytes(), before)
+
+    def test_dividend_ids_with_only_part_of_the_reserved_mark_are_written(self):
+        xml = self.with_dividends(("restated:7", "Dividends", "20270113", "12.34", "SPY"),
+                                  ("T:restated", "Dividends", "20270114", "5.00", "SPY"))
+        self.assertTrue(self.read_dividends(xml), self.out.getvalue())
+        self.assertEqual([(r["id"], r["payload"]["transaction_id"]) for r in self.dividends()],
+                         [("ibkr-flex:restated:7", "restated:7"), ("ibkr-flex:T:restated", "T:restated")])
+
+    def test_partial_marks_allow_the_zero_dividend_and_unattributed_withholding_skips(self):
+        # Only the full :restated: marker preempts these skips (ADR 0019, note of 2027-01-01).
+        kept = self.engine_files()
+        for ident, ibkr_type, amount, symbol, unattributed in (
+                ("restated:7", "Dividends", "0", "SPY", None),
+                ("T:restated", "Withholding Tax", "0", "", ["T:restated"]),
+                ("T:restated", "Withholding Tax", "-0.40", "", ["T:restated"])):
+            with self.subTest(ident=ident, amount=amount):
+                self.reset(kept)
+                before = self.seed_dividends()
+                xml = self.with_dividends((ident, ibkr_type, "20270113", amount, symbol))
+                self.assertTrue(self.read_dividends(xml), self.out.getvalue())
+                status = self.dividends_status()
+                self.assertEqual(status["state"], "read")
+                self.assertEqual(status["dividends_written"], 0)
+                self.assertEqual(status.get("unattributed"), unattributed)
+                self.assertEqual(self.dividends_file.read_bytes(), before)
+                self.assertEqual(self.coverage(self.dividends_file)["covered_to"], "20270114")
 
     def test_a_new_zero_row_is_skipped_in_each_ledger_and_validated_when_it_becomes_nonzero(self):
         # A new row of amount 0 with an ordinary ID (and a symbol) records nothing (ADR 0019, amended 2026-12-12);

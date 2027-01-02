@@ -1053,11 +1053,16 @@ In startup tests, the writer waits for the usual handler to finish before
 recording whether the owner's approval took effect. The same checks apply
 on replay.
 
-The Boost opening builder reads the handler's latch and order history
-and the risk gate's restrictions. A successful first bar in a dry run
-has no approval and no book. If Boost accepts an approval with a readable
-starting book and no incident in force, the daily and cumulative comparisons
-each get a separate copy of the owner's whole shares and total cash,
+The Boost opening builder takes the latch from the verified, accepted
+approval. A successful first bar in a dry run has no approval and no
+book. For that bar or a refused approval the latch starts off, even if
+the refused approval says it is on. A different latch in the handler
+stops construction before commit (ADR 0030 §2). The builder also checks
+the handler's order history and the risk gate's restrictions.
+
+If Boost accepts an approval with a readable starting book and no
+incident in force, the daily and cumulative comparisons each get a
+separate copy of the owner's whole shares and total cash,
 including an explicit zero. Both comparisons use the approval time as
 their cutoff, including fractional seconds. The gate still has no
 snapshot. On a fresh run the prior log name and hash stay
@@ -1184,7 +1189,17 @@ every input the handler's mark and its schema version must equal the
 stated mark, so a refused mark cannot move it.
 
 For every successful close, even during warm-up, the handler must have
-counted the recorded period. A quiet close must have no other decisions.
+counted the recorded period. Decision IDs use whole seconds. To avoid
+giving two targets the same ID, the writer checks the original
+`period_end` text before distinguishing quiet and deciding closes.
+A nonzero fraction stops construction, even after a comma or beyond
+the ninth decimal place where decoding loses it. All-zero fractions
+are allowed. A key spelled only as `Period_End` fails the exact-key
+check. Repeated keys, including case variants, fail the earlier key
+check. A missing period gets the handler's ordinary refusal before
+the session advances.
+
+A quiet close must have no other decisions.
 A quiet close with a SPY bar pending for its period must name SPY. A gap
 with neither SPY nor that bar stays quiet.
 If Boost advances the session and then fails to build the target, the
@@ -1219,13 +1234,14 @@ unlisted and without a venue order ID. An empty later list leaves the
 reservation in force.
 
 A later accepted account snapshot restates the reservation. While every
-stated sell is still open, unnamed, unlisted and without a venue end, and
+stated sell is unnamed, unlisted and without a venue end, and
 the Boost holding equals the last stated snapshot's, `working_sells` keeps
 one entry for the instrument: the sum of the release quantities, the
 contributing client order IDs sorted, no listing IDs and the new snapshot
-ID. The quantity is unchanged but the snapshot evidence is new. An owner
-clearance frees nothing. Any other history (a venue word or end, a
-listing, a fill, a holding change or no stated basis) stops construction
+ID. The quantity is unchanged but the snapshot evidence is new. This
+also holds after owner clearance, which frees no shares. Any other
+history (a venue word or end, a listing, a fill, a holding change or
+no stated basis) stops construction
 for a person with "the Boost sell reservation history is outside the
 stated rule and stops for a person (ADR 0030 §2)". A refused snapshot
 after a stated sell still stops with "cannot change a stated Boost sell
@@ -1337,13 +1353,19 @@ after an order ends, the writer checks the input ID, type, schema version
 and payload hash recorded by its own handler during that call.
 Missing or conflicting evidence, rewritten text or a time the state
 cannot represent stops construction.
-A later deciding close after an end or clearance still lies outside the
-test writer's supported release history.
 
-**The book section.** After a stated paper sell, both accepted and
-refused account snapshots stop construction before commit, even after
-owner clearance. The writer cannot yet state how a new reading affects
-the reservation. The following snapshot rules apply without such a sell.
+Before a later deciding close can record a release or a target withheld
+for a stale snapshot, the writer checks the orders it has already stated
+(ADR 0030 §2). An owner clearance stops construction first, since it also
+ends the order. A venue acknowledgement, acceptance, possible naming,
+venue ID or end also stops construction, even when the target omits that
+history. Only a synthetic end with both its ID and the verified dry
+cancellation is exempt. With no such history, a stale close behind a
+paper buy or sell reservation still stops for that order.
+
+**The book section.** After a stated paper sell, an accepted snapshot
+must also meet the reservation checks above, even after owner clearance.
+A refused snapshot after a stated sell stops construction before commit.
 
 After an accepted starting book, a later Boost
 account snapshot at version 4 that Boost accepts commits a state whose
@@ -1366,24 +1388,26 @@ is a valid cash-only book), an `as_of` or `total_cash` member missing
 under its exact name (the decoder would read `As_Of` or `Total_Cash` too),
 an `as_of` with a nonzero fraction of a second, written with `.` or `,`
 (the decoder truncates a fraction finer than a nanosecond, so
-`00.0000000001Z` would read as the whole second), or a `total_cash` that does not read back as
-the figure written (an underflow such as `1e-400`, a subnormal, or a
-decimal a 64-bit float rounds). Explicit zero and fractional cents stay
-valid. The `daily` entry
-has the same source with its reconciliation input ID null and its cash
-unread, because the snapshot's paired reconciliation is not yet stated.
+`00.0000000001Z` would read as the whole second), or a `total_cash` that
+is subnormal or does not read back as the figure written (an underflow
+such as `1e-400` or a decimal a 64-bit float rounds). Explicit zero and
+fractional cents stay valid. The `daily` entry has the same source with
+its reconciliation input ID null and its cash unread, because the
+snapshot's paired reconciliation is not yet stated.
 The cumulative entry is not restated. A newer accepted snapshot replaces
 both entries and never carries an older reading over. Other later inputs
 that commit a state leave `book` empty.
 
-A snapshot Boost refuses, for another account, an unread version, an
-invalid or undecodable payload, a cutoff no later than the last, or a
-change between cash and no cash, commits a state with an empty `book`,
-in a dry run, right after the owner's starting book, or after an
-accepted snapshot whose paired reconciliation has yet to arrive.
-The builder never decodes the refused snapshot. It remembers it as the
-latest snapshot. Restart looks up that snapshot's paired ID, checks the
-input type and tests whether the reconciliation's cash is readable,
+Boost can refuse a snapshot for another account, an unread version,
+a payload that fails the snapshot schema, a cutoff no later than the
+last, or a change between cash and no cash. If the raw payload passes
+the checks below, the refusal commits a state with an empty `book` in a
+dry run, right after the owner's starting book, or after an accepted
+snapshot whose paired reconciliation has yet to arrive. The builder
+checks the raw JSON without decoding it as a versioned snapshot. It
+remembers the refusal as the latest snapshot. Restart looks up that
+snapshot's paired ID, checks the input type and tests whether the
+reconciliation's cash is readable,
 regardless of whether Boost accepted the snapshot (see
 [restart.md](restart.md#resuming-after-a-crash)). The gate's book and the
 last accepted snapshot stay in force, and a later accepted snapshot is
@@ -1404,18 +1428,42 @@ read back exactly, including a numeric value listed as unreadable.
 
 The writer checks both inputs' `total_cash` and the snapshot's
 `net_liquidation` and `settled_cash` (required in version 4, absent from
-version 3) before converting them, even in a refused snapshot. Each
-snapshot figure must read back exactly as its float, as the adapter's
-`exact_loads` requires. Each number must fit in 64 bytes. Even for zero, the written
+version 3), even in a refused snapshot. Each stated, non-null figure
+must be a number that reads back exactly as a zero or normal 64-bit
+float. Signed zero keeps its sign. Strings, booleans and subnormal
+numbers stop the writer even when the adapter's `exact_loads` can read
+them (ADR 0030 §2, fail closed). With several unreadable snapshot
+figures, the error names the first of `net_liquidation`, `settled_cash`
+and `total_cash`.
+
+Each cash figure and every other number in a refused snapshot must fit
+in 64 bytes before conversion. Even for zero, the written
 exponent minus the number of fractional digits must fall between
 `-1999999999999999997` and `999999999999999999`, inclusive. These are the
 limits of 64-bit CPython's `_decimal`, used by the adapter's
-`exact_loads`. Signed zero keeps its sign. Quantities and scales require
-integers and cannot carry exponents. An explicit null `quantity_scale`
-in either input, a refused snapshot included, stops the writer rather
-than reading as whole shares. With several unreadable figures, the
-error names the first of `net_liquidation`, `settled_cash` and
-`total_cash`, so the same input always gives the same error.
+`exact_loads`. The versioned decoder requires integer quantities and
+scales without exponents. An explicit null `quantity_scale` in either
+input, a refused snapshot included, stops the writer.
+
+The log keeps a refused snapshot as written. Before any section writer
+runs, the builder calls `event.RefuseAmbiguousPayload` in `boostLaterInput`
+and refuses repeated keys regardless of their values. After the cash and
+null scale checks, the book writer requires one valid JSON value with at
+most 512 levels of nesting. Each object or array counts as one level.
+This leaves room for the enclosing log objects and the float callback
+when CPython reads the log on restart.
+
+The numeric helper checks every number in document order, including
+numbers in arrays. Called on its own, it inspects every occurrence of a
+repeated key. Within the bounds above, other numbers need only read back
+exactly through `exact_loads` (ADR 0019). It reads integers exactly and compares
+each decimal or exponent form with the shortest decimal for its 64-bit
+float. For example, `5e-324` passes in a refused position's `quantity`
+but stops the writer in `settled_cash`. A quantity of `1e-400` reads as
+zero and stops the writer before commit. The error names the snapshot,
+the first failing number's location and the reason. The path shows at
+most the last 16 segments. It replaces a key with `<a key>` unless the
+name consists of 1 to 64 lowercase ASCII letters or underscores.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
@@ -1476,8 +1524,18 @@ The Boost builder still stops before commit for an order status outside
 paper mode (dry-run or live), a fill, an applied retirement,
 a second release while an order is open, a safety sale, a dry sell or a
 live release. A deciding close without a release also stops construction,
-including a withheld target, a target requiring no order or a refused
-plan. Other examples include a recovered decision, a session calendar,
+including a target requiring no order or a refused plan. The one
+exception is a target withheld because the account snapshot is missing or
+not as of the close: with no paper order stated and no missing-bar
+session pending, the builder states it and moves only the latch. The
+target must name the run, the close, the exact withheld text the handler
+gives for that snapshot, the stated prior latch and target in force, and
+no gap sessions. A stale close behind a paper buy or sell reservation, or
+after a missing-bar session that no bar has since cleared, still stops
+construction, and so does any deciding close whose prior latch or target
+in force disagrees with the states before it. After every input the
+handler's latch, target in force and pending gap must match that stated
+history. Other examples include a recovered decision, a session calendar,
 a cost, a Flex status update and a corporate action. An engaged switch,
 a snapshot it cannot state, a margin reading or an incident still in
 force also stops the builder. It refuses later inputs with the
@@ -1599,8 +1657,9 @@ reason. Any mismatch or unreadable reason stops the build
 before commit. The recorder separately inspects the error tree
 (ADR 0030 §§2–3, "Apply error inspection").
 
-In the other later states, `start` and `report` are null, the replacement
-lists are empty and Momentum has no rebalance, outcome or buy budget.
+In the other later states, `start` and `report` are null, every
+replacement list is empty except the standing after an applied switch
+set to off (below), and Momentum has no rebalance, outcome or buy budget.
 The builder checks the run identity and payload keys again. It requires
 an empty order history, including ended orders, and no rebalance,
 snapshot, universe, close history, retraction, unavailable mark or sell
@@ -1609,22 +1668,39 @@ movement it has stated. On every later input it builds a fresh Normal
 gate, replays those inputs through the same gate calls the handler
 makes, and requires the handler's whole gate to match it exactly. So a
 book, a pending sell on another instrument, or any gate change the
-builder did not state stops the build. A switch set to off is stated:
+builder did not state stops the build. Every switch must be the
+operator tool's own record as the engine delivers it from the inbox:
+source `operator`, the ID the tool gives its type, account and time, and
+event and recorded times both the payload's `as_of`, exactly the payload
+bytes the tool writes for it (the inbox refuses any other), and no
+causation or correlation ID. Any other switch
+stops the build, whatever the handler did with it. A switch set to off is stated:
 its state's standing replacement is the fresh gate's standing naming the
 switch's input ID, and later states replace the standing again only when
 that ID changes. A stale switch (one stating an earlier time than the
 last applied) or a switch for another account keeps the handler's
 unmarked error. The builder requires that error to be the one the
-replayed gate gives for the same input, and the state has no standing
-replacement. A switch that engages needs sale evidence, so it stops the
-build, even when the handler refused it as stale or foreign. A Flex
+replayed gate gives for the same input, and to store its text, so the
+text it checks is the text the recorder keeps; the state has no standing
+replacement. A switch that engages stops the build, even when the handler
+refused it as stale or foreign: a later state cannot state an engaged
+switch (ADR 0030 §2). A Flex
 cash movement must apply without error; its state has empty
 replacements, and the transfer remains evidence for reconciliation
-(ADR 0019). The build also stops when the movement's amount or equity
-before is not written as the exact decimal the engine reads, or when it
-names a Flex transaction an earlier movement under another ID already
-stated: the gate knows a transfer by its ID alone, so that deposit
-would be counted twice. A test reconciles the handler's gate
+(ADR 0019). It must carry the identity the engine's Flex ledger gives
+it: source `ibkr-flex`, a transaction ID that is not empty, not padded
+with white space (the Flex reader's rule: what Python's `str.strip`
+removes) and holds no restatement suffix, the ID `ibkr-flex:` and that
+transaction ID, event and recorded times both its `as_of`, no causation
+or correlation ID, and a payload whose text decodes as written (valid
+UTF-8, no lone surrogate escape read as U+FFFD), so the transaction ID is
+the one recorded. The engine's Flex ledger decoder does not itself refuse
+a padded transaction ID; only this builder does. One Flex
+transaction then has one ID: the gate knows a transfer by its ID alone,
+so a transaction under a second ID would be counted twice. The build
+also stops when the movement's amount or equity before is not a JSON
+number, not finite, or not written as the exact decimal the engine
+reads. A test reconciles the handler's gate
 afterwards, with the book and the broker reading both at Momentum's own
 quantity scale, and the transfer explains the cash change, fresh or
 resumed. Switches and transfers, like market data, leave the handler's
