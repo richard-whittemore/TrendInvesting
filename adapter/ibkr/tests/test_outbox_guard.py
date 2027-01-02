@@ -1593,28 +1593,40 @@ class RunningTests(unittest.TestCase):
     def test_running_refused_later_part_keeps_the_whole_part(self):
         margin = dict(reading(), run=fixtures.RUN)
         urgent = snapshot("tail" + ID_SUFFIX)
-        for entry, why in [(margin, "a margin reading is never part of a stream batch"), (urgent, URGENT_CONFLICT)]:
-            with self.subTest(why=why), mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+        # An earlier build could already have staged a stream ID reserved for
+        # the extra snapshot (docs/manual/ibkr-adapter.md, "The margin ratio").
+        cases = [(margin, "a margin reading is never part of a stream batch"), (urgent, URGENT_CONFLICT)]
+        cases.extend((fixtures._stream_entry("bar" + suffix), URGENT_CONFLICT) for suffix in urgent_snapshot.SENT_IDS)
+        for entry, why in cases:
+            with self.subTest(ident=entry["id"]), mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
                 loop = self.started()
                 entries = [fixtures._adapter_entry(f"item-{i}") for i in range(6)]
                 stage(loop, entries + [entry, fixtures._adapter_entry("last")], queued=4)
                 self.refused_part((7, entry["id"], "cannot be judged: " + why))
 
-    def test_running_refuses_a_stream_id_ending_as_an_urgent_snapshot_beyond_the_first_part(self):
-        # The stream reader accepts the ID and delivery keeps it. The part's
-        # check catches the conflict (docs/manual/ibkr-adapter.md, "The margin ratio").
-        loop = self.started()
-        written = fixtures.session_envelopes([fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13),
-                                              fixtures.FRIDAY])
-        written[3]["id"] += ID_SUFFIX
-        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, written)
-        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
-            loop.step()
-            staged = loop.delivery.record.load()[-1]["staged"]
-            self.assertEqual(staged["queued"], 4)
-            self.assertEqual(self.site.types(), fixtures.FIRST + [fixtures.BAR])
-            self.assertEqual(loop.delivery.staged.read(staged, fixtures.RUN, 6, 1)[0]["envelope"], written[3])
-            self.refused_part((7, written[3]["id"], "cannot be judged: " + URGENT_CONFLICT))
+    def assert_reserved_stream_id_refused(self, chunk):
+        # Three adapter entries put stream line 4 at batch entry 7. Changing
+        # part size must not change the refusal (docs/manual/market-data.md,
+        # "A file the adapter would refuse").
+        for suffix in urgent_snapshot.SENT_IDS:
+            with self.subTest(suffix=suffix), mock.patch.object(delivery, "CHUNK_ENTRIES", chunk):
+                loop = self.started()
+                written = fixtures.session_envelopes([fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13),
+                                                      fixtures.FRIDAY])
+                written[3]["id"] += suffix
+                fixtures.write_stream(self.site.folder, fixtures.FRIDAY, written)
+                before = evidence(loop)
+                with self.assertRaisesRegex(delivery.StreamRefused, "line 4 .*reserved") as caught:
+                    loop.step()
+                self.assertIn(suffix, str(caught.exception))
+                self.assertEqual(self.site.types(), [])
+                self.assertEqual(evidence(loop), before)
+
+    def test_reserved_stream_id_in_first_part_refuses_entire_file(self):
+        self.assert_reserved_stream_id_refused(8)
+
+    def test_reserved_stream_id_in_later_part_refuses_entire_file(self):
+        self.assert_reserved_stream_id_refused(4)
 
     def test_running_reports_every_refusal_in_the_part_and_warns_about_pending_orders(self):
         loop = self.started()

@@ -538,6 +538,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   the stop says to check IBKR for orders that input may already have
   released. If the adapter cannot read the delivery record at startup,
   check IBKR for those orders even if no warning appears.
+  Before queuing the first part, the adapter checks the whole stream
+  file for ID endings [reserved for the extra full snapshot and its
+  reconciliation](docs/manual/market-data.md#a-file-the-adapter-would-refuse).
+  The IRA data job checks before listing the file too.
   Before replay or delivery, the adapter also checks that every stream
   envelope in the outbox names one run folder in `correlation_id`, spelled
   exactly that way. A pending stream input and its outbox copy under the

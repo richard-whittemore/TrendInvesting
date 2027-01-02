@@ -828,6 +828,10 @@ def _stream_envelope(raw, n, kinds):
     if not all(is_text(envelope[k]) for k in ("id", "type", "source", "correlation_id", "strategy_version",
                                               "configuration_hash")):
         raise StreamFault("line {} has an empty or non-text identifying field".format(n))
+    for suffix in kinds.URGENT_SNAPSHOT_ID_SUFFIXES:
+        if envelope["id"].endswith(suffix):
+            raise StreamFault("line {} has an ID ending in {}, reserved for the adapter's extra full snapshot".format(
+                n, suffix))
     if envelope["envelope_version"] != ENVELOPE_VERSION or not is_count(envelope["envelope_version"]):
         raise StreamFault("line {} is not envelope version {}".format(n, ENVELOPE_VERSION))
     if not is_count(envelope["schema_version"]):

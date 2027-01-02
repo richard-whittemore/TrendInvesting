@@ -75,6 +75,7 @@ from margin_reading import MARGIN_READING_TYPE, _time
 from relay import (LOG_INPUT, OUTBOX_FIELDS, RETIRED_ID, RETIRED_TYPE, OutboxInvalid, _committed_groups,
                    _is_queued_retirement, _is_text)
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, broker_snapshot_record, reconciliation_record
+from wire import kinds
 
 log = logging.getLogger("ibkr")
 
@@ -89,8 +90,8 @@ VERSIONS = {ALARM: {1}, WITHHELD: {1}, PLANNED: {1, 2, 3}, BROKER_SNAPSHOT_TYPE:
 # The trigger, reason and level that open one (internal/event target_weight_safety.go).
 TRIGGER, STALE, URGENT = "margin-urgent", "stale-broker-snapshot", "urgent"
 # How the ID of an extra snapshot's input ends; its reconciliation's ID extends it, as a delivery's does.
-ID_SUFFIX = ":urgent-snapshot"
-SENT_IDS = (ID_SUFFIX, ID_SUFFIX + ":" + RECONCILIATION_TYPE)
+ID_SUFFIX = kinds.URGENT_SNAPSHOT_SUFFIX
+SENT_IDS = kinds.URGENT_SNAPSHOT_ID_SUFFIXES
 # The snapshot's own statement of why it is stamped at its read time (ADR 0019's snapshot rule).
 WHY = "read during the session for a margin-alarm sale withheld as stale (ADR 0019, amended 2026-12-15)"
 _NEXT = ("it is not tried again for this alarm: the next scheduled full snapshot decides the sale again, and the "
