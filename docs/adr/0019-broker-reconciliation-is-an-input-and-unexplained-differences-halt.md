@@ -2068,3 +2068,16 @@ zero) mean the reader lists the ID as unattributed on every successful
 dividends reading that includes it. The reader never writes a withholding
 without a symbol. When a refusal discards a correction, the correction
 counts on its newly reported day for the coverage bound above.
+
+**Clarification (2027-01-02, an unreadable ledger).** Ratified by the supervisor under the same standing
+permission; it only refuses more and loosens no check. It adds to the clarifications above, whose text stands.
+When the costs or dividends coverage file was read but that ledger cannot be read, the reader refuses the step,
+writes no ledger entry and reduces no coverage from the statement's rows. If the day after the file's
+`covered_to` is earlier than the approval day, the reader leaves the coverage file as it is; otherwise it
+removes it as above. After such a refusal, the day the next statement must start on or before is never later
+than it would be after removal, and never later than the day after the `covered_to` last written. A coverage
+file that cannot be read, for any reason, is still removed: the reader neither keeps nor replaces a bound it
+did not read, so an earlier hold is then lost and the next reading must reach the approval day. Without the
+ledger the reader cannot see a correction that the refused batch moved to a day on or before the kept
+`covered_to`, so the next reading need not reach back to it. Removal misses it as well, as the fallback above
+can miss a restatement dated before approval.

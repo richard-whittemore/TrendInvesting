@@ -2077,10 +2077,12 @@ def _covered_to(statement, coverage):
     return covered_to
 
 
-def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path):
-    """Read coverage first, then the costs or dividends ledger. If either read fails, remove any coverage
-    and refuse the step. Without the ledger we cannot identify corrections to recorded postings
-    (docs/manual/reconciliation.md, "Coverage after a refusal")."""
+def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path, approved_at):
+    """Read coverage first, then the costs or dividends ledger. Refuse the step if either read fails.
+    Remove unreadable coverage. Without the ledger we cannot identify corrections, so keep coverage only
+    when it requires an earlier start than removal would. This assumes the reader's own coverage file is
+    intact. Validation checks only its shape (ADR 0019, "Note (2027-01-01): a discarded cost or dividend
+    batch holds coverage back", clarification of 2027-01-02 on an unreadable ledger)."""
     try:
         coverage = read_coverage(coverage_path, cash=False)
     except (StatementRefused, OSError) as refused:
@@ -2090,6 +2092,11 @@ def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path):
     except (StatementRefused, OSError) as refused:
         if coverage is None:
             raise
+        reread = _flex_day(coverage["covered_to"]) + timedelta(days=1)
+        if reread < approved_at.astimezone(NEW_YORK).date():
+            raise StatementRefused(
+                "{} (coverage kept: the next reading must reach back to {}, before the first run's approval day)"
+                .format(refused, _day_text(reread))) from refused
         _remove_coverage_and_refuse(coverage_path, str(refused))
 
 
@@ -2192,7 +2199,7 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         running_failed = _write_running(costs_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
-        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path)
+        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path, approved_at)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
             if running_failed is not None:
                 raise running_failed
@@ -2350,7 +2357,7 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         running_failed = _write_running(dividends_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
-        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path)
+        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path, approved_at)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
             if running_failed is not None:
                 raise running_failed
