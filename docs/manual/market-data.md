@@ -2591,15 +2591,20 @@ every other input does ([re-delivery](redelivery.md)). So:
 **When a warm-up repeats a settled input.** A bar or session close can
 have the same ID in two runs. When the drain chooses a stream entry whose
 ID names a settled input in `.run-ended`, it checks the envelope against
-every such input before striking it off unsent. Both sides must identify
-the same supported market-data kind. The adapter checks the queued
+every such input. Both sides must identify the same supported market-data
+kind. The adapter checks the queued
 envelope's payload in the order it would send it. If the hash is missing,
 invalid or wrong, the adapter stops with "outbox ... fails its payload
 hash, kept unsent", even if both copies give the same hash.
 
-A new configuration or rules version is fine if the repeated sessions'
-data is identical. Only the five
-[run and send fields](redelivery.md#what-it-does) may differ.
+Only the five [run and send fields](redelivery.md#what-it-does) may differ.
+For this run's stream, the adapter strikes an unchanged settled input off
+unsent only after checking that its committed content matches. If the run's
+log does not hold the ID, the adapter stops with "outbox ... settled data
+absent from run log, kept unsent". The chosen entry stays queued. Earlier
+work in the same drain stands. This also applies after a crash resume.
+Skipping both a bar and its close could otherwise leave Boost with no
+record of a missing session.
 
 A corrected close, a change to the session's `instrument_ids` or a change
 to `warm_up_start` that moves `adjusted_base` and changes adjusted closes
@@ -2607,13 +2612,19 @@ stops the adapter. So does an encoder change that alters the payload bytes
 and therefore `payload_hash`, even when the decoded payloads are equal.
 The chosen entry stays queued. Earlier work in the same drain stands.
 
+Without `--streams`, a different log name alone cannot prove that a batch
+belongs to an earlier run. A crash resume keeps the original stream name.
+If dropping that batch would remove a stream entry under a settled input
+ID, the adapter stops with "outbox ... settled data in unverified batch,
+kept unsent". The whole batch stays queued even if another entry came first.
+
 **Recovery requires a person.** If the message says a pending input was
 waiting, check IBKR's open orders, executions and order history first.
 Leave the adapter stopped. Preserve the recordings, stream files, logs
 and all the files named in the message. Give the developer the message
 to compare the queued and settled copies with the recordings and the
 engine logs. Do not edit the files or repeat `resolve --run-ended`.
-Restarting with the same conflict stops again when the drain selects it.
+Selecting the same entry again under the same conditions repeats the stop.
 
 **Installing this build, and rolling it back.** The first build that sends
 in parts can be installed while an earlier build's batch is still being

@@ -120,12 +120,11 @@ class DrainPayloadIdentityTests(unittest.TestCase):
                 loop.outbox.append(dict(entry(bar), envelope=reordered(bar)))
                 self.assert_kept(loop, bar["id"], pending=pending)
 
-    def test_reordering_only_the_outer_payload_still_strikes_the_copy(self):
+    def test_reordering_only_the_outer_payload_still_reaches_the_run_log_check(self):
         loop, bar, _ = self.session()
         self.site.record_settlement(bar)
         loop.outbox.append(dict(entry(bar), payload=reordered(bar)["payload"]))
-        loop.start()
-        self.assert_struck(loop, bar["id"])
+        self.assert_kept(loop, bar["id"], "settled data absent from run log")
 
     def test_a_listed_only_copy_still_matches_despite_reordered_envelope_and_stale_hash(self):
         loop, bar, close = self.session()
@@ -179,8 +178,7 @@ class DrainPayloadIdentityTests(unittest.TestCase):
         stored = json.loads(Path(loop.pending.run_ended_path).read_text())["input"]
         self.assertNotEqual(list(close["payload"]), sorted(close["payload"]))
         self.assertEqual(list(stored["payload"]), sorted(close["payload"]))
-        loop.start()
-        self.assert_struck(loop, close["id"])
+        self.assert_kept(loop, close["id"], "settled data absent from run log")
 
     def twice_settled_close(self, **earlier):
         loop, _, close = self.session()
@@ -188,21 +186,20 @@ class DrainPayloadIdentityTests(unittest.TestCase):
         for run in ("run-a", "run-before-a"):
             self.site.record_settlement(settled, run)
         loop.outbox.append(entry(close))
-        loop.start()
         return loop, close
 
-    def test_fresh_run_repeats_a_twice_settled_close_unsent(self):
+    def test_fresh_run_stops_at_a_twice_settled_close(self):
         for field, value in (("configuration_hash", "sha256:" + "2" * 64),
                              ("strategy_version", "target-weight-boost/0.9.0"), ("correlation_id", "run-a")):
             with self.subTest(field=field):
                 loop, close = self.twice_settled_close(**{field: value})
                 self.assertNotEqual(close[field], value)
-                self.assert_struck(loop, close["id"])
+                self.assert_kept(loop, close["id"], "settled data absent from run log")
 
     def test_drain_verifies_the_queued_payload_once_across_settlements(self):
         loop, close = self.twice_settled_close(configuration_hash="sha256:" + "2" * 64)
         engine_log = relay.engine_log
         with mock.patch.object(engine_log, "stream_payload_hash_matches",
                                wraps=engine_log.stream_payload_hash_matches) as verify:
-            self.assert_struck(loop, close["id"])
+            self.assert_kept(loop, close["id"], "settled data absent from run log")
         verify.assert_called_once_with(close)

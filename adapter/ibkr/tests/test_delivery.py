@@ -874,7 +874,7 @@ class DeliveryTests(unittest.TestCase):
                 refuse("settled " + label, bar, damage(prior, field, value))
 
     def assert_warm_up_repeats(self, **earlier):
-        """The first session is settled twice. Its copies count once each and the next session goes through."""
+        """The first session is settled twice. Its first bar stops the batch after the opening readings."""
         self.setUp()
         written = session_envelopes([date(2027, 1, 13), FRIDAY])
         for envelope in written[:2]:
@@ -885,28 +885,26 @@ class DeliveryTests(unittest.TestCase):
         loop.start()
         with mock.patch.object(loop, "_settled", wraps=loop._settled) as settled, \
                 mock.patch.object(loop.outbox, "strike", wraps=loop.outbox.strike) as strike, \
-                self.assertLogs("ibkr", level="INFO") as logs:
+                self.assertLogs("ibkr", level="INFO") as logs, \
+                self.assertRaises(OutboxInvalid) as caught:
             self.settle(loop)
+        shown = relay._shown_id(written[0]["id"])
+        self.assertIn(f"outbox {shown} settled data absent from run log, kept unsent", str(caught.exception))
         for e in written[:2]:
             ident = e["id"]
-            self.assertNotIn(ident, [r["id"] for r in self.engine.received])
-            self.assertEqual([c for c in strike.call_args_list if c.args[0] == ident], [mock.call(ident)])
-            self.assertEqual([c for c in settled.call_args_list if c.args[0] == ident],
-                             [mock.call(ident, answered=False)])
-        self.assertEqual(self.types(), FIRST + DAY)
-        self.assertEqual(self.ids()[-1], written[-1]["id"])
-        self.assertEqual(loop.outbox.load(), [])
-        outcome = [line for line in logs.output if "outcome=delivered" in line]
-        self.assertEqual(len(outcome), 1, outcome)
-        self.assertIn("inputs=8 answered=6 struck=2", outcome[0])
+            self.assertNotIn(ident, [c.args[0] for c in strike.call_args_list])
+            self.assertNotIn(ident, [c.args[0] for c in settled.call_args_list])
+        self.assertEqual(self.types(), FIRST)
+        self.assertEqual([e["id"] for e in loop.outbox.load() if "envelope" in e], [e["id"] for e in written])
+        self.assertFalse(any("outcome=delivered" in line for line in logs.output))
 
-    def test_a_fresh_warm_up_that_repeats_settled_market_data_ids_exactly_is_struck_unsent_and_never_stops(self):
+    def test_a_fresh_warm_up_that_repeats_settled_market_data_ids_exactly_stops_kept_unsent(self):
         send = dict(correlation_id="run-a", sequence=8, recorded_at="2027-01-14T22:06:00Z")
         for fields in ({}, *({k: v} for k, v in send.items()), send):
             with self.subTest(changed=list(fields)):
                 self.assert_warm_up_repeats(**fields)
 
-    def test_a_fresh_run_under_a_new_configuration_repeats_settled_sessions_unsent(self):
+    def test_a_fresh_run_under_a_new_configuration_stops_at_repeated_settled_sessions(self):
         identity = dict(configuration_hash="sha256:" + "2" * 64, strategy_version="target-weight-boost/0.9.0")
         all_five = dict(identity, correlation_id="run-a", sequence=8, recorded_at="2027-01-14T22:06:00Z")
         for fields in ({"configuration_hash": identity["configuration_hash"]},

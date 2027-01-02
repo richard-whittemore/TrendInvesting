@@ -108,12 +108,13 @@ engine (_held_for_later_close; docs/manual/boost.md, step 3).
 A stream entry is sent as the data job
 wrote it, with the engine's next sequence (the file's own is a file-local
 ordinal) and its send time as its recorded time, as every input the
-adapter sends. An earlier run's batch left in the outbox, its adapter
-entries and its stream entries, is marked dropped, so that run gets its
-files again if it is resumed (delivery.py), and then struck off unsent in
-one outbox write, since a run's own stream carries its whole history from
-its warm-up: a stop leaves the batch whole or wholly gone, never its stream
-entries without their snapshots.
+adapter sends. A fresh run marks an earlier run's batch dropped and
+strikes its remaining entries off unsent in one outbox write: a stop
+leaves the batch whole or wholly gone, never its stream entries without
+their snapshots. A settled stream input in this run's batch requires a
+matching commit. If the adapter cannot establish which run owns the
+batch, it keeps the batch and stops (ADR 0027, the restart model;
+docs/manual/market-data.md, "When a warm-up repeats a settled input").
 
 Once the engine holds an account snapshot (its book), every reconcile
 (each start and reconnect) is followed by an account.reconciliation of
@@ -3414,24 +3415,36 @@ class AdapterLoop:
                 if not _engine_safe_id(entry["id"]):
                     raise self._drain_stop(_UNSAFE_SETTLED_ID)
                 self._check_settled_ids(settled, self._drain_stop)
-                if self._check_settled_copy(entry, settled, self._drain_stop):
+                settled_copy = self._check_settled_copy(entry, settled, self._drain_stop)
+                settled_inputs = {s["input"]["id"] for s in settled}
+                # Only a settled stream input needs this run's commit. A
+                # listed copy or an ordinary entry is still struck here
+                # (docs/manual/redelivery.md, "What it does").
+                if settled_copy and ("envelope" not in entry or entry["id"] not in settled_inputs):
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
                 batch_run = _batch_run(entry)
                 if batch_run is not None and batch_run != running:
-                    # An earlier run's stream batch: the run now running is a
-                    # fresh run with its own, and the earlier run gets it
-                    # again if resumed.
+                    batch = [e for e in entries if _batch_run(e) == batch_run]
+                    # A crash resume keeps the original stream name under
+                    # a new log name (ADR 0027). Without a streams folder
+                    # the mismatch cannot prove this batch is older. Guard
+                    # every settled stream input, even behind a sibling
+                    # (docs/manual/market-data.md, "What happens to the file").
+                    if self.delivery is None:
+                        for member in batch:
+                            if "envelope" in member and member["id"] in settled_inputs:
+                                raise self._drain_stop("outbox {} settled data in unverified batch, kept unsent".format(
+                                    _shown_id(member["id"])))
                     # Marked dropped first, then struck off whole in one
                     # write, so a stop leaves the batch whole in the outbox
                     # or wholly gone, never its stream without its snapshot.
-                    batch = [e["id"] for e in entries if _batch_run(e) == batch_run]
                     shown = _shown_name(batch_run, preserve_order_id=False)
                     if self.delivery is not None:
                         self.delivery.dropped(batch_run)
                     try:
-                        self.outbox.strike_all(batch)
+                        self.outbox.strike_all([e["id"] for e in batch])
                     except OutboxLockError:
                         log.error("ibkr stream batch of run %s (%d inputs) still queued: outbox lock refused",
                                   shown, len(batch))
@@ -3454,6 +3467,13 @@ class AdapterLoop:
                     self.outbox.strike(entry["id"])
                     self._settled(entry["id"], answered=False)
                     continue
+                # Striking both bar and close would hide the session from
+                # Boost's gap check (ADR 0026, point 5). Keep the input for
+                # a person (docs/manual/market-data.md, "When a warm-up
+                # repeats a settled input").
+                if settled_copy:
+                    raise self._drain_stop("outbox {} settled data absent from run log, kept unsent".format(
+                        _shown_id(entry["id"])))
                 if batch_run is not None and self._reconciliation_due:
                     # The reconciliation a reconcile owes goes ahead of the
                     # stream (ADR 0019): no session is decided before it.

@@ -281,7 +281,7 @@ Re-delivery closes that gap:
   person before anything is struck or sent: "outbox ... differs from
   .run-ended, kept unsent" ("What can go wrong" below). The same stop
   comes back each time that entry is next chosen, a restart included.
-- **A fresh warm-up can repeat a settled session.** When the drain chooses
+- **A warm-up stops at a settled input absent from this run's log.** When the drain chooses
   a stream entry under the ID of a settled **input** in `PENDING_FILE.run-ended`,
   it compares the queued envelope with every input settled under that ID.
   Both must name `marketdata` as their source and the same supported event
@@ -304,8 +304,13 @@ Re-delivery closes that gap:
   run or send field, a different settled hash or any other difference
   stops the adapter with "outbox ... differs from .run-ended, kept unsent".
 
-  An unchanged repeat is struck off unsent even under a new configuration
-  or rules version. A corrected close, a different instrument list or a
+  For this run's stream, the adapter strikes an unchanged settled input off
+  unsent only after checking that its committed content matches. If the run's
+  log does not hold the ID, the adapter stops with "outbox ... settled data
+  absent from run log, kept unsent". The chosen entry stays queued. Earlier
+  work in the same drain stands.
+
+  A corrected close, a different instrument list or a
   new warm-up start that changes the adjustment base stops delivery.
   An encoder change that alters the payload bytes and hence the hash also
   stops delivery, even if the decoded payloads agree. Leave the entry
@@ -988,10 +993,10 @@ and after a crash.
     their inodes unchanged, including with the set-aside flag.
     `test_a_changed_copy_under_a_settled_input_id_stops_the_adapter_and_is_neither_struck_nor_sent`
     and `test_an_exact_copy_under_a_settled_input_id_is_struck_unsent`:
-    the next ordinary or batch entry chosen under a settled input's ID is
-    struck unsent only when it is that input under every line settling it;
-    any other content stops the adapter with nothing struck, settled,
-    recorded or sent, and again after a restart.
+    the next ordinary entry (including one tagged with a batch) chosen under
+    a settled input's ID is struck unsent only when it matches every line
+    settling that input. A difference stops the adapter with nothing struck,
+    settled, recorded or sent, and again after a restart.
     `test_a_changed_copy_of_an_entry_a_settlement_lists_stops_the_adapter`
     checks whole listed copies, including stream envelopes, later lines
     and the second entry on a line. It also checks that an unsafe ID stops
@@ -1128,6 +1133,8 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 | "outbox cleanup failed" | The adapter could not complete the single outbox write. A failure before replacement leaves the old file intact. A failure afterwards can leave the entire removal in place, so the message lists every entry it may have dropped, by kind, as committed or unsent. While the alarm is urgent, an unsent snapshot there means the sale is still waiting. | Leave the adapter stopped. If an input was pending, check IBKR first. Keep the outbox and any temporary file and give the developer the error. |
 | The adapter stops with "outbox ID or an ID in .run-ended is not valid UTF-8 text, kept unsent" | The next outbox entry or an input or outbox entry in `.run-ended` has an ID the engine would read differently. Even with no input pending, the adapter stops before comparing IDs and leaves the chosen entry in the outbox unsent. Earlier work in the same drain still stands. When the message ends with "Outbox cleanup stopped", margin and urgent snapshot cleanup found it before reading the engine log, and dropped nothing. | If the message says a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped, edit none of the files it names and give the message to the developer. |
 | The adapter stops with "outbox ... differs from .run-ended, kept unsent" | The chosen ordinary or batch entry fails the source or field checks above, or a stream copy has a missing or malformed run or send field or differs elsewhere in the envelope. The adapter neither strikes, records nor sends that entry. Earlier work in the same drain stands, including a pending input asked for again and any broker action it caused. Choosing the same entry again repeats the stop, even after a restart. When the message ends with "Outbox cleanup stopped", the entry is a margin reading or an urgent reconciliation or snapshot that cleanup would have dropped: cleanup stopped before reading the engine log and dropped none of the entries it judged, those that match included. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
+| The adapter stops with "outbox ... settled data absent from run log, kept unsent" | The chosen stream entry matches a settled input but this run's engine log does not hold the ID. The chosen entry is neither struck nor sent. Earlier work in the same drain stands. Choosing it again repeats the stop. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
+| The adapter stops with "outbox ... settled data in unverified batch, kept unsent" | Without `--streams`, the adapter cannot prove that the batch belongs to an earlier run. Dropping it would remove a stream entry under the named settled input ID. The whole batch stays queued. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
 | The adapter stops with "outbox ... is no market-data copy, kept unsent" | The chosen stream entry and the settled input under its ID do not both name `marketdata` and the same supported type and schema version. The entry stays queued and unsent. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
 | The adapter stops with "outbox ... fails its payload hash, kept unsent" | The queued stream envelope repeats a settled input ID, but its payload cannot be encoded or its own hash is missing, malformed or wrong. The adapter stops before removing or sending the entry. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Keep the named files intact and give the developer the message. Do not repeat `resolve --run-ended`. For a stream entry follow [market-data recovery](market-data.md#what-happens-to-the-file) under “When a warm-up repeats a settled input”. |
 | The adapter stops with "outbox ... differs from .run-ended (listed), kept unsent" | A settlement lists a different copy of the chosen entry under the same ID. The adapter keeps the entry unsent and leaves the outbox, pending file and settlement record as they were when it chose the entry. Earlier work stands. Choosing the same conflicting entry again repeats the stop. When the message ends with "Outbox cleanup stopped", cleanup found the conflict before reading the engine log and dropped none of the entries it judged. | If a pending input was waiting, check IBKR's open orders, executions and order history first. Leave the adapter stopped. Do not edit the files or run `resolve --run-ended` again. Give the developer the message to compare the two copies with the engine's logs. |
