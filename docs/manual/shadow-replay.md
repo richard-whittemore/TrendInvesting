@@ -915,10 +915,10 @@ it keeps the last two characters of a recognised number.
 The upper-case account shapes in `internal/accountid` match both whole words
 and IDs inside longer words. For example, `boost/runDU0000001.log` prints
 as `boost/run<account …01>.log`. Lower- and mixed-case matches must start
-a word with `du` or `df` immediately followed by a digit, or `u` followed by
-at least seven digits. An escape ends before the next word, so `\ndu0000001`
-prints as `\n<account …01>`. A literal backslash, even when doubled in
-quoted text, can also precede an account. The mask checks for numbers
+a word with a paper prefix (`du` or `df`, with letters allowed before the
+first digit) or `u` followed by at least seven digits. An escape ends before
+the next word, so `\ndu0000001` prints as `\n<account …01>`. A literal backslash,
+even when doubled in quoted text, can also precede an account. The mask checks for numbers
 starting inside a possible escape too. After a malformed escape it can
 hide the whole run, even when letters follow a lower-case live number.
 
@@ -934,7 +934,7 @@ such a tag followed by `-<count>-g<commit>` (as in
 the mask requires each tag number and commit count to have at most nine
 digits and no leading zeros. The count must be at least 1. With a tag in
 any other form the fingerprint is masked if it is account-shaped (`df`
-followed by a digit). An `incomplete-read`
+with a digit anywhere after it). An `incomplete-read`
 delivery key keeps its value only when its start time is a real UTC time.
 Ambiguous backslashes can cause masking even in these formats. A long
 `df` account still gets masked even if it has the same length as a hash.
