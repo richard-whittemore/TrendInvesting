@@ -3754,6 +3754,19 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)
                        or (e["id"] in retiring and e["payload"]["client_order_id"] not in own))]
+        # The preserved entries are read before the first write even when
+        # there is nothing new to set aside, so an unreadable side file stops
+        # the settlement with nothing changed (fail closed, AGENTS.md rule 5;
+        # docs/manual/redelivery.md, "Who runs the commands"). Only a regular
+        # file is read: a link, dangling or not, a FIFO or a folder is refused
+        # before any open, so none reads as absent or blocks the command.
+        if _owner_stat(outbox.set_aside_path) is not None:
+            try:
+                _owner_read(outbox.set_aside_texts, outbox.set_aside_path)
+            except OSError as err:
+                raise ResolveRefused(
+                    f"Cannot read {outbox.set_aside_path}: {err.strerror}. This command changed nothing. "
+                    "Keep the adapter stopped and the files intact.") from err
         # A settlement is read at every later start (settled_orders), so a
         # report this build cannot read is never written into one (fail
         # closed, AGENTS.md).

@@ -218,19 +218,26 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no account snapshot. A carried rebalance, a restored incident or a
   comparison that needs an earlier log stops the recorder before commit.
   The approval alone cannot identify the earlier group.
-  Only after a dry calendar opening, Momentum tests link later states
-  across bars, quiet session closes and price marks. A second bar for
-  the same instrument and session must have the same adjusted base or
-  the builder stops. For a second bar or stale mark, the builder must
+  After a dry calendar or accepted paper approval, Momentum tests link
+  later states across price marks, switches, transfers and refused order
+  reports. A paper run must stay armed and approved with the same
+  approval ID, schema version and payload hash. Calendar, bar and
+  session history require the dry opening.
+  A second bar for the same instrument and session must have the same
+  adjusted base or the builder stops. For a second bar or stale mark, the builder must
   verify the previous observation and the error text. The refusal keeps
   its original error and gets a state without a refusal mark. The next
   input links to that state. With no order history, a refused order
-  status or dry retirement keeps its version 1 mark before a state whose
-  report names only that mark. The builder checks the mark's source, times,
-  configuration hash, full strategy version and reason. A switch set to
+  status or dry-run retirement keeps its version 1 mark before a state
+  whose report names only that mark. The builder checks the mark's
+  source, times, configuration hash, full strategy version and reason.
+  On paper the writer must prove which handler refused which report.
+  Retirements lack that evidence and stop the build before commit.
+  A switch set to
   off or a Flex transfer is stated only if the handler's gate equals a
   fresh one with the stated switches and transfers replayed. A switch set
-  to off replaces standing with its input ID. A stale or foreign switch
+  to off replaces standing with its input ID and keeps the paper
+  approval ID, including after resume. A stale or foreign switch
   keeps the gate's own error with no replacement. A later reconciliation
   at Momentum's quantity scale is explained by the transfer, fresh or
   resumed. A transfer without the Flex ledger's identity (source, ID,
@@ -240,10 +247,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   that is not the operator tool's own record, byte for byte.
   An engaging switch and other later inputs stop the builder before
   commit.
-  In the engine, a dry Momentum run takes that switch and transfer from
-  disk before a mark. After a crash, the delivery marker keeps the switch
-  from being delivered again, and each run applies and states each input
-  once.
+  In the engine tests, dry and approved paper Momentum runs take the switch
+  and transfer from disk before a mark. After a crash, the delivery
+  marker keeps the switch from being delivered again. Each run applies
+  and states each input once.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a
@@ -533,9 +540,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   quoted set-aside text, and 66 levels for a saved `.run-ended` line.
   It also refuses if that initial read fails or it cannot format a
   set-aside notice, encode it as UTF-8 or encode the masked notice for
-  both standard output and standard error. These checks exclude the
+  both standard output and standard error. The depth check excludes the
   locked reread when striking entries and the existing `.outbox.set-aside`
-  file. The run record must give a nonempty run ID without leading
+  file. While an input is pending, `resolve --run-ended` refuses without
+  changing anything if it cannot read an existing `.outbox.set-aside` file,
+  or if that path is not a regular file (a link, dangling or not, a FIFO
+  or a folder).
+  The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. If the waiting input's
   record names a log the command inspects, the run IDs must match.
   A mismatch stops `resolve --run-ended` before any settlement write.
@@ -877,12 +888,14 @@ maintenance hold does not stand at the ping ("The unit record at the ping").
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.
-Inside longer words it masks paper IDs (`DU` followed by four or more digits,
-or `DU` or `DF` followed by five or more uppercase letters or digits including
-at least one digit; everything from the `DU` or `DF` to the end of the run of
-capitals and digits is masked), live IDs (`U` followed by
-seven or more digits, with the whole digit run masked) and any account number
-known from this run's journal.
+It also masks a number after a quoted literal backslash, so
+`bad\\u0007` becomes `bad\\[redacted]`.
+It checks account shapes without regard to ASCII case, even inside delivery
+IDs and even when the journal names another account or was never read.
+This includes live IDs (`U` and at least four digits), paper IDs (`DU` and
+at least four digits, or `DU` or `DF` and at least five letters or digits
+including a digit) and one or two letters followed by five to nine digits.
+Overlapping matches can hide surrounding letters too.
 It replaces any key containing a detected number with `[redacted]`. It may
 also hide surrounding text when keys overlap or an escape sits beside a
 redaction. For a repeating alert,
@@ -1063,8 +1076,9 @@ and errors, and the operator tool's
 replace JSON `account_id` values with `<account>`. Elsewhere they keep the
 last two characters of a recognised account number, as in `<account …01>`.
 Upper-case account shapes match both whole words and IDs inside longer
-words. Lower- and mixed-case matches start with `du` or `df` followed by a
-digit, or `u` followed by at least seven digits. The mask checks word
+words. Lower- and mixed-case matches start with a paper prefix (`du` or
+`df`, with letters allowed before the first digit) or `u` followed by at
+least seven digits. The mask checks word
 starts, including after a literal backslash or an escape. A malformed
 escape can hide the whole run even when text follows a lower-case live
 number. Check file names before sharing output. The mask preserves valid
