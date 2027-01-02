@@ -104,7 +104,10 @@ func (p *laterPlan) directOrderResume(t *testing.T, o options, refused func(*lat
 		if req.at < before {
 			want = before
 		}
-		if next, ok := engine.Next(); !ok || next != want || rec.Failed() || guard.failure() != nil {
+		// A refused snapshot behind the sell stops construction before
+		// commit. A redelivery conflict leaves the run usable (ADR 0030 §§2, 4).
+		wantStop := cause != nil && req.at == before && req.sent.Type == event.AccountSnapshotEventType
+		if next, ok := engine.Next(); !ok || next != want || rec.Failed() != wantStop || guard.isStopped() != wantStop {
 			t.Fatalf("%s next=%d want %d failed=%t: %v", req.sent.ID, next, want, rec.Failed(), cause)
 		}
 		if cause != nil {
@@ -117,8 +120,8 @@ func (p *laterPlan) directOrderResume(t *testing.T, o options, refused func(*lat
 	})
 }
 
-// The filtered release reply carries the target, plan and sell release,
-// numbered after the close, and no account state (ADR 0030 §1).
+// The target, plan and sell release are this run's first three wire
+// decisions. Earlier account states take no wire numbers (ADR 0030 §1).
 func checkOrderRelease(t *testing.T, raw []byte, deciding event.Envelope) {
 	t.Helper()
 	var r transport.Response
@@ -135,7 +138,7 @@ func checkOrderRelease(t *testing.T, raw []byte, deciding event.Envelope) {
 		t.Fatalf("release reply has %d decisions, want %d", len(body.Decisions), len(want))
 	}
 	for i, d := range body.Decisions {
-		if d.Type != want[i] || d.Sequence != body.Decisions[0].Sequence+uint64(i) || d.CausationID != deciding.ID {
+		if d.Type != want[i] || d.Sequence != uint64(i+1) || d.CausationID != deciding.ID {
 			t.Fatalf("decision %d: %s sequence %d", i, d.Type, d.Sequence)
 		}
 	}
@@ -203,6 +206,28 @@ func TestBoostOrderStateRun(t *testing.T) {
 		})
 	})
 	release := 3 // p.requests index of the deciding close
+	t.Run("basis_same_second", func(t *testing.T) {
+		p := newOrderRunPlan(t)
+		p.directOrderRun(t, p.isolated(t), func(q *laterProbe, send orderRunSend) {
+			for _, req := range p.requests[:release+1] {
+				_, cause := send(req)
+				startCheck(t, cause)
+			}
+			prefix := q.check(t, p.inputs[:p.requests[release].at])
+			req := p.requests[release+1]
+			req.sent.Payload, req.sent.PayloadHash = p.inputs[3].Payload, p.inputs[3].PayloadHash
+			_, cause := send(req)
+			if cause == nil || !strings.Contains(cause.Error(), "does not follow the last") ||
+				!strings.Contains(cause.Error(), "cannot change a stated Boost sell reservation") {
+				t.Fatalf("same cutoff: %v", cause)
+			}
+			q.sink.mu.Lock()
+			defer q.sink.mu.Unlock()
+			if !bytes.Equal(q.sink.flushed[len(q.sink.flushed)-1], prefix) {
+				t.Fatal("refused snapshot changed the committed log")
+			}
+		})
+	})
 	for _, when := range []string{"immediate", "after_newer", "after_resume"} {
 		t.Run("redelivery/release/"+when, func(t *testing.T) {
 			p := newOrderRunPlan(t)
@@ -274,13 +299,14 @@ func TestBoostOrderStateRun(t *testing.T) {
 	})
 }
 
-// A crash copy taken after each committed input resumes on a fresh
-// handler, builder and recorder, and its continuation equals the
-// uninterrupted log (ADR 0030 §4).
+// Resume immediately after the sell release and after the next snapshot
+// restates its reservation. Replay and continuation through a later mark
+// must reproduce the uninterrupted log byte for byte (ADR 0030 §4).
 func TestBoostOrderStateRunResume(t *testing.T) {
 	p := newOrderRunPlan(t)
+	p.fresh(t)
 	var whole []byte
-	prefixes := map[int][]byte{}
+	prefixes := make([][]byte, len(p.requests))
 	p.directOrderRun(t, p.isolated(t), func(q *laterProbe, send orderRunSend) {
 		for i, req := range p.requests {
 			_, cause := send(req)
@@ -288,20 +314,24 @@ func TestBoostOrderStateRunResume(t *testing.T) {
 			prefixes[i] = q.check(t, p.inputs[:req.at])
 		}
 		whole = q.check(t, p.inputs)
+		checkOrderStates(t, whole, p.inputs)
 	})
-	// The release (the deciding close) and the reservation-basis change (the
-	// next v4 snapshot).
-	for name, i := range map[string]int{"release": 3, "basis_next_snapshot": 4} {
+	const release, restatement = 3, 4
+	if p.requests[release].sent.ID != "session:0" || p.requests[restatement].sent.ID != "snapshot:1" {
+		t.Fatal("wrong release or reservation snapshot")
+	}
+	for name, i := range map[string]int{"after_release": release, "after_restatement": restatement} {
 		t.Run(name, func(t *testing.T) {
+			prefix := prefixes[i]
 			o := p.isolated(t)
 			o.resumePath = filepath.Join(filepath.Dir(o.logPath), "crash.log")
 			o.approvalPath = ""
-			startCheck(t, os.WriteFile(o.resumePath, prefixes[i-1], 0o600))
+			startCheck(t, os.WriteFile(o.resumePath, prefix, 0o600))
 			p.directOrderRun(t, o, func(q *laterProbe, send orderRunSend) {
-				if !bytes.Equal(q.check(t, p.inputs[:p.requests[i-1].at]), prefixes[i-1]) {
+				if !bytes.Equal(q.check(t, p.inputs[:p.requests[i].at]), prefix) {
 					t.Fatal("resume changed prefix")
 				}
-				for _, req := range p.requests[i:] {
+				for _, req := range p.requests[i+1:] {
 					_, cause := send(req)
 					startCheck(t, cause)
 				}
@@ -350,7 +380,7 @@ func TestBoostOrderStateRunResume(t *testing.T) {
 			q.sink.mu.Lock()
 			raw := q.sink.flushed[len(q.sink.flushed)-1]
 			q.sink.mu.Unlock()
-			if !bytes.Equal(raw, prefixes[3]) {
+			if !bytes.Equal(raw, prefixes[release]) {
 				t.Fatal("the new log holds more than the prefix before the differing input")
 			}
 		}, func(*laterProbe, orderRunSend) { t.Fatal("resume went on") })

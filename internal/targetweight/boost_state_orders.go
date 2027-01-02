@@ -99,17 +99,12 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 		p.WorkingSells = []event.StateWorkingSell{w}
 	}
 	if o != nil {
-		l.entries = append(slices.Clip(l.entries), *o)
-		p.Orders = append(p.Orders, o.state)
-		if o.release.Side == event.OrderSideSell {
-			p.WorkingSells = []event.StateWorkingSell{{InstrumentID: o.release.InstrumentID, Quantity: new(o.release.Quantity),
-				QuantityScale: o.release.QuantityScale, ListingIDs: []string{}, ClientOrderIDs: []string{o.release.ClientOrderID},
-				SnapshotID: new(l.snapshot.in.ID)}}
-		}
+		err = l.writeRelease(o, p)
 	} else if len(l.entries) > 0 {
-		if err := l.checkSnapshot(time.Time{}); err != nil {
-			return err
-		}
+		err = l.checkSnapshot(time.Time{})
+	}
+	if err != nil {
+		return err
 	}
 	if err := l.check(); err != nil {
 		return err
@@ -118,6 +113,24 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 		return errors.New("applied Boost input evidence disagrees with stated history")
 	}
 	slices.SortFunc(p.Orders, func(a, b event.StateOrder) int { return strings.Compare(a.ClientOrderID, b.ClientOrderID) })
+	return nil
+}
+
+// writeRelease stages a release only when no earlier sell still reserves
+// shares. Even a cleared sell counts against the holding (ADR 0030 §2).
+func (l *boostOrders) writeRelease(o *boostOrder, p *event.AccountStatePayload) error {
+	for _, prior := range l.entries {
+		if prior.release.Send && prior.release.Side == event.OrderSideSell {
+			return errReservationOutside
+		}
+	}
+	l.entries = append(slices.Clip(l.entries), *o)
+	p.Orders = append(p.Orders, o.state)
+	if o.release.Side == event.OrderSideSell {
+		p.WorkingSells = []event.StateWorkingSell{{InstrumentID: o.release.InstrumentID, Quantity: new(o.release.Quantity),
+			QuantityScale: o.release.QuantityScale, ListingIDs: []string{}, ClientOrderIDs: []string{o.release.ClientOrderID},
+			SnapshotID: new(l.snapshot.in.ID)}}
+	}
 	return nil
 }
 
