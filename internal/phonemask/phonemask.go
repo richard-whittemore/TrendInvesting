@@ -528,10 +528,10 @@ func foldedPhoneAccounts(upper string, exempt map[int]int, record func(int, int)
 // (unitFailedKey). systemd draws that ID at random, so its folded reading
 // often holds an account shape though it is no account data
 // (docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-// The key's "/" ends the word before the ID. An occurrence run into a
-// following letter or digit, or into a preceding letter, digit or backslash
-// (so even the end of an escape such as \n), is a longer word and is not
-// exempt (fail closed).
+// The key's "/" ends the word before the ID. An occurrence with an ASCII
+// letter, digit or backslash just before or just after it is a longer word
+// and is not exempt (fail closed): an escape such as \n before the key ends
+// in a letter, and one after it starts with a backslash.
 func trustedInvocations(text, key string) map[int]int {
 	if key == "" || len(key) > len(text) {
 		return nil
@@ -539,7 +539,7 @@ func trustedInvocations(text, key string) map[int]int {
 	exempt := map[int]int{}
 	matchAccountLiteral(text, key, func(start, end int) {
 		before := start == 0 || !isWordByte(text[start-1]) && text[start-1] != '\\'
-		if before && (end == len(text) || !isWordByte(text[end])) {
+		if before && (end == len(text) || !isWordByte(text[end]) && text[end] != '\\') {
 			exempt[end-32] = end
 		}
 	})

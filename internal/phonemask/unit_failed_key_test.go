@@ -100,8 +100,9 @@ func TestUnitFailedKeyAnyInvocationStaysReadable(t *testing.T) {
 
 // TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey: only a failed unit's alert
 // keeps its own key's invocation ID readable, and only where that exact key
-// is written as a whole word: a letter, digit or backslash on either side of
-// it, even the end of an escape such as \n, makes a longer word. A key-shaped
+// is written as a whole word: an ASCII letter, digit or backslash just before
+// or just after it makes a longer word, so an escape such as \n on either
+// side does too. A key-shaped
 // string anywhere else, such as a delivery ID or another run's key quoted in
 // a journal line, gets the normal check (fail closed,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
@@ -125,6 +126,11 @@ func TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey(t *testing.T) {
 		{"a digit before the key", withBody(own, "Alert: 7"+own.Key), true, "", []string{invocationWithShapes}, ""},
 		{"an escape before the key", withBody(own, `Alert: \n`+own.Key), true, "", []string{invocationWithShapes}, ""},
 		{"a backslash before the key", withBody(own, `Alert: \`+own.Key), true, "", []string{invocationWithShapes}, ""},
+		{"a digit after the key", withBody(own, "Alert: "+own.Key+"7"), true, "", []string{invocationWithShapes}, ""},
+		{"an escape after the key", withBody(own, "Alert: "+own.Key+`\n`), true, "", []string{invocationWithShapes}, ""},
+		{"a backslash after the key", withBody(own, "Alert: "+own.Key+`\`), true, "", []string{invocationWithShapes}, ""},
+		{"the key whole beside one run into an escape", withBody(own, "Alert: "+own.Key+" "+own.Key+`\n`), true, "Alert: " + own.Key + " ", []string{own.Key + `\n`}, ""},
+		{"the key whole beside one run into a backslash", withBody(own, "Alert: "+own.Key+" "+own.Key+`\`), true, "Alert: " + own.Key + " ", []string{own.Key + `\`}, ""},
 		{"the key whole beside a prefixed one", withBody(own, "Alert: "+own.Key+" x"+own.Key), true, "Alert: " + own.Key + " ", []string{" x" + own.Key}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
