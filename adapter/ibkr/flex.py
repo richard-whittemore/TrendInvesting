@@ -1630,11 +1630,11 @@ def _line(record):
     return json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
 
 
-def read_coverage(path, *, advise_restore=True):
+def read_coverage(path, *, cash=True):
     """{"from_date", "covered_to"} kept at path, including any reduction for a refused row (None if absent);
-    StatementRefused when the file is not as this reader writes it. Omit backup advice when the caller removes
-    unreadable coverage (docs/manual/reconciliation.md, "Coverage after a refusal")."""
-    advice = "; put it back from a backup" if advise_restore else ""
+    StatementRefused when the file is not as this reader writes it. Only cash leaves unreadable coverage
+    in place (docs/manual/reconciliation.md, "What can go wrong")."""
+    advice = "; leave the file unchanged and tell the developer" if cash else ""
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read()
@@ -2076,15 +2076,20 @@ def _covered_to(statement, coverage):
     return covered_to
 
 
-def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path, rows, approved_at, kinds):
-    """Read coverage first and remove it if unreadable. If only the ledger is unreadable, hold coverage as
-    for an empty ledger (docs/manual/reconciliation.md, "Coverage after a refusal")."""
+def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path):
+    """Read coverage first, then the costs or dividends ledger. If either read fails, remove any coverage
+    and refuse the step. Without the ledger we cannot identify corrections to recorded postings
+    (docs/manual/reconciliation.md, "Coverage after a refusal")."""
     try:
-        coverage = read_coverage(coverage_path, advise_restore=False)
+        coverage = read_coverage(coverage_path, cash=False)
     except (StatementRefused, OSError) as refused:
         _remove_coverage_and_refuse(coverage_path, str(refused), missing_ok=True)
-    with _hold_coverage_on_refusal(coverage_path, coverage, rows, {}, approved_at, kinds):
+    try:
         return read_ledger(ledger_path), coverage
+    except (StatementRefused, OSError) as refused:
+        if coverage is None:
+            raise
+        _remove_coverage_and_refuse(coverage_path, str(refused))
 
 
 @contextmanager
@@ -2186,8 +2191,7 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         running_failed = _write_running(costs_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
-        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path, rows, approved_at,
-                                                    COST_KINDS)
+        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
             if running_failed is not None:
                 raise running_failed
@@ -2345,8 +2349,7 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         running_failed = _write_running(dividends_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
-        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path, rows,
-                                                        approved_at, DIVIDEND_POSTINGS)
+        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
             if running_failed is not None:
                 raise running_failed
