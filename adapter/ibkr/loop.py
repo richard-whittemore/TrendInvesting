@@ -112,9 +112,11 @@ adapter sends. A fresh run marks an earlier run's batch dropped and
 strikes its remaining entries off unsent in one outbox write: a stop
 leaves the batch whole or wholly gone, never its stream entries without
 their snapshots. A settled stream input in this run's batch requires a
-matching commit. If the adapter cannot establish which run owns the
-batch, it keeps the batch and stops (ADR 0027, the restart model;
-docs/manual/market-data.md, "When a warm-up repeats a settled input").
+matching commit. If the adapter cannot establish which run owns a batch
+that holds a stream entry under a settled input ID, it keeps the batch and
+stops; any other batch it cannot place is struck off as an earlier run's
+(ADR 0027, the restart model; docs/manual/market-data.md, "When a warm-up
+repeats a settled input").
 
 Once the engine holds an account snapshot (its book), every reconcile
 (each start and reconnect) is followed by an account.reconciliation of

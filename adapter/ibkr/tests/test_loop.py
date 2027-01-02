@@ -6469,6 +6469,48 @@ class LoopTests(unittest.TestCase):
                         spies["exchange"].assert_not_called()
                         self.assertEqual(loop.outbox.load(), [])
 
+    def test_a_crash_resume_with_streams_checks_a_settled_input_against_its_own_runs_log(self):
+        # The server's configuration: the resumed run keeps the first run's
+        # stream folder under a new log name (ADR 0027), so its queued batch
+        # is its own, never dropped as an earlier run's
+        # (docs/manual/market-data.md, "When a warm-up repeats a settled input").
+        from test_delivery import FRIDAY, RUN, commit, session_envelopes
+        bar = session_envelopes([FRIDAY])[0]
+        for held in (False, True):
+            with self.subTest(held=held):
+                self.setUp()
+                root = Path(self.dir.name)
+                streams = root / "streams"
+                (streams / RUN).mkdir(parents=True)
+                # History beyond the configuration, so the resume is matched
+                # to the first run's folder by its identity.
+                commit(self.engine, "earlier:test.input")
+                if held:
+                    self.engine.decide(dict(bar, sequence=self.engine.next_sequence))
+                engine = LoggedEngine.resumed(self.engine_log, str(root / "run-c.log"))
+                self.engine = engine
+                self.settle_as_resolve_does(bar, run="prior-0")
+                self.queue_stream_batch([bar])
+                loop = self.loop(engine=engine, engine_log=str(engine.path), streams=str(streams))
+                loop.start()
+                self.assertEqual(loop.delivery.run, RUN)
+                if not held:
+                    self.assert_settled_batch_kept(loop, bar["id"], "settled data absent from run log")
+                    self.assertEqual(loop.delivery._tracking["struck"], 0)
+                    continue
+                with self.removals_watched() as spies, self.assertLogs("ibkr", "INFO") as logged:
+                    loop.step()
+                spies["strike"].assert_called_once_with(loop.outbox, bar["id"])
+                spies["_settled"].assert_called_once_with(loop, bar["id"], answered=False)
+                self.assertTrue(any("inputs=1 answered=0 struck=1" in line and "outcome=delivered" in line
+                                    for line in logged.output), logged.output)
+                # Outbox.strike writes through strike_all: that one call, no batch strike.
+                spies["strike_all"].assert_called_once_with(loop.outbox, [bar["id"]])
+                spies["dropped"].assert_not_called()
+                spies["exchange"].assert_not_called()
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertEqual(engine.received, [])
+
     def test_an_earlier_runs_batch_holding_a_settled_input_is_dropped_whole_in_either_order(self):
         from test_delivery import FRIDAY, RUN, session_envelopes
         batch = session_envelopes([FRIDAY], run="earlier")

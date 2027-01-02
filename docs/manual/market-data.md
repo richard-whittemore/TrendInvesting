@@ -2626,6 +2626,21 @@ to compare the queued and settled copies with the recordings and the
 engine logs. Do not edit the files or repeat `resolve --run-ended`.
 Selecting the same entry again under the same conditions repeats the stop.
 
+The two stops for a settled input, "settled data absent from run log" and
+"settled data in unverified batch", are different. The queued copy matches
+the settlement, so comparing the copies finds nothing to correct. No
+command clears these stops. The settlement in `.run-ended` is kept as
+evidence and must not be edited or removed (AGENTS.md rule 6). "Settled
+data absent from run log" comes back on every restart of the run. It also
+comes back on every later fresh run whose warm-up covers the settled
+session, because that warm-up writes the same bar or close again. "Settled
+data in unverified batch" comes back on every start without `--streams`
+while the batch is queued. While the adapter is stopped, nothing reaches
+the account's engine.
+Leave the adapter stopped, keep every file as it is and bring the message
+to the owner. How the account goes on is the owner's decision, made with
+the developer.
+
 **Installing this build, and rolling it back.** The first build that sends
 in parts can be installed while an earlier build's batch is still being
 sent. On its first step it moves everything past the batch's oldest 200
