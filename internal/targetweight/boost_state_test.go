@@ -148,7 +148,9 @@ func boostOpeningBar(t *testing.T, h *Handler, instrument string) event.Envelope
 }
 
 // Only a successful first bar in dry-run mode can start without approval
-// (ADR 0030 §§1–2). The recorder must leave only the configuration committed.
+// (ADR 0030 §§1–2). A refused first dry bar records no state and stops the
+// run (ADR 0030 §1, note of 2027-01-02). The recorder must leave only the
+// configuration committed.
 func TestBoostDryOpeningRefused(t *testing.T) {
 	const reason = "unsupported Boost opening input or disposition"
 	for _, mode := range []string{event.TradingModeDryRun, event.TradingModePaper} {

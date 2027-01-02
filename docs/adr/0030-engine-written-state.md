@@ -133,6 +133,13 @@ the same input returns the same reply or refusal without applying it or
 writing a second record. Only a released order marked `send` can go
 through the adapter's existing checks.
 
+**Stricter-only note (2027-01-02, ratified by the supervisor).**
+A first dry bar that the handler refuses leaves the run with no usable
+starting state, as a refused approval does. The writer records no state
+and the run stops for a person. This is a third case beside the two
+exceptions above: only a dry run reaches it, because a paper or live
+run's second input is the approval.
+
 ### 2. What version 1 states
 
 The envelope carries the usual source, strategy version, configuration
