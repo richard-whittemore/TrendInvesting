@@ -40,8 +40,12 @@ INVOCATION = "show -p InvocationID --value ti-adapter-boost"
 POLL = "is-active --quiet ti-adapter-boost"
 FINAL = "is-active ti-adapter-boost"
 CLEANUP = ["stop ti-adapter-boost", "reset-failed ti-adapter-boost", "show -p ActiveState --value ti-adapter-boost"]
+HAND_CHECK = "../manual/server.md#checking-the-adapter-and-its-healer-by-hand"
+HAND_RULE = ("before anyone leaves, the healer must read loaded and inactive, a job query must show no job, "
+             "and then the adapter must read loaded and inactive; on any other reading change nothing and ask a person.")
 HEALER_LINE = (" The adapter may still be running or may be started again by its Gateway healer"
-               " (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person.")
+               " (ti-gateway-heal@ti-adapter-boost.service.service). Stop here, keep every file and ask a person."
+               f" Follow {HAND_CHECK} and remember that {HAND_RULE}")
 
 
 def trap_line(status, stop=0, reset=0, state="ActiveState=inactive", read=0):
@@ -179,9 +183,9 @@ class PastedBlocks(unittest.TestCase):
         # systemctl records each call and keeps the adapter's ActiveState in adapter.state. A file
         # flag.<name> changes one answer: start-exits (start returns 5), start-fails (the unit is
         # failed at once), invocation-empty, stop-fails, stop-blocks (stop waits for a release
-        # file), reset-fails, stays-active, stays-failed, and show-fails, show-empty,
-        # show-unknown, show-upper, show-two-lines, show-active-exit-1 for the ActiveState read, whose odd
-        # answers carry SECRET-STATE. journalctl prints journal.txt as the adapter's journal.
+        # file), reset-fails, stays-active, stays-failed, and show-* for the ActiveState read.
+        # B4 step 10 must never echo an unknown state such as SECRET-STATE.
+        # journalctl prints journal.txt as the adapter's journal.
         # The call logs and the state use an external printf and a read without a fork: after a failed
         # write to a broken stderr, Bash 3.2 keeps the unwritten text and flushes it with its next write,
         # in a forked subshell too.
@@ -222,6 +226,13 @@ class PastedBlocks(unittest.TestCase):
               if stub_flag show-upper; then echo INACTIVE; return 0; fi
               if stub_flag show-two-lines; then printf 'inactive\\nSECRET-STATE\\n'; return 0; fi
               if stub_flag show-active-exit-1; then echo active; return 1; fi
+              if stub_flag show-nul; then printf 'inac\\0tive\\n'; return 0; fi
+              if stub_flag show-trailing-nul; then printf 'inactive\\0\\n'; return 0; fi
+              if stub_flag show-extra-blank; then printf 'inactive\\n\\n'; return 0; fi
+              if stub_flag show-no-newline; then printf 'inactive'; return 0; fi
+              if stub_flag show-nul-exit-1; then printf 'inac\\0tive\\n'; return 1; fi
+              if stub_flag show-maintenance; then echo maintenance; return 0; fi
+              if stub_flag show-refreshing; then echo refreshing; return 0; fi
               echo "$now" ;;
             "is-active --quiet ti-adapter-boost")
               test "$now" = active || return 3 ;;
@@ -451,6 +462,17 @@ class AdapterBlockTest(PastedBlocks):
                 self.fresh(flag, journal=self.READY)
                 self.assert_trapped(self.start(), status, calls)
 
+    def test_step_10_states_the_full_hand_check_rule(self):
+        prose = self.doc.split("\n10. **Check the executions proof", 1)[1].split("<!-- rehearsed: paper-adapter -->", 1)[0]
+        self.fresh("start-exits")
+        result = self.start()
+        trap = result.stderr.splitlines()[-1]
+        for where, text in (("step 10", " ".join(prose.split())), ("trap", trap)):
+            with self.subTest(where=where):
+                self.assertIn(HAND_RULE, text)
+                self.assertIn(HAND_CHECK, text)
+        self.assert_trapped(result, 5, [START, *CLEANUP])
+
     def test_cleanup_reports_only_facts(self):
         calls = [START, INVOCATION, POLL, FINAL, *CLEANUP]
         unreadable = "ActiveState unreadable"
@@ -462,6 +484,13 @@ class AdapterBlockTest(PastedBlocks):
                  "show-unknown": ("inactive", dict(state=unreadable)),
                  "show-two-lines": ("inactive", dict(state=unreadable)),
                  "show-active-exit-1": ("inactive", dict(state=unreadable, read=1)),
+                 "show-nul": ("inactive", dict(state=unreadable)),
+                 "show-trailing-nul": ("inactive", dict(state=unreadable)),
+                 "show-extra-blank": ("inactive", dict(state=unreadable)),
+                 "show-no-newline": ("inactive", dict(state=unreadable)),
+                 "show-nul-exit-1": ("inactive", dict(state=unreadable, read=1)),
+                 "show-maintenance": ("inactive", dict(state="ActiveState=maintenance")),
+                 "show-refreshing": ("inactive", dict(state=unreadable)),
                  "stays-active": ("active", dict(state="ActiveState=active")),
                  "stays-failed": ("failed", dict(state="ActiveState=failed"))}
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
@@ -575,6 +604,16 @@ class AdapterBlockTest(PastedBlocks):
         self.assertIn("STOP: cannot check shell variables", result.stderr)
         self.assertIn("ask a person", result.stderr)
         self.assertIn("open a fresh Bash login", result.stderr)
+
+    def test_a_function_named_declare_cannot_hide_a_handler_variable(self):
+        self.paper()
+        self.fresh(journal=self.READY)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix="declare -i b4_state; declare() { return 1; }\n")
+        self.assertEqual(self.calls(), "")
+        self.assertEqual(self.state(), "inactive")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("STOP: a shell variable named b4_state is already declared", result.stderr)
 
     def test_any_inherited_handler_name_refuses_before_start(self):
         # B4 step 10 must check the loop variable before assigning it. Its attributes can

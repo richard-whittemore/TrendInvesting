@@ -79,6 +79,67 @@ func TestGatewayHealerVetoRecoveryAndLoginContract(t *testing.T) {
 	}
 }
 
+// After a veto the healer can still start the adapter. Check the five reads
+// in order, with each result tied to its command (server.md, "Checking the
+// adapter and its healer by hand").
+func TestGatewayHealerHandCheckIsReadOnly(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, logout, ok := strings.Cut(string(raw), "\n## The Gateway is logged out\n")
+	if !ok {
+		t.Fatal("missing Gateway logout section")
+	}
+	logout, _, _ = strings.Cut(logout, "\n## ")
+	_, rest, ok := strings.Cut(logout, "\n### Checking the adapter and its healer by hand\n")
+	if !ok {
+		t.Fatal("missing hand check in the Gateway logout section")
+	}
+	body, after, ok := strings.Cut(rest, "\nThis is the end of the hand check.\n")
+	if !ok || !strings.HasPrefix(after, "\n**What the checks cannot close.**") {
+		t.Fatal("the hand check must end immediately before What the checks cannot close")
+	}
+	text := strings.ReplaceAll(body, "\n", " ")
+	for _, forbidden := range []string{"sudo", "systemctl stop", "systemctl start", "systemctl reset-failed", "kill"} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("hand check contains %q", forbidden)
+		}
+	}
+	units := body
+	for _, unit := range []string{
+		"ti-adapter@trad-ira.service", "ti-gateway-heal@<adapter>.service",
+		"ti-adapter-boost.service", "ti-gateway-heal@ti-adapter-boost.service.service",
+	} {
+		name := "`" + unit + "`"
+		if !strings.Contains(units, name) {
+			t.Errorf("hand check lacks full unit %s", name)
+		}
+		units = strings.ReplaceAll(units, name, "")
+	}
+	if strings.Contains(units, "ti-adapter") || strings.Contains(units, "ti-gateway-heal") {
+		t.Error("hand check uses an unexpected or abbreviated unit name")
+	}
+	if strings.Count(body, "systemctl") != 5 {
+		t.Error("the hand check must have exactly five systemctl commands")
+	}
+	for _, want := range []string{
+		"Run each command once, in order.",
+		"1. `SYSTEMD_COLORS=0 systemctl show -p LoadState --value <healer>` exits 0 and prints exactly `loaded`.",
+		"2. `SYSTEMD_COLORS=0 systemctl show -p ActiveState --value <healer>` exits 0 and prints exactly `inactive`.",
+		"3. `SYSTEMD_COLORS=0 systemctl list-jobs --no-pager <adapter> <healer>` exits 0 and prints exactly `No jobs running.` or `No jobs listed.`.",
+		"4. `SYSTEMD_COLORS=0 systemctl show -p LoadState --value <adapter>` exits 0 and prints exactly `loaded`.",
+		"5. `SYSTEMD_COLORS=0 systemctl show -p ActiveState --value <adapter>` exits 0 and prints exactly `inactive`.",
+		"If any command exits non-zero or prints anything else, change nothing: do not run stop, reset-failed or start on either unit. Keep every file and ask a person.",
+		"Only when all five pass, in this order, may you leave.",
+	} {
+		_, text, ok = strings.Cut(text, want)
+		if !ok {
+			t.Fatalf("hand check lacks %q in its place", want)
+		}
+	}
+}
+
 func TestGatewayHealerSandboxAndRehearsalContract(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()
