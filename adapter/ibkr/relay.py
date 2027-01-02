@@ -3318,7 +3318,8 @@ def earlier_run(pending, engine_log_path):
 def _classify_run(pending, engine_log_path, waiting, *, owner=False):
     """Return whether waiting belongs to an earlier run and its matching .run record if read (ADR 0027).
 
-    Only the running log and .run decide this. An interrupted report
+    Only the running log and .run decide this. Classification does not
+    walk the chain of earlier logs. An interrupted report
     settlement must stop before reading earlier reports (docs/manual/redelivery.md).
     owner reads the .run record only as the regular file inspected
     (PendingInput.run_of_for_owner; fail closed, AGENTS.md rule 5).
@@ -3341,7 +3342,19 @@ def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
         return None
     input_id = waiting.get("id")
     run = sent_to["run"] if sent_to is not None else None
-    for path in _earlier_logs(pending, engine_log_path, waiting):
+
+    def check_run(log, groups):
+        # Check the whole bounded walk before looking for a commit, including
+        # the log that stops it (docs/manual/redelivery.md, "Who runs the commands").
+        if os.path.basename(log) == sent_to["log"] and _identity(log, groups) != run:
+            name = _shown_name(sent_to["log"], preserve_order_id=False)
+            raise ResolveRefused(
+                f"{pending.run_path} names a different run than log {name}. "
+                "The adapter records the run and its log together, so the record is not as the adapter writes it: "
+                "this command changed nothing. Check the engine's logs and IBKR before starting")
+
+    inspect = check_run if owner and sent_to is not None else None
+    for path in _earlier_logs(pending, engine_log_path, waiting, inspect=inspect):
         for group in _committed_groups(path).groups:
             if group[0][2]["id"] != input_id:
                 continue
@@ -3359,7 +3372,7 @@ def _earlier_run(pending, engine_log_path, waiting, *, owner=False):
     return EarlierRun(input_id, sent_to["log"] if sent_to is not None else None, False, (), run)
 
 
-def _earlier_logs(pending, engine_log_path, waiting):
+def _earlier_logs(pending, engine_log_path, waiting, *, inspect=None):
     """The logs of the earlier runs the chain from engine_log_path reaches, from the session waiting was recorded in (run_logs).
 
     The input's recorded_at (the loop's envelope always holds one) bounds
@@ -3373,7 +3386,7 @@ def _earlier_logs(pending, engine_log_path, waiting):
             "so the session it was recorded in, and the earlier run it may belong to, cannot be found: the pending "
             "file is not as the adapter writes it; check it before starting".format(pending.path,
                                                                                    _shown_id(waiting.get("id"))))
-    return run_logs(engine_log_path, since, settled=pending.settled_orders())[1:]
+    return run_logs(engine_log_path, since, settled=pending.settled_orders(), inspect=inspect)[1:]
 
 
 def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, set_aside_malformed=False):
@@ -3422,6 +3435,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     not a regular file (a link, dangling or not, a FIFO or a folder), has
     changed since inspection, names an empty or whitespace-padded run
     or lacks a bare log file name (PendingInput.run_of_for_owner).
+    Before settlement, the waiting input's .run record must also agree
+    with the run identity of any log it names in the bounded walk, from
+    the fresh log through the log that stops the walk (docs/manual/redelivery.md,
+    "Who runs the commands").
     If a line already settles the waiting input as a report, the command refuses
     before checking the run or touching the outbox, stricter than rule 3:
     every retry of a report already settled refuses (ADR 0025, note of
@@ -4388,8 +4405,12 @@ def released_client_order_ids(path):
     return released
 
 
-def run_logs(path, today=None, settled=None):
+def run_logs(path, today=None, settled=None, *, inspect=None):
     """The engine's durable log at path, then the log of each earlier run its Run approvals name, newest first.
+
+    If supplied, inspect(log, groups) sees each log run_chain yields,
+    including the log that stops the walk. The owner check retains no
+    additional decoded groups. The result accumulates only paths.
 
     A fresh run's log holds one committed Run approval, whose previous_log
     is the run before it in the same directory, with that log's final
@@ -4438,6 +4459,8 @@ def run_logs(path, today=None, settled=None):
     ended, fills = set(settled.ended), dict(settled.fills)
     logs = []
     for current, groups, _ in run_chain(path):
+        if inspect is not None:
+            inspect(current, groups)
         ended, fills = _order_ends(current, groups, ended, fills)
         if logs and _last_session(groups) < yesterday and not _open_orders(groups, ended, fills):
             return logs
