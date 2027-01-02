@@ -446,7 +446,8 @@ class OneStrictReadTests(unittest.TestCase):
     def adapter(self, path):
         """What the adapter's own delivery of the folder's files says: "" when it takes them."""
         deliverer = delivery.Deliverer(str(self.root / "streams"), str(self.root / "record"),
-                                       Outbox(str(self.root / "outbox")), str(self.engine.path), lambda *a: None, None)
+                                       Outbox(str(self.root / "outbox")), str(self.engine.path), lambda *a: None, None,
+                                       judge_moving=None)
         try:
             if delivery.STREAM_FILE.fullmatch(path.name) and "02-31" not in path.name:
                 deliverer.deliver()
