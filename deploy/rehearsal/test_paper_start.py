@@ -190,6 +190,30 @@ class RehearsalGatewayTest(unittest.TestCase):
         self.pin = self.enterContext(patch.object(self.wrapper.ibapi_pin, "read_pin",
                                                  return_value=("1.2.3", None, "4.5.6")))
 
+    def patch_placement(self, refusal=None):
+        expected = "rehearsal gateway: placement attempt order_id=7\n"
+        self.stderr.flush.side_effect = lambda: self.assertEqual(self.stderr.getvalue(), expected)
+
+        def place_order(order_id, contract_, order_):
+            self.assertEqual(self.stderr.getvalue(), expected)
+            self.stderr.flush.assert_called_once_with()
+            if refusal is not None:
+                raise refusal
+
+        return self.enterContext(patch.object(self.wrapper.FakeTWS, "place_order", side_effect=place_order))
+
+    def test_attempt_is_flushed_before_a_successful_placement(self):
+        parent = self.patch_placement()
+        self.assertIsNone(self.wrapper.AnyNameGateway().place_order(7, None, {}))
+        parent.assert_called_once_with(7, None, {})
+
+    def test_attempt_is_flushed_before_a_refused_placement(self):
+        from real_client import OrderShapeRefused
+        parent = self.patch_placement(OrderShapeRefused("synthetic refusal"))
+        with self.assertRaises(OrderShapeRefused):
+            self.wrapper.AnyNameGateway().place_order(7, None, {})
+        parent.assert_called_once_with(7, None, {})
+
     def test_a_placement_attempt_is_logged_before_the_order_is_mapped(self):
         from real_client import OrderShapeRefused
         gateway = self.wrapper.AnyNameGateway()

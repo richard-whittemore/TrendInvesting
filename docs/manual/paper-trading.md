@@ -331,8 +331,9 @@ fresh Bash login. Restore `next` from the existing run's `TI_RUN` in
 filename checked in step 9. Repeat only step 10.
 
 Step 10 reads the adapter's start ID from systemd and checks only that
-start's journal. It waits up to five minutes for the close. A failed
-read or search ends the wait immediately. After checking the paper log,
+start's journal. It looks for the close up to 60 times, waiting five
+seconds after each miss. A failed read or search ends the wait
+immediately. After checking the paper log,
 it reads the state and start ID together. It reports success only if
 the same start is still `active`. A new start needs its own checks.
 
