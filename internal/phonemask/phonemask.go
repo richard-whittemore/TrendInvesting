@@ -5,6 +5,7 @@ package phonemask
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,17 +30,25 @@ func Redact(a report.Alert, configured ...string) report.Alert {
 	if accountid.Is(asciiUpper(a.AccountID)) {
 		accounts = append([]string{a.AccountID}, configured...)
 	}
-	mask := func(text string, extra ...string) string {
-		return redactSpans(text, accountSpans(text, accounts, extra...))
+	mask := func(text string) string {
+		return redactSpans(text, accountSpans(text, accounts))
 	}
-	field := func(text string) string { return mask(text) }
+	field := mask
 	if a.Key != "" && mask(a.Key) != a.Key {
 		key := a.Key
-		// Merge key occurrences with account matches in the original
-		// text so a key cannot cut an account short
-		// (docs/manual/alerts-and-dashboard.md, "Account numbers on the
-		// phone").
-		field = func(text string) string { return mask(text, key) }
+		// Check both readings so a key cannot split a run already
+		// masked beside an account (docs/manual/alerts-and-dashboard.md,
+		// "Account numbers on the phone").
+		field = func(text string) string {
+			if !strings.Contains(text, key) {
+				return mask(text)
+			}
+			ends := accountSpans(text, accounts, key)
+			for start, end := range accountSpans(text, accounts) {
+				ends[start] = max(ends[start], end)
+			}
+			return redactSpans(text, ends)
+		}
 		a.Key = report.Redacted
 	}
 	a.Title = field(a.Title)
@@ -329,9 +338,12 @@ const spanFiller byte = 0
 // ends at the next is read whole. Strictly overlapping
 // spans merge into one redaction, so none cuts another short; key
 // occurrences that only touch stay separate redactions.
-// A run with an account-shaped tail beside a span is masked before adding
-// all ASCII-folded shapes (foldedPhoneAccounts). Return nil for no match. Blanking,
-// the bounded pass, that last sweep and merging are linear in the length of text.
+// Mask runs with account-shaped tails beside spans before adding folded
+// matches. Return nil for no match. Blanking, the bounded pass,
+// recordAccountsBesideSpans, foldedPhoneAccounts and merging are each
+// linear in the length of the text.
+// When aliases are configured, check their boundaries twice, before the
+// adjacency sweep and after folding. Each check is linear per alias.
 func accountSpans(text string, accounts []string, extra ...string) []int {
 	// Index by byte offset to merge in linear time even when a literal
 	// matches at every position. Only the longest match at each start matters.
@@ -347,6 +359,7 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	// a running count of the occurrences covering each byte. Starts and ends
 	// are counted apart so an occurrence that only touches another closes its
 	// group before the next opens ("Account numbers on the phone").
+	var covered []bool
 	if len(extra) > 0 {
 		opens := make([]int, len(text)+1)
 		closes := make([]int, len(text)+1)
@@ -362,7 +375,7 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			}
 		}
 		bounded := []byte(text)
-		covered := make([]bool, len(text))
+		covered = make([]bool, len(text))
 		start, overlap := 0, false
 		for i, open := 0, 0; i <= len(text); i++ {
 			if open -= closes[i]; open == 0 && overlap {
@@ -422,7 +435,10 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 		}
 		matchAccountLiteral(upperText, upperID, record)
 	}
-	if len(aliases) > 0 {
+	recordAliases := func() {
+		if len(aliases) == 0 {
+			return
+		}
 		// An alias's word edges are the ones every pass uses (wordEdges,
 		// including the end of a parsed Go escape), plus the start, end and
 		// every offset inside each extra literal occurrence and each span
@@ -446,9 +462,6 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 				cover(start, end)
 			}
 		}
-		// New shape matches also end an alias. Mark their edges without
-		// splitting the runs recordAccountsBesideSpans must still inspect.
-		foldedPhoneAccounts(text, upperText, cover)
 		for i, open := 0, 0; i <= len(text); i++ {
 			if open += delta[i]; open > 0 {
 				edge[i] = true
@@ -462,20 +475,21 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			})
 		}
 	}
+	// A folded match or an alias it bounds can split a run that the
+	// adjacency sweep must mask in full ("Account numbers on the phone").
+	recordAliases()
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
-	// Keep the wider redactions beside existing matches before adding new
-	// ones. A short account masked early could split a run and expose text
-	// previously hidden by recordAccountsBesideSpans.
-	foldedPhoneAccounts(text, upperText, record)
+	foldedPhoneAccounts(text, upperText, covered, record)
+	recordAliases()
 	return ends
 }
 
 // foldedPhoneAccounts adds all account shapes, even inside words, without
 // changing the spelling or byte offsets of Go escapes (ADR 0028,
 // docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-func foldedPhoneAccounts(text, upper string, record func(int, int)) {
+func foldedPhoneAccounts(text, upper string, keyBytes []bool, record func(int, int)) {
 	for _, loc := range accountWord.FindAllStringIndex(text, -1) {
 		end := loc[1]
 		word := strings.TrimLeft(text[loc[0]:end], "\\")
@@ -484,7 +498,9 @@ func foldedPhoneAccounts(text, upper string, record func(int, int)) {
 		}
 		start := end - len(word)
 		escapeEnd := start
-		if start > loc[0] {
+		// Pairs of backslashes quote literal backslashes. Only an odd
+		// final backslash can introduce a Unicode escape such as \u2028.
+		if (start-loc[0])%2 == 1 {
 			if cut := parsedEscapeEnd(text[start-1 : end]); cut > 0 {
 				escapeEnd += cut - 1
 			} else if accountid.FirstSuffix(upper[start:end], 1) >= 0 {
@@ -492,7 +508,10 @@ func foldedPhoneAccounts(text, upper string, record func(int, int)) {
 				continue
 			}
 		}
-		if phoneLiteral(text[:start], word, upper[start:end]) {
+		// A redacted key ends a word. Its bytes cannot complete an
+		// exempt hexadecimal value around a neighbouring account.
+		if phoneLiteral(text[:start], word, upper[start:end]) &&
+			(keyBytes == nil || !slices.Contains(keyBytes[start:end], true)) {
 			continue
 		}
 		accountsInWord(upper[start:end], start, func(i, j int) {

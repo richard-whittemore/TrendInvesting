@@ -97,22 +97,28 @@ func TestEveryPhoneCopyIsMaskedAtTheSendBoundary(t *testing.T) {
 // Quoting a malformed order ID puts the n of the newline escape next to
 // the account number. Neither ntfy route may disclose it (ADR 0028).
 func TestUnreadVenueReportMasksEscapedAccount(t *testing.T) {
-	checkEscapedOrderAccount(t, "DU0000001", "")
+	checkEscapedOrderAccount(t, "\n", `\n`, "DU0000001", "")
 }
 
 // A quoted order ID can name a different account from the journal's (ADR 0028).
 func TestUnreadVenueReportMasksAnotherEscapedAccount(t *testing.T) {
-	checkEscapedOrderAccount(t, "DU0000002", "DU0000001")
+	checkEscapedOrderAccount(t, "\n", `\n`, "DU0000002", "DU0000001")
+}
+
+// Quoting a literal backslash must not turn a short live ID into a
+// Unicode escape (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksOrderAccountAfterLiteralBackslash(t *testing.T) {
+	checkEscapedOrderAccount(t, `\`, `\\`, "u0007", "")
 }
 
 // checkEscapedOrderAccount checks the body shared by both ntfy routes (ADR 0028).
-func checkEscapedOrderAccount(t *testing.T, orderAccount, configured string) {
+func checkEscapedOrderAccount(t *testing.T, separator, quoted, orderAccount, configured string) {
 	t.Helper()
 	a := report.UnreadReportAlerts("DU0000001", []report.UnreadReport{{
 		InputID: "report-1", Type: event.OrderLifecycleEventType,
-		ClientOrderID: "bad\n" + orderAccount, Reason: "invalid client order ID", At: t0,
+		ClientOrderID: "bad" + separator + orderAccount, Reason: "invalid client order ID", At: t0,
 	}})[0]
-	if !strings.Contains(a.Body, `bad\n`+orderAccount) || a.PublicBody != "" {
+	if !strings.Contains(a.Body, "bad"+quoted+orderAccount) || a.PublicBody != "" {
 		t.Fatal("want a quoted account in the body shared by both relays")
 	}
 	for _, public := range []bool{false, true} {
@@ -122,7 +128,7 @@ func checkEscapedOrderAccount(t *testing.T, orderAccount, configured string) {
 			t.Fatal(err)
 		}
 		got := r.to("ntfy.example")
-		if len(got) != 1 || strings.Contains(got[0], orderAccount) || !strings.Contains(got[0], `bad\n[redacted]`) {
+		if len(got) != 1 || strings.Contains(got[0], orderAccount) || !strings.Contains(got[0], "bad"+quoted+report.Redacted) {
 			t.Errorf("public=%v: want the quoted account masked, got %q", public, got)
 		}
 	}
@@ -303,21 +309,24 @@ func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	}
 }
 
-// A waiting delivery's short live account is masked even when the journal
-// names another account (ADR 0028, alerts-and-dashboard.md, "Account numbers
-// on the phone"). XU and six digits also form an account (internal/accountid).
+// A short live account is masked in either configuration. Only the journal
+// can identify a known account inside an otherwise exempt hex delivery
+// (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
-	const account, delivery = "U000007", "xU000007y"
-	const want = "[redacted]y"
-	for _, tc := range []struct{ name, configured string }{
-		{"configured", account},
-		{"another_account", "U0000001"},
+	const account = "AB12345"
+	prefix, suffix := strings.Repeat("a", 12), strings.Repeat("b", 13)
+	delivery := prefix + account + suffix
+	for _, tc := range []struct{ name, configured, delivery, want, hidden string }{
+		{"configured", "U000007", "xU000007y", "[redacted]y", "U000007"},
+		{"another_account", "U0000001", "xU000007y", "[redacted]y", "U000007"},
+		{"known_in_hex", account, delivery, prefix + report.Redacted + suffix, account},
+		{"unknown_in_hex", "U0000001", delivery, delivery, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			logPath, record := filepath.Join(dir, "live.log"), adapterRecord(t, dir, "boost")
 			writeEntriesLog(t, logPath, []journal.Entry{configurationFor(t, tc.configured)})
-			writeEpisode(t, record, t0, `"`+delivery+`"`)
+			writeEpisode(t, record, t0, `"`+tc.delivery+`"`)
 			r := &relay{sent: map[string][]string{}}
 			args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
 			getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
@@ -326,8 +335,8 @@ func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 			}
 			form := singlePushoverForm(t, r)
 			for channel, got := range map[string]string{"ntfy": strings.Join(r.to("ntfy.sh"), "\n"), "pushover title": form.Get("title"), "pushover message": form.Get("message")} {
-				if !strings.Contains(got, "boost: delivery "+want) || strings.Contains(got, account) {
-					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, want, got)
+				if !strings.Contains(got, "boost: delivery "+tc.want) || tc.hidden != "" && strings.Contains(got, tc.hidden) {
+					t.Errorf("%s: want delivery %q on the instance alert, got %q", channel, tc.want, got)
 				}
 			}
 		})

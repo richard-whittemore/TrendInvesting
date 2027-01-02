@@ -1910,7 +1910,9 @@ such as `\n`, `\x1f` or `\u2028` as a word boundary. For example, it sends
 `bad\nDU0000002` as `bad\n[redacted]`. It keeps the last hex digit
 of a parsed escape, so `\x1DU0000003` goes as `\x1D[redacted]`, also when a
 hidden key follows it. If the part of the escape that would be cut off holds a
-digit, the reporter masks it with the account instead.
+digit, the reporter masks it with the account instead. Each pair of
+backslashes in a quoted order ID represents one literal backslash, so
+`bad\\u0007` goes as `bad\\[redacted]`.
 
 The same shapes count in a delivery ID as in a separate word.
 
@@ -1930,7 +1932,9 @@ alias such as `0000007` is masked as a whole word, as in `host-[redacted]`,
 while `10000007` stays readable. A run such as `ef12345` inside a
 hexadecimal systemd invocation ID, full commit, SHA-256 digest or
 [recognised service value](operator.md#checking-the-switch) does not by
-itself hide that value. A paper account still takes precedence.
+itself hide that value. A paper account or a known account still takes
+precedence. If part of the hexadecimal word belongs to a redacted key,
+the reporter checks the whole word for account numbers.
 
 Host and instance names such as `node1` stay readable unless they match one
 of these checks. When an escape cannot be parsed (a JSON surrogate pair or

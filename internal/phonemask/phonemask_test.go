@@ -88,6 +88,10 @@ func TestPhoneMasksUnconfiguredShapes(t *testing.T) {
 // "Account numbers on the phone").
 func TestPhoneFoldedAccountBoundaries(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
+		{`\\u1234`, `\\[redacted]`},
+		{`x\\u1234y`, `x\\[redacted]y`},
+		{`C:\\\\u1234 failed`, `C:\\\\[redacted] failed`},
+		{`\\\u2028`, `\\\u2028`},
 		{"\\u1234567", "\\[redacted]"},
 		{"\\x1dfAbc1234", "\\x1d[redacted]"},
 		{"\\u2028du1234567", "\\u2028[redacted]"},
@@ -101,6 +105,14 @@ func TestPhoneFoldedAccountBoundaries(t *testing.T) {
 	}
 }
 
+func TestPhoneMasksKeyAfterLiteralBackslash(t *testing.T) {
+	const key = `k:\\u1234`
+	got := Redact(report.Alert{Key: key, Body: key})
+	if got.Key != report.Redacted || got.Body != report.Redacted {
+		t.Errorf("want the whole key masked, got %+v", got)
+	}
+}
+
 // A hash can contain a run of digits after a hex letter. A paper account
 // of the same length must still be masked (alerts-and-dashboard.md,
 // "Account numbers on the phone").
@@ -111,6 +123,25 @@ func TestPhoneKeepsHashesUnlessAccountShaped(t *testing.T) {
 			body := hash + " dfabc" + strings.Repeat("0", n-5)
 			if got := Redact(report.Alert{Body: body}).Body; got != hash+" [redacted]" {
 				t.Errorf("hash and paper ID of length %d: got %q", n, got)
+			}
+		}
+	}
+}
+
+// A key ends a word even when its hex digits make the word look like a
+// digest (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneMasksAccountsBesideHexKey(t *testing.T) {
+	for _, account := range []string{"ab12345", "Ab12345"} {
+		for _, n := range []int{32, 40, 64} {
+			padding := strings.Repeat("a", n-len(account))
+			before, after := padding+":U1234", "U1234:"+padding
+			for _, a := range []report.Alert{
+				{Key: before, Body: account + before},
+				{Key: after, Body: after + account},
+			} {
+				if got := Redact(a); got.Key != report.Redacted || got.Body != "[redacted][redacted]" {
+					t.Errorf("body %q: want the account and key masked, got %+v", a.Body, got)
+				}
 			}
 		}
 	}
@@ -223,6 +254,24 @@ func TestPhoneKeepsDigitBearingHostAndInstance(t *testing.T) {
 	got := Redact(alias, "0007")
 	if got.AccountID != "boost2" || got.Key != alias.Key || got.Body != alias.Body || got.Title != alias.Title {
 		t.Errorf("want text holding a digit-bearing alias kept, got %q, %q, %q", got.AccountID, got.Key, got.Body)
+	}
+}
+
+// An alias inside a short account must not split the run beside a longer
+// one (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneFoldedAliasPreservesAdjacentRun(t *testing.T) {
+	got := Redact(report.Alert{Body: "U7654321x9U1234"}, "1234")
+	if got.Body != "[redacted][redacted]" {
+		t.Errorf("want both the account and the entire adjacent run masked, got %q", got.Body)
+	}
+}
+
+// A key containing a short account can split the same run as an alias
+// (alerts-and-dashboard.md, "Account numbers on the phone").
+func TestPhoneFoldedKeyPreservesAdjacentRun(t *testing.T) {
+	got := Redact(report.Alert{Key: "zU1234", Body: "U7654321x9zU1234"})
+	if got.Body != "[redacted][redacted]" {
+		t.Errorf("want both the account and the entire adjacent run masked, got %q", got.Body)
 	}
 }
 

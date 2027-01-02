@@ -843,6 +843,8 @@ maintenance hold does not stand at the ping ("The unit record at the ping").
 **Phone masking is built but not yet installed on the server.** Once installed,
 the reporter will mask IBKR account numbers on ntfy and Pushover, including
 numbers immediately after an escape such as `\n` in a quoted order ID.
+It also masks a number after a quoted literal backslash, so
+`bad\\u0007` becomes `bad\\[redacted]`.
 It checks account shapes without regard to ASCII case, even inside delivery
 IDs and even when the journal names another account or was never read.
 This includes live IDs (`U` and at least four digits), paper IDs (`DU` and
