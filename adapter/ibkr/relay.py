@@ -969,21 +969,23 @@ class Outbox:
     def load(self):
         return self._read()[0]
 
-    def load_texts(self):
+    def load_texts(self, *, missing_ok=True):
         """Each entry load reads, with its own text as the file holds it, as (entry, text), oldest first.
 
         The file is read as bytes and decoded as UTF-8, never with a line end
         translated, so each text encodes back to the entry's own bytes, a
         "\r" included (fail closed, AGENTS.md).
         """
-        entries, text = self._read()
+        entries, text = self._read(missing_ok=missing_ok)
         return list(zip(entries, _element_texts(text))) if entries else []
 
-    def _read(self):
+    def _read(self, *, missing_ok=True):
         try:
             with open(self.path, "rb") as f:
                 data = f.read()
         except FileNotFoundError:
+            if not missing_ok:
+                raise
             return [], None
         try:
             text = data.decode("utf-8")
@@ -1054,19 +1056,21 @@ class Outbox:
         """
         self.strike_all([input_id])
 
-    def strike_all(self, input_ids, check=None):
+    def strike_all(self, input_ids, check=None, *, missing_ok=True):
         """Remove the entries for every one of input_ids in one write: all of them or none.
 
         Each kept entry is copied as the file holds it (load_texts), never
         written again from what was read, so a kept entry whose numbers no
         JSON writer of the adapter writes (NaN, an exponent past a float's
         range) never makes the strike raise (fail closed, AGENTS.md).
+        After seeing queued entries, resolve --run-ended sets missing_ok
+        to False so a missing file fails the locked reread (docs/manual/redelivery.md).
         """
         gone = set(input_ids)
         with self._locked():
-            self._strike_locked(gone, check=check)
+            self._strike_locked(gone, check=check, missing_ok=missing_ok)
 
-    def _strike_locked(self, gone, check=None):
+    def _strike_locked(self, gone, check=None, *, missing_ok=True):
         """Strike the IDs in gone while the caller holds this outbox's exclusive lock.
 
         Give the owner check the entire snapshot or its read error before
@@ -1074,7 +1078,7 @@ class Outbox:
         be reported as an unperformed strike (docs/manual/redelivery.md).
         """
         try:
-            texts = self.load_texts()
+            texts = self.load_texts(missing_ok=missing_ok)
         except (OSError, ValueError, RecursionError) as err:
             if check is not None:
                 check(None, error=err)
@@ -1089,22 +1093,29 @@ class Outbox:
         """Read the inspected set-aside entries as exact texts, oldest first, before any settlement write.
 
         Treat a missing path as empty only if absent at inspection and open.
-        Raise ResolveRefused if the inspected file disappears, is replaced
-        or cannot be read (OSError). Raise OutboxInvalid if the file is not
-        a JSON list of objects, is too deeply nested to decode or contains
-        an entry beyond _JSON_DEPTH, counting the entry as level 1
+        Raise ResolveRefused if inspection or reading fails, a file appears
+        or disappears, or the open file or path ceases to match the inspected
+        regular file through the end of the read (device, inode, size, mtime
+        and ctime). Raise OutboxInvalid for invalid UTF-8 or JSON, repeated
+        fields, anything other than a list of objects, nesting too deep to
+        decode or an entry beyond _JSON_DEPTH, counting the entry as level 1
         (docs/manual/redelivery.md, "Who runs the commands").
         """
         if inspected is _NOT_INSPECTED:
             inspected = _owner_stat(self.set_aside_path)
+
+        def require_unchanged(found):
+            if inspected is None or not stat.S_ISREG(found.st_mode) or not _same_inspected_file(inspected, found):
+                raise ResolveRefused(
+                    f"The set-aside file {self.set_aside_path} changed. This command changed nothing. "
+                    "Keep the adapter stopped and the files intact.")
+
         try:
             with open(self.set_aside_path, "rb", opener=_open_owner_record) as f:
-                opened = os.fstat(f.fileno())
-                if inspected is None or not stat.S_ISREG(opened.st_mode) or not _same_inspected_file(inspected, opened):
-                    raise ResolveRefused(
-                        f"The set-aside file {self.set_aside_path} changed. This command changed nothing. "
-                        "Keep the adapter stopped and the files intact.")
+                require_unchanged(os.fstat(f.fileno()))
                 data = f.read()
+                require_unchanged(os.fstat(f.fileno()))
+                require_unchanged(os.stat(self.set_aside_path, follow_symlinks=False))
         except OSError as err:
             if isinstance(err, FileNotFoundError) and inspected is None:
                 return []
@@ -3526,10 +3537,10 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     If the pending file has changed at the check before recording, the command also refuses
     without changing anything. Failure to lock for set-aside refuses
     before a new settlement. Failure to lock for the strike raises
-    OutboxLockError with the set-aside notices. Invalid JSON or excessive
-    nesting at the strike's locked reread raises OutboxInvalid with the
-    same notices. In both cases the settlement and copies stand, the
-    entries remain queued and the input still waits.
+    OutboxLockError with the set-aside notices. A read failure, invalid
+    JSON or excessive nesting at the strike's locked reread raises
+    OutboxInvalid with the same notices. In both cases the settlement
+    and copies stand, the entries remain queued and the input still waits.
     After investigation only a non-report may be retried as above.
     A failed check just before removal raises
     SettledNotCleared with the set-aside texts. The settlement stays
@@ -3555,7 +3566,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     (internal/targetweight RetirementVerdict), so nothing the fresh run
     reads is set aside; the order's sale stays attempted, for the owner to
     sell by hand if needed (ADR 0019, amended 2026-10-17, reading 4).
-    Returns the text of every entry this input's settlements set aside,
+    Returns each distinct set-aside text once in order of first appearance,
     including on a successful rerun after a stop part way. Once the input is cleared,
     a rerun with no other input waiting returns the texts its settlements
     name, changing nothing. today defaults to today in New York.
@@ -3598,7 +3609,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if waiting is None:
             # A stop after the clear and before the notice is printed: the
             # input's own settlements still name what they set aside, so each
-            # is returned, and printed, on every rerun (ADR 0019, amended
+            # distinct text is printed once in first-seen order (ADR 0019, amended
             # 2026-10-17, reading 4; fail closed, AGENTS.md). Which
             # settlements are the input's is known only if no ID aliases
             # another in the engine.
@@ -3607,7 +3618,7 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                      if e["input"]["id"] == input_id for t in e.get("set_aside", ())]
             if named:
                 _refuse_unshowable(named, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX)
-                return [t for _, t in named]
+                return list(dict.fromkeys(t for _, t in named))
             raise ResolveRefused("no input awaits its reply in {}, so there is nothing to settle".format(pending.path))
         def shown(ident):
             # As in EarlierRunInput, only generated report IDs are safe to show whole (ADR 0028).
@@ -3923,6 +3934,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                     return
             elif isinstance(error, OutboxInvalid):
                 reason = str(error)
+            elif isinstance(error, OSError):
+                reason = f"{outbox.path} cannot be read at the strike's locked reread: {error.strerror}"
             else:
                 reason = f"{outbox.path} cannot be read as JSON at the strike's locked reread: {error}"
             if settlement is None:
@@ -3944,7 +3957,8 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         # settlement names); struck in one write, so an entry no JSON writer
         # of the adapter writes is never written again.
         try:
-            outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed], check=check_strike)
+            outbox.strike_all([input_id] + unstruck + [e["id"] for e in behind + malformed],
+                              check=check_strike, missing_ok=not texts)
         except OutboxLockError as err:
             err.progress = (f"The settlement in {pending.run_ended_path} stands. The strike did not run. "
                             f"Queued entries remain queued and the pending input remains in {pending.path}.")

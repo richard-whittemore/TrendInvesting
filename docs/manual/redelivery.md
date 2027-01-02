@@ -553,10 +553,13 @@ adapter stopped and keep the files as they are.
   usual structural checks, the command checks the depth of every entry,
   including those about to be removed. A failed file read, invalid JSON
   or an entry over the limit gives **“The strike did not run”**.
+  If the first read found entries and the file is missing at the locked
+  reread, the command reports a read failure. An outbox absent at both
+  reads still counts as empty.
   The command names the file and, for a depth violation, the element
   in that snapshot. It says whether it recorded a new settlement line.
-  The settlement and any copies stand. **Every entry stays queued and
-  the pending input remains.** The refusal goes to standard error,
+  The settlement and any copies stand. **The command removes no entries
+  and leaves the pending input in place.** The refusal goes to standard error,
   followed by one masked notice per distinct entry text named in this
   input's settlement lines, in order of first appearance. An earlier
   line may be the only one that names an entry. The depth check does
@@ -575,12 +578,14 @@ when there is nothing new to set aside. A link there (dangling or not),
 a FIFO or a folder is refused the same way, never read as an absent file.
 When copying, the command inspects the file before waiting for the
 outbox lock. It opens the file under lock without following links or
-waiting on a pipe. The command stops before any settlement write if
+waiting on a pipe. After reading, it checks both the open file and the
+path against the original inspection. It stops before any settlement write if
 the file disappears or the opened file is no longer the same regular
 file. Even if the device and inode match, a change in file size,
 modification time or status change time also stops the command.
-Keep the adapter stopped and have the developer check what changed
-in the adapter's folder.
+The lock protects only against writers that use it. A replacement after
+the final check and before the write can go undetected. Keep the adapter
+stopped and the files intact while the developer checks what changed.
 
 If the initial outbox read cannot finish because of nesting, the command
 refuses with **“… .outbox cannot be read as JSON: …”**. Before writing,
@@ -673,9 +678,10 @@ with a refusal. The settlement stands in `PENDING_FILE.run-ended` and its
 entries have been struck from the outbox. The command leaves the pending
 file in place. In this case and on success, the command prints one notice
 on standard output per distinct set-aside text for the pending input,
-in order of first appearance.
-With **“The strike did not run”**, the entries are still queued and the
-notices go to standard error instead.
+in order of first appearance. A reprint after the pending input clears
+uses the same order and prints each distinct text once.
+With **“The strike did not run”**, the command removes no entries and
+the notices go to standard error instead.
 
 The command can stop after recording the settlement but before striking the entries.
 For a status report or fill, the command refuses a repeat and leaves
@@ -1191,7 +1197,7 @@ Every line the `relay.py` recovery commands print (`resolve`, `retire`, `settle-
 | The adapter stops at start naming the `.run-ended` file with "with no recorded run", or `resolve --run-ended` refuses with "has no record of the run it was sent to" | A settlement of an input left by an earlier run must name that run, so the adapter knows where its reports fall among the runs and which status of each order is the latest. The adapter records the run an input is sent to (the `.run` file) before it saves the input, so a settlement with no run, or a waiting input with no `.run` record of its own, is not something the adapter wrote: the file was edited, or written by another tool. The adapter will not guess where it belongs; it sends nothing. | Do not edit the file to make it start. Restore the `.run-ended` or `.run` file named (and the pending file beside it) from your backup, check the orders the input names against IBKR, and start the adapter again. If no backup holds the record, leave the adapter stopped and investigate before anything is sent. |
 | `resolve --run-ended` refuses naming the pending file with "not an input object" or "cannot be read as JSON", or "has a type that is not a string", or refuses with "this command changed nothing" and "too deeply nested to encode or read" | The pending file is there but does not hold one input object (it holds `null`, an array, a string, a number, `true` or `false`), or the command cannot read it as JSON (cut short, not JSON, a number with more digits than Python reads, or arrays nested too deeply), at its first read or at either check before it writes anything; or the pending input's `type` is not a string; or the settlement it built holds a value too deeply nested to write or read back. It also refuses, naming the place and never the value, a pending input, an entry on the initial outbox read or a quoted set-aside text nested more than 64 levels deep, a `.run-ended` line nested more than 66 ("nests values more than … levels deep", "names a set-aside text nested more than 64 levels deep"), an initial outbox read that fails ("cannot be read as JSON", naming `.outbox`) and a set-aside text that "cannot be shown". A file holding `null` is never read as an input already settled: only a missing pending file is. These checks precede all settlement writes. The command sets nothing aside, records nothing, strikes nothing and leaves the pending file in place. | Leave the adapter stopped and keep the files as they are: never edit, empty or delete the pending file to get past the refusal. Check IBKR's open orders, executions and order history for the orders the input may have released, and give the developer the message. |
 | `resolve --run-ended` names `.outbox.set-aside` and says “This command changed no settlement evidence” | An existing entry exceeds 64 levels or the file cannot be read as recorded. This attempt leaves earlier copies, settlements, the queue and the pending file intact. | Leave the adapter stopped. Preserve all files and have the developer check the named file. |
-| `resolve --run-ended` refuses with “The strike did not run” | The locked reread failed or found invalid outbox data or nesting beyond 64 levels. The settlement and any copies stand. All entries remain queued and the pending input stays in place. | Keep the adapter stopped and files intact. Give the developer the refusal and masked notices. Never retry a status report or fill. Follow [An interrupted report settlement](#an-interrupted-report-settlement). For other inputs, investigate the read failure or queue change before any retry. |
+| `resolve --run-ended` refuses with “The strike did not run” | The locked reread failed (including a missing outbox after the first read found entries) or found invalid outbox data or nesting beyond 64 levels. The settlement and any copies stand. The command removes no entries and leaves the pending input in place. | Keep the adapter stopped and files intact. Give the developer the refusal and masked notices. Never retry a status report or fill. Follow [An interrupted report settlement](#an-interrupted-report-settlement). For other inputs, investigate the read failure or queue change before any retry. |
 | The adapter stops at start, or a `relay.py` command refuses, naming the `.run-ended` file and a line with "states the field ... twice in one object" or "is not a settled input" | The line is not as `resolve --run-ended` writes one. "States the field ... twice in one object" identifies a repeated field, such as an outbox entry’s `id`. "Is not a settled input" covers any invalid settlement structure, including a repeated field inside a set-aside text. The adapter checks settlements before resuming delivery, so it leaves a half-made move unfinished and the evidence intact. | Do not edit the file to make it start. Leave the adapter stopped, check IBKR's open orders and today's trades for the orders the line names, and tell the developer, with the stop message. |
 | `resolve --run-ended` says an input “names an unsupported market-data kind”, “has an invalid market-data envelope”, “holds a number that would change when read”, “does not match the input awaiting its reply” or “holds a non-finite number or an integer outside a float's range” | The pending input can fail the stream envelope, payload hash or decimal checks even when its queued copy is gone. A copy that remains must match the input and pass the checks on its shape, stream fields and numbers. The command leaves the queue, pending file and settlement evidence unchanged. | Keep the adapter stopped and the files intact. Have the developer compare the pending input and any queued copy with the engine's logs. Never remove the copy to get past this check. |
 | `resolve --run-ended` refuses with “cannot determine the earlier run for input INPUT_ID in PENDING_FILE. This command changed nothing. Check recorded_at and the engine's logs before starting.” | The pending input's `recorded_at` is Go's zero instant (`0001-01-01T00:00:00Z`). In New York that falls before year one, so the command cannot determine the session. | Keep the adapter stopped and the files intact. Have the developer check `recorded_at` against the engine's logs before starting. |
