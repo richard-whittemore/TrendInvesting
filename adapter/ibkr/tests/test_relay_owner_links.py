@@ -36,6 +36,108 @@ def nested(depth):
     return value
 
 
+@contextlib.contextmanager
+def at_strike(*, append=None, replace_first=None, fault=None):
+    """Change only the strike's snapshot or fail only its read. Preserve the other entries' exact bytes."""
+    strike = relay.Outbox.strike_all
+    snapshots, reached = [], []
+
+    def during_strike(box, ids, **kwargs):
+        path = Path(box.path)
+        data = path.read_bytes()
+        if append is not None:
+            path.write_bytes(data.rstrip()[:-1] + b"," + append.encode() + b"]")
+        if replace_first is not None:
+            first = relay._element_texts(data.decode())[0]
+            path.write_bytes(data.replace(first.encode(), replace_first.encode(), 1))
+        snapshots.append(path.read_bytes())
+        if not fault:
+            return strike(box, ids, **kwargs)
+        target = relay.json if fault == "loads" else relay
+        original = getattr(target, fault)
+
+        def fail(value, *args, **options):
+            if (value == snapshots[0].decode() if fault != "_same_json" else {"marker": "stream"} in (value, args[0])):
+                reached.append(value)
+                raise RecursionError("maximum recursion depth exceeded")
+            return original(value, *args, **options)
+
+        with mock.patch.object(target, fault, fail):
+            return strike(box, ids, **kwargs)
+
+    with mock.patch.object(relay.Outbox, "strike_all", during_strike):
+        yield snapshots, reached
+
+
+def assert_settlement_kept_strike_refused(test, args, reason, *, new_settlement, notices, writes):
+    """Check the command's progress, masked notices and each write, including the absence of any strike rewrite."""
+    pending = relay.PendingInput(args[2])
+    box = relay.Outbox(pending.path + relay.OUTBOX_SUFFIX)
+    waiting = Path(pending.path).read_bytes()
+    side, record = Path(box.set_aside_path), Path(pending.run_ended_path)
+    if not new_settlement:
+        before = record.read_bytes(), side.read_bytes()
+    out, err = io.StringIO(), io.StringIO()
+    with writers_watched() as writers, mock.patch.object(
+            relay.Outbox, "_write_text", autospec=True, side_effect=relay.Outbox._write_text) as write, \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = relay.main(args, today=test_loop.SESSION)
+    test.assertEqual(code, 1, err.getvalue())
+    test.assertEqual(out.getvalue(), "")
+    test.assertEqual([w.call_count for w in writers], writes)
+    test.assertEqual([c.args[2] for c in write.call_args_list], [str(side)] if notices and new_settlement else [])
+    test.assertEqual(Path(pending.path).read_bytes(), waiting)
+    [line] = pending.run_ended()
+    test.assertEqual(line["input"]["id"], "session:1")
+    test.assertEqual(line.get("set_aside", []), notices)
+    if notices:
+        test.assertEqual(side.read_bytes(), ("[" + ",".join(notices) + "]").encode())
+    if not new_settlement:
+        test.assertEqual((record.read_bytes(), side.read_bytes()), before)
+    progress = (f"This command recorded the settlement in {record}." if new_settlement else
+                f"The settlement already recorded in {record} stands. No new settlement line was recorded.")
+    if notices:
+        progress += f" Each entry listed below is named in {record}."
+    expected = (f"refused: {reason}. {progress} The strike did not run: every entry queued in {box.path} remains "
+                f"queued, and the pending input remains in {pending.path}. Stop for a person: leave the adapter "
+                "stopped and keep the files as they are (docs/manual/redelivery.md).")
+    message, *printed = err.getvalue().splitlines()
+    test.assertEqual(message, relay.mask_account_numbers(expected))
+    test.assertNotIn("changed nothing", message)
+    test.assertNotIn("struck", message)
+    test.assertNotIn("[[", err.getvalue())
+    test.assertNotIn(test_loop.ACCOUNT, err.getvalue())
+    test.assertEqual(len(printed), len(notices))
+    for notice, text in zip(printed, notices):
+        test.assertIn("set aside outbox entry", notice)
+        test.assertEqual(notice.count(relay.mask_account_numbers(text)), 1)
+
+
+def assert_refused_inside_set_aside(test, args, path, reason):
+    """The locked read can refuse inside set_aside, before it or any later step writes evidence."""
+    pending = relay.PendingInput(args[2])
+    box = relay.Outbox(pending.path + relay.OUTBOX_SUFFIX)
+    Path(pending.lock_path).touch()
+    Path(box.lock_path).touch()
+    before = snapshot(path.parent)
+    out, err = io.StringIO(), io.StringIO()
+    with writers_watched() as writers, mock.patch.object(
+            relay.Outbox, "_write_text", autospec=True, side_effect=relay.Outbox._write_text) as write, \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = relay.main(args, today=test_loop.SESSION)
+    test.assertEqual(code, 1, err.getvalue())
+    test.assertEqual(out.getvalue(), "")
+    test.assertEqual([w.call_count for w in writers], [1, 0, 0, 0])
+    write.assert_not_called()
+    test.assertEqual(snapshot(path.parent), before)
+    test.assertNotIn("[[", err.getvalue())
+    test.assertEqual(err.getvalue().splitlines(), [relay.mask_account_numbers(
+        f"refused: {path} {reason}; nothing was set aside. This command changed no settlement evidence: "
+        f"it set nothing aside, recorded nothing and struck nothing, and the pending input remains in {pending.path}. "
+        f"Any settlement already in {pending.run_ended_path} and any copy already in {path} stand. "
+        "Stop for a person: leave the adapter stopped and keep the files as they are (docs/manual/redelivery.md).")])
+
+
 def refuse_nested_run():
     """Simulate the decoder's depth limit only for the nested .run (AGENTS.md rule 5)."""
     decode = relay._strict_loads
@@ -663,8 +765,8 @@ class OwnerLinkTests(unittest.TestCase):
         replacement = dict(original, id="e:1")
         strike_all = relay.Outbox.strike_all
 
-        def strike_then_replace(box, ids):
-            strike_all(box, ids)
+        def strike_then_replace(box, ids, **kwargs):
+            strike_all(box, ids, **kwargs)
             self.pending.save(replacement)
 
         with mock.patch.object(relay.Outbox, "strike_all", strike_then_replace):
@@ -690,8 +792,8 @@ class OwnerLinkTests(unittest.TestCase):
         [(_, text)] = outbox.load_texts()
         strike_all = relay.Outbox.strike_all
 
-        def strike_then_replace(box, ids):
-            strike_all(box, ids)
+        def strike_then_replace(box, ids, **kwargs):
+            strike_all(box, ids, **kwargs)
             if rewrite is None:
                 self.pending.save(dict(original, id="e:1"))
             else:
@@ -707,14 +809,21 @@ class OwnerLinkTests(unittest.TestCase):
                 ("repeat", b'{"id":"other","id":"session:0","type":"market.session.closed",'
                            b'"sequence":2,"recorded_at":"2026-10-16T20:00:00Z"}', relay.OutboxInvalid),
                 ("nested", b'[' * (sys.getrecursionlimit() + 1), (RecursionError, json.JSONDecodeError)),
+                ("deep65", json.dumps({"deep": nested(64)}).encode(), relay.ResolveRefused),
                 ("changed", b'{}', relay.ResolveRefused)):
             with self.subTest(case=case):
                 self.pending = relay.PendingInput(str(self.folder / case))
                 journal, text, replace = self.malformed_retirement_and_replacement(data)
-                with replace, self.assertRaises(relay.SettledNotCleared) as caught:
+                with replace, writers_watched() as writers, mock.patch.object(
+                        relay.Outbox, "_write_text", autospec=True, side_effect=relay.Outbox._write_text) as write, \
+                        self.assertRaises(relay.SettledNotCleared) as caught:
                     relay.resolve_run_ended(self.pending, "session:0", "run ended", journal, today=self.today,
                                             set_aside_malformed=True)
+                self.assertEqual([w.call_count for w in writers], [1, 1, 1, 0])
+                self.assertEqual([c.args[2] for c in write.call_args_list].count(self.pending.path + relay.OUTBOX_SUFFIX), 1)
                 self.assertIsInstance(caught.exception.__cause__, failure)
+                if case == "deep65":
+                    self.assertIn("input changed while being read", str(caught.exception.__cause__))
                 self.assertEqual(caught.exception.set_aside, [text])
                 self.assertEqual(self.pending.run_ended()[0]["set_aside"], [text])
                 self.assertEqual(relay.Outbox(self.pending.path + relay.OUTBOX_SUFFIX).load(), [])
@@ -732,14 +841,20 @@ class OwnerLinkTests(unittest.TestCase):
         self.assertEqual(self.pending.load()["id"], "e:1")
 
     def test_run_ended_prints_the_set_aside_retirement_when_it_leaves_the_replacement(self):
-        journal, text, replace = self.malformed_retirement_and_replacement()
+        data = json.dumps({"deep": nested(64)}).encode()
+        journal, text, replace = self.malformed_retirement_and_replacement(data)
         with replace, mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             code = relay.main(["resolve", "--run-ended", self.pending.path, "session:0", "--journal", journal,
                                "--reason", "run ended", "--set-aside-malformed"], today=self.today)
         self.assertEqual(code, 1)
         self.assertIn("set aside outbox entry order-retired:tw-paper-1", out.getvalue())
-        self.assertIn(relay.mask_account_numbers(text), out.getvalue())
+        self.assertEqual(out.getvalue().count(relay.mask_account_numbers(text)), 1)
+        self.assertNotIn(relay.mask_account_numbers(text), err.getvalue())
+        self.assertIn("outbox entries struck", err.getvalue())
+        self.assertNotIn("The strike did not run", err.getvalue())
+        self.assertNotIn("changed nothing", err.getvalue())
+        self.assertEqual(Path(self.pending.path).read_bytes(), data)
         self.assertIn("sell by hand", out.getvalue())
         self.assertIn("refused: input session:0 is settled", err.getvalue())
 
@@ -938,8 +1053,8 @@ class OwnerLinkTests(unittest.TestCase):
 class RunEndedPendingReadTests(unittest.TestCase):
     """resolve --run-ended judges only a pending file that is absent or holds one input object it can read.
 
-    Every refusal comes before the first write, with one stderr line and
-    nothing changed (docs/manual/redelivery.md, "Who runs the commands";
+    Refusals before and after recording the settlement preserve different
+    evidence (docs/manual/redelivery.md, "Who runs the commands";
     fail closed, AGENTS.md rule 5).
     """
 
@@ -1336,6 +1451,384 @@ class RunEndedPendingReadTests(unittest.TestCase):
                         assert_refused_with_no_write(self, args, path + relay.OUTBOX_SUFFIX,
                                                      "cannot be read as JSON")
                     self.assertTrue(reached, "the injected fault was reached")
+
+    def strike_refusal(self, args, *, retry=False, fault=None, replace=False):
+        box = relay.Outbox(args[2] + relay.OUTBOX_SUFFIX)
+        (_, _), (_, notice) = box.load_texts()
+        if fault:
+            change = {"fault": fault}
+            if fault == "_same_json":
+                change["append"] = json.dumps(self.stream_entry("s:1", {"marker": "stream"}))
+            reason = (f"{box.path} cannot be read as JSON at the strike's locked reread: "
+                      "maximum recursion depth exceeded")
+        else:
+            entry = self.report(65)
+            if replace:
+                entry["id"] = "session:1"
+            change = {"replace_first" if replace else "append": json.dumps(entry)}
+            reason = (f"{box.path} element {1 if replace else 3} of the strike's locked reread nests values "
+                      "more than 64 levels deep: it is not as the adapter records an entry")
+        with at_strike(**change) as (snapshots, reached):
+            assert_settlement_kept_strike_refused(self, args, reason, new_settlement=not retry, notices=[notice],
+                                                  writes=[1, 0 if retry else 1, 1, 0])
+        self.assertEqual(len(reached), int(bool(fault)))
+        self.assertEqual(snapshots, [Path(box.path).read_bytes()])
+        return notice
+
+    def test_run_ended_keeps_the_settlement_if_the_strike_reads_a_deep_outbox(self):
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                _, args = self.site()
+                self.strike_refusal(args, replace=replace)
+        with self.subTest(depth=64):
+            path, args = self.site()
+            entry = json.dumps(self.report(64), separators=(", ", ": "))
+            with at_strike(append=entry):
+                self.settle(args)
+            self.assertEqual(Path(path + relay.OUTBOX_SUFFIX).read_bytes(), ("[" + entry + "]").encode())
+
+    def test_run_ended_keeps_the_settlement_if_the_strike_cannot_read_the_outbox(self):
+        for fault in ("loads", "_same_json", "_element_texts"):
+            with self.subTest(fault=fault):
+                _, args = self.site()
+                self.strike_refusal(args, fault=fault)
+
+    def test_run_ended_reports_the_settlement_if_the_locked_reread_raises_oserror(self):
+        for number in (errno.EIO, errno.ENOENT):
+            with self.subTest(errno=number):
+                path, args = self.site()
+                box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+                (_, _), (_, notice) = box.load_texts()
+                folder = Path(path).parent
+                before = snapshot(folder)
+                error = OSError(number, os.strerror(number), box.path)
+                reads = []
+
+                def fail_reread(name, *args, **options):
+                    if name == box.path:
+                        reads.append(name)
+                        if len(reads) == 2:
+                            raise error
+                    return open(name, *args, **options)
+
+                with mock.patch.object(relay, "open", fail_reread, create=True):
+                    reason = f"{box.path} cannot be read at the strike's locked reread: {error.strerror}"
+                    assert_settlement_kept_strike_refused(self, args, reason, new_settlement=True, notices=[notice],
+                                                          writes=[1, 1, 1, 0])
+                self.assertEqual(len(reads), 2)
+                for name, data in before.items():
+                    self.assertEqual((folder / name).read_bytes(), data, name)
+
+    def test_run_ended_retry_keeps_the_settlement_if_only_its_strike_reads_a_deep_outbox(self):
+        for fault in (None, "loads"):
+            with self.subTest(fault=fault):
+                path, args = self.site()
+                self.stop_before_strike(path)
+                self.strike_refusal(args, retry=True, fault=fault)
+
+    def strike_refusal_lines(self, args, *, lock_failure=False):
+        """The refusal and its notices when only the strike fails (docs/manual/redelivery.md)."""
+        out, err = io.StringIO(), io.StringIO()
+        if lock_failure:
+            box = relay.Outbox(args[2] + relay.OUTBOX_SUFFIX)
+            failure = mock.patch.object(relay.Outbox, "strike_all",
+                                        side_effect=relay.OutboxLockError(box.lock_path, "flock", "failed"))
+        else:
+            failure = at_strike(fault="loads")
+        with failure, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(relay.main(args, today=test_loop.SESSION), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertNotIn(test_loop.ACCOUNT, err.getvalue())
+        lines = err.getvalue().splitlines()
+        self.assertIn("The strike did not run", lines[0])
+        return lines
+
+    def test_run_ended_strike_refusal_prints_each_historical_text_once_in_order(self):
+        path, args = self.site()
+        self.stop_before_strike(path)
+        box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+        [first] = box.set_aside_texts()
+        second = json.dumps(json.loads(first), separators=(", ", ": "))
+        self.assertNotEqual(first, second)
+        box.set_aside([second])
+        self.settled_line(path, lambda line: line["set_aside"].extend([second, first, second]))
+        before = snapshot(Path(path).parent)
+        for lock_failure in (False, True):
+            with self.subTest(lock_failure=lock_failure):
+                _, *notices = self.strike_refusal_lines(args, lock_failure=lock_failure)
+                self.assertEqual(snapshot(Path(path).parent), before)
+                self.assertEqual(len(notices), 2)
+                for text, notice in zip((first, second), notices):
+                    self.assertIn(relay.mask_account_numbers(text), notice)
+                    self.assertIn("<account>", notice)
+
+    def test_run_ended_retry_prints_each_notice_once_after_the_strike(self):
+        strike = relay.Outbox.strike_all
+        for changed in (False, True):
+            with self.subTest(pending_changed=changed):
+                path, args = self.site()
+                self.stop_before_strike(path)
+                box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+                [first] = box.set_aside_texts()
+                second = json.dumps(json.loads(first), separators=(", ", ": "))
+                self.assertNotEqual(first, second)
+                box.set_aside([second])
+                self.settled_line(path, lambda line: line["set_aside"].extend([second, first]))
+
+                def strike_then_change(box, ids, **options):
+                    strike(box, ids, **options)
+                    if changed:
+                        Path(path).write_bytes(b"{}")
+
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(relay.Outbox, "strike_all", strike_then_change), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = relay.main(args, today=test_loop.SESSION)
+                self.assertEqual(code, 1 if changed else 0, err.getvalue())
+                self.assertEqual(Path(path).exists(), changed)
+                if changed:
+                    self.assertIn("input session:1 is settled", err.getvalue())
+                outputs = [out.getvalue()]
+                if not changed:
+                    before = snapshot(Path(path).parent)
+                    outputs.append(self.settle(args))
+                    self.assertEqual(snapshot(Path(path).parent), before)
+                first_notice, second_notice = map(relay.mask_account_numbers, (first, second))
+                for printed in outputs:
+                    self.assertEqual(printed.count(first_notice), 1)
+                    self.assertEqual(printed.count(second_notice), 1)
+                    self.assertLess(printed.index(first_notice), printed.index(second_notice))
+
+    def test_run_ended_strike_refusal_escapes_the_retirement_id_and_entry_on_one_line(self):
+        path, args = self.site()
+        box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+        (copy, _), (entry, _) = box.load_texts()
+        entry["id"] += "\nextra\t\x1b\u2028line"
+        text = json.dumps(entry, ensure_ascii=False).replace("{", "{\r\n", 1)
+        queued = ("[" + json.dumps(copy) + "," + text + "]").encode()
+        Path(box.path).write_bytes(queued)
+        _, *notices = self.strike_refusal_lines(args)
+        self.assertEqual(Path(box.path).read_bytes(), queued)
+        self.assertEqual(Path(box.set_aside_path).read_bytes(), ("[" + text + "]").encode())
+        self.assertEqual(relay.PendingInput(path).run_ended()[0]["set_aside"], [text])
+        self.assertEqual(len(notices), 1)
+        self.assertIn(r"order-retired:tw-paper-1\nextra\t\u001b\u2028line into", notices[0])
+        self.assertIn(r"{\r\n", notices[0])
+        self.assertNotIn("\x1b", notices[0])
+        self.assertIn("<account>", notices[0])
+
+    def test_run_ended_strike_refusal_identifies_entries_named_only_by_an_earlier_line(self):
+        path, args = self.site()
+        self.stop_before_strike(path)
+        pending = relay.PendingInput(path)
+        report = self.report(3)
+        relay.Outbox(path + relay.OUTBOX_SUFFIX).append(report)
+        message, notice = self.strike_refusal_lines(args)
+        earlier, latest = pending.run_ended()
+        self.assertEqual(latest["outbox"], [report])
+        self.assertNotIn("set_aside", latest)
+        self.assertIn(relay.mask_account_numbers(earlier["set_aside"][0]), notice)
+        self.assertIn(f"Each entry listed below is named in {pending.run_ended_path}.", message)
+
+    def test_run_ended_refuses_persistent_strike_time_damage_at_the_first_read(self):
+        path, args = self.site()
+        self.strike_refusal(args)
+        line = assert_refused_with_no_write(self, args, path + relay.OUTBOX_SUFFIX,
+                                            "element 3 nests values more than 64 levels deep")
+        self.assertIn("this command changed nothing", line)
+
+    def test_run_ended_retry_finishes_after_a_transient_strike_fault(self):
+        path, args = self.site()
+        notice = self.strike_refusal(args, fault="loads")
+        record = Path(relay.PendingInput(path).run_ended_path)
+        before = record.read_bytes()
+        with writers_watched() as writers:
+            printed = self.settle(args)
+        self.assertEqual([w.call_count for w in writers], [1, 0, 1, 1])
+        self.assertEqual(printed.count(relay.mask_account_numbers(notice)), 1)
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual(relay.Outbox(path + relay.OUTBOX_SUFFIX).load(), [])
+
+    def check_set_aside_change(self, change, *, during_read=False):
+        path, _ = self.site()
+        pending = relay.PendingInput(path)
+        box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+        side = Path(box.set_aside_path)
+        side.write_bytes(b'[{"id":"earlier"}]')
+        Path(box.lock_path).touch()
+        before = snapshot(side.parent)
+        inspect = relay._owner_stat
+        original = side.stat()
+        fstat = os.fstat
+        read_started = False
+
+        def change_file():
+            if change == "replace":
+                other = side.with_name("replacement")
+                other.write_bytes(b"[]")
+                other.replace(side)
+                before[side.name] = b"[]"
+            elif change == "rewrite":
+                side.write_bytes(b"[]")
+                self.assertTrue(os.path.samestat(original, side.stat()))
+                before[side.name] = b"[]"
+            elif change == "remove":
+                side.unlink()
+                del before[side.name]
+
+        def inspect_then_change(name, **options):
+            found = inspect(name, **options)
+            if name == str(side) and not during_read:
+                change_file()
+            return found
+
+        def open_for_read(name, *args, **options):
+            stream = open(name, *args, **options)
+            if name == str(side) and during_read:
+                read = stream.read
+
+                def changed_read():
+                    nonlocal read_started
+                    read_started = True
+                    change_file()
+                    return read()
+
+                stream.read = changed_read
+            return stream
+
+        def descriptor_stat(fd):
+            found = fstat(fd)
+            if not read_started or not os.path.samestat(original, found):
+                return found
+            if change == "replace":
+                # Only the path reveals the replacement, even if unlink changed ctime.
+                return original
+            if change in ("st_mtime_ns", "st_ctime_ns"):
+                fields = {key: getattr(original, key) for key in
+                          ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")}
+                fields[change] += 1
+                return mock.Mock(**fields)
+            return found
+
+        with mock.patch.object(relay, "_owner_stat", inspect_then_change), \
+                mock.patch.object(relay, "open", open_for_read, create=True), \
+                mock.patch.object(relay.os, "fstat", descriptor_stat), writers_watched() as writers, \
+                mock.patch.object(relay.Outbox, "_write_text", autospec=True,
+                                  side_effect=relay.Outbox._write_text) as write, \
+                self.assertRaises(relay.ResolveRefused) as refused:
+            relay.resolve_run_ended(pending, "session:1", "a fresh run after a reboot",
+                                    str(side.parent / "run-2.log"), today=test_loop.SESSION, set_aside_malformed=True)
+        self.assertIn(str(side), str(refused.exception))
+        self.assertIn("This command changed nothing", str(refused.exception))
+        if during_read:
+            self.assertTrue(read_started)
+            self.assertEqual(str(refused.exception), f"The set-aside file {side} changed. This command changed "
+                             "nothing. Keep the adapter stopped and the files intact.")
+        self.assertEqual([w.call_count for w in writers], [1, 0, 0, 0])
+        write.assert_not_called()
+        self.assertEqual(snapshot(side.parent), before)
+
+    def test_run_ended_refuses_if_the_set_aside_file_changes_before_the_copy(self):
+        # The command's first inspection is kept for the copy's locked read,
+        # so a change after it, even before the copy looks again, is refused.
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                path, _ = self.site()
+                pending = relay.PendingInput(path)
+                box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+                side = Path(box.set_aside_path)
+                side.write_bytes(b'[{"id":"earlier"}]')
+                copy = relay.Outbox.set_aside
+
+                def change_then_copy(outbox, texts, **options):
+                    if replace:
+                        other = side.with_name("replacement")
+                        other.write_bytes(b"[]")
+                        other.replace(side)
+                    else:
+                        side.unlink()
+                    return copy(outbox, texts, **options)
+
+                with mock.patch.object(relay.Outbox, "set_aside", change_then_copy), \
+                        mock.patch.object(relay.Outbox, "_write_text", autospec=True,
+                                          side_effect=relay.Outbox._write_text) as write, \
+                        self.assertRaises(relay.ResolveRefused) as refused:
+                    relay.resolve_run_ended(pending, "session:1", "a fresh run after a reboot",
+                                            str(side.parent / "run-2.log"), today=test_loop.SESSION,
+                                            set_aside_malformed=True)
+                self.assertIn(str(side), str(refused.exception))
+                self.assertIn("This command changed nothing", str(refused.exception))
+                write.assert_not_called()
+                self.assertFalse(Path(pending.run_ended_path).exists())
+
+    def test_run_ended_refuses_if_the_inspected_set_aside_file_vanishes(self):
+        self.check_set_aside_change("remove")
+
+    def test_run_ended_refuses_if_the_inspected_set_aside_file_is_replaced(self):
+        self.check_set_aside_change("replace")
+
+    def test_run_ended_refuses_if_the_set_aside_file_changes_on_the_same_inode(self):
+        self.check_set_aside_change("rewrite")
+
+    def test_run_ended_refuses_a_set_aside_change_during_the_read(self):
+        for change in ("rewrite", "replace", "st_mtime_ns", "st_ctime_ns"):
+            with self.subTest(change=change):
+                self.check_set_aside_change(change, during_read=True)
+
+    def test_run_ended_refuses_a_deep_entry_in_the_existing_set_aside_file(self):
+        for retry in (False, True):
+            for depth in (65, 64):
+                with self.subTest(retry=retry, depth=depth):
+                    path, args = self.site()
+                    box = relay.Outbox(path + relay.OUTBOX_SUFFIX)
+                    side = Path(box.set_aside_path)
+                    copied = box.load_texts()[1][1]
+                    if retry:
+                        self.stop_before_strike(path)
+                        self.assertEqual(side.read_bytes(), ("[" + copied + "]").encode())
+                    deep = json.dumps(self.report(depth))
+                    side.write_text("[" + deep + ("," + copied if retry else "") + "]", encoding="utf-8")
+                    if depth == 65:
+                        assert_refused_inside_set_aside(
+                            self, args, side, "element 1 nests values more than 64 levels deep: "
+                            "it is not as the adapter sets an entry aside")
+                    else:
+                        with mock.patch.object(relay.Outbox, "_write_text", autospec=True,
+                                               side_effect=relay.Outbox._write_text) as write:
+                            self.settle(args)
+                        self.assertEqual([c.args[2] for c in write.call_args_list].count(str(side)), int(not retry))
+                        self.assertEqual(side.read_bytes(), ("[" + deep + "," + copied + "]").encode())
+
+    def test_run_ended_checks_set_aside_depth_even_without_a_new_copy(self):
+        path, args = self.site(damaged=False)
+        side = Path(path + relay.OUTBOX_SUFFIX + relay.SET_ASIDE_SUFFIX)
+        side.write_text(json.dumps([self.report(65)]), encoding="utf-8")
+        line = assert_refused_with_no_write(self, args[:-1], str(side), "element 1 nests values more than 64 levels deep")
+        self.assertIn("Stop for a person: leave the adapter stopped and keep the files as they are", line)
+
+    def test_run_ended_refuses_a_set_aside_file_too_deeply_nested_to_read(self):
+        for retry in (False, True):
+            for function in ("_strict_loads", "_element_texts"):
+                with self.subTest(retry=retry, function=function):
+                    path, args = self.site()
+                    side = Path(path + relay.OUTBOX_SUFFIX + relay.SET_ASIDE_SUFFIX)
+                    if retry:
+                        self.stop_before_strike(path)
+                    else:
+                        side.write_text('[{"id":"aside:earlier","note":"kept"}]', encoding="utf-8")
+                    saved = side.read_text(encoding="utf-8")
+                    original, reached = getattr(relay, function), []
+
+                    def fail(text):
+                        if text == saved:
+                            reached.append(text)
+                            raise RecursionError("maximum recursion depth exceeded")
+                        return original(text)
+
+                    with mock.patch.object(relay, function, fail):
+                        assert_refused_inside_set_aside(
+                            self, args, side, "cannot be read as JSON: it is nested too deeply to read")
+                    self.assertEqual(len(reached), 1)
 
     def settled_line(self, path, change):
         """Rewrite the site's first settlement with change, after two blank lines so it is line 3; its path."""

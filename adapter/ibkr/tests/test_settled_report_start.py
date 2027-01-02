@@ -1,5 +1,6 @@
 """Resolving and starting after an interrupted report settlement (ADR 0025, docs/manual/redelivery.md)."""
 import io
+import json
 import sys
 import unittest
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
@@ -13,6 +14,8 @@ import relay
 import test_loop
 from fake_tws import ACCOUNT
 from test_relay import fill_payload
+from test_relay_nan_refusal import writers_watched
+import test_relay_owner_links as owner
 
 STATUS = "ibkr:execution.order.lifecycle:" + "abcd" * 8
 FILL = "ibkr:execution.fill:" + "0123" * 8
@@ -177,8 +180,8 @@ class SettledReportStartTests(unittest.TestCase):
                 if changed:
                     strike = relay.Outbox.strike_all
 
-                    def strike_then_change(queue, ids):
-                        strike(queue, ids)
+                    def strike_then_change(queue, ids, **kwargs):
+                        strike(queue, ids, **kwargs)
                         self.files.save(dict(self.waiting, sequence=self.waiting["sequence"] + 1))
 
                     with mock.patch.object(relay.Outbox, "strike_all", strike_then_change), self.assertRaises(
@@ -193,6 +196,33 @@ class SettledReportStartTests(unittest.TestCase):
 
     def queue_bad_retirement(self):
         self.queue.append(dict(self.cancel, id="bad-retirement", event_type=relay.RETIRED_TYPE, schema_version=99))
+
+    def test_a_report_whose_strike_read_fails_refuses_every_retry(self):
+        for aside in (False, True):
+            for inject in (False, True):
+                with self.subTest(aside=aside, inject=inject):
+                    self.setUp()
+                    self.prepare()
+                    notices = []
+                    if aside:
+                        self.queue_bad_retirement()
+                        notices.append(self.queue.load_texts()[-1][1])
+                    change = ({"fault": "loads"} if inject else
+                              {"append": json.dumps(owner.RunEndedPendingReadTests.report(65))})
+                    with owner.at_strike(**change) as (snapshots, reached), writers_watched() as writers, \
+                            self.assertRaises(relay.OutboxInvalid) as refused:
+                        self.resolve(aside=aside)
+                    self.assertEqual(len(reached), int(inject))
+                    self.assertEqual(refused.exception.set_aside, notices)
+                    self.assertIn("The strike did not run", str(refused.exception))
+                    self.assertEqual([w.call_count for w in writers], [int(aside), 1, 1, 0])
+                    self.assertEqual(snapshots, [Path(self.queue.path).read_bytes()])
+                    self.assertEqual(self.files.run_ended()[0]["input"], self.waiting)
+                    self.assertEqual(self.files.load(), self.waiting)
+                    for flag in (False, True):
+                        self.assert_retry_refused(STATUS, aside=flag)
+                    if inject:
+                        self.assert_stopped(STATUS)
 
     def test_a_set_aside_retry_refuses_before_setting_anything_aside(self):
         for aside in (True, False):
