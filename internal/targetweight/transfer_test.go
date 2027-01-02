@@ -231,6 +231,58 @@ func TestOverflowingPendingCashIncreasesLeaveNoBuyBudget(t *testing.T) {
 	}
 }
 
+// TestOverflowingPendingCashIncreasesLeaveNoFloatResidue checks that
+// overflowing pending increases exhaust the buy budget exactly (ADR 0019,
+// points 2 and 3, ADR 0026, point 2, "Budget"). With these synthetic balances
+// and the SPY sale, subtracting the remaining budget leaves $16 in float64.
+func TestOverflowingPendingCashIncreasesLeaveNoFloatResidue(t *testing.T) {
+	const (
+		closeDay = "2025-01-31"
+		fillDay  = "2025-02-03"
+		start    = 92233720368547200
+		later    = 72057594037927928
+	)
+	run := simulateMomentum(t, momentumOptions{
+		stopAfter: fillDay,
+		mutate: func(c *event.TargetWeightConfigurationPayload) {
+			fractional(c)
+			c.Execution.CashRule = event.CashRuleTotal
+			c.Execution.CashBufferFraction = new(float64)
+		},
+		held:              map[string]int64{"SPY": 1},
+		wholeShareReports: true,
+		rawScale:          map[string]float64{"CCC": 2}, // Keep the unscaled share count in range.
+		// The deposit raises the venue's $10,000 to start and supplies the
+		// first pending reading. The withdrawal precedes the SPY fill.
+		deposit:    map[string]float64{closeDay: start - 10000},
+		withdraw:   map[string]float64{closeDay: start - later},
+		noSnapshot: map[string]bool{closeDay: true, fillDay: true},
+		beforeClose: func(s *stream, session string) []event.Envelope {
+			if session != closeDay {
+				return nil
+			}
+			end := closeOf(session)
+			second := observation(iraAccount, 1, 6e16)
+			second.AsOf = end.Add(45 * time.Minute)
+			snapshot := (&ira{account: iraAccount, settled: start, held: map[string]int64{"SPY": 1}}).snapshot(end, nil)
+			return []event.Envelope{
+				reconciliationInput(t, s, "reconciliation:2", second),
+				s.envelope(t, event.AccountSnapshotEventType, snapshot.SchemaVersion(), "snapshot:"+session, end, snapshot),
+			}
+		},
+	})
+	if orders := planned(t, run.decisions); len(orders) != 1 || orders[0].Side != event.OrderSideSell || orders[0].InstrumentID != "SPY" {
+		t.Errorf("planned %d orders, want only the SPY sale", len(orders))
+	}
+	if orders := released(t, run.decisions); len(orders) != 1 || orders[0].Side != event.OrderSideSell || orders[0].InstrumentID != "SPY" {
+		t.Errorf("released %d orders, want only the SPY sale", len(orders))
+	}
+	skips := skippedBy(t, run.decisions, event.OrderSkippedScaledBelowIncrement)
+	if len(skips) != 2 || skips[0].Scale != 0 || skips[1].Scale != 0 {
+		t.Fatalf("want both January buys scaled to zero, got %+v", skips)
+	}
+}
+
 // TestAPendingCashIncreaseTheSnapshotNeverSawLeavesNoBudget: the budget is
 // the cash of the decision's snapshot, so a pending increase leaves it only
 // when that snapshot's cash could hold it: the reading that found it is at
