@@ -353,7 +353,11 @@ func boostSnapshotNumbers(in event.Envelope) error {
 	return nil
 }
 
-// boostRefusedNumbers checks every number the adapter's exact_loads will
+// boostMaxRefusedDepth leaves room for the log line, record, envelope and
+// float callback on CPython's stack (docs/manual/engine.md, "The book section").
+const boostMaxRefusedDepth = 512
+
+// boostRefusedNumbers checks nesting and every number the adapter's exact_loads will
 // read in a refused snapshot (ADR 0019, docs/manual/engine.md, "The book section").
 // Walk tokens in document order to see every copy of a repeated key.
 // The payload must be one JSON value but need not be an object.
@@ -363,11 +367,12 @@ func boostRefusedNumbers(payload json.RawMessage) error {
 	}
 	d := json.NewDecoder(bytes.NewReader(payload))
 	d.UseNumber()
-	return boostWalkNumbers(d, []string{"payload"})
+	return boostWalkNumbers(d, nil)
 }
 
-// boostWalkNumbers consumes one value. Join the path only on failure so
-// deeply nested arrays do not copy their entire path at every level.
+// boostWalkNumbers consumes one value, bounding nesting and checking
+// numeric tokens in document order (ADR 0019). Callers must enable
+// UseNumber on d and supply one path segment per open object or array.
 func boostWalkNumbers(d *json.Decoder, path []string) error {
 	token, err := d.Token()
 	if err != nil {
@@ -383,9 +388,12 @@ func boostWalkNumbers(d *json.Decoder, path []string) error {
 			_, err = boostExactFloat(text, false)
 		}
 		if err != nil {
-			return fmt.Errorf("%q: %w", strings.Join(path, ""), err)
+			return fmt.Errorf("%q: %w", boostNumberPath(path), err)
 		}
 	case json.Delim:
+		if len(path) >= boostMaxRefusedDepth {
+			return fmt.Errorf("payload nesting exceeds %d levels", boostMaxRefusedDepth)
+		}
 		for i := 0; d.More(); i++ {
 			var part string
 			if v == '{' {
@@ -393,7 +401,7 @@ func boostWalkNumbers(d *json.Decoder, path []string) error {
 				if err != nil {
 					return err
 				}
-				part = fmt.Sprintf(".%s", key)
+				part = "." + event.KeyPathName(key.(string))
 			} else {
 				part = fmt.Sprintf("[%d]", i)
 			}
@@ -404,6 +412,16 @@ func boostWalkNumbers(d *json.Decoder, path []string) error {
 		_, err = d.Token() // closing delimiter
 	}
 	return err
+}
+
+// boostNumberPath joins the innermost safe segments only on failure,
+// as WalkKeys does (ADR 0027, "How it is read"). An empty path names the payload.
+func boostNumberPath(path []string) string {
+	if len(path) > event.MaxKeyPathSegments {
+		tail := path[len(path)-event.MaxKeyPathSegments:]
+		return "..." + strings.TrimPrefix(strings.Join(tail, ""), ".")
+	}
+	return "payload" + strings.Join(path, "")
 }
 
 // boostNullScale refuses an explicit null quantity_scale under any folded

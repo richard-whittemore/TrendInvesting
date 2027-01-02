@@ -143,9 +143,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   `net_liquidation` and `settled_cash` to 64 bytes and the adapter's
   decimal exponent range, even for zero. Each non-null figure must
   read back exactly as a zero or normal 64-bit float. A refused snapshot
-  must also be valid JSON. Every other number in it must fit the same
-  bounds and read back exactly through the adapter's `exact_loads`,
-  which accepts exact subnormals.
+  must also be valid JSON with at most 512 nested objects and arrays
+  so the adapter can read the log on restart. Every other number in it
+  must fit the same bounds and read back exactly through the adapter's
+  `exact_loads`, which accepts exact subnormals.
   It checks the reconciliation's original cash figure, the pair's
   currency and the result against the gate. A cash comparison
   stops before commit because the writer cannot yet update cumulative

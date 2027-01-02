@@ -1680,6 +1680,80 @@ func TestBoostBookNumberBounds(t *testing.T) {
 	})
 }
 
+// A refused snapshot stays in the log, where exact_loads must be able to
+// read the enclosing record too (ADR 0019, docs/manual/engine.md, "The book section").
+func TestBoostBookRefusedDepth(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		depth int
+	}{
+		{"limit", 512},
+		{"over", 513},
+		{"log_limit", 9997},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, r := startBook(t, true)
+			in := bookSnapshot(t, r.Handler, "s1:account.snapshot", 3, bookAt, 8530)
+			payload := strings.Repeat("[", tc.depth) + "1.5" + strings.Repeat("]", tc.depth)
+			in = rawSnapshot(t, in, string(in.Payload), payload)
+			if tc.depth > 512 {
+				r.failBook(t, in, "payload nesting exceeds 512 levels")
+				return
+			}
+			if _, refusal := r.commitBook(t, in); refusal == "" || r.book.basis != nil {
+				t.Fatal("expected a recorded refusal without a new basis")
+			}
+		})
+	}
+	// An empty object still counts as a level even without a number.
+	payload := strings.Repeat("[", 512) + "{}" + strings.Repeat("]", 512)
+	if err := boostRefusedNumbers([]byte(payload)); err == nil || !strings.Contains(err.Error(), "payload nesting exceeds 512 levels") {
+		t.Errorf("want depth refusal for empty object at level 513, got %v", err)
+	}
+}
+
+// Numeric refusals expose only the key walker's safe names and innermost
+// path segments (ADR 0027, docs/manual/engine.md, "The book section").
+func TestBoostBookRefusedPath(t *testing.T) {
+	for _, path := range [][]string{nil, {}} {
+		d := json.NewDecoder(strings.NewReader("1e-400"))
+		d.UseNumber()
+		if err := boostWalkNumbers(d, path); err == nil || !strings.HasPrefix(err.Error(), `"payload":`) {
+			t.Errorf("want root path for %#v, got %v", path, err)
+		}
+	}
+	const hidden = "payload.<a key>[0]"
+	limit := strings.Repeat("a", 64)
+	for _, tc := range []struct{ name, key, want string }{
+		{"limit", limit, "payload." + limit + "[0]"},
+		{"long", limit + "a", hidden},
+		{"escaped", strings.Repeat("<", 200000), hidden},
+		{"account", "DU1234567", hidden},
+		{"dot", "a.b", hidden},
+		{"brackets", "a[0]", hidden},
+		{"empty", "", hidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := boostRefusedNumbers([]byte(`{"` + tc.key + `":[1e-400]}`))
+			if err == nil || err.Error() != `"`+tc.want+`": does not read back as the figure stated` {
+				t.Fatalf("want numeric refusal at %q, got %.120v", tc.want, err)
+			}
+		})
+	}
+	const n = event.MaxKeyPathSegments
+	arrays := strings.Repeat("[", n) + "1e-400" + strings.Repeat("]", n)
+	indices := strings.Repeat("[0]", n)
+	for _, tc := range []struct{ payload, want string }{
+		{arrays, "payload" + indices},
+		{`{"outer":` + arrays + `}`, "..." + indices},
+		{"[" + strings.Repeat(`{"k":`, n) + "1e-400" + strings.Repeat("}", n) + "]", "...k" + strings.Repeat(".k", n-1)},
+	} {
+		if err := boostRefusedNumbers([]byte(tc.payload)); err == nil || !strings.Contains(err.Error(), `"`+tc.want+`"`) {
+			t.Errorf("want path %q, got %v", tc.want, err)
+		}
+	}
+}
+
 // The writer checks for a single valid JSON value before walking it.
 // Exercise the walker's own errors directly for a broken key, value or
 // closing delimiter (ADR 0019, fail closed).
@@ -1687,7 +1761,7 @@ func TestBoostBookIncompleteTokens(t *testing.T) {
 	for _, payload := range []string{`{"key`, `{"key":`, `{"key":1`} {
 		d := json.NewDecoder(strings.NewReader(payload))
 		d.UseNumber()
-		if err := boostWalkNumbers(d, []string{"payload"}); err == nil {
+		if err := boostWalkNumbers(d, nil); err == nil {
 			t.Errorf("walk accepted incomplete JSON %q", payload)
 		}
 	}

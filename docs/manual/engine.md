@@ -1423,16 +1423,25 @@ limits of 64-bit CPython's `_decimal`, used by the adapter's
 scales without exponents. An explicit null `quantity_scale` in either
 input, a refused snapshot included, stops the writer.
 
-The log keeps a refused snapshot as written. After the cash and null
-scale checks, the writer requires one valid JSON value and checks every
-number in document order, including numbers in arrays and under repeated
-keys. Within the bounds above, other numbers need only read back exactly
-through `exact_loads` (ADR 0019). It reads integers exactly and compares
+The log keeps a refused snapshot as written. Before any section writer
+runs, the builder calls `event.RefuseAmbiguousPayload` in `boostLaterInput`
+and refuses repeated keys regardless of their values. After the cash and
+null scale checks, the book writer requires one valid JSON value with at
+most 512 levels of nesting. Each object or array counts as one level.
+This leaves room for the enclosing log objects and the float callback
+when CPython reads the log on restart.
+
+The numeric helper checks every number in document order, including
+numbers in arrays. Called on its own, it inspects every occurrence of a
+repeated key. Within the bounds above, other numbers need only read back
+exactly through `exact_loads` (ADR 0019). It reads integers exactly and compares
 each decimal or exponent form with the shortest decimal for its 64-bit
 float. For example, `5e-324` passes in a refused position's `quantity`
 but stops the writer in `settled_cash`. A quantity of `1e-400` reads as
 zero and stops the writer before commit. The error names the snapshot,
-the first failing number's location and the reason.
+the first failing number's location and the reason. The path shows at
+most the last 16 segments. It replaces a key with `<a key>` unless the
+name consists of 1 to 64 lowercase ASCII letters or underscores.
 
 The writer distinguishes a stated zero from unavailable cash. A missing
 or null total requires `USD` unless the input lists `total-cash` as
