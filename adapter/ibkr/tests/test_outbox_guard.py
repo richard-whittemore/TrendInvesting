@@ -1629,42 +1629,49 @@ class RunningTests(unittest.TestCase):
         self.assert_reserved_stream_id_refused(4)
 
     def assert_reserved_mark_instrument_refused(self, chunk):
-        # A last-session bar or close history naming an instrument whose mark
-        # ID would end in a reserved ending refuses the whole file at line 5,
-        # whatever the part size (docs/manual/market-data.md, "A file the
-        # adapter would refuse").
+        # A reserved mark ending refuses the file at the bar or history line,
+        # with or without a prefix and whatever the part size
+        # (docs/manual/market-data.md, "A file the adapter would refuse").
         sessions = [fixtures.FRIDAY.replace(day=12), fixtures.FRIDAY.replace(day=13), fixtures.FRIDAY]
+        session = str(fixtures.FRIDAY)
         for suffix in urgent_snapshot.SENT_IDS:
-            instrument = suffix[1:]
-            for kind in ("bar", "history"):
-                with self.subTest(suffix=suffix, kind=kind), mock.patch.object(delivery, "CHUNK_ENTRIES", chunk):
-                    loop = self.started()
-                    written = fixtures.session_envelopes(sessions)
-                    bar, close = written[4], written[5]
-                    close = fixtures._envelope(close["type"], close["schema_version"], close["id"],
-                                               close["event_time"], dict(close["payload"], instrument_ids=[instrument]),
-                                               6)
-                    if kind == "bar":
-                        line = fixtures._envelope(bar["type"], bar["schema_version"], bar["id"], bar["event_time"],
-                                                  dict(bar["payload"], instrument_id=instrument), 5)
-                        written[4:] = [line, close]
-                    else:
-                        line = fixtures._envelope(*fixtures.kinds.HISTORY, "marketdata:history:{}".format(fixtures.FRIDAY),
-                                                  bar["event_time"],
-                                                  dict(instrument_id=instrument, session=str(fixtures.FRIDAY),
-                                                       adjusted_base="2027-01-12",
-                                                       closes=[dict(session=str(fixtures.FRIDAY), close=400.5)]), 5)
-                        written[4:] = [line, dict(bar, sequence=6), dict(close, sequence=7)]
-                    fixtures.write_stream(self.site.folder, fixtures.FRIDAY, written)
-                    before = evidence(loop)
-                    with self.assertRaisesRegex(delivery.StreamRefused, "line 5 .*reserved") as caught:
-                        loop.step()
-                    self.assertIn(suffix, str(caught.exception))
-                    self.assertEqual(self.site.types(), [])
-                    self.assertEqual(evidence(loop), before)
+            for instrument in (suffix[1:], "ABC" + suffix):
+                for kind, line in (("bar", 5), ("history", 7)):
+                    with (self.subTest(instrument=instrument, kind=kind),
+                          mock.patch.object(delivery, "CHUNK_ENTRIES", chunk)):
+                        loop = self.started()
+                        written = fixtures.session_envelopes(sessions)
+                        bar, close = written[4], written[5]
+                        if kind == "bar":
+                            written[4] = fixtures._envelope(
+                                *fixtures.kinds.BAR, f"marketdata:bar:{instrument}:{session}", bar["event_time"],
+                                dict(bar["payload"], instrument_id=instrument), 5)
+                            written[5] = fixtures._envelope(
+                                *fixtures.kinds.SESSION_CLOSED, close["id"], close["event_time"],
+                                dict(close["payload"], instrument_ids=[instrument]), 6)
+                        else:
+                            universe = fixtures._envelope(
+                                *fixtures.kinds.UNIVERSE, f"marketdata:universe:{session}", bar["event_time"],
+                                dict(session=session, rows=[dict(instrument_id=instrument, close=400.5)]), 6)
+                            history = fixtures._envelope(
+                                *fixtures.kinds.HISTORY, f"marketdata:history:{instrument}:{session}", bar["event_time"],
+                                dict(instrument_id=instrument, session=session, adjusted_base="2027-01-12",
+                                     closes=[dict(session=session, close=400.5)]), 7)
+                            written[5:] = [universe, history, dict(close, sequence=8)]
+                        fixtures.write_stream(self.site.folder, fixtures.FRIDAY, written)
+                        before = evidence(loop)
+                        with self.assertRaisesRegex(delivery.StreamRefused, f"line {line} .*reserved") as caught:
+                            loop.step()
+                        self.assertIn(instrument, str(caught.exception))
+                        self.assertIn(suffix, str(caught.exception))
+                        self.assertEqual(self.site.types(), [])
+                        self.assertEqual(evidence(loop), before)
 
     def test_reserved_mark_instrument_in_first_part_refuses_entire_file(self):
-        self.assert_reserved_mark_instrument_refused(8)
+        # Even the history batch fits in one part with three adapter inputs,
+        # eight stream lines and two marks (docs/manual/market-data.md,
+        # "A file the adapter would refuse").
+        self.assert_reserved_mark_instrument_refused(16)
 
     def test_reserved_mark_instrument_in_later_part_refuses_entire_file(self):
         self.assert_reserved_mark_instrument_refused(4)
