@@ -61,10 +61,15 @@ func TestUnitFailedKeyNearMissesStayMasked(t *testing.T) {
 		{"no key at all", "run " + invocationWithShapes, nil},
 		{"slash only", unit + "/" + invocationWithShapes, nil},
 		{"configured account in the invocation", "unit-failed:" + unit + "/0123abcd4567efab0df0a1b2c3567efa", []string{"DF0A1B2C3"}},
-		{"unit name too long", "unit-failed:ti-data@" + strings.Repeat("a", 120) + ".service/" + invocationWithShapes, nil},
+		{"template with no instance", "unit-failed:ti-@.service/" + invocationWithShapes, nil},
+		{"doubled at sign", "unit-failed:ti-engine@@boost.service/" + invocationWithShapes, nil},
+		{"unknown unit", "unit-failed:ti-unknown.service/" + invocationWithShapes, nil},
+		{"instance starting with a dash", "unit-failed:ti-data@-ira.service/" + invocationWithShapes, nil},
+		{"upper-case instance", "unit-failed:ti-data@Roth.service/" + invocationWithShapes, nil},
+		{"text after the key", "unit-failed:" + unit + "/" + invocationWithShapes + " run", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Redact(report.Alert{Key: tc.text, Body: "Alert: " + tc.text}, tc.configured...)
+			got := Redact(report.Alert{Key: tc.text, Kind: report.KindUnitFailed, Body: "Alert: " + tc.text}, tc.configured...)
 			if got.Key != report.Redacted {
 				t.Errorf("the key %q went as %q, want %q", tc.text, got.Key, report.Redacted)
 			}
@@ -91,4 +96,50 @@ func TestUnitFailedKeyAnyInvocationStaysReadable(t *testing.T) {
 			t.Fatalf("invocation %s: the key went as %q and the body as %q", invocation, got.Key, got.Body)
 		}
 	}
+}
+
+// TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey: only a failed unit's alert
+// keeps its own key's invocation ID readable, and only where that exact key
+// is written as a whole word. A key-shaped string anywhere else, such as a
+// delivery ID or another run's key quoted in a journal line, gets the normal
+// check (fail closed, docs/manual/alerts-and-dashboard.md, "Account numbers
+// on the phone").
+func TestUnitFailedKeyExemptOnlyForTheAlertsOwnKey(t *testing.T) {
+	const other = "unit-failed:ti-data.service/0123456789abcdef0123456df1234567"
+	own := report.UnitFailedAlert("host", "ti-data.service", invocationWithShapes, "stopped", unitFailedAt)
+	for _, tc := range []struct {
+		name     string
+		alert    report.Alert
+		keepKey  bool
+		readable string
+		hidden   []string
+	}{
+		{"another kind quoting a key shape", report.Alert{Kind: "incomplete-read", Key: "incomplete-read:boost:delivery", Title: "read " + other, Body: "delivery " + other}, true, "", []string{"df1234567"}},
+		{"another kind with a key-shaped key", report.Alert{Kind: "incomplete-read", Key: other, Body: "Alert: " + other}, false, "", []string{"df1234567"}},
+		{"another run's key in the reason", withBody(own, "journal: "+other+"\nAlert: "+own.Key), true, own.Key, []string{"df1234567"}},
+		{"a hex word after the key", withBody(own, "Alert: "+own.Key+" run 0000000000000000000000f1234567ab"), true, own.Key, []string{"f1234567"}},
+		{"the key run into a word", withBody(own, "Alert: "+own.Key+"du1234567"), true, "", []string{"du1234567", invocationWithShapes}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Redact(tc.alert)
+			if tc.keepKey != (got.Key == tc.alert.Key) {
+				t.Errorf("the key %q went as %q", tc.alert.Key, got.Key)
+			}
+			text := got.Title + "\n" + got.Body
+			if tc.readable != "" && !strings.Contains(text, tc.readable) {
+				t.Errorf("want %q readable in %q", tc.readable, text)
+			}
+			for _, h := range tc.hidden {
+				if strings.Contains(text, h) {
+					t.Errorf("%q reached the phone in %q", h, text)
+				}
+			}
+		})
+	}
+}
+
+// withBody is a copy of a with its body replaced.
+func withBody(a report.Alert, body string) report.Alert {
+	a.Body = body
+	return a
 }

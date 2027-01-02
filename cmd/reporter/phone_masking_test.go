@@ -418,6 +418,54 @@ func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	}
 }
 
+// TestPhoneKeepsInvocationOnlyForTradingUnits: the phone copy keeps a failed
+// unit's invocation ID readable exactly for the unit names the reporter
+// watches (tradingUnit; docs/manual/server.md, "A failed unit"), so the
+// phone masker's own copy of that grammar cannot drift from the reporter's
+// (alerts-and-dashboard.md, "Account numbers on the phone"). The invocation
+// folds to account shapes, so any name outside the grammar hides the key.
+func TestPhoneKeepsInvocationOnlyForTradingUnits(t *testing.T) {
+	const invocation = "0123df4567a89bcdef0123456789abcd"
+	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		unit    string
+		trading bool
+	}{
+		{"ti-engine@boost.service", true},
+		{"ti-engine@ira2.service", true},
+		{"ti-adapter-boost.service", true},
+		{"ti-adapter@roth-ira.service", true},
+		{"ti-gateway@ira.service", true},
+		{"ti-reporter@boost.service", true},
+		{"ti-data@roth-ira.service", true},
+		{"ti-flex@ira.service", true},
+		{"ti-data.service", true},
+		{"ti-gateway.service", true},
+		{"ti-gateway-guard.service", true},
+		{"ti-memory.service", true},
+		{"ti-cpu-steal.service", true},
+		{"ti-network-watchdog.service", true},
+		{"ti-@.service", false},
+		{"ti-engine@.service", false},
+		{"ti-engine@@boost.service", false},
+		{"ti-engine@Boost.service", false},
+		{"ti-data@-ira.service", false},
+		{"ti-unknown.service", false},
+		{"ti-engine.service", false},
+		{"ti-reporter.service", false},
+		{"ti-data.timer", false},
+		{"data.service", false},
+	} {
+		if got := tradingUnit.MatchString(tc.unit); got != tc.trading {
+			t.Fatalf("tradingUnit(%q) = %v, the table says %v", tc.unit, got, tc.trading)
+		}
+		a := report.UnitFailedAlert("host", tc.unit, invocation, "stopped", at)
+		if kept := phonemask.Redact(a).Key == a.Key; kept != tc.trading {
+			t.Errorf("unit %q: the phone kept the key %v, want %v", tc.unit, kept, tc.trading)
+		}
+	}
+}
+
 // TestKeysThatDifferOnlyByAccountStayDistinctInTheDeliveryState sends two
 // repeating alerts whose keys differ only by their account number through the
 // reporter's delivery path (deliver): both phone copies carry the same
