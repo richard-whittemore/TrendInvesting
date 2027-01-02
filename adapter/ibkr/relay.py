@@ -3754,6 +3754,14 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)
                        or (e["id"] in retiring and e["payload"]["client_order_id"] not in own))]
+        # Read the preserved entries before settling even when there is nothing
+        # new to set aside (docs/manual/redelivery.md, "Who runs the commands").
+        try:
+            _set_aside_texts = _owner_read(outbox.set_aside_texts, outbox.set_aside_path)
+        except OSError as err:
+            raise ResolveRefused(
+                f"Cannot read {outbox.set_aside_path}: {err}. This command changed nothing. "
+                "Keep the adapter stopped and the files intact.") from err
         # A settlement is read at every later start (settled_orders), so a
         # report this build cannot read is never written into one (fail
         # closed, AGENTS.md).

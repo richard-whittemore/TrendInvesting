@@ -527,9 +527,11 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   quoted set-aside text, and 66 levels for a saved `.run-ended` line.
   It also refuses if that initial read fails or it cannot format a
   set-aside notice, encode it as UTF-8 or encode the masked notice for
-  both standard output and standard error. These checks exclude the
+  both standard output and standard error. The depth check excludes the
   locked reread when striking entries and the existing `.outbox.set-aside`
-  file. The run record must give a nonempty run ID without leading
+  file. While an input is pending, `resolve --run-ended` refuses without
+  changing anything if it cannot read an existing `.outbox.set-aside` file.
+  The run record must give a nonempty run ID without leading
   or trailing whitespace and a bare log file name. If the waiting input's
   record names a log the command inspects, the run IDs must match.
   A mismatch stops `resolve --run-ended` before any settlement write.
