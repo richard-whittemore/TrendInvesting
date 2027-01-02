@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 )
 
 // TestBoostReservationAfterRelease pins the working-sell entry a later
-// accepted account snapshot states while a released sell is open, and the
+// accepted account snapshot states for an open or owner-cleared sell, and the
 // refusals for every history the bounded rule does not cover (ADR 0030 §2,
 // working sells; docs/manual/engine.md, "Account state in tests").
 func TestBoostReservationAfterRelease(t *testing.T) {
@@ -68,7 +69,7 @@ func TestBoostReservationAfterRelease(t *testing.T) {
 			t.Fatalf("working sells %s: %+v", reason, s.WorkingSells)
 		}
 	})
-	for _, kind := range []string{"venue_id", "acknowledged", "named", "ended", "other_instrument", "scale", "no_basis", "holding"} {
+	for _, kind := range []string{"venue_id", "acknowledged", "named", "ended", "other_instrument", "scale", "no_basis", "no_next_basis", "holding"} {
 		t.Run("snapshot/refuse/"+kind, func(t *testing.T) {
 			r := paperSell.committed(t)
 			e := boostOrder{release: r.released[paperSell.want(r).ClientOrderID], state: paperSell.want(r)}
@@ -90,6 +91,8 @@ func TestBoostReservationAfterRelease(t *testing.T) {
 				e.release.QuantityScale = 100
 			case "no_basis":
 				prior = nil
+			case "no_next_basis":
+				next = nil
 			case "holding":
 				changed := basis
 				changed.p.Positions = []event.AccountPosition{{InstrumentID: "SPY", Quantity: 119}}
@@ -126,6 +129,29 @@ func TestBoostReservationAfterRelease(t *testing.T) {
 			t.Fatalf("standing: %v", err)
 		}
 	})
-	// The stream path for a second release while a sell is open stays the
-	// pinned "second_release" refusal of testUnsupportedOrders.
+	// A deciding close already stops at checkCleanHistory after clearance.
+	// Exercise the release writer itself with the reservation still in force
+	// (ADR 0030 §2, working sells).
+	t.Run("second_release", func(t *testing.T) {
+		s := beginReports(t, paperSell)
+		cid := s.order.ClientOrderID
+		s.apply(t, clearedStep(clearanceInput(t, s.r, s.order), cid))
+		if s.r.gate.PendingSells("SPY") != s.order.Quantity {
+			t.Fatal("clearance lost the sell reservation")
+		}
+		basis, err := readBoostBasis(paperSell.snapshot(t, s.r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := boostOrder{release: s.r.released[cid], state: s.order}
+		l := boostOrders{h: s.r.Handler, snapshot: &basis, entries: []boostOrder{first}}
+		second := boostOrder{release: first.release, state: paperSell.want(s.r)}
+		second.release.ClientOrderID, second.state.ClientOrderID = "tw-second", "tw-second"
+		second.state.ReleaseDecisionID = "risk-order-released:tw-second"
+		var state event.AccountStatePayload
+		if err := l.writeRelease(&second, &state); !errors.Is(err, errReservationOutside) || len(l.entries) != 1 ||
+			len(state.Orders) != 0 || len(state.WorkingSells) != 0 {
+			t.Fatalf("second release: %v, %d entries, working sells %+v", err, len(l.entries), state.WorkingSells)
+		}
+	})
 }

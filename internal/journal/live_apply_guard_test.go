@@ -123,6 +123,25 @@ func TestLiveEmptyRefusalPreventsStampPrefixCommit(t *testing.T) {
 	}
 }
 
+// A bad stamp must not let a refusal with the reserved diagnostic reach
+// the log as a partial group (docs/manual/engine.md, "Apply error inspection").
+func TestLiveReservedDiagnosticPreventsStampPrefixCommit(t *testing.T) {
+	d := &disk{}
+	cause := &laterError{first: "refused (PANIC=example"}
+	r := durableRecorder(t, replay.HandlerFunc(func(context.Context, event.Envelope) ([]event.Envelope, error) {
+		return invalidGroup(1), cause
+	}), d)
+	before := len(d.calls)
+	in := testEnvelope(1)
+	out, err := r.Apply(t.Context(), in)
+	if _, ok := r.Committed(in.ID); ok || !r.Failed() || len(out) != 0 || r.Len() != 0 || len(d.calls) != before {
+		t.Fatalf("committed=%t records=%d released=%d log calls=%d", ok, r.Len(), len(out), len(d.calls)-before)
+	}
+	if err == nil || !strings.Contains(err.Error(), "emission 1") || !strings.Contains(err.Error(), cause.first) || cause.calls != 1 {
+		t.Fatalf("want stamp error and inspected refusal, got %v after %d calls", err, cause.calls)
+	}
+}
+
 type emptyOnceError struct{ calls int }
 
 func (e *emptyOnceError) Error() string {
@@ -142,6 +161,7 @@ func TestLiveEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
 		diagnostic string
 	}{
 		{"refusal", nil, ""},
+		{"reserved ID", nil, ""},
 		{"stamp", invalidGroup(1), "emission 1"},
 		{"ceiling", make([]event.Envelope, journal.MaxEmissionsPerInput+1), "more than"},
 	} {
@@ -151,6 +171,9 @@ func TestLiveEmptyRefusalDiagnosticUsesOnlyInspectedText(t *testing.T) {
 				return tc.decisions, cause
 			}), &disk{})
 			for _, in := range testInputs(2) {
+				if tc.name == "reserved ID" {
+					in.ID += "(PANIC=example"
+				}
 				out, err := r.Apply(t.Context(), in)
 				if err == nil || !r.Failed() || len(out) != 0 {
 					t.Fatalf("event %s did not stop recording", in.ID)

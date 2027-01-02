@@ -99,17 +99,12 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 		p.WorkingSells = []event.StateWorkingSell{w}
 	}
 	if o != nil {
-		l.entries = append(slices.Clip(l.entries), *o)
-		p.Orders = append(p.Orders, o.state)
-		if o.release.Side == event.OrderSideSell {
-			p.WorkingSells = []event.StateWorkingSell{{InstrumentID: o.release.InstrumentID, Quantity: new(o.release.Quantity),
-				QuantityScale: o.release.QuantityScale, ListingIDs: []string{}, ClientOrderIDs: []string{o.release.ClientOrderID},
-				SnapshotID: new(l.snapshot.in.ID)}}
-		}
+		err = l.writeRelease(o, p)
 	} else if len(l.entries) > 0 {
-		if err := l.checkSnapshot(time.Time{}); err != nil {
-			return err
-		}
+		err = l.checkSnapshot(time.Time{})
+	}
+	if err != nil {
+		return err
 	}
 	if err := l.check(); err != nil {
 		return err
@@ -118,6 +113,24 @@ func (l *boostOrders) write(r StateResult, f boostStateFrame, p *event.AccountSt
 		return errors.New("applied Boost input evidence disagrees with stated history")
 	}
 	slices.SortFunc(p.Orders, func(a, b event.StateOrder) int { return strings.Compare(a.ClientOrderID, b.ClientOrderID) })
+	return nil
+}
+
+// writeRelease stages a release only when no earlier sell still reserves
+// shares. Even a cleared sell counts against the holding (ADR 0030 §2).
+func (l *boostOrders) writeRelease(o *boostOrder, p *event.AccountStatePayload) error {
+	for _, prior := range l.entries {
+		if prior.release.Send && prior.release.Side == event.OrderSideSell {
+			return errReservationOutside
+		}
+	}
+	l.entries = append(slices.Clip(l.entries), *o)
+	p.Orders = append(p.Orders, o.state)
+	if o.release.Side == event.OrderSideSell {
+		p.WorkingSells = []event.StateWorkingSell{{InstrumentID: o.release.InstrumentID, Quantity: new(o.release.Quantity),
+			QuantityScale: o.release.QuantityScale, ListingIDs: []string{}, ClientOrderIDs: []string{o.release.ClientOrderID},
+			SnapshotID: new(l.snapshot.in.ID)}}
+	}
 	return nil
 }
 
@@ -139,9 +152,7 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 		return nil, fmt.Errorf("cannot state Boost decisions for %s", in.Type)
 	}
 	if in.Type == event.MarkRecordedEventType {
-		if err := l.checkMarkOutcome(r); err != nil {
-			return nil, err
-		}
+		return nil, l.readMark(r)
 	}
 	kind := in.Type
 	if r.Err != nil {
@@ -159,13 +170,6 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 			return nil, errors.New("recorded Boost bar disagrees with the handler's accepted bar")
 		}
 		l.bar = &bar
-	case event.MarkRecordedEventType:
-		// checkMarkOutcome has accepted this mark against the stated one.
-		mark, _ := markRefusal(in, l.h.cfg.Boost.InstrumentID, l.mark)
-		if in.SchemaVersion != l.h.markAt || !reflect.DeepEqual(l.h.mark, &mark) {
-			return nil, errors.New("recorded Boost mark disagrees with the handler's accepted mark or schema version")
-		}
-		l.mark, l.markAt = &mark, in.SchemaVersion
 	case event.SessionClosedEventType:
 		o, err := l.readSession(r)
 		if err != nil {
@@ -186,25 +190,33 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 	return nil, nil
 }
 
-// checkMarkOutcome re-derives a mark's outcome from the input and the
+// readMark re-derives a mark's outcome from the input and the
 // stated mark with the handler's own validator, before the stated mark is
 // replaced. An outcome, error type or text the stated evidence does not
-// explain is a build error that stops for a person (ADR 0030 §§1–2). The
-// error's type is compared before any of its methods is called.
-func (l *boostOrders) checkMarkOutcome(r StateResult) error {
-	_, refusal := markRefusal(r.Input, l.h.cfg.Boost.InstrumentID, l.mark)
+// explain is a build error that stops for a person (ADR 0030 §§1–2).
+// readMark checks the refusal's type before reading its text.
+func (l *boostOrders) readMark(r StateResult) error {
+	if err := boostInputNumbers(r.Input, "mark", "price", "broker_last"); err != nil {
+		return err
+	}
+	mark, refusal := markRefusal(r.Input, l.h.cfg.Boost.InstrumentID, l.mark)
 	switch {
 	case r.Err == nil && refusal != nil:
 		return errors.New("handler accepted a Boost mark that its input and the stated mark refuse: " + refusal.Error())
 	case r.Err == nil:
+		if r.Input.SchemaVersion != l.h.markAt || !reflect.DeepEqual(l.h.mark, &mark) {
+			return errors.New("recorded Boost mark disagrees with the handler's accepted mark or schema version")
+		}
+		l.mark, l.markAt = &mark, r.Input.SchemaVersion
 		return nil
 	case refusal == nil:
 		return errors.New("handler refused a Boost mark that its input and the stated mark accept")
 	case reflect.TypeOf(r.Err) != reflect.TypeOf(refusal):
-		return errors.New("handler's Boost mark refusal disagrees with the stated mark")
+		return errors.New("handler's Boost mark refusal type disagrees with the stated mark")
 	}
-	if text, ok := refusalText(r.Err); !ok || text != refusal.Error() {
-		return errors.New("handler's Boost mark refusal disagrees with the stated mark")
+	text, ok := refusalText(r.Err)
+	if !ok || text != refusal.Error() {
+		return errors.New("handler's Boost mark refusal text disagrees with the stated mark")
 	}
 	return nil
 }

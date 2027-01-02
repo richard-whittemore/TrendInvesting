@@ -109,6 +109,11 @@ INPUT_REFUSED = ("strategy.input.refused", 1)              # InputRefusedSchemaV
 # (docs/manual/engine.md, "A report counted before the engine failed").
 INPUT_PROCESSING_FAILED = ("strategy.input.refused", 2)    # InputProcessingFailedVersion
 
+# The extra full snapshot and its reconciliation reserve these ID endings
+# in every stream file (docs/manual/market-data.md, "A file the adapter would refuse").
+URGENT_SNAPSHOT_SUFFIX = ":urgent-snapshot"
+URGENT_SNAPSHOT_ID_SUFFIXES = (URGENT_SNAPSHOT_SUFFIX, URGENT_SNAPSHOT_SUFFIX + ":" + RECONCILIATION[0])
+
 # Every input a run's stream delivers: the data job's KINDS plus the adapter's
 # own. A log holding any of these holds copied history, which a fresh run's
 # log cannot (ADR 0027); both readers of the log (the adapter's and the data
