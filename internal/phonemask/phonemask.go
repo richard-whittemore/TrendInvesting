@@ -5,7 +5,6 @@ package phonemask
 import (
 	"bytes"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +39,11 @@ func Redact(a report.Alert, configured ...string) report.Alert {
 		// masked beside an account (docs/manual/alerts-and-dashboard.md,
 		// "Account numbers on the phone").
 		field = func(text string) string {
-			if !strings.Contains(text, key) {
+			found := false
+			if len(key) <= len(text) {
+				matchAccountLiteral(text, key, func(_, _ int) { found = true })
+			}
+			if !found {
 				return mask(text)
 			}
 			ends := accountSpans(text, accounts, key)
@@ -359,7 +362,6 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	// a running count of the occurrences covering each byte. Starts and ends
 	// are counted apart so an occurrence that only touches another closes its
 	// group before the next opens ("Account numbers on the phone").
-	var covered []bool
 	if len(extra) > 0 {
 		opens := make([]int, len(text)+1)
 		closes := make([]int, len(text)+1)
@@ -375,7 +377,7 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 			}
 		}
 		bounded := []byte(text)
-		covered = make([]bool, len(text))
+		covered := make([]bool, len(text))
 		start, overlap := 0, false
 		for i, open := 0, 0; i <= len(text); i++ {
 			if open -= closes[i]; open == 0 && overlap {
@@ -481,65 +483,21 @@ func accountSpans(text string, accounts []string, extra ...string) []int {
 	if ends != nil {
 		recordAccountsBesideSpans(text, ends, record)
 	}
-	foldedPhoneAccounts(text, upperText, covered, record)
+	foldedPhoneAccounts(upperText, record)
 	recordAliases()
 	return ends
 }
 
-// foldedPhoneAccounts adds all account shapes, even inside words, without
-// changing the spelling or byte offsets of Go escapes (ADR 0028,
-// docs/manual/alerts-and-dashboard.md, "Account numbers on the phone").
-func foldedPhoneAccounts(text, upper string, keyBytes []bool, record func(int, int)) {
-	for _, loc := range accountWord.FindAllStringIndex(text, -1) {
-		end := loc[1]
-		word := strings.TrimLeft(text[loc[0]:end], "\\")
-		if !strings.ContainsAny(word, "0123456789") {
-			continue
+// foldedPhoneAccounts checks every account shape, even in escapes and
+// digests (ADR 0028, alerts-and-dashboard.md, "Account numbers on the phone").
+// The caller folds ASCII only so the offsets still index the original text.
+func foldedPhoneAccounts(upper string, record func(int, int)) {
+	for _, loc := range accountWord.FindAllStringIndex(upper, -1) {
+		word := upper[loc[0]:loc[1]]
+		if strings.ContainsAny(word, "0123456789") {
+			accountsInWord(word, loc[0], record)
 		}
-		start := end - len(word)
-		escapeEnd := start
-		// Pairs of backslashes quote literal backslashes. Only an odd
-		// final backslash can introduce a Unicode escape such as \u2028.
-		if (start-loc[0])%2 == 1 {
-			if cut := parsedEscapeEnd(text[start-1 : end]); cut > 0 {
-				escapeEnd += cut - 1
-			} else if accountid.FirstSuffix(upper[start:end], 1) >= 0 {
-				record(start, end)
-				continue
-			}
-		}
-		// A redacted key ends a word. Its bytes cannot complete an
-		// exempt hexadecimal value around a neighbouring account.
-		if phoneLiteral(text[:start], word, upper[start:end]) &&
-			(keyBytes == nil || !slices.Contains(keyBytes[start:end], true)) {
-			continue
-		}
-		accountsInWord(upper[start:end], start, func(i, j int) {
-			if j <= escapeEnd {
-				return
-			}
-			if i < escapeEnd && !strings.ContainsAny(text[i:escapeEnd], "0123456789") {
-				i = escapeEnd
-			}
-			record(i, j)
-		})
 	}
-}
-
-// phoneLiteral preserves service values and full hexadecimal invocation
-// IDs, commits and digests that happen to contain a run like EF12345.
-// Only DF paper accounts can be that long and all hex. Check the earliest
-// DF since its suffix includes every later one (alerts-and-dashboard.md,
-// "Account numbers on the phone").
-func phoneLiteral(before, word, upper string) bool {
-	if i := strings.Index(upper, "DF"); i >= 0 && accountid.Is(upper[i:]) {
-		return false
-	}
-	switch len(word) {
-	case 32, 40, 64:
-		return strings.Trim(upper, "0123456789ABCDEF") == ""
-	}
-	return serviceLiteral(before, word)
 }
 
 // asciiUpper upper-cases ASCII letters only, so the result has the same

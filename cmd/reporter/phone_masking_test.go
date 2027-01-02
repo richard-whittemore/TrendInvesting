@@ -154,8 +154,8 @@ func TestPhoneMasksEscapedAccountWithoutJournal(t *testing.T) {
 	if err := deliver(senders, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, 0, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
-	const title = `boost: order bad\n[redacted]`
-	for host, body := range map[string]string{"private.example": `private\x1f[redacted]`, "public.example": `public\u2028[redacted]`} {
+	const title = `boost: order bad\[redacted]`
+	for host, body := range map[string]string{"private.example": `private\x1[redacted]`, "public.example": `public\[redacted][redacted]`} {
 		if got := r.to(host); len(got) != 1 || got[0] != title+"\n"+body {
 			t.Errorf("%s: want masked title and body, got %q", host, got)
 		}
@@ -309,24 +309,32 @@ func checkPhoneDelivery(t *testing.T, configured, delivery, want string) {
 	}
 }
 
-// A short live account is masked in either configuration. Only the journal
-// can identify a known account inside an otherwise exempt hex delivery
+// Both senders mask account shapes in any delivery. Only the journal
+// identifies a configured numeric alias
 // (alerts-and-dashboard.md, "Account numbers on the phone").
 func TestInstanceAlertMasksConfiguredAccount(t *testing.T) {
 	const account = "AB12345"
 	prefix, suffix := strings.Repeat("a", 12), strings.Repeat("b", 13)
 	delivery := prefix + account + suffix
 	for _, tc := range []struct{ name, configured, delivery, want, hidden string }{
+		{"raw_backslash", "U0000001", `bad\u1234`, `bad\[redacted]`, "u1234"},
+		{"known_beside_lowercase_in_hex", account, "aaaaa" + account + "cd12345" + suffix, "aaaaa[redacted][redacted]" + suffix, "cd12345"},
 		{"configured", "U000007", "xU000007y", "[redacted]y", "U000007"},
 		{"another_account", "U0000001", "xU000007y", "[redacted]y", "U000007"},
 		{"known_in_hex", account, delivery, prefix + report.Redacted + suffix, account},
-		{"unknown_in_hex", "U0000001", delivery, delivery, ""},
+		{"unknown_in_hex", "U0000001", delivery, prefix + report.Redacted + suffix, account},
+		{"known_alias", "0000007", "0000007", report.Redacted, "0000007"},
+		{"unknown_alias", "U0000001", "0000007", "0000007", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			logPath, record := filepath.Join(dir, "live.log"), adapterRecord(t, dir, "boost")
 			writeEntriesLog(t, logPath, []journal.Entry{configurationFor(t, tc.configured)})
-			writeEpisode(t, record, t0, `"`+tc.delivery+`"`)
+			encoded, err := json.Marshal(tc.delivery)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeEpisode(t, record, t0, string(encoded))
 			r := &relay{sent: map[string][]string{}}
 			args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-account", "boost", "-incomplete-read", record, "-channel", "ntfy,pushover"}
 			getenv := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PUSHOVER_APP_TOKEN": "t", "TI_PUSHOVER_USER_KEY": "u", "TI_HEARTBEAT": "off"})
@@ -383,11 +391,13 @@ func TestMaskedSaleSentPageLocatesOrderReference(t *testing.T) {
 	}
 }
 
-// A failed unit names a run, while a paper heartbeat names the account
-// in its key (alerts-and-dashboard.md, "Account numbers on the phone").
+// A failed unit's invocation ID can contain an account shape, just as a
+// paper heartbeat key contains an account (alerts-and-dashboard.md,
+// "Account numbers on the phone").
 func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	at := time.Date(2026, 10, 12, 22, 0, 0, 0, time.UTC)
-	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
+	unit := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123abcd4567efab0123abcd4567efab", "stopped", at)
+	unitWithShape := report.UnitFailedAlert("host", "ti-engine@boost.service", "0123456789abcdef0123456789abcdef", "stopped", at)
 	heartbeat, lost, err := report.HeartbeatAlert("DU0000001", at, at.Add(48*time.Hour), 2)
 	if err != nil || !lost || !strings.Contains(heartbeat.Key, heartbeat.AccountID) {
 		t.Fatalf("want a paper heartbeat with the account in its key: %+v, %v", heartbeat, err)
@@ -395,7 +405,7 @@ func TestPhoneKeysForFailedUnitAndPaperHeartbeat(t *testing.T) {
 	for _, tc := range []struct {
 		alert report.Alert
 		want  string
-	}{{unit, unit.Key}, {heartbeat, report.Redacted}} {
+	}{{unit, unit.Key}, {unitWithShape, report.Redacted}, {heartbeat, report.Redacted}} {
 		r := &relay{sent: map[string][]string{}}
 		p := &pushoverSender{url: "https://api.pushover.net/1/messages.json", token: "t", user: "u", client: &http.Client{Transport: r}}
 		if err := p.send(tc.alert, 0); err != nil {
