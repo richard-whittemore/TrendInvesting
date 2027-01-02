@@ -94,6 +94,8 @@ func noReadingAccount(p event.MarginAlarmPayload) string {
 type sale struct {
 	planned       event.OrderPlannedPayload
 	released      *event.OrderReleasedPayload
+	releasePage   int  // index of the release in the alerts
+	successor     bool // a failed or refused sale raised after the release
 	filled        int64
 	fills         map[string]event.TargetWeightFillPayload
 	failed        bool
@@ -136,12 +138,13 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 	order := fmt.Sprintf("sell %s %s, limit %.2f, client order ID %s", event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, p.ClientOrderID)
 	why := fmt.Sprintf("%s sale fired by %s", sl.planned.Sale.Kind, sl.planned.Sale.Trigger)
 	a := Alert{
-		Key: "sale-sent:" + p.ClientOrderID + "@" + account, Kind: KindSaleSent, Severity: Routine, AccountID: account, At: e.EventTime,
+		Key: "sale-sent:" + p.ClientOrderID + "@" + account, Kind: KindSaleSent, Lifecycle: LifecycleOwnOrAcknowledge, Severity: Routine, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% released for sending (%s)", account, p.InstrumentID),
 		Body: fmt.Sprintf("The sale back to 98%% of net liquidation (%s) was released to be sent at %s: %s, sized from broker snapshot %s. The log is written before the send, so check IBKR for an order whose orderRef is %s; you are told when it fills or IBKR ends it.",
 			why, e.EventTime.UTC().Format(time.RFC3339), order, sl.planned.Sale.SnapshotID, p.ClientOrderID),
 	}
 	if !p.Send {
+		a.Lifecycle = LifecycleNotice
 		a.Title = fmt.Sprintf("%s: sale back to 98%% released, not sent (%s)", account, p.Mode)
 		a.Body = fmt.Sprintf("The sale back to 98%% of net liquidation (%s) was released at %s in %s mode, which sends nothing: %s.",
 			why, e.EventTime.UTC().Format(time.RFC3339), p.Mode, order)
@@ -271,7 +274,7 @@ func (s sales) fill(account string, e event.Envelope, accepted, decided bool, re
 			state = fmt.Sprintf("%s still to fill", event.FormatQuantity(want-got, p.QuantityScale))
 		}
 		return Alert{
-			Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, Severity: Routine, AccountID: account, At: e.EventTime,
+			Key: "sale-filled:" + e.ID + "@" + account, Kind: KindSaleFilled, Lifecycle: LifecycleNotice, Severity: Routine, AccountID: account, At: e.EventTime,
 			Title: fmt.Sprintf("%s: sale back to 98%% filled %s of %s (%s)", account, filled, wanted, p.InstrumentID),
 			Body: fmt.Sprintf("Order %s sold %s %s at %.2f at %s (fill %s): %s of %s filled, %s.",
 				p.ClientOrderID, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.Price, p.FilledAt.UTC().Format(time.RFC3339), p.FillID, filled, wanted, state),
@@ -321,7 +324,7 @@ func (s sales) lifecycle(p event.LimitOrderLifecyclePayload) *sale {
 	if sl.failed {
 		return nil
 	}
-	sl.failed = true
+	sl.failed, sl.successor = true, true
 	return sl
 }
 
@@ -399,6 +402,7 @@ func (s sales) refused(account, instance string, e event.Envelope, p event.Order
 		return Alert{}, false
 	}
 	sl.failed = true
+	sl.successor = sl.released != nil && p.AccountID == account
 	hand := "if the account is still above 98% of net liquidation, sell back to 98% by hand (docs/runbooks/margin-warning.md)"
 	if attempt.blocked() {
 		hand = blockedLeadIn
@@ -625,7 +629,7 @@ func (i *incidentSale) blockedAlert(e event.Envelope, account string) Alert {
 	body := fmt.Sprintf("Broker snapshot record %s, recorded at %s, could list the incident's sale(s) %s, released before it, without identifying them, so the operator tool refuses approval from this log whatever follows: approval from this history is blocked. A running engine is unchanged by it and only a new approval is refused. This page gives no stop, although the tool's refusal says to keep the adapter and engine stopped: a running engine's own sale (Boost's exit, the margin alarm's sale back to 98%%) may still go, and a stop would strand it. Place no order and cancel nothing before the orderRef check, start no fresh run and never resume a stopped run. Check IBKR open orders and executions by orderRef for %s, and raise it (docs/manual/restart.md, \"A listing that could name the sale\").",
 		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), refs, refs)
 	return Alert{
-		Key: key, Kind: KindHistoryBlocked, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Key: key, Kind: KindHistoryBlocked, Lifecycle: LifecycleRepeat, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: approval from this history is blocked, check IBKR by orderRef first", account),
 		Body:  body + acknowledgeLine(key), blockedRefs: refs,
 	}

@@ -58,9 +58,14 @@ type closeReadings struct {
 	// index in the alerts, or -1 when the page was a withheld rebalance.
 	open bool
 	page int
+	// A withheld rebalance leaves the failure without its own page. A
+	// marked reading can reset paging but cannot settle that incident
+	// (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+	unpaged bool
 }
 
 type failedReading struct {
+	position int
 	envelope event.Envelope
 	readAt   time.Time
 	reason   string
@@ -79,7 +84,7 @@ func (c *closeReadings) settle(out []Alert, next *event.Envelope) []Alert {
 }
 
 func (c *closeReadings) raise(out []Alert) []Alert {
-	c.open, c.page = true, len(out)
+	c.open, c.page, c.unpaged = true, len(out), false
 	out = append(out, closeReadingAlert(c.account, *c.failed))
 	c.failed = nil
 	return out
@@ -90,7 +95,7 @@ func (c *closeReadings) raise(out []Alert) []Alert {
 // or one whose mark cannot be ruled out because a mark in the log does not
 // read (refused), ends no run whose close-reading page stands, but does end
 // one whose page was a withheld rebalance (fail toward paging).
-func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
+func (c *closeReadings) observe(out []Alert, position int, e event.Envelope, p event.BrokerSnapshotPayload, refused bool) []Alert {
 	if !c.momentum || p.AccountID != c.account {
 		return out
 	}
@@ -101,12 +106,16 @@ func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSna
 	if c.failed != nil {
 		out = c.raise(out)
 	}
+	if p.AsOfClose && follows && !refused {
+		c.unpaged = false
+	}
 	follows = follows && (!refused || c.page < 0)
 	switch {
 	case !p.AsOfClose && !c.open:
-		c.failed = &failedReading{envelope: e, readAt: p.ReadAt, reason: p.NotAsOfClose}
+		c.failed = &failedReading{position: position, envelope: e, readAt: p.ReadAt, reason: p.NotAsOfClose}
 	case p.AsOfClose && follows && c.open:
 		if c.page >= 0 {
+			out[c.page].IncidentEnded = true
 			out[c.page].History, out[c.page].Ended, out[c.page].Standing = true, true, false
 			ended := fmt.Sprintf(" This has ended: broker snapshot %s stands for its close.", e.ID)
 			out[c.page].Body += ended
@@ -143,7 +152,7 @@ func (c *closeReadings) withheld(a Alert, reason string) Alert {
 		a.PublicBody = a.Body + " The adapter's reading after the close could not stand for the close either; the reason is in the private channel."
 		a.Body += fmt.Sprintf(" The adapter's reading after the close could not stand for the close either (broker snapshot %s): %s.", c.failed.envelope.ID, c.failed.reason)
 	}
-	c.failed, c.open, c.page = nil, true, -1
+	c.failed, c.open, c.page, c.unpaged = nil, true, -1, true
 	return a
 }
 
@@ -155,7 +164,7 @@ func closeReadingAlert(account string, f failedReading) Alert {
 	head := fmt.Sprintf("The adapter's reading after the close (broker snapshot %s, read at %s) could not stand for the close", f.envelope.ID, f.readAt.UTC().Format(time.RFC3339))
 	tail := " No decision was due, so nothing was withheld or ordered. If this lasts to the month's last session, that month's rebalance is withheld. This page comes once, with no reminder, until a later reading stands for the close: docs/manual/market-data.md, \"When a failed reading pages you\"."
 	return Alert{
-		Key: string(KindCloseReadingFailed) + ":" + f.envelope.ID + "@" + account, Kind: KindCloseReadingFailed, Severity: Urgent, AccountID: account, At: f.envelope.EventTime, Standing: true,
+		Key: string(KindCloseReadingFailed) + ":" + f.envelope.ID + "@" + account, Kind: KindCloseReadingFailed, Severity: Urgent, AccountID: account, At: f.envelope.EventTime, Standing: true, Lifecycle: LifecycleOwn, OpenedAt: f.position,
 		Title:      fmt.Sprintf("%s: reading after the close could not stand for the close", account),
 		Body:       head + ": " + f.reason + "." + tail,
 		PublicBody: head + "; the reason is in the private channel and the dashboard." + tail,

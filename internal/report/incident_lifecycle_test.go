@@ -1,11 +1,14 @@
 package report_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 const lifecycleAccount = "DU0000001"
@@ -416,4 +419,453 @@ func TestAnotherAccountsMarginAlarmIsNotEndedByThisAccountsLaterAlarm(t *testing
 	if len(got) != 2 || !report.IncidentOpen(got[0], nil) || !report.IncidentOpen(got[1], nil) {
 		t.Fatalf("another account's alarm then this account's: open = %v, want both open", openFlags(got))
 	}
+}
+
+func checkSnapshotIncident(t *testing.T, pages []report.Alert, ended bool) {
+	t.Helper()
+	if len(pages) != 1 {
+		t.Fatalf("got %d pages, want one", len(pages))
+	}
+	a := pages[0]
+	acks := []report.Acknowledgement{{AccountID: a.AccountID, AlertKey: a.Key, At: a.OpenedAt + 1}}
+	if a.Lifecycle != report.LifecycleOwn || a.IncidentEnded != ended || report.IncidentOpen(a, nil) == ended || report.IncidentOpen(a, acks) == ended {
+		t.Errorf("%s: class %v, ended %v, open %v, want own end, ended %v even with acknowledgement", a.Key, a.Lifecycle, a.IncidentEnded, report.IncidentOpen(a, nil), ended)
+	}
+}
+
+func TestAnUnreadSnapshotRecordClosesOnlyOnALaterUnrefusedSnapshotOfTheAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		next func(*stream)
+		ends bool
+	}{
+		{"later", func(s *stream) { s.fullSnapshot("joint", 3) }, true},
+		{"another account", func(s *stream) { s.fullSnapshot("ira", 3) }, false},
+		{"not later", func(s *stream) { s.fullSnapshot("joint", 1) }, false},
+		{"another unread", func(s *stream) { s.fullSnapshot("joint", 3, unknownComponent) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStream(t)
+			s.fullSnapshot("joint", 1)
+			s.fullSnapshot("joint", 2, unknownComponent)
+			tc.next(s)
+			checkSnapshotIncident(t, unreadRecordPages(t, s), tc.ends)
+		})
+	}
+}
+
+func TestASellEndedStaysOpenOnARecordThatDecidesNoLaterSession(t *testing.T) {
+	for _, name := range []string{"withheld", "another account", "own decision again", "clearance", "decided input", "before end", "missing own decision", "own decision only an input"} {
+		t.Run(name, func(t *testing.T) {
+			r := &logRun{t: t}
+			o := iraSell("tw-sell-a")
+			if name != "missing own decision" {
+				r.momentumDecision(o.Tag, 1, event.TargetsOutcomeDecided)
+				if name == "own decision only an input" {
+					r.out[0].Kind = journal.KindInput
+				}
+			}
+			r.session(0)
+			r.release(0, o)
+			if name == "before end" {
+				r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			}
+			r.sellCancel(day(1), o, event.OrderLifecycleStatusCanceled)
+			switch name {
+			case "withheld":
+				r.momentumDecision("targets:next", 3, event.TargetsOutcomeWithheld)
+			case "another account":
+				p := iraDecision(3)
+				p.AccountID = "other-account"
+				r.add(journal.KindDecision, event.TargetsDecidedEventType, p.SchemaVersion(), "targets:next", monthEnd(3), p)
+			case "own decision again":
+				r.momentumDecision(o.Tag, 1, event.TargetsOutcomeDecided)
+			case "clearance":
+				working := iraSell("tw-sell-b")
+				working.InstrumentID = "BBB"
+				r.release(0, working)
+				r.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", day(2),
+					event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: day(2), DecisionID: o.Tag, ClientOrderIDs: []string{working.ClientOrderID}, Operator: "owner", Detail: "sold by hand"})
+			case "decided input":
+				r.add(journal.KindInput, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, "targets:next", monthEnd(3), iraDecision(3))
+			case "missing own decision", "own decision only an input":
+				r.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			}
+			got := sellEnded(t, r)
+			if len(got) != 1 || !report.IncidentOpen(got[0], nil) {
+				t.Fatalf("open = %v, want the sell still open", openFlags(got))
+			}
+			if name == "decided input" && !got[0].History {
+				t.Error("lifecycle changed the dashboard history flag")
+			}
+		})
+	}
+}
+
+func TestAFailedReadingNotYetPagedIsOpen(t *testing.T) {
+	check := func(t *testing.T, s *stream, want bool) {
+		t.Helper()
+		alerts, _, unpaged, err := report.JournalAlertsWithLifecycle(s.out, entriesOf(s), iraInstance)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unpaged != want {
+			t.Errorf("after %s: unpaged failure = %v, want %v", s.out[len(s.out)-1].ID, unpaged, want)
+		}
+		if pages := ofKind(alerts, report.KindCloseReadingFailed); len(pages) != 0 {
+			t.Errorf("unexpected close-reading pages: %v", pages)
+		}
+	}
+	s := newIRAStream(t)
+	check(t, s, false)
+	s.reading("broker:1", openOrder, day(1))
+	check(t, s, true)
+	s.mark(day(1))
+	check(t, s, true)
+	s.closed(day(1), event.WithheldStaleAccountSnapshot)
+	check(t, s, true)
+	s.reading("broker:2", "", day(2))
+	s.markSnapshot("input-refused")
+	check(t, s, true)
+	s.reading("broker:3", "", day(3))
+	check(t, s, false)
+
+	s = newIRAStream(t)
+	s.batch(1, openOrder, "")
+	alerts, _, unpaged, err := report.JournalAlertsWithLifecycle(s.out, entriesOf(s), iraInstance)
+	if err != nil || unpaged || len(report.OpenIncidents(ofKind(alerts, report.KindCloseReadingFailed), nil)) != 1 {
+		t.Fatalf("settled batch: want one open page and no unpaged failure, got %v, %v, %v", alerts, unpaged, err)
+	}
+}
+
+func oneIncident(t *testing.T, alerts []report.Alert, kind report.Kind, class report.LifecycleClass, open bool) report.Alert {
+	t.Helper()
+	got := ofKind(alerts, kind)
+	if len(got) != 1 {
+		t.Fatalf("%s: got %d alerts, want one", kind, len(got))
+	}
+	a := got[0]
+	if a.Lifecycle != class || report.IncidentOpen(a, nil) != open {
+		t.Errorf("%s: class %v open %v, want class %v open %v", a.Key, a.Lifecycle, report.IncidentOpen(a, nil), class, open)
+	}
+	return a
+}
+
+func TestASaleInProgressIsOpenUntilCompleteOrEnded(t *testing.T) {
+	for _, name := range []string{"filled", "terminal", "refused", "complete after terminal", "dry run", "retired", "other sale", "disputed", "earlier refusal"} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.salePlanned(0, "sale-a")
+			if name == "earlier refusal" {
+				s.saleRefused(0, "sale-a", event.RefusedBrokerHolding)
+			}
+			s.saleReleased(0, "sale-a", name != "dry run")
+			if name == "dry run" {
+				oneIncident(t, alertsOf(t, s), report.KindSaleSent, report.LifecycleNotice, false)
+				return
+			}
+			const sent = report.LifecycleOwnOrAcknowledge
+			first := oneIncident(t, alertsOf(t, s), report.KindSaleSent, sent, true)
+			switch name {
+			case "filled", "disputed":
+				s.twFill(1, "a", "sale-a", 8)
+				partial := alertsOf(t, s)
+				oneIncident(t, partial, report.KindSaleSent, sent, true)
+				oneIncident(t, partial, report.KindSaleFilled, report.LifecycleNotice, false)
+				s.twFill(2, "b", "sale-a", 12)
+				if name == "disputed" {
+					s.twFill(2, "b", "sale-a", 11)
+				}
+			case "terminal", "complete after terminal":
+				s.lifecycle(1, "end", "sale-a", event.OrderLifecycleStatusCanceled)
+				if name == "complete after terminal" {
+					s.twFill(2, "a", "sale-a", 20)
+				}
+			case "refused":
+				s.saleRefused(1, "sale-a", event.RefusedBrokerHolding)
+			case "other sale":
+				s.salePlanned(1, "sale-b")
+				s.saleRefused(1, "sale-b", event.RefusedBrokerHolding)
+			case "retired":
+				s.retiredUnsent("sale-a", "joint")
+			}
+			alerts := alertsOf(t, s)
+			open := name == "retired" || name == "other sale" || name == "disputed" || name == "earlier refusal"
+			a := oneIncident(t, alerts, report.KindSaleSent, sent, open)
+			if a.Key != first.Key || a.History || a.Ended || a.IncidentEnded == open {
+				t.Errorf("release: key %s, history %v ended %v incident ended %v", a.Key, a.History, a.Ended, a.IncidentEnded)
+			}
+			switch name {
+			case "terminal":
+				oneIncident(t, alerts, report.KindSaleFailed, report.LifecycleAcknowledge, true)
+			case "refused":
+				oneIncident(t, alerts, report.KindSaleByHand, report.LifecycleAcknowledge, true)
+			case "complete after terminal":
+				oneIncident(t, alerts, report.KindSaleFailed, report.LifecycleNotice, false)
+				oneIncident(t, alerts, report.KindSaleFilled, report.LifecycleNotice, false)
+			case "retired":
+				s.acknowledgeIncident("joint", a.Key)
+				if report.IncidentOpen(a, logAcks(t, s)) {
+					t.Error("a retired sale stayed open after acknowledgement")
+				}
+			}
+		})
+	}
+}
+
+func (s *stream) acknowledgeIncident(account, key string) {
+	s.ack("ack:"+account+":"+key, event.AlertAcknowledgedSchemaVersion, event.AlertAcknowledgedPayload{AccountID: account, AlertKey: key, AcknowledgedBy: "owner", AcknowledgedAt: day(4)})
+}
+
+func logAcks(t *testing.T, s *stream) []report.Acknowledgement {
+	t.Helper()
+	acks, err := report.Acknowledgements(s.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acks
+}
+
+func TestRepeatedRecordsNeitherOpenNorCloseAnIncidentTwice(t *testing.T) {
+	t.Run("sale", func(t *testing.T) {
+		s := newStream(t)
+		s.salePlanned(0, "sale-a")
+		s.saleReleased(0, "sale-a", true)
+		first := oneIncident(t, alertsOf(t, s), report.KindSaleSent, report.LifecycleOwnOrAcknowledge, true)
+		s.saleReleased(0, "sale-a", true)
+		s.twFill(1, "part", "sale-a", 10)
+		s.twFill(1, "part", "sale-a", 10)
+		got := alertsOf(t, s)
+		oneIncident(t, got, report.KindSaleFilled, report.LifecycleNotice, false)
+		if open := report.OpenIncidents(got, nil); len(open) != 1 || open[0].Key != first.Key {
+			t.Errorf("after duplicate release and fill: %d open, want original sale only", len(open))
+		}
+		s.lifecycle(2, "end", "sale-a", event.OrderLifecycleStatusCanceled)
+		s.lifecycle(2, "end", "sale-a", event.OrderLifecycleStatusCanceled)
+		got = alertsOf(t, s)
+		oneIncident(t, got, report.KindSaleSent, report.LifecycleOwnOrAcknowledge, false)
+		failure := oneIncident(t, got, report.KindSaleFailed, report.LifecycleAcknowledge, true)
+		if open := report.OpenIncidents(got, nil); len(open) != 1 || open[0].Key != failure.Key {
+			t.Errorf("after duplicate end: %d open, want one failure", len(open))
+		}
+	})
+	t.Run("sell", func(t *testing.T) {
+		r := &logRun{t: t}
+		o := iraSell("tw-sell-a")
+		r.momentumDecision(o.Tag, 1, event.TargetsOutcomeDecided)
+		r.release(0, o)
+		r.release(0, o)
+		r.sellCancel(day(1), o, event.OrderLifecycleStatusCanceled)
+		first := oneIncident(t, sellEnded(t, r), report.KindSellEnded, report.LifecycleOwnOrAcknowledge, true)
+		r.sellCancel(day(1), o, event.OrderLifecycleStatusCanceled)
+		r.momentumDecision(o.Tag, 1, event.TargetsOutcomeDecided)
+		if got := report.OpenIncidents(sellEnded(t, r), nil); len(got) != 1 || got[0].Key != first.Key || got[0].OpenedAt != first.OpenedAt {
+			t.Error("duplicate end or decision changed the sell incident")
+		}
+	})
+	t.Run("unread run", func(t *testing.T) {
+		s := newStream(t)
+		s.fullSnapshot("joint", 1, unknownComponent)
+		first := oneIncident(t, alertsOf(t, s), report.KindSnapshotRecordUnread, report.LifecycleOwn, true)
+		s.fullSnapshot("joint", 2, unknownComponent)
+		if got := report.OpenIncidents(unreadRecordPages(t, s), nil); len(got) != 1 || got[0].Key != first.Key {
+			t.Error("unread run changed incident")
+		}
+		s.fullSnapshot("joint", 3)
+		s.fullSnapshot("joint", 4)
+		if got := oneIncident(t, alertsOf(t, s), report.KindSnapshotRecordUnread, report.LifecycleOwn, false); got.Key != first.Key {
+			t.Error("recovery changed incident key")
+		}
+	})
+}
+
+func TestAnAcknowledgementClosesAnUnreadReportButNoAppendedFamilyWithItsOwnEnd(t *testing.T) {
+	t.Run("venue report and corrected retirement", func(t *testing.T) {
+		s := newStream(t)
+		s.salePlanned(0, "sale-a")
+		s.saleReleased(0, "sale-a", true)
+		s.retiredUnsent("sale-a", "joint")
+		const retired = "order-retired-reported:sale-a@joint"
+		s.acknowledgeIncident("joint", retired)
+		opening := len(s.out)
+		s.lifecycle(2, "late", "sale-a", event.OrderLifecycleStatusSubmitted)
+		s.acknowledgeIncident("ira", retired)
+		alerts, orders, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		notices := report.UnacknowledgedAlertsFor(event.TargetWeightStrategyBoost, orders, day(4), 1, func(string) bool { return false })
+		corrected := oneIncident(t, notices, report.KindRetired, report.LifecycleAcknowledge, true)
+		unread := oneIncident(t, alerts, report.KindVenueReportUnread, report.LifecycleAcknowledge, true)
+		if corrected.Key != retired || corrected.OpenedAt != opening || unread.OpenedAt != opening || !report.IncidentOpen(corrected, logAcks(t, s)) {
+			t.Errorf("corrected retirement %s opened at %d, report at %d, want both open at %d", corrected.Key, corrected.OpenedAt, unread.OpenedAt, opening)
+		}
+		s.acknowledgeIncident("joint", unread.Key)
+		if acks := logAcks(t, s); report.IncidentOpen(unread, acks) || !report.IncidentOpen(corrected, acks) {
+			t.Error("acknowledging the report must close only the report")
+		}
+		s.acknowledgeIncident("joint", retired)
+		if report.IncidentOpen(corrected, logAcks(t, s)) {
+			t.Error("acknowledged corrected retirement still open")
+		}
+	})
+	t.Run("retirement notice opens on the second piece of evidence", func(t *testing.T) {
+		for _, reported := range []bool{false, true} {
+			r := &logRun{t: t}
+			r.session(0)
+			o := releasedOrder("tw-1", event.TradingModePaper)
+			r.release(0, o)
+			if reported {
+				r.add(journal.KindInput, event.OrderLifecycleEventType, 99, "bad", day(1), event.LimitOrderLifecyclePayload{ClientOrderID: o.ClientOrderID})
+			}
+			opening := len(r.out)
+			r.sellRetire(day(2), o)
+			class := report.LifecycleNotice
+			if reported {
+				class = report.LifecycleAcknowledge
+				r.acknowledge(o, day(3))
+			}
+			// Without a known strategy the reader can accept retirement
+			// even after a report it cannot read (OrderLifecycles).
+			orders, _, err := report.OrderLifecycles(r.out, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices := report.UnacknowledgedAlerts(orders, day(4), 1, func(string) bool { return false })
+			a := oneIncident(t, notices, report.KindRetired, class, reported)
+			if a.OpenedAt != opening {
+				t.Errorf("%s opened at %d, want retirement at %d", a.Key, a.OpenedAt, opening)
+			}
+		}
+	})
+	t.Run("clearance", func(t *testing.T) {
+		s := newStream(t)
+		s.add(event.RebalanceClearedEventType, 99, "clear", day(1), event.RebalanceClearedPayload{AccountID: "joint"})
+		s.acknowledgeIncident("joint", "venue-report-unread:clear@joint")
+		alerts, _, err := report.JournalAlerts(s.out, entriesOf(s), "boost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := oneIncident(t, alerts, report.KindVenueReportUnread, report.LifecycleAcknowledge, true)
+		if a.Acknowledged || report.IncidentOpen(a, logAcks(t, s)) {
+			t.Error("clearance acknowledgement must end only the incident, leaving delivery unchanged")
+		}
+	})
+	t.Run("sells and overdue order", func(t *testing.T) {
+		r := &logRun{t: t, out: newIRAStreamEntries(t)}
+		r.seq = uint64(len(r.out))
+		r.session(0)
+		o := iraSell("tw-sell-a")
+		r.release(0, o)
+		r.sellCancel(day(1), o, event.OrderLifecycleStatusCanceled)
+		r.release(0, iraSell("tw-sell-b"))
+		r.session(2)
+		build := func() []report.Alert {
+			alerts, orders, err := report.JournalAlerts(envelopesOf(r.out), r.out, iraInstance)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return append(alerts, report.UnacknowledgedAlertsFor(event.TargetWeightStrategyMomentum, orders, day(4), 1, func(string) bool { return false })...)
+		}
+		alerts := build()
+		for _, a := range alerts {
+			r.add(journal.KindInput, event.AlertAcknowledgedEventType, event.AlertAcknowledgedSchemaVersion, "ack:"+a.Key, day(3),
+				event.AlertAcknowledgedPayload{AccountID: a.AccountID, AlertKey: a.Key, AcknowledgedBy: "owner", AcknowledgedAt: day(3)})
+		}
+		acks, err := report.Acknowledgements(envelopesOf(r.out))
+		if err != nil || len(acks) != 3 {
+			t.Fatalf("acknowledgements = %v, %v", acks, err)
+		}
+		open := report.OpenIncidents(build(), acks)
+		oneIncident(t, open, report.KindSellEnded, report.LifecycleOwnOrAcknowledge, true)
+		oneIncident(t, open, report.KindSellIncomplete, report.LifecycleStanding, true)
+		oneIncident(t, open, report.KindUnacknowledged, report.LifecycleOwn, true)
+	})
+}
+
+// TestEveryAlertKindHasALifecycleClass checks the builders against the
+// incident families in docs/manual/alerts-and-dashboard.md, "When an incident
+// ends". The reporter's own kinds do not come from the journal.
+func TestEveryAlertKindHasALifecycleClass(t *testing.T) {
+	const (
+		own         = report.LifecycleOwn
+		either      = report.LifecycleOwnOrAcknowledge
+		acknowledge = report.LifecycleAcknowledge
+		repeat      = report.LifecycleRepeat
+		standing    = report.LifecycleStanding
+		notice      = report.LifecycleNotice
+		operational = report.LifecycleOperational
+	)
+	classes := map[report.Kind][]report.LifecycleClass{
+		report.KindRefusal: {acknowledge}, report.KindDegraded: {standing}, report.KindHalted: {standing},
+		report.KindWithheld: {either, notice}, report.KindMissingData: {either, acknowledge},
+		report.KindRebalanceWithheld: {repeat}, report.KindPickWithheld: {repeat}, report.KindSellHeldBack: {repeat},
+		report.KindReconciliation: {either, repeat}, report.KindUnacknowledged: {own}, report.KindAcknowledged: {notice},
+		report.KindRetired: {notice, acknowledge}, report.KindVenueReportUnread: {acknowledge},
+		report.KindMarginAlarm: {own, notice}, report.KindSaleSent: {either, notice}, report.KindSaleFilled: {notice},
+		report.KindSaleFailed: {acknowledge, notice}, report.KindSaleByHand: {acknowledge}, report.KindSellIncomplete: {standing},
+		report.KindSellEnded: {either}, report.KindSnapshotUnreadable: {own}, report.KindSnapshotRecordUnread: {own},
+		report.KindCloseReadingFailed: {own}, report.KindHistoryBlocked: {repeat},
+		report.KindHistoryUnavailable: {operational}, report.KindRestoredLogNewer: {operational}, report.KindAccountChanged: {operational},
+	}
+	for _, k := range declaredKinds(t) {
+		switch k {
+		case report.KindHeartbeat, report.KindJournalRefused, report.KindRunEnvMissing, report.KindHeartbeatUnchecked,
+			report.KindChannelRefused, report.KindUnitFailed, report.KindClockDrift, report.KindStateAtStart,
+			report.KindGatewayLoggedOut, report.KindGatewayResetWait, report.KindIncompleteRead, report.KindIncompleteReadDelivery,
+			report.KindIncompleteReadUnreadable, report.KindFlexExpiry, report.KindFlexReadingMissing:
+			continue
+		}
+		if len(classes[k]) == 0 {
+			t.Errorf("%s has no lifecycle classification", k)
+		}
+	}
+
+	check := func(alerts []report.Alert, kind report.Kind, want report.LifecycleClass) {
+		t.Helper()
+		a := oneIncident(t, alerts, kind, want, want != notice && want != operational)
+		if !slices.Contains(classes[kind], a.Lifecycle) {
+			t.Errorf("%s: class %d not listed for kind", a.Key, a.Lifecycle)
+		}
+		if want == repeat && (a.OpenedAt <= 0 || report.IncidentOpen(a, []report.Acknowledgement{{AccountID: a.AccountID, AlertKey: a.Key, At: a.OpenedAt + 1}})) {
+			t.Errorf("%s: repeat did not end on acknowledgement", a.Key)
+		}
+	}
+	s := newStream(t)
+	s.mismatch(1, "reconciliation:1")
+	check(alertsOf(t, s), report.KindReconciliation, repeat)
+	s = newStream(t)
+	s.pendingRead(1, "reconciliation:2", -50000, "")
+	check(alertsOf(t, s), report.KindReconciliation, repeat)
+	s = newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.engineState(1, event.EngineStateHalted, event.EngineStateReasonReconciliationUnverifiable)
+	check(alertsOf(t, s), report.KindDegraded, standing)
+	check(alertsOf(t, s), report.KindHalted, standing)
+	s, _ = blockedBy(t, "open orders declared unreadable")
+	check(alertsOf(t, s), report.KindHistoryBlocked, repeat)
+	s = newIRAStream(t)
+	s.closed(day(1), event.WithheldLabelsMissing)
+	withholdPick(t, s, 2, "pick", "AAA", "transient", "contract unavailable")
+	iraSkip(s, 2, event.OrderSkippedHeldByWorkingSells)
+	for _, k := range []report.Kind{report.KindRebalanceWithheld, report.KindPickWithheld, report.KindSellHeldBack} {
+		check(alertsOf(t, s), k, repeat)
+	}
+	l := newBoostLog(t)
+	l.decide(1, "tw-1")
+	l.report(2, "tw-1", event.OrderLifecycleStatusSubmitted)
+	_, orders, err := report.JournalAlerts(l.out, entriesOf(l.stream), "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(report.UnacknowledgedAlerts(orders, day(4), 1, func(string) bool { return true }), report.KindAcknowledged, notice)
+	r, _, _ := retiredLog(t, event.TargetWeightStrategyBoost)
+	orders, _, err = report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(report.UnacknowledgedAlerts(orders, day(4), 1, func(string) bool { return false }), report.KindRetired, notice)
+	h := report.History{Broken: &restart.ChainError{Run: "run2.log", Previous: "run1.log", Cause: restart.CauseUnreadable}}
+	check([]report.Alert{report.HistoryUnavailableAlert("joint", h, day(1))}, report.KindHistoryUnavailable, operational)
+	check([]report.Alert{report.RestoredLogNewerAlert("joint", "old", "new", day(1))}, report.KindRestoredLogNewer, operational)
 }

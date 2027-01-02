@@ -160,8 +160,9 @@ type sellLog struct {
 
 // sellEnd is how a sell ended with shares unsold and the record that ended it.
 type sellEnd struct {
-	status string // a lifecycle status, or "" for a retirement
-	at     event.Envelope
+	status     string // a lifecycle status, or "" for a retirement
+	at         event.Envelope
+	superseded bool // the lifecycle's stricter test of the two decisions
 }
 
 // readSells reads the log's sells, and records the placement check's refusal
@@ -181,6 +182,10 @@ func readSells(entries []journal.Entry) sellLog {
 	log.unplaced = placementProblem(entries)
 	refusals := journal.Refusals(entries)
 	var supersessions []supersession
+	// An input can affect the dashboard history but cannot establish either
+	// decision for the lifecycle (docs/manual/alerts-and-dashboard.md,
+	// "When an incident ends"). Keep the original session ambiguity check.
+	decisions := map[[2]string]bool{}
 	for i, entry := range entries {
 		e := entry.Envelope
 		if mark, marked := refusals[i]; marked && errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
@@ -273,9 +278,12 @@ func readSells(entries []journal.Entry) sellLog {
 			if p.Outcome != event.TargetsOutcomeDecided {
 				continue
 			}
+			if entry.Kind == journal.KindDecision {
+				decisions[[2]string{p.AccountID, e.ID}] = true
+			}
 			for id := range log.ended {
 				if o, _ := log.reports.Order(id); o != nil && o.Released.AccountID == p.AccountID && o.Released.Tag != e.ID {
-					supersessions = append(supersessions, supersession{sell: id, own: o.Released.Tag, next: e.ID})
+					supersessions = append(supersessions, supersession{sell: id, own: o.Released.Tag, next: e.ID, account: p.AccountID, decision: entry.Kind == journal.KindDecision})
 				}
 			}
 		case event.RebalanceClearedEventType:
@@ -292,6 +300,11 @@ func readSells(entries []journal.Entry) sellLog {
 		switch later, told := laterSession(log.decisionSessions[s.next], log.decisionSessions[s.own]); {
 		case later:
 			log.history[s.sell] = true
+			if s.decision && decisions[[2]string{s.account, s.own}] {
+				end := log.ended[s.sell]
+				end.superseded = true
+				log.ended[s.sell] = end
+			}
 		case !told:
 			log.untold[s.sell] = true
 		}
@@ -303,7 +316,10 @@ func readSells(entries []journal.Entry) sellLog {
 // ended sell's account recorded after the sell ended under a rebalance ID
 // other than the sell's own (own): it makes the sell history if its decision
 // session, as finally read, is later than its own rebalance's.
-type supersession struct{ sell, own, next string }
+type supersession struct {
+	sell, own, next, account string
+	decision                 bool
+}
 
 // laterSession reports whether decision session next is after own, and
 // whether both sessions could be told at all. The buy phase of a rebalance
@@ -337,7 +353,7 @@ func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOr
 	day := session.UTC().Format(time.DateOnly)
 	label, stop := stopUnits(instance)
 	return Alert{
-		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, day, r.AccountID), Kind: KindSellIncomplete, Severity: Urgent,
+		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, day, r.AccountID), Kind: KindSellIncomplete, Lifecycle: LifecycleStanding, Severity: Urgent,
 		AccountID: r.AccountID, At: at.EventTime, Standing: true,
 		Title: incompleteSellTitle(label, r.InstrumentID, day, event.FormatQuantity(left, r.QuantityScale)),
 		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, has not completed: the current journal shows %s of its %s shares outstanding. Sells must finish by fill or another accepted terminal event before buys are budgeted under the configured cash rule; unsold holdings may remain (docs/manual/momentum.md). To act safely: (1) %s; (2) in IBKR cancel the program's working order for this instrument and confirm no open order exists for the account from any client, including cancel-pending orders, then check this order's executions and the actual position. (3) "+iraHandSale+" (4) record the hand sale as docs/runbooks/missed-rebalance.md says: only after the manual order has filled or been canceled, start a fresh run approved with the post-sale book, then use operator rebalance-cleared to clear the carried unfinished rebalance. A fresh run carries the unfinished rebalance and withholds every month until the owner clears it (docs/manual/momentum.md; docs/runbooks/missed-rebalance.md, 'A restart mid-rebalance'); it does not plan this rebalance again. This page comes once per session while the sell is incomplete; if it then ends with shares unsold, these pages stop and one sell-ended page follows.",
@@ -369,7 +385,7 @@ func withheldSellAlert(instance string, at event.Envelope, o *event.ReportedOrde
 	}
 	label, stop := stopUnits(instance)
 	return Alert{
-		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, keyDay, r.AccountID), Kind: KindSellIncomplete, Severity: Urgent,
+		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, keyDay, r.AccountID), Kind: KindSellIncomplete, Lifecycle: LifecycleStanding, Severity: Urgent,
 		AccountID: r.AccountID, At: at.EventTime, Standing: true,
 		Title: fmt.Sprintf("%s: sell of %s released for sending, state unverified (latest session read ending %s)", label, r.InstrumentID, day),
 		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, may have filled in full, ended or still be working: the journal holds a refusal mark the reader cannot place (%v), so its orders cannot be read and no quantity is given. To act safely: (1) %s; (2) check IBKR's open orders for the account from any client, including cancel-pending orders, this order's executions and the actual position; (3) before any hand sale follow docs/manual/states-and-kill-switch.md, 'Selling by hand safely', from the start. Never edit the log. This card stays on the dashboard, dated by the latest session, while this log is the one read: a fill, a cancellation or a clearance does not end it (docs/manual/alerts-and-dashboard.md, 'the orders in the journal cannot be read').",

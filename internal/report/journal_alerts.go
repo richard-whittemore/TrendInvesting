@@ -25,7 +25,17 @@ import (
 // has delivered, none of which the journal holds. envelopes are the
 // envelopes of entries, the log's committed records in recording order.
 func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, []Order, error) {
-	return journalAlerts(envelopes, entries, instance, true)
+	out, orders, _, err := JournalAlertsWithLifecycle(envelopes, entries, instance)
+	return out, orders, err
+}
+
+// JournalAlertsWithLifecycle also reports an open failed close reading with
+// no close-reading alert of its own. Count it alongside OpenIncidents, never
+// as another page (docs/manual/alerts-and-dashboard.md, "When an incident ends").
+func JournalAlertsWithLifecycle(envelopes []event.Envelope, entries []journal.Entry, instance string) (alerts []Alert, orders []Order, unpagedFailure bool, err error) {
+	var readings closeReadings
+	alerts, orders, err = journalAlerts(envelopes, entries, instance, true, &readings)
+	return alerts, orders, readings.failed != nil || readings.unpaged, err
 }
 
 // JournalAlertsForDashboard returns JournalAlerts' list for the read-only
@@ -37,7 +47,7 @@ func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 // page keeps verified sale alerts and warns urgently about each unresolved
 // sale and the missing order notices (ADR 0019, "Alerting").
 func JournalAlertsForDashboard(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, error) {
-	out, orders, err := journalAlerts(envelopes, entries, instance, false)
+	out, orders, err := journalAlerts(envelopes, entries, instance, false, &closeReadings{})
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +121,7 @@ func (e reconciliationInputError) Unwrap() error { return restart.ErrReconciliat
 // journalAlerts builds the shared list in delivery order (ADR 0019,
 // "Alerting"). The reporter refuses unreadable orders. The dashboard
 // warns about missing notices and sale outcomes it cannot verify.
-func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, reporter bool) ([]Alert, []Order, error) {
+func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, reporter bool, readings *closeReadings) ([]Alert, []Order, error) {
 	_, strategy, err := AccountOf(envelopes)
 	if err != nil {
 		return nil, nil, err
@@ -130,7 +140,7 @@ func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 		return nil, nil, unreadable
 	}
 	misplaced, unreadableID := restart.MisplacedRefusalMarks(entries)
-	out, err := alerts(envelopes, instance, reporter, journalReports{accepted: accepted, unread: unread, unreadable: unreadable,
+	out, err := alerts(envelopes, instance, reporter, readings, journalReports{accepted: accepted, unread: unread, unreadable: unreadable,
 		refusals: journal.Refusals(entries), misplaced: misplaced, unreadableID: unreadableID})
 	if err != nil {
 		return nil, nil, err
@@ -183,7 +193,7 @@ func awaitingAlerts(orders []Order) []Alert {
 			continue
 		}
 		out = append(out, Alert{
-			Key: o.unacknowledgedKey(), Kind: KindUnacknowledged, Severity: Urgent, AccountID: o.AccountID, At: o.CommittedAt,
+			Key: o.unacknowledgedKey(), Kind: KindUnacknowledged, Lifecycle: LifecycleOwn, Severity: Urgent, AccountID: o.AccountID, At: o.CommittedAt,
 			Title: unacknowledgedTitle(o),
 			Body: fmt.Sprintf("Order %s was committed at %s and the log holds no acknowledgement from the venue. A new order is listed here until the venue reports on it; the reporter pages you only if that takes longer than it allows. %s %s",
 				o.describe(), o.CommittedAt.UTC().Format(time.RFC3339), stateAdvice(o.State), o.handAdvice()),

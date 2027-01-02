@@ -86,6 +86,10 @@ type Order struct {
 	// must not say no venue received it (fail closed, AGENTS.md; the day's
 	// summary reads the same evidence, Summary's markRetired).
 	venueReported bool
+	// The plain notice opens on retirement. The corrected one opens
+	// once both retirement and the first report are in the log (docs/manual/alerts-and-dashboard.md,
+	// "When an incident ends"). Later reports never move that opening.
+	retirementNoticeAt int
 	// venueReportUnpaged is set when one of those reports raised no page of
 	// its own (one that can be read and names no order released before it),
 	// so the retirement notice must not promise that the report is paged. A
@@ -182,7 +186,6 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	reports := event.NewOrderReports()
 	fills := newBoostFills()
 	var group string               // the input whose group the current record belongs to
-	reported := map[string]bool{}  // client order IDs a venue's report names
 	var boost *boostRejections     // the Boost engine's count, to judge a clearance as it does
 	var envelopes []event.Envelope // the log's records, kept for Boost's count alone
 	if isBoost(strategyID) {
@@ -261,6 +264,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 					// The Boost engine refuses a clearance it cannot read
 					// and one its rule refuses as a whole.
 					if u := boost.judgeClearance(e, marked); u != nil {
+						u.position = i
 						unread = append(unread, *u)
 					} else {
 						markCleared(e, byID)
@@ -274,7 +278,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 			}
 			if e.Type == event.OrderRetiredEventType {
 				if marked == nil {
-					retire(e, strategyID, byID, reports, boost)
+					retire(e, i, strategyID, byID, reports, boost)
 				}
 				continue
 			}
@@ -282,7 +286,6 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 			if e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType {
 				id := reportNames(e)
 				if o, released := byID[id]; released {
-					reported[id] = true
 					about = []*Order{o}
 				} else {
 					// Naming no order, or one not released before it (the ID
@@ -293,11 +296,14 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 					// event.VenueReportNames; fail closed, AGENTS.md;
 					// docs/manual/order-lifecycle.md). An order released
 					// after it cannot be its subject.
-					for _, o := range orders {
-						o.venueReported = true
-					}
 					about = orders
 				}
+			}
+			for _, o := range about {
+				if !o.venueReported && o.State == LifecycleRetired {
+					o.retirementNoticeAt = i
+				}
+				o.venueReported = true
 			}
 			u, readReport, pagedBefore := acknowledge(e, marked, strategyID, byID, reports, fills, boost)
 			if u == nil && !pagedBefore {
@@ -312,6 +318,7 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 				// Refused, it still names its order, whose retirement the
 				// momentum run then refuses; boost reads its own above.
 				reports.Refused(e)
+				u.position = i
 				unread = append(unread, *u)
 			}
 			continue
@@ -347,7 +354,6 @@ func orderLifecycles(entries []journal.Entry, strategyID string, accepted map[in
 	}
 	out := make([]Order, len(orders))
 	for i, o := range orders {
-		o.venueReported = o.venueReported || reported[o.ClientOrderID]
 		out[i] = *o
 	}
 	return out, unread, nil
@@ -431,6 +437,7 @@ func endSynthetic(e event.Envelope, reports *event.OrderReports) error {
 // true when it was read and the engine's rule refuses it as a whole, false
 // when it could not be read at all.
 type UnreadReport struct {
+	position                             int // input position in the log for acknowledgement ordering
 	InputID, Type, ClientOrderID, Reason string
 	At                                   time.Time
 	OrderIDs                             []string
@@ -466,7 +473,7 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 				verdict = "refused"
 			}
 			out = append(out, Alert{
-				Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Severity: Urgent, AccountID: account, At: u.At,
+				Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Lifecycle: LifecycleAcknowledge, OpenedAt: u.position, Severity: Urgent, AccountID: account, At: u.At,
 				Title: clearanceTitle(account, u),
 				Body: fmt.Sprintf("The log holds your clearance %s (orders %s), recorded at %s, which the engine did not apply (%s): %s. It clears nothing, so each order it names still counts as awaiting the venue's word. Check which Boost orders were never sent before clearing them again. Other alerts may not reflect what this clearance would have changed.",
 					u.InputID, orderList(u.OrderIDs), u.At.UTC().Format(time.RFC3339), verdict, u.Reason),
@@ -474,7 +481,7 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 			continue
 		}
 		out = append(out, Alert{
-			Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Severity: Urgent, AccountID: account, At: u.At,
+			Key: "venue-report-unread:" + u.InputID + "@" + account, Kind: KindVenueReportUnread, Lifecycle: LifecycleAcknowledge, OpenedAt: u.position, Severity: Urgent, AccountID: account, At: u.At,
 			Title: fmt.Sprintf("%s: venue report %s not read", account, u.InputID),
 			Body: fmt.Sprintf("The log holds the venue's report %s (%s, client order ID %q), recorded at %s, which the engine did not read: %s. It acknowledges nothing. Check IBKR for the order it names before acting on it. Other alerts may not reflect what this report would have changed.",
 				u.InputID, u.Type, u.ClientOrderID, u.At.UTC().Format(time.RFC3339), u.Reason),
@@ -732,7 +739,7 @@ func markCleared(e event.Envelope, byID map[string]*Order) {
 // awaiting the venue's word. A retirement the engine would refuse, one that
 // cannot be read included, retires nothing and raises no alert of its own:
 // the order then stays unacknowledged and is paged as such.
-func retire(e event.Envelope, strategyID string, byID map[string]*Order, reports *event.OrderReports, boost *boostRejections) {
+func retire(e event.Envelope, position int, strategyID string, byID map[string]*Order, reports *event.OrderReports, boost *boostRejections) {
 	var p event.OrderRetiredPayload
 	if read(e, retiredVersions, &p) != nil {
 		return
@@ -753,6 +760,7 @@ func retire(e event.Envelope, strategyID string, byID map[string]*Order, reports
 	}
 	o.State, o.Retirement, o.RetirementDetail, o.RetiredBy, o.RetiredAt = LifecycleRetired, p.Reason, p.Detail, p.RetiredBy, p.RetiredAt
 	o.retiredIn = e.ID
+	o.retirementNoticeAt = position
 }
 
 // released is the order's identity as its release recorded it, for
@@ -857,26 +865,28 @@ func UnacknowledgedAlertsFor(strategy string, orders []Order, now time.Time, wit
 				body = fmt.Sprintf("Order %s was retired by %s at %s (reason: %s). The engine recorded this retirement, has stopped counting the order and re-plans at its next decision; any earlier unacknowledged-order alert for it is answered. The order may have reached IBKR: check IBKR open orders and executions by orderRef %s before acting.",
 					order, o.RetiredBy, retiredAt, o.Retirement, o.ClientOrderID)
 			}
+			class := LifecycleNotice
 			retiredKey := "order-retired:" + o.ClientOrderID + "@" + o.AccountID
 			if o.venueReported {
 				// Its own key, so it is told even once the plain notice was
 				// delivered: the reporter never resends a delivered key.
+				class = LifecycleAcknowledge
 				retiredKey = "order-retired-reported:" + o.ClientOrderID + "@" + o.AccountID
 			}
 			out = append(out, Alert{
-				Key: retiredKey, Kind: KindRetired, Severity: Routine, AccountID: o.AccountID, At: o.RetiredAt,
+				Key: retiredKey, Kind: KindRetired, Lifecycle: class, OpenedAt: o.retirementNoticeAt, Severity: Routine, AccountID: o.AccountID, At: o.RetiredAt,
 				Title: fmt.Sprintf("%s: order %s retired (%s)", o.AccountID, o.ClientOrderID, o.Retirement),
 				Body:  body,
 			})
 		case o.State == LifecycleAcknowledged && delivered(key):
 			out = append(out, Alert{
-				Key: "order-acknowledged:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindAcknowledged, Severity: Routine, AccountID: o.AccountID, At: o.AcknowledgedAt,
+				Key: "order-acknowledged:" + o.ClientOrderID + "@" + o.AccountID, Kind: KindAcknowledged, Lifecycle: LifecycleNotice, Severity: Routine, AccountID: o.AccountID, At: o.AcknowledgedAt,
 				Title: fmt.Sprintf("%s: order %s acknowledged", o.AccountID, o.ClientOrderID),
 				Body:  fmt.Sprintf("The venue reported %s (%s) at %s. The earlier unacknowledged-order alert is cleared.", order, o.Acknowledgement, o.AcknowledgedAt.UTC().Format(time.RFC3339)),
 			})
 		case o.awaitsVenue() && now.Sub(o.CommittedAt) >= within:
 			out = append(out, Alert{
-				Key: key, Kind: KindUnacknowledged, Severity: Urgent, AccountID: o.AccountID, At: now,
+				Key: key, Kind: KindUnacknowledged, Lifecycle: LifecycleOwn, Severity: Urgent, AccountID: o.AccountID, At: now,
 				Title: unacknowledgedTitle(o),
 				Body:  fmt.Sprintf("Order %s was committed at %s and the venue has not acknowledged it within %s. %s %s", order, o.CommittedAt.UTC().Format(time.RFC3339), within, stateAdvice(o.State), o.handAdvice()),
 			})
