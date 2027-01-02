@@ -50,7 +50,14 @@ func momentumStatedSwitch(t *testing.T, cfg event.TargetWeightConfigurationPaylo
 func startMomentumLater(t *testing.T, resume []byte, approved bool) *momentumLaterRun {
 	t.Helper()
 	cfg := momentumOpeningConfig()
-	cfg.Mode = event.TradingModeDryRun
+	if !approved {
+		cfg.Mode = event.TradingModeDryRun
+	}
+	return startMomentumLaterWithConfig(t, resume, approved, cfg)
+}
+
+func startMomentumLaterWithConfig(t *testing.T, resume []byte, approved bool, cfg event.TargetWeightConfigurationPayload) *momentumLaterRun {
+	t.Helper()
 	h, _, config := newMomentumOpening(t, cfg, false)
 	var recovered journal.Recovery
 	if resume != nil {
@@ -174,12 +181,25 @@ func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in e
 			}
 			reason = err.Error()
 		}
-	case "dry_retirement", "malformed_retirement":
+	case "dry_retirement", "malformed_retirement", "unknown_retirement", "foreign_retirement", "wrong_scale_retirement":
 		scale := h.momentum.exec.QuantityScale()
-		typ, v, p := retirementOf(event.OrderReleasedPayload{AccountID: h.cfg.AccountID, ClientOrderID: "tw-unknown", InstrumentID: "SPY",
-			Side: event.OrderSideSell, Quantity: 7 * scale, QuantityScale: scale, LimitPrice: 100})
+		order := event.OrderReleasedPayload{AccountID: h.cfg.AccountID, ClientOrderID: "tw-unknown", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: 7 * scale, QuantityScale: scale, LimitPrice: 100}
+		switch kind {
+		case "dry_retirement":
+			reason = "targetweight: retirement retire names order tw-unknown in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on"
+		case "unknown_retirement":
+			reason = "targetweight: execution.order.retired retire names order tw-unknown, which this run never released"
+		case "foreign_retirement":
+			order.AccountID = "other"
+			reason = fmt.Sprintf("targetweight: execution.order.retired retire is for account %q; this run decides %q", order.AccountID, h.cfg.AccountID)
+		case "wrong_scale_retirement":
+			// A valid whole-share retirement reaches the scale check before CheckRetire.
+			order.Quantity, order.QuantityScale = 7, 0
+			reason = "targetweight: report quantity scale 0 does not match account scale 10000"
+		}
+		typ, v, p := retirementOf(order)
 		in = reportOf(t, h, "retire", typ, v, p)
-		reason = "targetweight: retirement retire names order tw-unknown in a dry-run, which sends no order and ends each it releases with its own synthetic cancel, so it has nothing to retire: find what fed it before going on"
 		if kind == "malformed_retirement" {
 			in.SchemaVersion = 999
 			_, err := decodeVersions[event.OrderRetiredPayload](in, event.OrderRetiredVersions())
@@ -225,31 +245,58 @@ func momentumLaterInput(t *testing.T, h *Handler, kind string, seq uint64) (in e
 // a lifecycle report over an empty order history names every earlier
 // release (ADR 0030 §§2–3).
 func TestMomentumPlainState(t *testing.T) {
-	for _, tc := range []struct{ name, kind string }{
-		{"status/unknown_id", "refused_lifecycle"},
-		{"status/undecodable", "undecodable"},
-		{"status/foreign_account", "foreign_lifecycle"},
-		{"retire/dry", "dry_retirement"},
-		{"retire/malformed", "malformed_retirement"},
+	for _, tc := range []struct {
+		name, kind string
+		paper      bool
+	}{
+		{"status/unknown_id", "refused_lifecycle", false},
+		{"status/undecodable", "undecodable", false},
+		{"status/foreign_account", "foreign_lifecycle", false},
+		{"retire/dry", "dry_retirement", false},
+		{"retire/malformed", "malformed_retirement", false},
+		{"status/paper/unknown_id", "refused_lifecycle", true},
 	} {
 		for _, path := range []string{"replay", "resume_then_next"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
-				live := startMomentumLater(t, nil, false)
-				live.applyLater(t, "mark", 3)
-				live.applyLater(t, tc.kind, 4)
+				live := startMomentumLater(t, nil, tc.paper)
+				seq := uint64(3)
+				if !tc.paper {
+					live.applyLater(t, "mark", seq)
+					seq++
+				} else if live.cfg.Mode != event.TradingModePaper || live.momentum.exec.QuantityScale() != event.FractionalQuantityScale {
+					t.Fatal("expected a fractional paper account")
+				}
+				live.applyLater(t, tc.kind, seq)
 				if !reflect.DeepEqual(live.momentum.orders, event.NewOrderReports()) {
 					t.Fatal("refusal changed the order history")
 				}
 				if clean, err := NewGate(live.cfg); err != nil || !reflect.DeepEqual(live.gate, clean) {
 					t.Fatal("refusal changed the gate")
 				}
-				resumed := startMomentumLater(t, live.log.Bytes(), false)
+				resumed := startMomentumLater(t, live.log.Bytes(), tc.paper)
 				if path == "resume_then_next" {
-					live.applyLater(t, "successor", 5)
-					resumed.applyLater(t, "successor", 5)
+					live.applyLater(t, "successor", seq+1)
+					resumed.applyLater(t, "successor", seq+1)
 					if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
 						t.Fatal("resume changed continuation")
 					}
+				}
+			})
+		}
+	}
+	// Retirement has no per-call proof of the handler and input. Keep the
+	// handler's reason but stop before committing a paper group (ADR 0030 §§1–3).
+	for _, kind := range []string{"unknown_retirement", "foreign_retirement", "wrong_scale_retirement"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run("retire/paper/"+kind+"/"+path, func(t *testing.T) {
+				r := startMomentumLater(t, nil, true)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), true)
+				}
+				in, reason := momentumLaterInput(t, r.Handler, kind, 3)
+				r.refuse(t, in, "cannot prove the Momentum paper refusal")
+				if r.result.Err == nil || r.result.Err.Error() != reason || len(r.result.Decisions) != 1 || r.result.Decisions[0].Type != event.InputRefusedEventType {
+					t.Fatalf("want retirement refusal %q, got %v", reason, r.result.Err)
 				}
 			})
 		}
@@ -388,6 +435,38 @@ func TestMomentumPlainState(t *testing.T) {
 				r.refuse(t, in, "history")
 			})
 		}
+	}
+}
+
+// Substitute only the report bytes on the way to Apply, keeping even
+// the original envelope hash (ADR 0030 §1).
+type momentumReportSubstitution struct {
+	*Handler
+	payload []byte
+}
+
+func (s momentumReportSubstitution) Apply(ctx context.Context, in event.Envelope) ([]event.Envelope, error) {
+	in.Payload = s.payload
+	return s.Handler.Apply(ctx, in)
+}
+
+func TestMomentumPaperRefusalEvidence(t *testing.T) {
+	for _, fault := range []string{"substituted_payload", "other_handler"} {
+		t.Run(fault, func(t *testing.T) {
+			r := startMomentumLater(t, nil, true)
+			in, reason := momentumLaterInput(t, r.Handler, "refused_lifecycle", 3)
+			if fault == "substituted_payload" {
+				other, foreign := momentumLaterInput(t, r.Handler, "foreign_lifecycle", 3)
+				r.writer.inner = momentumReportSubstitution{r.Handler, other.Payload}
+				reason = foreign
+			} else {
+				r.writer.inner = startMomentumLater(t, nil, true).Handler
+			}
+			r.refuse(t, in, "cannot prove the Momentum paper refusal")
+			if r.result.Err == nil || r.result.Err.Error() != reason || len(r.result.Decisions) != 1 || r.result.Decisions[0].Type != event.InputRefusedEventType {
+				t.Fatalf("want lifecycle refusal %q, got %v", reason, r.result.Err)
+			}
+		})
 	}
 }
 
@@ -568,6 +647,14 @@ func TestMomentumSecondBarChangedBaseEntry(t *testing.T) {
 	}
 }
 
+func TestMomentumPaperShiftingMarkRefusal(t *testing.T) {
+	r := startMomentumLater(t, nil, true)
+	r.applyLater(t, "mark", 3)
+	in, reason := momentumLaterInput(t, r.Handler, "stale_mark", 4)
+	r.writer.inner = momentumErrorHandler{r.Handler, &shiftingMomentumErr{first: reason, later: "targetweight: some other reason"}}
+	r.refuse(t, in, "cannot state this input")
+}
+
 func TestMomentumQuietRefusalText(t *testing.T) {
 	for _, tc := range []struct{ first, refused string }{{"bar", "second_bar"}, {"mark", "stale_mark"}} {
 		for _, fault := range []struct {
@@ -593,6 +680,7 @@ func TestMomentumQuietRefusalText(t *testing.T) {
 }
 
 func TestMomentumLaterState(t *testing.T) {
+	t.Run("prelude/approved", momentumPaperPrelude)
 	for _, tc := range []struct {
 		name  string
 		kinds []string
@@ -678,6 +766,39 @@ func TestMomentumLaterState(t *testing.T) {
 	})
 }
 
+// Replay the entire prelude or resume at the shifted mark before the
+// next operator instruction (ADR 0030 §§2, 4 and ADR 0027 §4).
+func momentumPaperPrelude(t *testing.T) {
+	for _, kind := range []string{"switch_off_again", "stale_switch", "foreign_switch"} {
+		for _, path := range []string{"replay", "resume_then_next"} {
+			t.Run(kind+"/"+path, func(t *testing.T) {
+				live := startMomentumLater(t, nil, true)
+				live.applyLater(t, "switch_off", 3)
+				live.applyLater(t, "cash_movement", 4)
+				live.applyLater(t, "mark", 5)
+				finish := func(r *momentumLaterRun) {
+					t.Helper()
+					r.applyLater(t, kind, 6)
+					r.applyLater(t, "successor", 7)
+				}
+				if path == "replay" {
+					finish(live)
+				}
+				resumed := startMomentumLater(t, live.log.Bytes(), true)
+				if path == "resume_then_next" {
+					finish(live)
+					finish(resumed)
+					if !bytes.Equal(live.log.Bytes(), resumed.log.Bytes()) {
+						t.Fatal("resume changed the prelude continuation")
+					}
+				}
+				checkMomentumLaterCash(t, live.Handler)
+				checkMomentumLaterCash(t, resumed.Handler)
+			})
+		}
+	}
+}
+
 // The writer observes market data without changing Momentum's decisions,
 // refusals or retained prices (ADR 0030 §§1–3).
 func TestMomentumMarketDataWithAndWithoutWriter(t *testing.T) {
@@ -750,6 +871,7 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 	bars, bases, marks, markAt := maps.Clone(m.bars), maps.Clone(m.bases), maps.Clone(m.marks), maps.Clone(m.markAt)
 	before := r.rec.Entries()
 	prior := before[len(before)-1].Envelope
+	standing := r.gate.StandingSnapshot()
 	out, err := r.rec.Apply(t.Context(), in)
 	if (err != nil) != (reason != "") || err != nil && (err.Error() != reason || !errors.Is(err, r.result.Err)) {
 		t.Fatalf("%s: want original reason %q, got %v", kind, reason, err)
@@ -792,24 +914,79 @@ func (r *momentumLaterRun) applyLater(t *testing.T, kind string, seq uint64) {
 			PossibleVenueOrderIDs: []string{}, AllEarlierReleases: in.Type == event.OrderLifecycleEventType}
 	}
 	// Only a changed switch ID replaces the standing (ADR 0030 §2).
-	if reason == "" && in.Type == event.KillSwitchEventType {
-		want.Standing = []event.StateStanding{momentumStatedSwitch(t, r.cfg, in.ID)}
+	if in.Type == event.KillSwitchEventType {
+		after := r.gate.StandingSnapshot()
+		if reason == "" {
+			if !after.LastKillSet || after.LastKill != in.ID || !after.LastKillAt.Equal(in.EventTime) || after.KillEngaged || after.KillID != "" {
+				t.Fatalf("gate did not apply switch %s: %+v", in.ID, after)
+			}
+			want.Standing = []event.StateStanding{momentumStatedSwitch(t, r.cfg, in.ID)}
+			if r.cfg.Mode == event.TradingModePaper {
+				want.Standing[0].AcceptedApprovalID = &before[1].Envelope.ID
+			}
+		} else if !reflect.DeepEqual(standing, after) {
+			t.Fatal("refused switch changed the gate standing")
+		}
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s: state %+v, want %+v", kind, got, want)
 	}
 }
 
-// A dry calendar is the only opening that can support empty replacements.
+// No calendar, bar or session can have reached a paper handler through
+// the writer, even if the next input is a supported mark (ADR 0030 §§2, 4).
+func TestMomentumPaperSessionHistory(t *testing.T) {
+	for _, fault := range []string{"direct_bar", "calendar", "started", "bars", "bases", "last", "last_end", "adjusted", "raw", "barred"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run(fault+"/"+path, func(t *testing.T) {
+				r := startMomentumLater(t, nil, true)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), true)
+				}
+				m := r.momentum
+				switch fault {
+				case "direct_bar":
+					bar, _ := momentumLaterInput(t, r.Handler, "bar", 3)
+					if out, err := r.Apply(t.Context(), bar); err != nil || len(out) != 0 || !r.started || len(m.bars) != 1 || len(m.bases) != 1 {
+						t.Fatalf("direct bar: %d decisions, %v", len(out), err)
+					}
+				case "calendar":
+					m.calendar = []string{"2025-01-02", "2025-01-03"}
+				case "started":
+					r.started = true
+				case "bars":
+					m.bars["SPY"] = event.CompletedBarAdjustedPayload{}
+				case "bases":
+					m.bases["SPY"] = "2024-12-31"
+				case "last":
+					m.last = "2025-01-02"
+				case "last_end":
+					m.lastEnd = refusalAt
+				case "adjusted":
+					m.adjusted["SPY"] = map[string]float64{"2025-01-02": 100}
+				case "raw":
+					m.raw = map[string]float64{"SPY": 100}
+				case "barred":
+					m.barred = map[string]bool{"SPY": true}
+				}
+				in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
+				r.refuse(t, in, "session history")
+			})
+		}
+	}
+}
+
 // Isolate the builder's memory from the handler's approval flags (ADR 0030 §§1–2).
 func momentumLaterBoundary(t *testing.T) {
 	for _, kind := range []string{"non_dry", "accepted_opening", "approved_flag", "approval_evidence", "no_opening"} {
 		for _, path := range []string{"fresh", "resume"} {
 			t.Run(kind+"/"+path, func(t *testing.T) {
 				approved := kind == "accepted_opening"
-				r := startMomentumLater(t, nil, approved)
+				cfg := momentumOpeningConfig()
+				cfg.Mode = event.TradingModeDryRun
+				r := startMomentumLaterWithConfig(t, nil, approved, cfg)
 				if path == "resume" {
-					r = startMomentumLater(t, r.log.Bytes(), approved)
+					r = startMomentumLaterWithConfig(t, r.log.Bytes(), approved, cfg)
 				}
 				switch kind {
 				case "non_dry":
@@ -825,6 +1002,49 @@ func momentumLaterBoundary(t *testing.T) {
 				}
 				in, _ := momentumLaterInput(t, r.Handler, "mark", 3)
 				r.refuse(t, in, "dry calendar")
+			})
+		}
+	}
+	for _, fault := range []string{"no_opening", "wrong_id", "missing_record", "wrong_hash", "wrong_schema",
+		"unapproved", "unapproved_lifecycle", "unarmed", "live", "bar"} {
+		for _, path := range []string{"fresh", "resume"} {
+			t.Run("paper/"+fault+"/"+path, func(t *testing.T) {
+				r := startMomentumLater(t, nil, true)
+				r.applyLater(t, "switch_off", 3)
+				if path == "resume" {
+					r = startMomentumLater(t, r.log.Bytes(), true)
+				}
+				kind, want := "mark", "approved paper opening"
+				switch fault {
+				case "no_opening":
+					r.writer.build = MomentumState(r.Handler)
+				case "wrong_id":
+					r.momentum.accepted.id = "another"
+				case "missing_record":
+					r.momentum.accepted.payloadHash = ""
+				case "wrong_hash":
+					a := openingIRAApproval()
+					a.StartingBook.TotalCash++
+					r.momentum.accepted.payloadHash = momentumApprovalInput(t, r.Handler, a).PayloadHash
+				case "wrong_schema":
+					r.momentum.accepted.schemaVersion--
+				case "unapproved", "unapproved_lifecycle":
+					r.approved = false
+					if fault == "unapproved_lifecycle" {
+						kind = "refused_lifecycle"
+					}
+				case "unarmed":
+					r.awaiting = false
+				case "live":
+					r.cfg.Mode = event.TradingModeLive
+				case "bar":
+					kind, want = "bar", "cannot state this input"
+				}
+				in, _ := momentumLaterInput(t, r.Handler, kind, 4)
+				r.refuse(t, in, want)
+				if kind == "refused_lifecycle" && (r.result.Err == nil || len(r.result.Decisions) != 1 || r.result.Decisions[0].Type != event.InputRefusedEventType) {
+					t.Fatal("expected a refused lifecycle report")
+				}
 			})
 		}
 	}

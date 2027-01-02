@@ -1378,6 +1378,14 @@ class ReadOnceTests(ReadOnceHarness):
                                                "leave the file unchanged and tell the developer")
                 self.assertNotIn("backup", status["reason"])
                 self.assertEqual(path.read_bytes(), bad)
+        with self.subTest(bad="read error"):
+            path.unlink()
+            path.mkdir()
+            status = self.assert_set_aside(fixture("statement.xml"), "coverage file", "cannot be read",
+                                           "leave the file unchanged and tell the developer")
+            self.assertNotIn("backup", status["reason"])
+            self.assertTrue(path.is_dir())
+            path.rmdir()
 
     def test_transfers_between_two_snapshots_count_toward_the_equity_before_the_next(self):
         self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 1000.0),))

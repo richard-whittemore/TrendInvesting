@@ -335,6 +335,25 @@ func TestMomentumAcceptedOpeningRefusesSubstitutedApproval(t *testing.T) {
 	})
 }
 
+func TestMomentumUnarmedPaperOpening(t *testing.T) {
+	h, w, config := newMomentumOpening(t, momentumOpeningConfig(), false)
+	r := &momentumLaterRun{Handler: h, writer: w}
+	log, err := journal.CreateLog(&r.log, journal.NewLogHeader(h.hash, h.strategyVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.rec = journal.NewAccountStateRecorder(w, log, journal.DefaultMaxRecords)
+	if _, err := r.rec.Apply(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	in := momentumApprovalInput(t, h, openingIRAApproval())
+	r.refuse(t, in, errAcceptedApprovalMismatch.Error())
+	if h.awaiting || !h.approved || !w.noUsableStart {
+		t.Fatal("an unarmed acceptance must leave no usable paper start")
+	}
+	checkAcceptedRecord(t, h, in)
+}
+
 func TestMomentumAcceptedOpeningIsBoundToItsHandler(t *testing.T) {
 	_, r := acceptedBase(t, openingIRAApproval())
 	t.Run("nil_evidence", func(t *testing.T) {
