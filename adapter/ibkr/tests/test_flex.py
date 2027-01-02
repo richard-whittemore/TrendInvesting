@@ -1839,6 +1839,50 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270112")
         self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270113", state="coverage-gap")
 
+    def seed_costs_for_late_fee(self):
+        """Costs read through Jan 14, then a new fee posted on Jan 13."""
+        self.assertTrue(self.read(FakeFlex()))
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+        return self.statement(("900000120", "20270113", "-2", "USD", "Other Fees"))
+
+    def assert_costs_need_approval_day(self):
+        self.assertFalse(Path(str(self.costs_ledger) + flex.COVERAGE_SUFFIX).exists())
+        self.assert_costs_set_aside(self.empty_statement("20270114", "20270116"), "20270112", state="coverage-gap")
+
+    def test_a_costs_ledger_with_bad_utf8_loses_coverage(self):
+        xml = self.seed_costs_for_late_fee()
+        kept = self.costs_ledger.read_bytes()
+        self.costs_ledger.write_bytes(b"\xff\xfe\n")
+        self.assert_costs_set_aside(xml, "UTF-8")
+        self.costs_ledger.write_bytes(kept)
+        self.assert_costs_need_approval_day()
+
+    def test_a_costs_ledger_read_error_removes_coverage(self):
+        xml = self.seed_costs_for_late_fee()
+        with unittest.mock.patch.object(flex, "read_costs", side_effect=OSError("costs read failed")):
+            self.assert_costs_set_aside(xml, "costs read failed")
+        self.assert_costs_need_approval_day()
+
+    def test_unreadable_costs_coverage_is_removed(self):
+        xml = self.seed_costs_for_late_fee()
+        Path(str(self.costs_ledger) + flex.COVERAGE_SUFFIX).write_text("{")
+        self.assert_costs_set_aside(xml, "coverage file")
+        self.assert_costs_need_approval_day()
+
+    def test_a_costs_read_error_with_coverage_already_absent_keeps_the_original_reason(self):
+        self.costs_ledger.write_bytes(b"\xff\xfe\n")
+        with unittest.mock.patch.object(flex.os, "unlink", wraps=os.unlink) as unlink:
+            status = self.assert_costs_set_aside(fixture("statement.xml"), "UTF-8")
+        unlink.assert_any_call(str(self.costs_ledger) + flex.COVERAGE_SUFFIX)
+        self.assertNotIn("could not durably remove stale coverage", status["reason"])
+
+    def test_a_failed_unlink_after_a_costs_read_error_reports_both_failures(self):
+        xml = self.seed_costs_for_late_fee()
+        self.costs_ledger.write_bytes(b"\xff\xfe\n")
+        with unittest.mock.patch.object(flex.os, "unlink", side_effect=OSError("unlink failed")):
+            self.assert_costs_set_aside(xml, "UTF-8", "could not durably remove stale coverage", "unlink failed")
+        self.assertEqual(self.coverage(self.costs_ledger)["covered_to"], "20270114")
+
     def assert_costs_set_aside(self, statement, *said, state="set-aside"):
         """A reading of statement sets aside the costs alone: the cash reading is read and its transfers written."""
         before = self.costs_ledger.read_bytes() if self.costs_ledger.exists() else None
@@ -3928,6 +3972,43 @@ class DividendTests(ReadOnceHarness):
         self.assertFalse(self.read_dividends(self.empty_statement("20270114", "20270116")))
         self.assertEqual(self.dividends_status()["state"], "coverage-gap")
         self.assertIn("20270113", self.dividends_status()["reason"])
+
+    def assert_dividends_need_approval_day(self):
+        self.assertFalse(Path(str(self.dividends_file) + flex.COVERAGE_SUFFIX).exists())
+        self.assertFalse(self.read_dividends(self.empty_statement("20270114", "20270116")))
+        self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+        self.assertIn("20270112", self.dividends_status()["reason"])
+
+    def test_a_dividends_file_with_bad_utf8_loses_coverage(self):
+        kept = self.seed_dividends()
+        xml = self.with_dividends(("900000308", "Dividends", "20270113", "12.00", "SPY"))
+        self.dividends_file.write_bytes(b"\xff\xfe\n")
+        self.assert_dividends_alone_set_aside(xml, "UTF-8")
+        self.dividends_file.write_bytes(kept)
+        self.assert_dividends_need_approval_day()
+
+    def test_a_dividends_file_read_error_removes_coverage(self):
+        self.seed_dividends()
+        xml = self.with_dividends(("900000308", "Dividends", "20270113", "12.00", "SPY"))
+        with unittest.mock.patch.object(flex, "read_dividends", side_effect=OSError("dividends read failed")):
+            self.assert_dividends_alone_set_aside(xml, "dividends read failed")
+        self.assert_dividends_need_approval_day()
+
+    def test_unreadable_dividends_coverage_is_removed(self):
+        self.seed_dividends()
+        xml = self.with_dividends(("900000308", "Dividends", "20270113", "12.00", "SPY"))
+        Path(str(self.dividends_file) + flex.COVERAGE_SUFFIX).write_bytes(b"\xff\xfe\n")
+        self.assert_dividends_alone_set_aside(xml, "coverage file", "UTF-8")
+        self.assert_dividends_need_approval_day()
+
+    def test_without_a_statement_unreadable_ledgers_keep_their_coverage(self):
+        self.seed_dividends()
+        costs = self.dir / "costs.jsonl"
+        for ledger in (costs, self.dividends_file):
+            ledger.write_bytes(b"\xff\xfe\n")
+        self.assertFalse(self.read_dividends(b"not XML"))
+        for ledger in (costs, self.dividends_file):
+            self.assertEqual(self.coverage(ledger)["covered_to"], "20270114")
 
     def seed_dividends(self):
         """Dividends read through Jan 14 with 900000301 recorded; returns the file's bytes."""

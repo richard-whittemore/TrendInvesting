@@ -2073,6 +2073,16 @@ def _covered_to(statement, coverage):
     return covered_to
 
 
+def _read_ledger_and_coverage(read_ledger, ledger_path, coverage_path):
+    """Read both files once statement rows are available. If either read fails, the hold cannot tell which discarded
+    postings need coverage held back. Require a first reading again (ADR 0019, note of 2027-01-01,
+    docs/manual/reconciliation.md, "Coverage after a refusal")."""
+    try:
+        return read_ledger(ledger_path), read_coverage(coverage_path)
+    except (StatementRefused, OSError) as refused:
+        _remove_coverage_and_refuse(coverage_path, str(refused), missing_ok=True)
+
+
 @contextmanager
 def _hold_coverage_on_refusal(path, coverage, rows, ledger, approved_at, kinds):
     """Hold coverage back on any refusal that discards the batch, even a coverage gap (ADR 0019, 2027-01-01).
@@ -2121,9 +2131,20 @@ def _reduce_coverage(path, coverage, day, refused):
             return earlier
         except (OSError, OverflowError) as err:
             reason = "{} (could not save coverage before {}: {})".format(refused, _day_text(day), err)
+    _remove_coverage_and_refuse(path, reason)
+
+
+def _remove_coverage_and_refuse(path, reason, *, missing_ok=False):
+    """Durably remove stale coverage before refusing (ADR 0019, note of 2027-01-01). Only a failed initial
+    read can leave it unknown whether the file existed in the first place."""
     try:
-        os.unlink(path)
-        _sync_directory(os.path.dirname(os.path.abspath(path)))
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+        else:
+            _sync_directory(os.path.dirname(os.path.abspath(path)))
     except OSError as stuck:
         raise StatementRefused("{} (could not durably remove stale coverage: {})".format(reason, stuck)) from stuck
     raise StatementRefused(reason)
@@ -2160,8 +2181,7 @@ def _read_costs_once(statement, approved_at, status, costs_file, now, say, token
         running_failed = _write_running(costs_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the costs: " + status.get("reason", ""))
-        costs = read_costs(costs_file)
-        coverage = read_coverage(coverage_path)
+        costs, coverage = _read_ledger_and_coverage(read_costs, costs_file, coverage_path)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, costs, approved_at, COST_KINDS):
             if running_failed is not None:
                 raise running_failed
@@ -2319,8 +2339,7 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
         running_failed = _write_running(dividends_file + STATUS_SUFFIX, status["checked_at"])
         if rows is None:
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
-        dividends = read_dividends(dividends_file)
-        coverage = read_coverage(coverage_path)
+        dividends, coverage = _read_ledger_and_coverage(read_dividends, dividends_file, coverage_path)
         with _hold_coverage_on_refusal(coverage_path, coverage, rows, dividends, approved_at, DIVIDEND_POSTINGS):
             if running_failed is not None:
                 raise running_failed

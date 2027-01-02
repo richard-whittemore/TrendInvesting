@@ -991,10 +991,12 @@ the period to reach the day named in the status. The reader will refuse
 the row again if it is still invalid. Once corrected, it can be recorded
 and coverage can advance. No command clears a refused row.
 
-If the posting day is unknown, has no preceding date the reader can store
-or the earlier coverage cannot be saved, the reader refuses the reading
-and removes the stale coverage file. Once the file is removed, the next
-reading must reach the day you approved the first run. A saved bound can
+If the reader has received statement rows but cannot read the costs or
+dividends ledger or its coverage file, it sets that ledger aside and
+removes its coverage file. It does the same if the posting day is unknown,
+has no preceding date the reader can store or the earlier coverage cannot
+be saved. Once the file is removed, the next reading for that ledger must
+reach back to the day you approved the first run. A saved bound can
 require an earlier start if IBKR moved a recorded posting to a date before
 approval. After removal, a statement starting on the approval day can pass
 without that earlier correction. Check it against IBKR's activity statement.
