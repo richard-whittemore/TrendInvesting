@@ -13,12 +13,11 @@ import (
 // "Account state in tests").
 var errReservationOutside = errors.New("the Boost sell reservation history is outside the stated rule and stops for a person (ADR 0030 §2)")
 
-// reservation derives the Boost working-sell entry from stated sells only.
-// It covers only open sends with no venue word, no listing and a holding
-// that is the same at both accepted snapshots; each stated sell then
-// reserves its release quantity. An owner clearance frees nothing
-// (ADR 0030 §2). The entry is one per instrument, with the contributing
-// client IDs sorted (ADR 0030 §2, working sells).
+// reservation sums sent Boost sells by instrument and sorts their client
+// IDs (ADR 0030 §2, working sells). Both snapshots must show the same
+// holding. Sells must match the new scale, have no venue ID, acknowledgement
+// or possible naming, and be open or owner-cleared. Clearance frees nothing.
+// boostOrders.check verifies the absence of listings with Gate.UnlistedPendingSell.
 func (l *boostOrders) reservation(prior, next *boostBasis) (event.StateWorkingSell, error) {
 	instrument := l.h.cfg.Boost.InstrumentID
 	if prior == nil || next == nil || prior.p.Quantity(instrument) != next.p.Quantity(instrument) {

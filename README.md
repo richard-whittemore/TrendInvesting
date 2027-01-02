@@ -136,7 +136,8 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   After a usable start, Boost tests link each later state to the last
   one in that run. After an accepted starting book, an accepted version 4
   account snapshot states the daily and gate books from its own input,
-  checked against the gate's book, and stops before commit on evidence
+  including when it restates a sell reservation. The writer checks the
+  gate's book and stops before commit on evidence
   it cannot state exactly (a foreign source, rewritten text, missing
   positions, a cutoff or cash member under another key spelling, a
   fractional-second cutoff or a cash figure that does not read back).
@@ -154,8 +155,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   or pending cash. In direct tests a matched holdings comparison without
   cash can complete just the daily pair. The writer stops if the latest
   snapshot is refused and an older daily pair is complete or completes
-  later, even if the refused snapshot's reconciliation arrived. Otherwise
-  a refused snapshot leaves the previous books in force. No applied
+  later, even if the refused snapshot's reconciliation arrived. A refused
+  snapshot after a stated sell stops before the book checks with
+  "cannot change a stated Boost sell reservation (ADR 0030 §2)".
+  A refusal that commits leaves the previous books in force. No applied
   reconciliation commits an account state yet. A handler refusal still
   stops the run with its input and refusal mark. On every later input
   the gate's account observation must match the stated snapshot's cutoff
@@ -174,10 +177,13 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   records which earlier orders it might name. A refused retirement or
   clearance names none. Each refusal keeps its checked mark.
   An accepted owner clearance ends the order as `cleared` and leaves any
-  sell reservation in force. A later accepted account snapshot restates
-  `working_sells` with the summed release quantities and the new snapshot
-  ID if the holding is unchanged and the sells remain unnamed, unlisted
-  and without a venue end. Other sell histories stop for a person.
+  sell reservation in force. With the Boost holding unchanged and no
+  venue naming, listing or venue end, a later accepted snapshot restates
+  `working_sells` with the new snapshot ID and the sum of the release
+  quantities, including cleared sells. The release writer refuses a new
+  release while an earlier sell still reserves shares. The
+  [order checks](docs/manual/engine.md#account-state-in-tests) explain
+  which guard stops each unsupported history and the message it gives.
   Every counted close, including warm-up, requires an exact `period_end`
   key and a whole-second cutoff. Before stating a decision, the writer
   checks earlier orders for owner clearance, venue acknowledgement,
@@ -187,10 +193,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   A deciding close with no snapshot as of that close states its one
   withheld target and moves only the latch when no paper order is stated
   and no missing-bar session is pending. The writer checks each deciding
-  close against the prior latch and target in force. A refused snapshot
-  after a stated sell, applied sell statuses, rejection history, other
-  deciding closes without a release, a stale close behind a paper order,
-  a pending gap, dry sells and live releases still stop construction.
+  close against the prior latch and target in force. Applied sell
+  statuses, rejection history, other deciding closes without a release,
+  a stale close behind a paper order, a pending gap, dry sells and live
+  releases still stop construction.
   A second bar before the close keeps its error without a refusal mark.
   If a close advances the session and then fails, or the builder cannot
   state the result, the recorder stops without committing that input or
