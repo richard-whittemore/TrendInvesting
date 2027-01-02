@@ -219,19 +219,26 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   no account snapshot. A carried rebalance, a restored incident or a
   comparison that needs an earlier log stops the recorder before commit.
   The approval alone cannot identify the earlier group.
-  Only after a dry calendar opening, Momentum tests link later states
-  across bars, quiet session closes and price marks. A second bar for
-  the same instrument and session must have the same adjusted base or
-  the builder stops. For a second bar or stale mark, the builder must
+  After a dry calendar or accepted paper approval, Momentum tests link
+  later states across price marks, switches, transfers and refused order
+  reports. A paper run must stay armed and approved with the same
+  approval ID, schema version and payload hash. Calendar, bar and
+  session history require the dry opening.
+  A second bar for the same instrument and session must have the same
+  adjusted base or the builder stops. For a second bar or stale mark, the builder must
   verify the previous observation and the error text. The refusal keeps
   its original error and gets a state without a refusal mark. The next
   input links to that state. With no order history, a refused order
-  status or dry retirement keeps its version 1 mark before a state whose
-  report names only that mark. The builder checks the mark's source, times,
-  configuration hash, full strategy version and reason. A switch set to
+  status or dry-run retirement keeps its version 1 mark before a state
+  whose report names only that mark. The builder checks the mark's
+  source, times, configuration hash, full strategy version and reason.
+  On paper the writer must prove which handler refused which report.
+  Retirements lack that evidence and stop the build before commit.
+  A switch set to
   off or a Flex transfer is stated only if the handler's gate equals a
   fresh one with the stated switches and transfers replayed. A switch set
-  to off replaces standing with its input ID. A stale or foreign switch
+  to off replaces standing with its input ID and keeps the paper
+  approval ID, including after resume. A stale or foreign switch
   keeps the gate's own error with no replacement. A later reconciliation
   at Momentum's quantity scale is explained by the transfer, fresh or
   resumed. A transfer without the Flex ledger's identity (source, ID,
@@ -241,10 +248,10 @@ Each row has its own file under [`docs/manual/built/`](docs/manual/built/).
   that is not the operator tool's own record, byte for byte.
   An engaging switch and other later inputs stop the builder before
   commit.
-  In the engine, a dry Momentum run takes that switch and transfer from
-  disk before a mark. After a crash, the delivery marker keeps the switch
-  from being delivered again, and each run applies and states each input
-  once.
+  In the engine tests, dry and approved paper Momentum runs take the switch
+  and transfer from disk before a mark. After a crash, the delivery
+  marker keeps the switch from being delivered again. Each run applies
+  and states each input once.
   Only tests enable this writer. They select `NewAccountStateRecorder`
   to check account states and refusal marks before each commit.
   Before creating a log, the engine refuses a missing handler or a

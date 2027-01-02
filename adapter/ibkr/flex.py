@@ -1641,7 +1641,8 @@ def read_coverage(path, *, cash=True):
     except FileNotFoundError:
         return None
     except OSError as err:
-        raise StatementRefused("the coverage file {} cannot be read: {}".format(path, err.strerror or err)) from None
+        raise StatementRefused("the coverage file {} cannot be read: {}{}".format(
+            path, err.strerror or err, advice)) from None
     except UnicodeDecodeError:
         raise StatementRefused("the coverage file {} is not UTF-8 text, so the days the last reading covered are not "
                                "known{}".format(path, advice)) from None
