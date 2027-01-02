@@ -404,7 +404,9 @@ func (c Committed) Cash() float64 { return c.cash }
 // the sell proceeds that rule counts, minus cash a newer snapshot shows gone,
 // minus the configured cash buffer and what each released buy commits.
 // A positive buffer floors the available buy budget at zero, while retaining
-// the full reserve shortfall against any later proceeds.
+// the full reserve shortfall against any later proceeds. An exhausted budget
+// overrides that arithmetic: it is never positive (ADR 0019, points 2 and 3;
+// ADR 0026, point 2, "Budget").
 // A working buy commits its worst-case cost, or what its fills have spent if
 // that is more; once it is terminal it commits only what it spent, so a
 // partial fill releases its unspent part only when the rest is cancelled.
@@ -427,7 +429,8 @@ type committedBuy struct {
 // NewBudget returns a budget starting from cash.
 func NewBudget(cash float64) *Budget { return &Budget{start: cash} }
 
-// Remaining is the cash still uncommitted, never positive once exhausted.
+// Remaining is the cash still uncommitted. Once exhausted it is never
+// positive (ADR 0019, points 2 and 3; ADR 0026, point 2, "Budget").
 func (b *Budget) Remaining() float64 {
 	remaining := b.start + b.proceeds - b.removed
 	if b.cashBuffer > 0 {
