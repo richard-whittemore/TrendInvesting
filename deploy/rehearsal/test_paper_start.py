@@ -232,6 +232,7 @@ class PastedBlocks(unittest.TestCase):
               if stub_flag show-trailing-nul; then printf 'inactive\\0\\n'; return 0; fi
               if stub_flag show-extra-blank; then printf 'inactive\\n\\n'; return 0; fi
               if stub_flag show-no-newline; then printf 'inactive'; return 0; fi
+              if stub_flag show-sentinel; then env printf 'inactive\\nx'; return 0; fi
               if stub_flag show-nul-exit-1; then printf 'inac\\0tive\\n'; return 1; fi
               if stub_flag show-maintenance; then echo maintenance; return 0; fi
               if stub_flag show-refreshing; then echo refreshing; return 0; fi
@@ -544,10 +545,44 @@ class AdapterBlockTest(PastedBlocks):
     def test_a_function_named_exit_cannot_name_a_failed_read(self):
         self.paper()
         stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        for flags, prefix, read in (("show-exit-23", "", 23), ("", self.fake_tr(7), 7)):
+            with self.subTest(read=read):
+                self.fresh(*flags.split(), journal=stream)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=prefix + "exit() { :; }\n")
+                self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                                    trap_line(1, state="ActiveState unreadable", read=read))
+
+    def test_disabled_exit_cannot_name_a_failed_read(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        for flags, prefix, read in (("show-exit-23", "", 23), ("", self.fake_tr(7), 7)):
+            with self.subTest(read=read):
+                self.fresh(*flags.split(), journal=stream)
+                result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                                    prefix=prefix + "enable -n exit\n")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(self.calls().splitlines(), [START, INVOCATION, POLL, FINAL, *CLEANUP])
+                # Bash can report the disabled exit after step 10's STOP line.
+                stops = [line for line in result.stderr.splitlines() if line.startswith("STOP:")]
+                self.assertEqual(stops, [trap_line(1, state="ActiveState unreadable", read=read)])
+
+    def test_a_function_named_test_cannot_name_a_failed_read(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
         self.fresh("show-exit-23", journal=stream)
-        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"), prefix="exit() { :; }\n")
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"),
+                            prefix='test() { if [ "$1" = 23 ]; then shift; set -- 0 "$@"; fi; command test "$@"; }\n')
         self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
                             trap_line(1, state="ActiveState unreadable", read=23))
+
+    def test_a_function_named_printf_cannot_hide_a_trailing_x(self):
+        self.paper()
+        stream = self.READY.replace("ibkr stream queued run=paper", "ibkr stream")
+        self.fresh("show-sentinel", journal=stream)
+        result = self.paste("settled=2026-10-26; next=paper", self.block("adapter"), prefix="printf() { :; }\n")
+        self.assert_trapped(result, 1, [START, INVOCATION, POLL, FINAL, *CLEANUP], "inactive",
+                            trap_line(1, state="ActiveState unreadable"))
 
     def test_cleanup_runs_when_stderr_has_no_reader(self):
         self.paper()

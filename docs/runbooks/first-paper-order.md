@@ -662,14 +662,19 @@ proof cannot cover Saturday's midnight. Step 10 checks this again.
       sudo systemctl reset-failed ti-adapter-boost
       b4_reset_exit=$?
       # Make NUL visible and guard the final newline from Bash's command substitution.
-      # The read's exit code is systemctl's own, or tr's when systemctl exited 0, so a
-      # failed read is never named as a state. tr, set, exit and printf bypass shell
-      # functions, and [[ cannot be one (first-paper-order.md step 10).
+      # Report systemctl's status if it failed, otherwise tr's. Only append x if both
+      # succeeded, so even a disabled return cannot make a failed read look valid.
+      # tr, set, return and printf bypass shell functions, and [[ cannot be one
+      # (first-paper-order.md step 10).
       b4_state=$(systemctl show -p ActiveState --value ti-adapter-boost | LC_ALL=C builtin command tr '\0' '?'
         builtin set -- "${PIPESTATUS[@]}"
-        [[ $1 == 0 ]] || builtin exit "$1"
-        [[ $2 == 0 ]] || builtin exit "$2"
-        builtin printf x)
+        if [[ $1 != 0 ]]; then
+          builtin return "$1"
+        elif [[ $2 != 0 ]]; then
+          builtin return "$2"
+        else
+          builtin printf x
+        fi)
       b4_read_exit=$?
       case "$b4_read_exit $b4_state" in
         $'0 active\nx' | $'0 inactive\nx' | $'0 failed\nx' | $'0 activating\nx' | \
