@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
-	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 )
 
@@ -181,9 +180,12 @@ func (l *boostOrders) readInput(r StateResult) (*boostOrder, error) {
 // readMark re-derives a mark's outcome from the input and the
 // stated mark with the handler's own validator, before the stated mark is
 // replaced. An outcome, error type or text the stated evidence does not
-// explain is a build error that stops for a person (ADR 0030 §§1–2). The
-// error's type is compared before any of its methods is called.
+// explain is a build error that stops for a person (ADR 0030 §§1–2).
+// readMark checks the refusal's type before reading its text.
 func (l *boostOrders) readMark(r StateResult) error {
+	if err := boostInputNumbers(r.Input, "mark", "price", "broker_last"); err != nil {
+		return err
+	}
 	mark, refusal := markRefusal(r.Input, l.h.cfg.Boost.InstrumentID, l.mark)
 	switch {
 	case r.Err == nil && refusal != nil:
@@ -202,9 +204,6 @@ func (l *boostOrders) readMark(r StateResult) error {
 	text, ok := refusalText(r.Err)
 	if !ok || text != refusal.Error() {
 		return errors.New("handler's Boost mark refusal text disagrees with the stated mark")
-	}
-	if journal.HasPanicDiagnostic(text) {
-		return errors.New("cannot commit a Boost mark refusal containing the panic diagnostic reserved by journal replay")
 	}
 	return nil
 }

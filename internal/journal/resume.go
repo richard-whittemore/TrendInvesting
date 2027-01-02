@@ -139,8 +139,9 @@ func Resume(ctx context.Context, through replay.Handler, recorder *Recorder, rec
 }
 
 // HasPanicDiagnostic reports whether text contains the marker fmt prints
-// for a panic. Resume cannot distinguish it from a failed rendering of
-// the original refusal (ADR 0030 §1, ADR 0027 §6).
+// for a panic. A live refusal containing it cannot be resumed because
+// replay cannot distinguish it from a failed rendering of the refusal
+// (docs/manual/engine.md, "Apply error inspection").
 func HasPanicDiagnostic(text string) bool {
 	return strings.Contains(text, "(PANIC=")
 }

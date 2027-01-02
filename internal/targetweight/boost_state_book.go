@@ -224,7 +224,7 @@ func boostComparisonCash(in event.Envelope, p event.ReconciliationPayload) (boos
 	var amount float64
 	if stated {
 		var err error
-		amount, err = boostExactCash(token)
+		amount, err = boostExactNumber(token)
 		if err != nil {
 			return boostReading{}, err
 		}
@@ -293,7 +293,7 @@ func readBoostBasis(in event.Envelope) (boostBasis, error) {
 		if !ok {
 			return boostBasis{}, fmt.Errorf("snapshot %s states no total cash", in.ID)
 		}
-		if _, err := boostExactCash(token); err != nil {
+		if _, err := boostExactNumber(token); err != nil {
 			return boostBasis{}, fmt.Errorf("snapshot %s total cash: %w", in.ID, err)
 		}
 		p, err := decodeInput[event.AccountCashSnapshotPayload](in, event.AccountSnapshotCashVersion)
@@ -321,28 +321,34 @@ func boostWholeSecondCutoff(token json.RawMessage) error {
 	return nil
 }
 
-// boostSnapshotNumbers refuses a snapshot cash figure, under any folded
-// key the versioned decoder reads, whose float is not the decimal stated:
-// adapter/marketdata/engine_log.py exact_loads refuses such a number in the
-// durable log (ADR 0019; docs/manual/engine.md, "The book section").
+// boostSnapshotNumbers checks snapshot figures in the order specified
+// in docs/manual/engine.md, "The book section".
+func boostSnapshotNumbers(in event.Envelope) error {
+	return boostInputNumbers(in, "snapshot", "net_liquidation", "settled_cash", "total_cash")
+}
+
+// boostInputNumbers refuses a figure under any folded key the versioned
+// decoder reads whose float changes the stated decimal. The adapter's
+// exact_loads checks even refused inputs (ADR 0019; docs/manual/engine.md,
+// "The book section").
 // Missing and null figures and a payload that is not an object are left
 // to the versioned decoder (ADR 0015). Figures and keys are checked in a
 // fixed order, so the same input always gives the same error.
-func boostSnapshotNumbers(in event.Envelope) error {
+func boostInputNumbers(in event.Envelope, kind string, names ...string) error {
 	// A payload that is not an object leaves members empty.
 	var members map[string]json.RawMessage
 	if json.Unmarshal(in.Payload, &members) != nil {
 		members = nil
 	}
 	keys := slices.Sorted(maps.Keys(members))
-	for _, name := range []string{"net_liquidation", "settled_cash", "total_cash"} {
+	for _, name := range names {
 		for _, key := range keys {
 			token := members[key]
 			if !strings.EqualFold(key, name) || bytes.Equal(token, []byte("null")) {
 				continue
 			}
-			if _, err := boostExactCash(token); err != nil {
-				return fmt.Errorf("snapshot %s %s: %w", in.ID, strings.ReplaceAll(name, "_", " "), err)
+			if _, err := boostExactNumber(token); err != nil {
+				return fmt.Errorf("%s %s %s: %w", kind, in.ID, strings.ReplaceAll(name, "_", " "), err)
 			}
 		}
 	}
@@ -396,11 +402,11 @@ func boostNumberBounds(token json.RawMessage) error {
 	return nil
 }
 
-// boostExactCash returns total cash only if the float reads back as the
+// boostExactNumber returns a figure only if the float reads back as the
 // stated decimal and is not subnormal (ADR 0030 §2, ADR 0019 and
 // docs/manual/ibkr-adapter.md, "The book basis"). Explicit zero and
 // fractional cents stay. The gate checks IBKR's unset marker separately.
-func boostExactCash(token json.RawMessage) (float64, error) {
+func boostExactNumber(token json.RawMessage) (float64, error) {
 	if err := boostNumberBounds(token); err != nil {
 		return 0, err
 	}
@@ -411,7 +417,7 @@ func boostExactCash(token json.RawMessage) (float64, error) {
 	if err != nil {
 		return 0, errors.New("not a number representable as float64")
 	}
-	if cash := math.Abs(v); cash != 0 && cash < 0x1p-1022 {
+	if magnitude := math.Abs(v); magnitude != 0 && magnitude < 0x1p-1022 {
 		return 0, errors.New("is unreadable")
 	}
 	stated, ok := new(big.Rat).SetString(text)

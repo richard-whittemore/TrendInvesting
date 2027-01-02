@@ -16,6 +16,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
 // committedBuyStrategy is the strategy history after the fixture's one
@@ -53,7 +54,11 @@ func (f orderFixture) resume(t *testing.T, data []byte) *laterRun {
 	if err != nil || recovery.Torn != nil {
 		t.Fatalf("recover: %v torn %v", err, recovery.Torn)
 	}
-	if err := journal.Resume(t.Context(), r.rec, r.rec, recovery); err != nil || !bytes.Equal(data, r.log.Bytes()) {
+	engine, err := replay.New(r.rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.Resume(t.Context(), engine, r.rec, recovery); err != nil || !bytes.Equal(data, r.log.Bytes()) {
 		t.Fatalf("resume changed evidence: %v", err)
 	}
 	return r
@@ -1179,17 +1184,96 @@ func TestBoostMarkRefusalLocalZone(t *testing.T) {
 	}
 }
 
+// Replay prefixes a refusal with the input ID. Both must be free of the
+// reserved diagnostic (docs/manual/engine.md, "Apply error inspection").
+func TestBoostReservedPanicDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"mark_id", "does not follow the last"},
+		{"mark_instrument", "targetweight: mark for QQQ(PANIC=foreign; this account trades SPY only"},
+		{"snapshot_account", `snapshot for account "U(PANIC=x"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := paperBuy.committed(t)
+			in := orderMark(t, r)
+			switch tc.name {
+			case "mark_id":
+				in.ID = "mark:(PANIC=example"
+			case "mark_instrument":
+				in = markIn(t, r, event.MarkRecordedPayload{InstrumentID: "QQQ(PANIC=foreign", Price: 100, AsOf: refusalAt, Source: event.AdapterIBKR})
+			case "snapshot_account":
+				in = editSnapshot(t, paperBuy.snapshot(t, r), func(p *event.AccountCashSnapshotPayload) { p.AccountID = "U(PANIC=x" })
+				in.ID = "s2:account.snapshot"
+			}
+			in.Sequence = 7
+			before := bytes.Clone(r.log.Bytes())
+			out, err := r.rec.Apply(t.Context(), in)
+			if r.cause == nil || !strings.Contains(r.cause.Error(), tc.reason) {
+				t.Fatalf("want handler refusal naming %q, got %v", tc.reason, r.cause)
+			}
+			paperBuy.resume(t, r.log.Bytes())
+			if _, ok := r.rec.Committed(in.ID); ok || !r.rec.Failed() || len(out) != 0 || !bytes.Equal(before, r.log.Bytes()) {
+				t.Fatalf("reserved diagnostic committed, delivered or left recorder usable: %v", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "journal:") || !strings.Contains(err.Error(), "reserved panic diagnostic") {
+				t.Fatalf("want journal diagnostic, got %v", err)
+			}
+		})
+	}
+}
+
+// The adapter reads the original decimal even when Boost refused the
+// mark (ADR 0019, docs/manual/engine.md, "The book section").
+func TestBoostMarkInexactNumbers(t *testing.T) {
+	for _, tc := range []struct{ key, token, rounded, refusal string }{
+		{"price", "100.00000000000000001", "100", ""},
+		{"PRICE", "1e-400", "0", "price must be finite and positive"},
+		{"BROKER_LAST", "100.00000000000000001", "100", ""},
+		{"broker_last", "1e-400", "0", "a broker last that is set must be positive"},
+	} {
+		t.Run(tc.key+"/"+tc.token, func(t *testing.T) {
+			r := paperBuy.start(t)
+			before := bytes.Clone(r.log.Bytes())
+			in := markIn(t, r, event.MarkRecordedPayload{InstrumentID: "SPY", Price: 100, AsOf: refusalAt.Add(time.Minute),
+				Source: event.AdapterIBKR, BrokerLast: 100, BrokerLastSet: true})
+			in.SchemaVersion = event.MarkRecordedEvidenceVersion
+			field := strings.ToLower(tc.key)
+			withToken := func(token string) event.Envelope {
+				return editRaw(t, in, func(m map[string]json.RawMessage) {
+					delete(m, field)
+					m[tc.key] = json.RawMessage(token)
+				})
+			}
+			bad := withToken(tc.token)
+			want := "mark " + in.ID + " " + strings.ReplaceAll(field, "_", " ") + ": does not read back as the figure stated"
+			t.Run("live", func(t *testing.T) {
+				live := paperBuy.resume(t, before)
+				live.failBook(t, bad, want)
+				if tc.refusal == "" && live.cause != nil || tc.refusal != "" && (live.cause == nil || !strings.Contains(live.cause.Error(), tc.refusal)) {
+					t.Fatalf("want handler refusal %q, got %v", tc.refusal, live.cause)
+				}
+			})
+			t.Run("replay", func(t *testing.T) {
+				// The rounded value has the same handler outcome. Pair its
+				// state with the original token in a copy of the group.
+				n := r.rec.Len()
+				r.commitBook(t, withToken(tc.rounded))
+				recovery := journal.Recovery{Header: journal.NewLogHeader(r.hash, r.strategyVersion), Entries: r.rec.Entries()}
+				recovery.Entries[n].Envelope = bad
+				fresh, _ := paperBuy.recorder(t)
+				engine, err := replay.New(fresh.rec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = journal.Resume(t.Context(), engine, fresh.rec, recovery)
+				if err == nil || !strings.Contains(err.Error(), want) || !fresh.rec.Failed() || !bytes.Equal(before, fresh.log.Bytes()) {
+					t.Fatalf("want replay to stop before the inexact mark with %q, got %v", want, err)
+				}
+			})
+		})
+	}
+}
+
 func TestBoostOrderMarkRefusal(t *testing.T) {
-	t.Run("reserved_diagnostic", func(t *testing.T) {
-		r := paperBuy.committed(t)
-		in := markIn(t, r, event.MarkRecordedPayload{InstrumentID: "QQQ(PANIC=foreign", Price: 100, AsOf: refusalAt, Source: event.AdapterIBKR})
-		in.Sequence = 7
-		failOrder(t, r, in, "cannot commit a Boost mark refusal containing the panic diagnostic reserved by journal replay", nil)
-		if r.cause == nil || r.cause.Error() != "targetweight: mark for QQQ(PANIC=foreign; this account trades SPY only" {
-			t.Fatalf("want the foreign-instrument refusal, got %v", r.cause)
-		}
-		paperBuy.resume(t, r.log.Bytes())
-	})
 	for _, tc := range []struct {
 		name    string
 		release bool
