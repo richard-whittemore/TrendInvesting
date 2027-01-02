@@ -1654,3 +1654,45 @@ func TestBoostStateSectionFailure(t *testing.T) {
 		t.Errorf("want the switch change since the last complete state, got %+v", p.Standing)
 	}
 }
+
+// Only an accepted approval can start Boost latched (ADR 0030 §2).
+// Even a refused approval whose payload says true contributes no state.
+func TestBoostOpeningLatch(t *testing.T) {
+	for _, kind := range []string{"dry_bar_latched", "refused_approval_latched", "accepted_fresh_with_book_latched"} {
+		t.Run(kind, func(t *testing.T) {
+			r, config := dryBuy.recorder(t)
+			if _, err := r.rec.Apply(t.Context(), config); err != nil {
+				t.Fatal(err)
+			}
+			in := boostApprovalInput(t, r.Handler, boostApproval(r.Handler, "fresh_with_book_latched"))
+			resume := dryBuy.resume
+			disposition := "required-approval-not-accepted"
+			switch kind {
+			case "accepted_fresh_with_book_latched":
+				out, err := r.rec.Apply(t.Context(), in)
+				if err != nil || !checkBoostStart(t, r.Handler, in, out, "accepted").Strategy.Boost.Latched {
+					t.Fatalf("accepted latch: %v", err)
+				}
+				if !resume(t, r.log.Bytes()).latched {
+					t.Fatal("resume lost the approved latch")
+				}
+				return
+			case "dry_bar_latched":
+				disposition = "dry"
+				resume = laterStart{mode: event.TradingModeDryRun}.start
+				r = resume(t, r.log.Bytes())
+				in = boostOpeningBar(t, r.Handler, "SPY")
+			case "refused_approval_latched":
+				in.ConfigurationHash = event.HashPayload([]byte("foreign"))
+			}
+			for _, run := range []*laterRun{r, resume(t, r.log.Bytes())} {
+				failOrder(t, run, in, "the Boost opening holds a latch no accepted approval states", func(run *laterRun, x *StateResult) {
+					if run.latched || x.ApprovalDisposition != disposition || (x.Err != nil) != (disposition != "dry") {
+						t.Fatalf("unexpected opening: %s, %v", x.ApprovalDisposition, x.Err)
+					}
+					run.latched = true
+				})
+			}
+		})
+	}
+}

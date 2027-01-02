@@ -2052,3 +2052,19 @@ the reading. With no coverage, the first reading must reach the approval
 day. That fallback can miss a restatement dated before approval. No
 ledger entry changes. The last accepted value still counts and there
 is no new way to clear a refusal.
+
+**Clarification (2027-01-02).** Ratified by the supervisor under the same
+standing permission; it only refuses more and loosens no check. It adds to
+the clarification above, whose text stands. A new dividend without a
+symbol is refused whatever its amount or day, even before the approval
+day. For other new costs, dividends and withholdings dated before the
+approval day, the reader skips the row before checking for a reserved ID.
+From the approval day on, the reader refuses a new cost whose transaction
+ID contains `restated`, or a new dividend or withholding whose ID contains
+`:restated:`, even at zero. The check comes before skipping a zero or
+listing a withholding as unattributed. For a new withholding without a
+symbol in this period, an ordinary ID and an exact amount (including
+zero) mean the reader lists the ID as unattributed on every successful
+dividends reading that includes it. The reader never writes a withholding
+without a symbol. When a refusal discards a correction, the correction
+counts on its newly reported day for the coverage bound above.
